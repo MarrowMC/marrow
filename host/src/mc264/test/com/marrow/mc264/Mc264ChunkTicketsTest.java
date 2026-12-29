@@ -157,10 +157,45 @@ public final class Mc264ChunkTicketsTest {
             Mc264ChunkTickets.reset();
         }
     }
+    private static void testPerSlotOwnershipIndex() {
+        try {
+            Mc264ChunkTickets.reset();
+            boolean[] failNext = { false };
+            int[] rems = { 0 };
+            Mc264ChunkTickets.TicketSink sink = new Mc264ChunkTickets.TicketSink() {
+                @Override public boolean add(int d, int x, int z, int r) { return !failNext[0]; }
+                @Override public boolean remove(int d, int x, int z, int r) { rems[0]++; return true; }
+            };
+            check(Mc264ChunkTickets.applyTicking(1, 0, 0, 0, 2, 100, sink), "3091: s1 r2");
+            check(Mc264ChunkTickets.applyTicking(2, 0, 0, 0, 1, 100, sink), "3091: s2 r1");
+            check(Mc264ChunkTickets.applyTicking(1, 0, 10, 0, 0, 100, sink), "3091: s1 (10,0)");
+            check(Mc264ChunkTickets.applyTicking(1, 0, 11, 0, 0, 1, sink), "3091: s1 (11,0) t1");
+            check(Mc264ChunkTickets.applyTicking(1, 0, 12, 0, 0, 100, sink), "3091: s1 (12,0)");
+            check(Mc264ChunkTickets.applyTicking(1, 0, 12, 0, 0, 0, sink), "3091: release (12,0)");
+            failNext[0] = true;
+            check(!Mc264ChunkTickets.applyTicking(1, 0, 13, 0, 0, 100, sink), "3091: fail (13,0)");
+            failNext[0] = false;
+            check(Mc264ChunkTickets.tickTicking(sink) == 1, "3091: expire (11,0)");
+            check(Mc264ChunkTickets.activeTickingChunkCountForSlot(1) == 26, "3091: s1 chunks 26");
+            check(Mc264ChunkTickets.activeTickingChunkCountForSlot(2) == 9, "3091: s2 chunks 9");
+            check(Mc264ChunkTickets.activeTickingChunkCount() == 35, "3091: total 35");
+            check(Mc264ChunkTickets.clearSlotTicking(1, sink) == 2, "3091: clear s1 == 2");
+            check(Mc264ChunkTickets.clearSlotTicking(1, sink) == 0, "3091: repeat clear s1 == 0");
+            check(Mc264ChunkTickets.activeTickingChunkCountForSlot(1) == 0, "3091: s1 chunks 0");
+            check(Mc264ChunkTickets.activeTickingChunkCount() == 9, "3091: total 9");
+            check(Mc264ChunkTickets.installedTickingRadius(0, 0, 0) == 1, "3091: (0,0) r1");
+            check(Mc264ChunkTickets.installedTickingRadius(0, 10, 0) == -1, "3091: (10,0) gone");
+            check(Mc264ChunkTickets.clearSlotTicking(2, sink) == 1, "3091: clear s2 == 1");
+            check(!Mc264ChunkTickets.hasAny() && Mc264ChunkTickets.activeTickingChunkCount() == 0, "3091: idle");
+        } finally {
+            Mc264ChunkTickets.reset();
+        }
+    }
     public static void main(String[] args) {
         testDeferredDirtyFlushExactOnceAndReentry();
         testRenewalSkipsUnchangedGeometryAndFlushesDirty();
         testNextExpiryEarlyExitAndBoundaries();
+        testPerSlotOwnershipIndex();
         System.out.println("Mc264ChunkTicketsTest: OK");
     }
 }

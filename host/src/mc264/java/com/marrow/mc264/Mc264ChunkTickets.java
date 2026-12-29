@@ -5,6 +5,7 @@ import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.ServerPolicyCodec;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -553,6 +554,7 @@ public final class Mc264ChunkTickets {
         private final LinkedHashSet<DimChunk> dirty = new LinkedHashSet<>();
         private final HashMap<Integer, Integer> slotCounts = new HashMap<>();
         private final HashMap<Integer, Integer> slotChunks = new HashMap<>();
+        private final HashMap<Integer, HashSet<DimChunk>> slotCenters = new HashMap<>();
         private int totalLeases;
         private int totalChunks;
         private long currentTick;
@@ -615,6 +617,7 @@ public final class Mc264ChunkTickets {
                     if (bySlot != null) {
                         Lease removed = bySlot.remove(slotKey);
                         if (removed != null) {
+                            removeSlotCenterLocked(slotKey, dc);
                             decrementSlotLocked(slotKey, ServerPolicyCodec.chunkTicketSquareChunks(removed.radius()));
                             totalLeases--;
                             if (bySlot.isEmpty()) {
@@ -665,6 +668,7 @@ public final class Mc264ChunkTickets {
                             leases.put(dc, bySlot);
                         }
                         bySlot.put(slotKey, new Lease(radius, newExpiry));
+                        addSlotCenterLocked(slotKey, dc);
                         if (newExpiry < nextExpiryTick) {
                             nextExpiryTick = newExpiry;
                         }
@@ -707,20 +711,22 @@ public final class Mc264ChunkTickets {
             }
             Integer slotKey = Integer.valueOf(slot);
             int removed = 0;
+            boolean needFlush;
             synchronized (lock) {
-                if (slotCounts.containsKey(slotKey)) {
-                    Iterator<Map.Entry<DimChunk, HashMap<Integer, Lease>>> it = leases.entrySet().iterator();
-                    while (it.hasNext()) {
-                        Map.Entry<DimChunk, HashMap<Integer, Lease>> entry = it.next();
-                        HashMap<Integer, Lease> bySlot = entry.getValue();
+                HashSet<DimChunk> owned = slotCenters.remove(slotKey);
+                if (owned != null) {
+                    for (DimChunk dc : owned) {
+                        HashMap<Integer, Lease> bySlot = leases.get(dc);
+                        if (bySlot == null) {
+                            continue;
+                        }
                         Lease old = bySlot.remove(slotKey);
                         if (old != null) {
                             removed++;
                             totalLeases--;
                             totalChunks -= ServerPolicyCodec.chunkTicketSquareChunks(old.radius());
-                            DimChunk dc = entry.getKey();
                             if (bySlot.isEmpty()) {
-                                it.remove();
+                                leases.remove(dc);
                             }
                             markDirtyIfChangedLocked(dc);
                         }
@@ -729,8 +735,9 @@ public final class Mc264ChunkTickets {
                     slotChunks.remove(slotKey);
                     refreshHasAnyLocked();
                 }
+                needFlush = sink != null && !dirty.isEmpty();
             }
-            if (sink != null && hasAny) {
+            if (needFlush) {
                 flushDirty(sink, null);
             }
             return removed;
@@ -768,6 +775,7 @@ public final class Mc264ChunkTickets {
                             if (exp <= now) {
                                 int cost = ServerPolicyCodec.chunkTicketSquareChunks(se.getValue().radius());
                                 sit.remove();
+                                removeSlotCenterLocked(se.getKey(), entry.getKey());
                                 decrementSlotLocked(se.getKey(), cost);
                                 totalLeases--;
                                 expired++;
@@ -822,6 +830,7 @@ public final class Mc264ChunkTickets {
             dirty.clear();
             slotCounts.clear();
             slotChunks.clear();
+            slotCenters.clear();
             totalLeases = 0;
             totalChunks = 0;
             currentTick = 0L;
@@ -912,8 +921,25 @@ public final class Mc264ChunkTickets {
                 return;
             }
             for (Map.Entry<Integer, Lease> e : bySlot.entrySet()) {
+                removeSlotCenterLocked(e.getKey(), dc);
                 decrementSlotLocked(e.getKey(), ServerPolicyCodec.chunkTicketSquareChunks(e.getValue().radius()));
                 totalLeases--;
+            }
+        }
+
+        private void addSlotCenterLocked(Integer slotKey, DimChunk dc) {
+            HashSet<DimChunk> owned = slotCenters.get(slotKey);
+            if (owned == null) {
+                owned = new HashSet<>(2);
+                slotCenters.put(slotKey, owned);
+            }
+            owned.add(dc);
+        }
+
+        private void removeSlotCenterLocked(Integer slotKey, DimChunk dc) {
+            HashSet<DimChunk> owned = slotCenters.get(slotKey);
+            if (owned != null && owned.remove(dc) && owned.isEmpty()) {
+                slotCenters.remove(slotKey);
             }
         }
 
