@@ -7290,3 +7290,35 @@ test "issue_2920_clear_entities_snapshot_empty_fast_path_and_reuse" {
     wm_2920_clear_empty_zero_alloc(mut em)
     assert entity_count(em) == 0u64
 }
+
+
+test "issue_2921_passenger_link_index_distinct_replace_remove_and_clear" {
+    let em: EntityMirror = EntityMirror.new()
+    let n: u64 = 4094u64
+    let i: u64 = 0u64
+    while i < n {
+        assert set_passenger_link(mut em, 100_000u64 + i, 1u64 + i)
+        i += 1u64
+    }
+    assert has_passenger_link(em, 1u64) && has_passenger_link(em, n) && !has_passenger_link(em, n + 1u64)
+    let out: [u64; 4] = [0u64; 4]
+    assert entity_passengers(em, 100_000u64 + n - 1u64, mut out) == 1u32 && out[0u64] == n
+
+    // Replacing a rider's vehicle moves it cleanly and preserves seat order for remaining riders.
+    assert set_passenger_link(mut em, 999_999u64, 1u64)
+    assert set_passenger_link(mut em, 999_999u64, 2u64)
+    assert entity_passengers(em, 100_000u64, mut out) == 0u32
+    assert entity_passengers(em, 999_999u64, mut out) == 2u32 && out[0u64] == 1u64 && out[1u64] == 2u64
+
+    // Removing a vehicle via remove_passenger_links_for drops both riders from the index.
+    remove_passenger_links_for(mut em, 999_999u64)
+    assert !has_passenger_link(em, 1u64) && !has_passenger_link(em, 2u64)
+    assert !remove_passenger_link(mut em, 1u64)
+
+    // Snapshot clear clears both vector and index (and stays clean on repeat empty clears).
+    clear_entities_snapshot(mut em)
+    assert !has_passenger_link(em, n)
+    assert em.passenger_links.is_empty() && em.passenger_set.is_empty()
+    clear_entities_snapshot(mut em)
+    assert set_passenger_link(mut em, 50u64, 60u64) && has_passenger_link(em, 60u64)
+}

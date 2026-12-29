@@ -292,6 +292,8 @@ pub struct EntityMirror {
     priv next_gen: u32
     /// Ordered `(vehicle_id, passenger_id)` links mirrored from `MEM1` or queued locally.
     priv passenger_links: Vec<PassengerLink>
+    /// O(1) `passenger_id -> vehicle_id` index avoiding O(N^2) scans in `set_passenger_link` / `has_passenger_link`.
+    priv passenger_set: Map<u64, u64>
     /// Lazily allocated sparse UUID, custom name, and held/dropped item store fed by `EEX1`.
     priv extras: EntityExtrasStore
     /// Lazily allocated, bounded 1:1 transient-to-live entity ID alias map fed by `MEM1`.
@@ -341,6 +343,7 @@ pub fn EntityMirror.with_capacity(cap: u64) -> EntityMirror {
         oversized_len: 0u64,
         next_gen: 0u32,
         passenger_links: Vec.new<PassengerLink>(),
+        passenger_set: Map.new<u64, u64>(),
         extras: EntityExtrasStore.new(MAX_ENTITIES, ENTITY_EXTRAS_MAX_NAME_BYTES),
         aliases: entity_alias_table_new(MAX_ENTITY_ALIASES),
         own_vehicle: mirrored_entity_empty(),
@@ -883,6 +886,9 @@ priv fn entity_stage_commit(mut em: EntityMirror) {
 @budget(max_heap_allocs: 0)
 priv fn clear_entities_snapshot(mut em: EntityMirror) {
     em.passenger_links.clear()
+    if !em.passenger_set.is_empty() {
+        em.passenger_set.clear()
+    }
     if em.count == 0u64 && em.oversized_len == 0u64 && em.free_node_len == em.nodes.len() {
         return
     }
@@ -924,6 +930,8 @@ priv fn remove_passenger_links_for(mut em: EntityMirror, entity_id: u64) {
                 em.passenger_links[dst] = lk
             }
             dst += 1u64
+        } else {
+            let _ = em.passenger_set.remove(lk.passenger_id)
         }
         i += 1u64
     }
@@ -943,27 +951,23 @@ pub fn set_passenger_link(mut em: EntityMirror, vehicle_id: u64, passenger_id: u
         return false
     }
     em.passenger_links.push(PassengerLink { vehicle_id: vehicle_id, passenger_id: passenger_id })
+    let _ = em.passenger_set.insert(passenger_id, vehicle_id)
     true
 }
 
 /// Returns `true` when `passenger_id` currently has a mirrored passenger link.
 @budget(max_heap_allocs: 0)
 pub fn has_passenger_link(em: EntityMirror, passenger_id: u64) -> bool {
-    let i: u64 = 0u64
-    let n: u64 = em.passenger_links.len()
-    while i < n {
-        if em.passenger_links[i].passenger_id == passenger_id {
-            return true
-        }
-        i += 1u64
-    }
-    false
+    em.passenger_set.contains(passenger_id)
 }
 
 /// Removes the active vehicle link for `passenger_id`, preserving passenger order.
 /// Returns `true` if `passenger_id` was riding a vehicle.
 @budget(max_heap_allocs: 0)
 pub fn remove_passenger_link(mut em: EntityMirror, passenger_id: u64) -> bool {
+    if em.passenger_set.remove(passenger_id) is .None {
+        return false
+    }
     let dst: u64 = 0u64
     let i: u64 = 0u64
     let n: u64 = em.passenger_links.len()
