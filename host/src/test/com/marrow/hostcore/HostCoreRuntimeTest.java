@@ -3351,6 +3351,42 @@ public final class HostCoreRuntimeTest {
             check(rt.init(0L), "i476: dedicated init");
             check(!rt.hasActiveExtHooks(), "i476: no ext hooks initially");
             check(!rt.beginEntityEventHit(), "i476: beginEntityEventHit false when unsubscribed");
+            // #3332: beginBlockTickingChunks defers drainServerCommands / drainServerCommandsForActor
+            // even with no ext hooks active, supports nesting, skips drain on aborted (false) exit,
+            // and drains in FIFO order on normal outermost exit.
+            {
+                final List<Integer> seenTargets = new ArrayList<>();
+                rt.setServerCommandListener(new HostCoreRuntime.ServerCommandListener() {
+                    @Override
+                    public boolean onServerCommand(int op, int fl, byte[] p, int off, int len) {
+                        if (op == HostAbi.CMD_APPLY_DAMAGE) {
+                            seenTargets.add(Integer.valueOf(Xxh64.le32(p, off)));
+                        }
+                        return true;
+                    }
+                });
+                byte[] c1 = encodeApplyDamageCmd(101, 1.0f, 0L, 0L);
+                byte[] c2 = encodeApplyDamageCmd(202, 1.0f, 0L, 0L);
+                check(rt.beginBlockTickingChunks(), "i3332: enter outer scope");
+                check(rt.isDrainingServerCommands(), "i3332: isDrainingServerCommands true while scoped");
+                check(rt.rings().serverCmd.tryPush(c1, 0, c1.length), "i3332: push c1");
+                check(rt.rings().serverCmd.tryPush(c2, 0, c2.length), "i3332: push c2");
+                checkEq(0, rt.drainServerCommands(), "i3332: drain deferred in outer scope");
+                checkEq(0, rt.drainServerCommandsForActor(42L), "i3332: actor drain deferred in outer scope");
+                check(seenTargets.isEmpty(), "i3332: nothing drained yet");
+                check(rt.beginBlockTickingChunks(), "i3332: enter nested scope");
+                rt.endBlockTickingChunks(true);
+                check(seenTargets.isEmpty(), "i3332: nested exit does not drain");
+                rt.endBlockTickingChunks(false);
+                check(!rt.isDrainingServerCommands(), "i3332: scope released on abort");
+                check(seenTargets.isEmpty(), "i3332: aborted exit does not drain");
+                check(rt.beginBlockTickingChunks(), "i3332: re-enter scope");
+                rt.endBlockTickingChunks(true);
+                checkEq(2, seenTargets.size(), "i3332: both commands drained on normal exit");
+                checkEq(101, seenTargets.get(0).intValue(), "i3332: FIFO first");
+                checkEq(202, seenTargets.get(1).intValue(), "i3332: FIFO second");
+                rt.setServerCommandListener(null);
+            }
             check(rt.dispatchEntityEvent(HostCoreRuntime.ENTITY_EVENT_HURT, 10L, 0, 0, 0L, 0L, 0, 0L, 5.0f, 0) == 5.0f,
                 "i476: unsubscribed HURT returns safe amount");
 

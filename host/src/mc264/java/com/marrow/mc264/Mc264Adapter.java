@@ -13897,6 +13897,31 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    /**
+     * Redirect target for {@code ChunkMap.forEachBlockTickingChunk} inside
+     * {@code ServerChunkCache.tickChunks(ProfilerFiller)}. Defers {@code drainServerCommands()}
+     * until {@code DistanceManager.forEachEntityTickingChunk} finishes iterating
+     * {@code SimulationChunkTracker.chunks}, then drains queued commands in FIFO order on normal
+     * completion (before {@code tickCustomSpawners} and {@code broadcastChangedChunks}).
+     */
+    public static void onTickBlockTickingChunks(
+        net.minecraft.server.level.ChunkMap chunkMap,
+        java.util.function.Consumer<LevelChunk> action
+    ) {
+        Mc264Adapter ad = active;
+        HostCoreRuntime rt = ad != null ? ad.runtime : null;
+        boolean scoped = rt != null && rt.beginBlockTickingChunks();
+        boolean completed = false;
+        try {
+            chunkMap.forEachBlockTickingChunk(action);
+            completed = true;
+        } finally {
+            if (scoped) {
+                rt.endBlockTickingChunks(completed);
+            }
+        }
+    }
+
     public static void onServerLightUpdate(ServerChunkCache cache, SectionPos pos) {
         Mc264Adapter ad = active;
         if (ad == null || cache == null || pos == null || !ad.shouldEnqueueChunkIngest()) {

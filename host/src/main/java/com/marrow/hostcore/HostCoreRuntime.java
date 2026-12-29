@@ -2495,6 +2495,7 @@ public final class HostCoreRuntime {
     private long activeServerCmdTail;
     private int serverCmdDrainDepth;
     private int entityEventHitDepth;
+    private int blockTickingChunksDepth;
     private long appliedServerCmds;
     private int entityEventDamageCount;
     private DualSpscRing entityEventCmdRing;
@@ -10265,6 +10266,38 @@ public final class HostCoreRuntime {
     }
 
     /**
+     * Begins a {@code ServerChunkCache.tickChunks} scope wrapping
+     * {@code ChunkMap.forEachBlockTickingChunk} so {@link #drainServerCommands()} stays deferred
+     * while {@code DistanceManager.forEachEntityTickingChunk} iterates
+     * {@code SimulationChunkTracker.chunks}. Without this, a queued {@code CMD_TELEPORT} or
+     * {@code CMD_EXEC} (for example {@code /forceload}) drained from a {@code randomTick} hook can
+     * trigger {@code runDistanceManagerUpdates()} and corrupt the active fastutil iterator.
+     *
+     * @return {@code true} when a scope was entered and the caller must invoke
+     *     {@link #endBlockTickingChunks(boolean)} in a {@code finally} block
+     */
+    public boolean beginBlockTickingChunks() {
+        if (shutdownDone) {
+            return false;
+        }
+        blockTickingChunksDepth++;
+        return true;
+    }
+
+    /**
+     * Ends a {@link #beginBlockTickingChunks()} scope and, when {@code drain} is {@code true} and
+     * the outermost scope exits, drains queued server commands in FIFO order.
+     */
+    public void endBlockTickingChunks(boolean drain) {
+        if (blockTickingChunksDepth > 0) {
+            blockTickingChunksDepth--;
+        }
+        if (drain && blockTickingChunksDepth == 0 && !shutdownDone && initialized) {
+            drainServerCommands();
+        }
+    }
+
+    /**
      * Begins a {@code MarrowEntity.hurtServer} scope that defers {@link #drainServerCommands()}
      * until {@link #endEntityEventHit(long)} so commands (including {@code CMD_APPLY_DAMAGE})
      * queued by {@code .EntityEvent} handlers run after the current hit completes.
@@ -14528,7 +14561,7 @@ public final class HostCoreRuntime {
      * execution or overwriting {@code serverCmdScratch}.
      */
     public int drainServerCommands() {
-        if (serverCmdDrainDepth > 0 || entityEventHitDepth > 0) {
+        if (serverCmdDrainDepth > 0 || entityEventHitDepth > 0 || blockTickingChunksDepth > 0) {
             return 0;
         }
         int processed = 0;
@@ -14663,7 +14696,7 @@ public final class HostCoreRuntime {
 
     /** Returns {@code true} while {@link #drainServerCommands} applies commands or a hit holds them back. */
     public boolean isDrainingServerCommands() {
-        return serverCmdDrainDepth > 0 || entityEventHitDepth > 0;
+        return serverCmdDrainDepth > 0 || entityEventHitDepth > 0 || blockTickingChunksDepth > 0;
     }
 
     /** Returns how many server commands this runtime has applied so far. */
@@ -19207,7 +19240,7 @@ public final class HostCoreRuntime {
      * the outer drain's actor binding).
      */
     public int drainServerCommandsForActor(long actorEntityId) {
-        if (serverCmdDrainDepth > 0 || entityEventHitDepth > 0) {
+        if (serverCmdDrainDepth > 0 || entityEventHitDepth > 0 || blockTickingChunksDepth > 0) {
             return 0;
         }
         Long prev = activeServerCommandActor.get();
@@ -19494,7 +19527,7 @@ public final class HostCoreRuntime {
         if (serverCmdDrainDepth == 0) {
             return drainServerCommandsForActor(actorEntityId);
         }
-        if (shutdownDone || entityEventHitDepth > 0 || isInNativeDispatch()
+        if (shutdownDone || entityEventHitDepth > 0 || blockTickingChunksDepth > 0 || isInNativeDispatch()
             || serverCmdDrainDepth >= MAX_NESTED_DEATH_DRAIN_DEPTH
             || rings == null || rings.serverCmd == null) {
             return 0;

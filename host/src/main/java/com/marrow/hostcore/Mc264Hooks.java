@@ -972,7 +972,19 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/level/LightLayer;Lnet/minecraft/core/SectionPos;)V",
                 ADAPTER, "onServerLightUpdate",
                 "(Lnet/minecraft/server/level/ServerChunkCache;Lnet/minecraft/core/SectionPos;)V",
-                Arg.THIS, Arg.aload(2))
+                Arg.THIS, Arg.aload(2)),
+            // #3332: defer drainServerCommands() while DistanceManager.forEachEntityTickingChunk
+            // iterates SimulationChunkTracker.chunks so commands drained from randomTick hooks
+            // (e.g. CMD_TELEPORT, CMD_EXEC /forceload) cannot mutate the map mid-iteration.
+            Hook.redirectInvoke(
+                "tickChunks",
+                "(Lnet/minecraft/util/profiling/ProfilerFiller;)V",
+                InvokeMatch.first(
+                    CLS_CHUNK_MAP,
+                    "forEachBlockTickingChunk",
+                    "(Ljava/util/function/Consumer;)V"),
+                ADAPTER, "onTickBlockTickingChunks",
+                "(Lnet/minecraft/server/level/ChunkMap;Ljava/util/function/Consumer;)V")
         )),
         Map.entry(CLS_CHUNK_MAP, List.of(
             Hook.tail(
