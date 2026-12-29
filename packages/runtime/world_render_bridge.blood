@@ -181,6 +181,12 @@ pub fn rt_emit_world_text_outlined(
     let out_cmds: Vec<u8> = Vec.new<u8>()
     let out_pool: Vec<u8> = Vec.new<u8>()
     let out_outlines: Vec<u32> = Vec.new<u32>()
+    let seen_slices: Map<u64, u32> = Map.new<u64, u32>()
+    let has_last: bool = false
+    let last_key: u64 = 0u64
+    let last_s_off: u64 = 0u64
+    let last_s_len: u64 = 0u64
+    let last_new_off: u32 = 0u32
     let any_outline: bool = false
     let accepted: u32 = 0u32
     let i: u64 = 0u64
@@ -196,14 +202,30 @@ pub fn rt_emit_world_text_outlined(
         }
         let s_off: u64 = cmd.text_off.to_u64()
         let s_len: u64 = cmd.text_len.to_u64()
-        if out_pool.len() > marrow.WORLD_TEXT_MAX_POOL_BYTES - s_len {
-            break
-        }
-        let new_off: u32 = out_pool.len().to_u32()
-        let p: u64 = 0u64
-        while p < s_len {
-            out_pool.push(pool[s_off + p])
-            p += 1u64
+        let key: u64 = (s_off << 16u64) | s_len
+        let new_off: u32 = if has_last && key == last_key {
+            last_new_off
+        } else if has_last && s_off >= last_s_off && s_off - last_s_off <= last_s_len && s_len <= last_s_len - (s_off - last_s_off) {
+            last_new_off + (s_off - last_s_off).to_u32()
+        } else if seen_slices.lookup(key) is .Some(prev_off) {
+            prev_off
+        } else {
+            if out_pool.len() > marrow.WORLD_TEXT_MAX_POOL_BYTES - s_len {
+                break
+            }
+            let dst_off: u32 = out_pool.len().to_u32()
+            let p: u64 = 0u64
+            while p < s_len {
+                out_pool.push(pool[s_off + p])
+                p += 1u64
+            }
+            seen_slices.insert(key, dst_off)
+            has_last = true
+            last_key = key
+            last_s_off = s_off
+            last_s_len = s_len
+            last_new_off = dst_off
+            dst_off
         }
         cmd.text_off = new_off
         let cbase: u64 = out_cmds.len()

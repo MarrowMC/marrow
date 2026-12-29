@@ -115,12 +115,13 @@ test "world_render_bridge validates, bounds, clips, and enforces caps and client
         sys.SysC.msys_mem_copy(p_out, mut r4)
         assert wire.get_u32_le(r4, 0u64) == 2u32
         let .Some((op_o, _, len_o)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
-        assert op_o == wire.CMD_MRHI_RESOURCE && len_o == 158u32 // 16 + 2 * 64 + 6 + 2 * 4
+        assert op_o == wire.CMD_MRHI_RESOURCE && len_o == 155u32 // 16 + 2 * 64 + 3 (deduped "bzz") + 2 * 4
         assert wire.get_u32_le(out, 0u64) == MRHI_RES_WORLD_TEXT
-        assert wire.get_u32_le(out, 4u64) == 2u32 && wire.get_u32_le(out, 8u64) == 6u32
+        assert wire.get_u32_le(out, 4u64) == 2u32 && wire.get_u32_le(out, 8u64) == 3u32
         assert wire.get_u32_le(out, 12u64) == MRHI_WORLD_TEXT_HDR_FLAG_OUTLINES
-        assert wire.get_u32_le(out, 150u64) == 0x2211_00FFu32
-        assert wire.get_u32_le(out, 154u64) == 0u32
+        assert wire.get_u32_le(out, 16u64 + 52u64) == 0u32 && wire.get_u32_le(out, 80u64 + 52u64) == 0u32
+        assert wire.get_u32_le(out, 147u64) == 0x2211_00FFu32
+        assert wire.get_u32_le(out, 151u64) == 0u32
 
         // All alpha-0 outlines emit compact legacy framing (hdr_flags == 0, no trailing bytes).
         let zreq: [u8; 79] = [0u8; 79] // 8 + 64 + 3 + 4
@@ -490,5 +491,144 @@ test "issue_1947_runtime_player_arm_draw_ex_dispatch" {
         wire.put_u32_le(mut req, 0u64, 4u32)
         sys.SysC.msys_mem_write(p_in, req)
         assert svc_dispatch_with_handles(abi_vtable.SVC_GPU, abi_vtable.SVC_BIT_GPU, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_GPU_PLAYER_ARM_DRAW_EX, p_in, 44u32, p_out, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+    }
+}
+
+priv fn wrbt_mk_text(off: u32, len: u16, sc: f32) -> marrow.WorldTextCmd {
+    marrow.WorldTextCmd {
+        pos: [0.0f64, 64.0f64, 0.0f64],
+        quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        scale: sc, rgba: 0xFFFF_FFFFu32, bg_rgba: 0u32,
+        text_off: off, text_len: len,
+        block_light: 15u8, sky_light: 15u8, flags: 0u16, pad: 0u16,
+    }
+}
+
+test "issue_3104_world_text_dedups_shared_and_aliased_pool_slices" {
+    provide { sys.SysC, RtC } {
+        let cc_cap: u64 = 65536u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        let slab: u64 = 1024u64 * 1024u64
+        let arena_bytes: u64 = rhi.MRHI_ARENA_HEADER_BYTES + rhi.MRHI_ARENA_SLABS.to_u64() * slab
+        let arena: u64 = RtC.mrt_alloc_zero(arena_bytes)
+        assert cc != 0u64 && arena != 0u64
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(arena)
+        assert dual_ring_init(cc, cc_cap)
+
+        let b: HostBridge = HostBridge.new()
+        b.ring_routes.is_dual = true
+        b.ring_routes.client_cmd = cc
+        b.frame_index = 1u64
+        b.mrhi_arena_addr = arena
+        b.mrhi_arena_slab_bytes = slab
+        b.mrhi_arena_slot = 0u32
+        b.mrhi_arena_cursor = 0u64
+        b.mrhi_arena_frame = 1u64
+        b.mrhi_arena_slab_submits = [0u64; 3]
+
+        // 1. 4,096 commands sharing one 512-byte label -> all 4,096 accepted, 512-byte output pool.
+        let n: u64 = marrow.WORLD_TEXT_MAX_PER_FRAME.to_u64()
+        let raw: Vec<u8> = Vec.filled<u8>(n * marrow.WORLD_TEXT_WIRE_BYTES, 0u8)
+        let pool512: Vec<u8> = Vec.filled<u8>(512u64, 0u8)
+        let pi: u64 = 0u64
+        while pi < 512u64 {
+            pool512[pi] = (65u64 + (pi % 26u64)).to_u8()
+            pi += 1u64
+        }
+        let i: u64 = 0u64
+        while i < n {
+            let cmd: marrow.WorldTextCmd = marrow.WorldTextCmd {
+                pos: [i.to_f64(), 64.0f64, 0.0f64],
+                quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+                scale: 0.02f32,
+                rgba: 0xFFFF_FFFFu32,
+                bg_rgba: 0u32,
+                text_off: 0u32,
+                text_len: 512u16,
+                block_light: 15u8,
+                sky_light: 15u8,
+                flags: 0u16,
+                pad: 0u16,
+            }
+            assert marrow.encode_world_text(mut raw.view_of_mut(), i * marrow.WORLD_TEXT_WIRE_BYTES, cmd)
+            i += 1u64
+        }
+        let got: u32 = rt_emit_world_text(mut b, raw.view_of(), n, pool512.view_of())
+        assert got == 4096u32 && b.lod.wr_budget.texts == 4096u32
+        let desc: [u8; 32] = [0u8; 32]
+        let .Some((op, fl, dlen)) = dual_ring_cmd_pop(cc, mut desc) else { assert false; return }
+        assert op == wire.CMD_MRHI_RESOURCE && (fl & rhi.MRHI_SUBMIT_FLAG_ARENA) != 0u16 && dlen == 16u32
+        let slot: u64 = wire.get_u32_le(desc, 0u64).to_u64()
+        let aoff: u64 = wire.get_u32_le(desc, 4u64).to_u64()
+        let alen: u64 = wire.get_u32_le(desc, 8u64).to_u64()
+        assert alen == 16u64 + 4096u64 * 64u64 + 512u64
+        let pkt: Vec<u8> = Vec.filled<u8>(alen, 0u8)
+        sys.SysC.msys_mem_copy(arena + rhi.MRHI_ARENA_HEADER_BYTES + slot * slab + aoff, mut pkt.view_of_mut())
+        let pv: [u8] = pkt.view_of()
+        assert wire.get_u32_le(pv, 0u64) == MRHI_RES_WORLD_TEXT
+        assert wire.get_u32_le(pv, 4u64) == 4096u32
+        assert wire.get_u32_le(pv, 8u64) == 512u32
+        let pbase: u64 = 16u64 + 4096u64 * 64u64
+        let ci: u64 = 0u64
+        while ci < 4096u64 {
+            let co: u64 = 16u64 + ci * 64u64
+            assert wire.get_u32_le(pv, co + 52u64) == 0u32
+            assert wire.get_u16_le(pv, co + 56u64) == 512u16
+            ci += 1u64
+        }
+        assert pv[pbase] == 65u8 && pv[pbase + 511u64] == pool512[511u64]
+
+        // 2. Non-consecutive aliases, multibyte UTF-8, sub-slice, invalid cmd, unused bytes omitted, outlines.
+        b.frame_index = 2u64
+        b.mrhi_arena_addr = 0u64 // inline path
+        // Pool: "XX" (unused, 0..2), "cafe" with e-acute "caf\xC3\xA9" (2..7), "YY" (unused, 7..9), "ok" (9..11)
+        let mpool: [u8; 11] = ['X', 'X', 'c', 'a', 'f', 0xC3u8, 0xA9u8, 'Y', 'Y', 'o', 'k']
+        let mraw: Vec<u8> = Vec.filled<u8>(5u64 * 64u64, 0u8)
+        assert marrow.encode_world_text(mut mraw.view_of_mut(), 0u64, wrbt_mk_text(2u32, 5u16, 0.02f32))   // A: "caf\xC3\xA9" -> out 0..5
+        assert marrow.encode_world_text(mut mraw.view_of_mut(), 64u64, wrbt_mk_text(2u32, 3u16, 0.02f32))  // sub-slice of A: "caf" -> out 0..3
+        assert marrow.encode_world_text(mut mraw.view_of_mut(), 128u64, wrbt_mk_text(0u32, 2u16, -1.0f32)) // invalid (skipped, "XX" not copied)
+        assert marrow.encode_world_text(mut mraw.view_of_mut(), 192u64, wrbt_mk_text(9u32, 2u16, 0.02f32)) // B: "ok" -> out 5..7
+        assert marrow.encode_world_text(mut mraw.view_of_mut(), 256u64, wrbt_mk_text(2u32, 5u16, 0.02f32)) // non-consecutive A -> out 0..5
+        let mol: [u8; 20] = [0u8; 20]
+        wire.put_u32_le(mut mol, 0u64, 0x1100_00FFu32)
+        wire.put_u32_le(mut mol, 4u64, 0x2200_00FFu32)
+        wire.put_u32_le(mut mol, 8u64, 0xDEAD_BEFFu32)
+        wire.put_u32_le(mut mol, 12u64, 0x3300_00FFu32)
+        wire.put_u32_le(mut mol, 16u64, 0x4400_00FFu32)
+        assert rt_emit_world_text_outlined(mut b, mraw.view_of(), 5u64, mpool, mol) == 4u32
+        let mout: [u8; 512] = [0u8; 512]
+        let .Some((mop, _, mlen)) = dual_ring_cmd_pop(cc, mut mout) else { assert false; return }
+        assert mop == wire.CMD_MRHI_RESOURCE && mlen == (16u32 + 4u32 * 64u32 + 7u32 + 4u32 * 4u32)
+        assert wire.get_u32_le(mout, 4u64) == 4u32 && wire.get_u32_le(mout, 8u64) == 7u32
+        assert wire.get_u32_le(mout, 16u64 + 0u64 * 64u64 + 52u64) == 0u32
+        assert wire.get_u32_le(mout, 16u64 + 1u64 * 64u64 + 52u64) == 0u32
+        assert wire.get_u32_le(mout, 16u64 + 2u64 * 64u64 + 52u64) == 5u32
+        assert wire.get_u32_le(mout, 16u64 + 3u64 * 64u64 + 52u64) == 0u32
+        let mp: u64 = 16u64 + 4u64 * 64u64
+        assert mout[mp] == 'c' && mout[mp + 3u64] == 0xC3u8 && mout[mp + 4u64] == 0xA9u8
+        assert mout[mp + 5u64] == 'o' && mout[mp + 6u64] == 'k'
+        assert wire.get_u32_le(mout, mp + 7u64) == 0x1100_00FFu32
+        assert wire.get_u32_le(mout, mp + 11u64) == 0x2200_00FFu32
+        assert wire.get_u32_le(mout, mp + 15u64) == 0x3300_00FFu32
+        assert wire.get_u32_le(mout, mp + 19u64) == 0x4400_00FFu32
+
+        // 3. When out_pool is completely full (512 * 512 = 262,144 B), an alias of slice 0 is still accepted.
+        b.frame_index = 3u64
+        b.mrhi_arena_addr = arena
+        b.mrhi_arena_slot = 1u32
+        b.mrhi_arena_cursor = 0u64
+        b.mrhi_arena_frame = 3u64
+        let full_pool: Vec<u8> = Vec.filled<u8>(marrow.WORLD_TEXT_MAX_POOL_BYTES, 'A')
+        let fraw: Vec<u8> = Vec.filled<u8>(514u64 * 64u64, 0u8)
+        let fi: u64 = 0u64
+        while fi < 512u64 {
+            assert marrow.encode_world_text(mut fraw.view_of_mut(), fi * 64u64, wrbt_mk_text((fi * 512u64).to_u32(), 512u16, 0.02f32))
+            fi += 1u64
+        }
+        // 512th: alias of slice 0 (accepted); 513th: unseen overlapping slice (1, 512) (stops at pool cap).
+        assert marrow.encode_world_text(mut fraw.view_of_mut(), 512u64 * 64u64, wrbt_mk_text(0u32, 512u16, 0.02f32))
+        assert marrow.encode_world_text(mut fraw.view_of_mut(), 513u64 * 64u64, wrbt_mk_text(1u32, 512u16, 0.02f32))
+        assert rt_emit_world_text(mut b, fraw.view_of(), 514u64, full_pool.view_of()) == 513u32
     }
 }
