@@ -2115,6 +2115,8 @@ pub struct SimState {
     pub particle_draws: Vec<ParticleDrawBatch>
     /// Lights queued by `Gpu.light_draw` (cleared on frame advance).
     pub light_draws: Vec<Light>
+    /// Owning mod slot parallel to `light_draws` for `LIGHT_JOIN` isolation and `sim_gpu_clear_slot` (cleared on frame advance).
+    pub light_draw_owners: Vec<u32>
     /// Recorded volumetric beam draw batches emitted via `Gpu.beam_draw` (cleared on frame advance).
     pub volumetric_beams: Vec<BeamDrawCall>
     /// Scoped bone palettes, composable camera impulses, custom SPIR-V materials, and queued VFX draws.
@@ -3084,6 +3086,7 @@ pub fn SimState.new() -> SimState {
         bone_uploads: Vec.new<BoneUpload>()
         particle_draws: Vec.new<ParticleDrawBatch>()
         light_draws: Vec.new<Light>()
+        light_draw_owners: Vec.new<u32>()
         volumetric_beams: Vec.new<BeamDrawCall>()
         vfx: SimGpuVfxState.new()
         gpu_stream: SimGpuStreamState.new()
@@ -7335,6 +7338,7 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.bone_uploads.clear()
         st.particle_draws.clear()
         st.light_draws.clear()
+        st.light_draw_owners.clear()
         st.volumetric_beams.clear()
         SimGpuVfxState.clear_frame(mut st.vfx)
         sim_entity_pose_table_clear(mut st.entity_pose_offsets)

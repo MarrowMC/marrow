@@ -1481,8 +1481,9 @@ pub fn sim_gpu_terrain_bindings(s: std.sync.Shared<std.sync.Mutex<SimState>>, ow
     })
 }
 
-/// Frees all UBOs, shared GPU resources, terrain bindings, and queued post passes owned by
-/// `owner_slot` on `SimHost` (mirroring runtime mod unload/reload/quarantine cleanup).
+/// Frees all UBOs, shared GPU resources, terrain bindings, queued post passes, and queued
+/// `Gpu.light_draw` lights owned by `owner_slot` on `SimHost` (mirroring runtime mod
+/// unload/reload/quarantine cleanup, clearing `LIGHT_JOIN` after removed lights).
 /// Returns the number of freed UBOs.
 pub fn sim_gpu_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_slot: u32) -> u32 {
     std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
@@ -1497,6 +1498,7 @@ pub fn sim_gpu_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_sl
         }
         let _p: u32 = sim_gpu_prune_all_invalid_terrain_bindings(mut st, mut sink)
         SimGpuVfxState.drop_post_passes_for_owner(mut st.vfx, owner_slot)
+        let _dl: u32 = drop_lights_for_owner(mut st.light_draws, mut st.light_draw_owners, owner_slot)
         freed.len().to_u32()
     })
 }

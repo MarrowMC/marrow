@@ -228,6 +228,83 @@ pub fn queue_lights(mut queue: Vec<Light>, lights: [Light]) {
     }
 }
 
+/// Sentinel owner slot used when a queued `Light` has no recorded owning mod slot.
+pub const LIGHT_OWNER_NONE: u32 = 0xFFFF_FFFFu32
+
+/// Appends `lights` to `queue` (up to `LIGHTS_MAX`) and records `owner_slot` in `owners` for each
+/// appended entry, matching `runtime.rt_lights_queue_batch`.
+///
+/// Leaves both `queue` and `owners` unchanged when any entry in `lights` contains a non-finite
+/// number. Clears `LIGHT_JOIN` on the first appended light unless the immediately preceding queued
+/// light belongs to the same valid `owner_slot` (not `LIGHT_OWNER_NONE`).
+pub fn queue_lights_owned(mut queue: Vec<Light>, mut owners: Vec<u32>, owner_slot: u32, lights: [Light]) {
+    let before: u64 = queue.len()
+    queue_lights(mut queue, lights)
+    let after: u64 = queue.len()
+    if after > before {
+        if owners.len() > before {
+            owners.truncate(before)
+        }
+        while owners.len() < before {
+            owners.push(LIGHT_OWNER_NONE)
+        }
+        let same_prev: bool = before > 0u64
+            && owner_slot != LIGHT_OWNER_NONE
+            && owners[before - 1u64] == owner_slot
+        if !same_prev {
+            let first: Light = queue[before]
+            first.flags = first.flags & ~LIGHT_JOIN
+            queue[before] = first
+        }
+        while owners.len() < after {
+            owners.push(owner_slot)
+        }
+    }
+}
+
+/// Removes queued `Light` entries owned by `owner_slot`, preserving survivor order and clearing
+/// `LIGHT_JOIN` on any surviving light that immediately followed a removed entry (matching
+/// `runtime.rt_lights_drop_slot`). Returns the number of removed lights.
+pub fn drop_lights_for_owner(mut queue: Vec<Light>, mut owners: Vec<u32>, owner_slot: u32) -> u32 {
+    let n: u64 = queue.len()
+    if n == 0u64 || owners.len() == 0u64 {
+        owners.clear()
+        return 0u32
+    }
+    let own_len: u64 = owners.len()
+    let write_idx: u64 = 0u64
+    let read_idx: u64 = 0u64
+    let dropped: u32 = 0u32
+    let prev_dropped: bool = false
+    while read_idx < n {
+        let owner: u32 = if read_idx < own_len { owners[read_idx] } else { LIGHT_OWNER_NONE }
+        if owner == owner_slot {
+            dropped += 1u32
+            prev_dropped = true
+        } else {
+            let kept: Light = queue[read_idx]
+            if prev_dropped {
+                kept.flags = kept.flags & ~LIGHT_JOIN
+            }
+            if write_idx != read_idx || prev_dropped {
+                queue[write_idx] = kept
+            }
+            if write_idx != read_idx && write_idx < own_len {
+                owners[write_idx] = owner
+            }
+            write_idx += 1u64
+            prev_dropped = false
+        }
+        read_idx += 1u64
+    }
+    if dropped > 0u32 {
+        queue.truncate(write_idx)
+        let keep_own: u64 = if write_idx < own_len { write_idx } else { own_len }
+        owners.truncate(keep_own)
+    }
+    dropped
+}
+
 /// Encodes a `Gpu.light_draw` request into `out` (`u32 count`, then `LIGHT_WIRE_BYTES` for each)
 /// and returns its length, or `0` when `out` is too small or `lights` holds over `LIGHTS_MAX`.
 @budget(max_heap_allocs: 0)
@@ -475,6 +552,102 @@ test "light_flags_disjoint_natural_and_taper_round_trip" {
     assert got.len() == 2u64
     assert got[0u64].flags == t_zero
     assert got[1u64].flags == t_half
+}
+
+priv fn light_test_orb(x: f64, join: bool) -> Light {
+    let l: Light = Light.orb([x, 64.0, 0.0], 0.5f32, [1.0f32, 0.8f32, 0.4f32])
+    if join { l.flags = l.flags | LIGHT_JOIN }
+    l
+}
+
+test "sim_host light_draw tracks owners isolates LIGHT_JOIN and clears on sim_gpu_clear_slot" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    // Slot 1 (A): two orbs in one call (both flagged JOIN -> first stripped, second kept),
+    // then a consecutive call from slot 1 (JOIN kept across calls from the same slot).
+    sim_set_active_mod_slot(s, 1u16)
+    provide { SimHost(s) } {
+        Gpu.light_draw([light_test_orb(1.0, true), light_test_orb(2.0, true)])
+        Gpu.light_draw([light_test_orb(3.0, true)])
+    }
+
+    // Slot 2 (B): allocate one UBO and submit two orbs with JOIN (first stripped at slot boundary).
+    sim_set_active_mod_slot(s, 2u16)
+    provide { SimHost(s) } {
+        assert Gpu.ubo_create(64u32) != 0u32
+        Gpu.light_draw([light_test_orb(10.0, true), light_test_orb(11.0, true)])
+    }
+
+    // Slot 1 (A) again: A, B, A -> first orb of A's second stroke must not join B.
+    sim_set_active_mod_slot(s, 1u16)
+    provide { SimHost(s) } {
+        Gpu.light_draw([light_test_orb(4.0, true), light_test_orb(5.0, true)])
+    }
+
+    // Slot 3 (C): third slot boundary + non-finite batch rejected without touching owners.
+    sim_set_active_mod_slot(s, 3u16)
+    provide { SimHost(s) } {
+        let bad: Light = light_test_orb(std.f64.from_bits(0x7FF8_0000_0000_0001u64), true)
+        Gpu.light_draw([light_test_orb(99.0, true), bad])
+        Gpu.light_draw([light_test_orb(20.0, true)])
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.light_draws.len() == 8u64
+        assert st.light_draw_owners.len() == 8u64
+        let want_owners: [u32; 8] = [1u32, 1u32, 1u32, 2u32, 2u32, 1u32, 1u32, 3u32]
+        let want_join: [bool; 8] = [false, true, true, false, true, false, true, false]
+        for i in 0u64..8u64 {
+            assert st.light_draw_owners[i] == want_owners[i]
+            assert ((st.light_draws[i].flags & LIGHT_JOIN) != 0u32) == want_join[i]
+        }
+        // Force LIGHT_JOIN back onto A's second stroke (index 5) to confirm clearing B strips it.
+        let forced: Light = st.light_draws[5u64]
+        forced.flags = forced.flags | LIGHT_JOIN
+        st.light_draws[5u64] = forced
+    })
+
+    // Clearing slot 2 frees its 1 UBO, drops its 2 lights, preserves order, and never reconnects A's two strokes.
+    assert sim_gpu_clear_slot(s, 2u32) == 1u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.light_draws.len() == 6u64
+        assert st.light_draw_owners.len() == 6u64
+        let want_x: [f64; 6] = [1.0, 2.0, 3.0, 4.0, 5.0, 20.0]
+        let want_owners: [u32; 6] = [1u32, 1u32, 1u32, 1u32, 1u32, 3u32]
+        let want_join: [bool; 6] = [false, true, true, false, true, false]
+        for i in 0u64..6u64 {
+            assert st.light_draws[i].pos[0u64] == want_x[i]
+            assert st.light_draw_owners[i] == want_owners[i]
+            assert ((st.light_draws[i].flags & LIGHT_JOIN) != 0u32) == want_join[i]
+        }
+    })
+
+    // Clearing slot 1 (no UBOs) returns 0 and leaves only slot 3 with LIGHT_JOIN cleared.
+    assert sim_gpu_clear_slot(s, 1u32) == 0u32
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.light_draws.len() == 1u64
+        assert st.light_draw_owners.len() == 1u64
+        assert st.light_draw_owners[0u64] == 3u32
+        assert st.light_draws[0u64].pos[0u64] == 20.0
+        assert (st.light_draws[0u64].flags & LIGHT_JOIN) == 0u32
+    })
+
+    // Frame advance clears both light_draws and light_draw_owners.
+    sim_advance_frame(s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.light_draws.is_empty() && st.light_draw_owners.is_empty()
+    })
+
+    // Recording disabled skips both light_draws and light_draw_owners storage.
+    sim_record_draws(s, false)
+    sim_set_active_mod_slot(s, 1u16)
+    provide { SimHost(s) } {
+        Gpu.light_draw([light_test_orb(1.0, false), light_test_orb(2.0, true)])
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.light_draws.is_empty() && st.light_draw_owners.is_empty()
+    })
 }
 
 test "issue_2448_sim_light_draw_rejected_batch_does_not_increment_draw_count" {

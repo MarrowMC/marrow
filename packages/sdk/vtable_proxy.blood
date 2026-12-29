@@ -5036,7 +5036,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
             st.draw_count += 1u64
             if st.record_draws {
-                queue_lights(mut st.light_draws, lights)
+                let owner: u32 = st.active_mod_slot.to_u32()
+                queue_lights_owned(mut st.light_draws, mut st.light_draw_owners, owner, lights)
             }
         })
     }
