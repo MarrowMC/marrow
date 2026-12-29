@@ -104,6 +104,19 @@ pub const BEAM_ADDITIVE_HDR: u16 = 1u16 << 2u16
 /// `BeamSegment.uv_flags[0]` flag disabling depth testing so lines and beams draw through walls.
 pub const BEAM_NO_DEPTH: u16 = 1u16 << 3u16
 
+/// `BeamSegment.uv_flags[0]` flag interpreting `rel_start` and `rel_end` in first-person
+/// camera/viewmodel space (`+X` right, `+Y` up, `-Z` forward), matching `WORLD_ITEM_SPACE_CAMERA`.
+/// Drawn in the 3D HUD hand pass after camera-space items/arms and camera-space `Gpu.vfx_draw`
+/// surfaces, and before camera-space text. Combines with `BEAM_PIXEL_WIDTH`, `BEAM_ADDITIVE_HDR`,
+/// and `BEAM_NO_DEPTH`.
+pub const BEAM_CAMERA_SPACE: u16 = 1u16 << 4u16
+
+/// Returns `true` when `s` targets first-person camera/viewmodel space (`BEAM_CAMERA_SPACE`).
+@budget(max_heap_allocs: 0)
+pub fn BeamSegment.is_camera_space(s: BeamSegment) -> bool {
+    (s.uv_flags[0u64] & BEAM_CAMERA_SPACE) != 0u16
+}
+
 /// Packs a Minecraft `0..=15` block or sky light level into a `MeshInstance.light_mat` byte (`0..=240`).
 @budget(max_heap_allocs: 0)
 pub fn pack_mesh_light(level: u8) -> u8 {

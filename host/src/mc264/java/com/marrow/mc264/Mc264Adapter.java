@@ -1321,6 +1321,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_PRE_TRANSLUCENT) != 0;
                     boolean shadowCast = !postGui && !copyScene
                         && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_SHADOW) != 0;
+                    boolean cameraSpace = !postGui && !copyScene
+                        && (flags & RenderpearlWorldBridge.SUBMIT_FLAG_CAMERA_SPACE) != 0;
                     if ((flags & RenderpearlWorldBridge.SUBMIT_FLAG_ARENA) != 0) {
                         java.lang.foreign.MemorySegment slice = worldBridge.resolveArenaSlice(
                             payload, offset, length, RenderpearlMrhiReplayer.HEADER_BYTES);
@@ -1330,6 +1332,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         }
                         if (postGuiFinal) {
                             worldBridge.enqueueFinalPostStream(slice);
+                        } else if (cameraSpace) {
+                            worldBridge.enqueueCameraSpaceStream(slice);
                         } else if (shadowCast) {
                             worldBridge.enqueueShadowStream(slice);
                         } else if (preTranslucent) {
@@ -1349,6 +1353,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     java.lang.foreign.MemorySegment seg = java.lang.foreign.MemorySegment.ofBuffer(direct);
                     if (postGuiFinal) {
                         worldBridge.enqueueFinalPostStream(seg);
+                    } else if (cameraSpace) {
+                        worldBridge.enqueueCameraSpaceStream(seg);
                     } else if (shadowCast) {
                         worldBridge.enqueueShadowStream(seg);
                     } else if (preTranslucent) {
@@ -11872,9 +11878,26 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         com.mojang.renderpearl.api.textures.GpuTextureView depthView
     ) {
         Mc264Adapter ad = active;
-        Mc264WorldItemText wit = ad != null ? ad.worldItemText : null;
-        if (wit != null) {
-            wit.flushCameraSpace(ad.client, ad.runtime, camera, player, depthView);
+        if (ad == null) {
+            return;
+        }
+        RenderpearlWorldBridge wb = ad.worldBridge;
+        boolean hasCamVfx = wb != null && wb.hasPendingCameraSpace();
+        Mc264WorldItemText wit = ad.worldItemText;
+        if (wit == null && hasCamVfx) {
+            wit = ad.ensureWorldItemText();
+        }
+        try {
+            if (wit != null) {
+                Runnable vfxFlush = hasCamVfx
+                    ? () -> wb.flushCameraSpace(ad.client, ad.runtime, camera, depthView)
+                    : null;
+                wit.flushCameraSpace(ad.client, ad.runtime, camera, player, depthView, vfxFlush);
+            }
+        } finally {
+            if (wb != null) {
+                wb.discardCameraSpaceStreams();
+            }
         }
     }
 
@@ -12242,6 +12265,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (wantFrameEnd || ad.runtime.isRenderFrameActive() || ad.runtime.isAgentEnabled()) {
                 ad.runtime.drainClientCommands();
             }
+            ad.worldBridge.discardCameraSpaceStreams();
             ad.worldBridge.flushPostGui(ad.client, ad.runtime);
             if (ad.runtime.isAgentEnabled()) {
                 Mc264ClientTrace.onFrameEnd(ad.client, ad.runtime);

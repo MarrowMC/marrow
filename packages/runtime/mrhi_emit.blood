@@ -1327,6 +1327,9 @@ priv fn mrhi_append_beams_owned(
     // `BEAM_PIXEL_WIDTH`: half of one pixel in blocks, one block in front of the camera.
     let fh: f32 = if fbh > 0i32 { fbh.to_f32() } else { 720.0f32 }
     let half_px: f32 = std.f64.tan((fov_deg * 0.5f32 * math.DEG_TO_RAD).to_f64()).to_f32() / fh
+    // Camera-space lines use the unscaled 70-degree 3D HUD FOV and -Z forward basis.
+    let cam_half_px: f32 = std.f64.tan((35.0f32 * math.DEG_TO_RAD).to_f64()).to_f32() / fh
+    let cam_look: math.V3 = math.v3(0.0f32, 0.0f32, -1.0f32)
     let ci: u64 = 0u64
     while ci < calls.len() {
         let n: u64 = calls[ci].segments.len()
@@ -1334,8 +1337,11 @@ priv fn mrhi_append_beams_owned(
             let vv: Vec<u8> = Vec.with_capacity<u8>(n * 96u64)
             let iv: Vec<u32> = Vec.with_capacity<u32>(n * 6u64)
             let vv_add: bool = calls[ci].additive
+            let vv_cam: bool = false
             let xv: Vec<u8> = Vec.new<u8>()
             let xi: Vec<u32> = Vec.new<u32>()
+            let cxv: Vec<u8> = Vec.new<u8>()
+            let cxi: Vec<u32> = Vec.new<u32>()
             let hv: Vec<u8> = Vec.new<u8>()
             let hi: Vec<u32> = Vec.new<u32>()
             let hv_add: bool = calls[ci].additive
@@ -1344,20 +1350,29 @@ priv fn mrhi_append_beams_owned(
             while si < n {
                 let sg: marrow.BeamSegment = calls[ci].segments[si]
                 let flags: u16 = sg.uv_flags[0u64]
+                let is_cam: bool = (flags & marrow.BEAM_CAMERA_SPACE) != 0u16
                 let no_depth: bool = (flags & marrow.BEAM_NO_DEPTH) != 0u16
                 let seg_add: bool = calls[ci].additive || (flags & marrow.BEAM_ADDITIVE_HDR) != 0u16
+                let seg_look: math.V3 = if is_cam { cam_look } else { look }
+                let seg_half_px: f32 = if is_cam { cam_half_px } else { half_px }
                 let p0: math.V3 = math.v3(sg.rel_start[0u64], sg.rel_start[1u64], sg.rel_start[2u64])
                 let p1: math.V3 = math.v3(sg.rel_end[0u64], sg.rel_end[1u64], sg.rel_end[2u64])
                 let dir: math.V3 = math.v3_sub(p1, p0)
                 let mid: math.V3 = math.v3_scale(math.v3_add(p0, p1), -0.5f32) // toward camera at origin
                 let sr: math.V3 = math.v3_cross(dir, mid)
                 let side: math.V3 = if math.v3_len(sr) > 1.0e-5f32 { math.v3_norm(sr) } else { math.v3(0.0f32, 1.0f32, 0.0f32) }
-                // A line without a depth test is never hidden, so it gets no dashes.
-                let dash: bool = (flags & (marrow.BEAM_XRAY_DASH | marrow.BEAM_NO_DEPTH)) == marrow.BEAM_XRAY_DASH
-                // Split consecutive depth-tested runs by effective additive flag to preserve submission order.
+                // A line without a depth test (or in camera space) gets no world-space hidden dashes.
+                let dash: bool = !is_cam && (flags & (marrow.BEAM_XRAY_DASH | marrow.BEAM_NO_DEPTH)) == marrow.BEAM_XRAY_DASH
+                // Split consecutive depth-tested runs by (additive, camera_space) to preserve submission order.
                 if !no_depth {
-                    if !vv.is_empty() && seg_add != vv_add {
-                        let mat: u32 = if vv_add { marrow.GPU_MAT_VFX_ADDITIVE } else { marrow.GPU_MAT_VFX_ALPHA }
+                    if !vv.is_empty() && (seg_add != vv_add || is_cam != vv_cam) {
+                        let mat: u32 = if vv_cam {
+                            if vv_add { marrow.GPU_MAT_VFX_CAMERA_ADDITIVE } else { marrow.GPU_MAT_VFX_CAMERA_ALPHA }
+                        } else if vv_add {
+                            marrow.GPU_MAT_VFX_ADDITIVE
+                        } else {
+                            marrow.GPU_MAT_VFX_ALPHA
+                        }
                         if !marrow.SimGpuVfxState.push_vfx(mut vfx, mat, 0u32, vv.view_of(), iv.view_of()) {
                             call_dropped = true
                         }
@@ -1365,6 +1380,7 @@ priv fn mrhi_append_beams_owned(
                         iv.clear()
                     }
                     vv_add = seg_add
+                    vv_cam = is_cam
                 }
                 if dash {
                     if !hv.is_empty() && seg_add != hv_add {
@@ -1378,9 +1394,9 @@ priv fn mrhi_append_beams_owned(
                 let from: u64 = vv.len()
                 if (sg.uv_flags[0u64] & marrow.BEAM_PIXEL_WIDTH) != 0u16 {
                     // Widen parallel to the screen, so both edges of the line keep the depth of its middle.
-                    let flat: math.V3 = math.v3_norm(math.v3_sub(side, math.v3_scale(look, math.v3_dot(side, look))))
+                    let flat: math.V3 = math.v3_norm(math.v3_sub(side, math.v3_scale(seg_look, math.v3_dot(side, seg_look))))
                     let px_w: f32 = if sg.width > 0.25f32 { sg.width } else { 1.0f32 }
-                    let half: math.V3 = math.v3_scale(flat, px_w * half_px)
+                    let half: math.V3 = math.v3_scale(flat, px_w * seg_half_px)
                     // How far a line may be pulled depends on its far end, so a long one goes in up to 32 pieces.
                     // Without room for more quads the rest goes in one piece, which is only pulled less.
                     let len: f32 = math.v3_len(dir)
@@ -1393,14 +1409,18 @@ priv fn mrhi_append_beams_owned(
                         let b_pt: math.V3 = math.v3_lerp(p0, p1, e)
                         let ca: u32 = mrhi_lerp_rgba(sg.rgba_start, sg.rgba_end, t)
                         let cb: u32 = mrhi_lerp_rgba(sg.rgba_start, sg.rgba_end, e)
-                        if (sg.uv_flags[0u64] & marrow.BEAM_NO_DEPTH) != 0u16 {
-                            mrhi_put_px_line(mut xv, mut xi, a, b_pt, ca, cb, half, look)
+                        if no_depth {
+                            if is_cam {
+                                mrhi_put_px_line(mut cxv, mut cxi, a, b_pt, ca, cb, half, seg_look)
+                            } else {
+                                mrhi_put_px_line(mut xv, mut xi, a, b_pt, ca, cb, half, seg_look)
+                            }
                         } else {
-                            mrhi_put_px_line(mut vv, mut iv, a, b_pt, ca, cb, half, look)
+                            mrhi_put_px_line(mut vv, mut iv, a, b_pt, ca, cb, half, seg_look)
                         }
                         t = e
                     }
-                    if dash { mrhi_put_hidden_beam(mut hv, mut hi, vv.view_of(), from, std.f32.max(sg.glow_or_dash, 6.0f32 * px_w), 2.0f32 * half_px, look) }
+                    if dash { mrhi_put_hidden_beam(mut hv, mut hi, vv.view_of(), from, std.f32.max(sg.glow_or_dash, 6.0f32 * px_w), 2.0f32 * seg_half_px, seg_look) }
                 } else {
                     let hw: f32 = if sg.width > 0.002f32 { sg.width * 0.5f32 } else { 0.015f32 }
                     let off: math.V3 = math.v3_scale(side, hw)
@@ -1408,14 +1428,18 @@ priv fn mrhi_append_beams_owned(
                     let c0: u32 = if use_glow { mrhi_boost_beam_rgba(sg.rgba_start, sg.glow_or_dash) } else { sg.rgba_start }
                     let c1: u32 = if use_glow { mrhi_boost_beam_rgba(sg.rgba_end, sg.glow_or_dash) } else { sg.rgba_end }
                     if no_depth {
-                        mrhi_put_beam_quad(mut xv, mut xi, p0, p1, off, off, c0, c1)
+                        if is_cam {
+                            mrhi_put_beam_quad(mut cxv, mut cxi, p0, p1, off, off, c0, c1)
+                        } else {
+                            mrhi_put_beam_quad(mut xv, mut xi, p0, p1, off, off, c0, c1)
+                        }
                     } else if dash {
                         // Without the pull, half of a line on the edge of a block counts as hidden and gets dashes.
-                        let depth: f32 = std.f32.max(std.f32.max(math.v3_dot(p0, look), math.v3_dot(p1, look)), MRHI_NEAR_PLANE)
+                        let depth: f32 = std.f32.max(std.f32.max(math.v3_dot(p0, seg_look), math.v3_dot(p1, seg_look)), MRHI_NEAR_PLANE)
                         let pull: f32 = mrhi_line_pull(p0, p1, math.v3_scale(side, hw / depth), depth)
                         let near: math.V3 = math.v3_scale(off, pull)
                         mrhi_put_beam_quad(mut vv, mut iv, math.v3_scale(p0, pull), math.v3_scale(p1, pull), near, near, sg.rgba_start, sg.rgba_end)
-                        mrhi_put_hidden_beam(mut hv, mut hi, vv.view_of(), from, std.f32.max(sg.glow_or_dash, 12.0f32 * hw), 0.0f32, look)
+                        mrhi_put_hidden_beam(mut hv, mut hi, vv.view_of(), from, std.f32.max(sg.glow_or_dash, 12.0f32 * hw), 0.0f32, seg_look)
                     } else {
                         mrhi_put_beam_quad(mut vv, mut iv, p0, p1, off, off, c0, c1)
                     }
@@ -1427,13 +1451,24 @@ priv fn mrhi_append_beams_owned(
                 hidden.push(marrow.SimVfxDraw { material_id: hm.to_u32(), tex_id: 0u32, verts_24b: move hv, indices: move hi })
             }
             if !vv.is_empty() {
-                let mat: u32 = if vv_add { marrow.GPU_MAT_VFX_ADDITIVE } else { marrow.GPU_MAT_VFX_ALPHA }
+                let mat: u32 = if vv_cam {
+                    if vv_add { marrow.GPU_MAT_VFX_CAMERA_ADDITIVE } else { marrow.GPU_MAT_VFX_CAMERA_ALPHA }
+                } else if vv_add {
+                    marrow.GPU_MAT_VFX_ADDITIVE
+                } else {
+                    marrow.GPU_MAT_VFX_ALPHA
+                }
                 if !marrow.SimGpuVfxState.push_vfx(mut vfx, mat, 0u32, vv.view_of(), iv.view_of()) {
                     call_dropped = true
                 }
             }
             if !xv.is_empty() {
                 if !marrow.SimGpuVfxState.push_vfx(mut vfx, marrow.GPU_MAT_VFX_XRAY, 0u32, xv.view_of(), xi.view_of()) {
+                    call_dropped = true
+                }
+            }
+            if !cxv.is_empty() {
+                if !marrow.SimGpuVfxState.push_vfx(mut vfx, marrow.GPU_MAT_VFX_CAMERA_XRAY, 0u32, cxv.view_of(), cxi.view_of()) {
                     call_dropped = true
                 }
             }
@@ -4035,6 +4070,44 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
                 let wscratch: MrhiWorldScratch = std.mem.replace<MrhiWorldScratch>(mut b_sl3[0u64].mrhi_world_scratch, MrhiWorldScratch.new())
                 let slot_drops: Vec<u32> = std.mem.replace<Vec<u32>>(mut b_sl3[0u64].mrhi_dropped_instances, Vec.new<u32>())
                 let p_slot_drops: Vec<u32> = std.mem.replace<Vec<u32>>(mut b_sl3[0u64].mrhi_dropped_particles, Vec.new<u32>())
+                // Partition camera/viewmodel-space VFX and BEAM_CAMERA_SPACE draws into a
+                // dedicated MRHI_SUBMIT_FLAG_CAMERA_SPACE stream (zero-alloc when absent).
+                let cam_vfx_draws: Vec<marrow.SimVfxDraw> = Vec.new<marrow.SimVfxDraw>()
+                let has_cam_vfx: bool = false
+                let cvi: u64 = 0u64
+                while cvi < b_sl3[0u64].sim.vfx.vfx_draws.len() {
+                    if marrow.gpu_mat_is_camera_space(b_sl3[0u64].sim.vfx.vfx_draws[cvi].material_id) {
+                        has_cam_vfx = true
+                        break
+                    }
+                    cvi += 1u64
+                }
+                if has_cam_vfx {
+                    let all_vfx: Vec<marrow.SimVfxDraw> = std.mem.replace<Vec<marrow.SimVfxDraw>>(mut b_sl3[0u64].sim.vfx.vfx_draws, Vec.new<marrow.SimVfxDraw>())
+                    let all_pm: Vec<MrhiVfxParticleMeta> = std.mem.replace<Vec<MrhiVfxParticleMeta>>(mut b_sl3[0u64].mrhi_vfx_particle_meta, Vec.new<MrhiVfxParticleMeta>())
+                    let world_vfx: Vec<marrow.SimVfxDraw> = Vec.with_capacity<marrow.SimVfxDraw>(all_vfx.len())
+                    let world_pm: Vec<MrhiVfxParticleMeta> = Vec.with_capacity<MrhiVfxParticleMeta>(all_pm.len())
+                    let pi_v: u64 = 0u64
+                    while pi_v < all_vfx.len() {
+                        let d: marrow.SimVfxDraw = marrow.SimVfxDraw {
+                            material_id: all_vfx[pi_v].material_id,
+                            tex_id: all_vfx[pi_v].tex_id,
+                            verts_24b: std.mem.replace<Vec<u8>>(mut all_vfx[pi_v].verts_24b, Vec.new<u8>()),
+                            indices: std.mem.replace<Vec<u32>>(mut all_vfx[pi_v].indices, Vec.new<u32>()),
+                        }
+                        if marrow.gpu_mat_is_camera_space(d.material_id) {
+                            cam_vfx_draws.push(move d)
+                        } else {
+                            world_vfx.push(move d)
+                            if pi_v < all_pm.len() {
+                                world_pm.push(all_pm[pi_v])
+                            }
+                        }
+                        pi_v += 1u64
+                    }
+                    b_sl3[0u64].sim.vfx.vfx_draws = move world_vfx
+                    b_sl3[0u64].mrhi_vfx_particle_meta = move world_pm
+                }
                 let has_pre: bool = b_sl3[0u64].sim.mesh_draws.len() > 0u64
                     && mrhi_has_ready_pre_translucent_v32(
                         b_sl3[0u64].sim.mesh_draws.view_of(),
@@ -4246,6 +4319,34 @@ pub fn rt_flush_mrhi_vfx(bh: u64, fbw: i32, fbh: i32) needs { sys.SysC } {
                         wres.dropped_instances = std.u64.saturating_add(wres.dropped_instances, sh_dropped)
                         any_dropped = true
                     }
+                }
+                // 4. Optional camera/viewmodel-space VFX and BEAM_CAMERA_SPACE stream (#3157).
+                if !cam_vfx_draws.is_empty() {
+                    let sv_vfx_c: Vec<marrow.SimVfxDraw> = std.mem.replace<Vec<marrow.SimVfxDraw>>(mut b_sl3[0u64].sim.vfx.vfx_draws, move cam_vfx_draws)
+                    let sv_dec_c: Vec<u8> = std.mem.replace<Vec<u8>>(mut b_sl3[0u64].sim.vfx.decals_64b, Vec.new<u8>())
+                    let sv_lit_c: Vec<u8> = std.mem.replace<Vec<u8>>(mut b_sl3[0u64].sim.vfx.lights_32b, Vec.new<u8>())
+                    let no_pm_c: [MrhiVfxParticleMeta; 0] = []
+                    let no_bones_c: [marrow.BoneUpload; 0] = []
+                    let no_md_c: [marrow.MeshDrawCall; 0] = []
+                    let no_mo_c: [u32; 0] = []
+                    let no_sd_c: [u32; 0] = []
+                    let no_pd_c: [u32; 0] = []
+                    let cam_res: MrhiWorldStreamResult = build_mrhi_world_stream_owned_ex(
+                        b_sl3[0u64].sim.vfx, no_pm_c, no_bones_c, no_md_c, no_mo_c,
+                        b_sl3[0u64].mrhi_mesh_indices, b_sl3[0u64].mrhi_mesh_flags,
+                        b_sl3[0u64].sim.mesh_textures.view_of(),
+                        b_sl3[0u64].mrhi_tex_flags, b_sl3[0u64].mrhi_ready_textures,
+                        fbw.to_u32(), fbh.to_u32(),
+                        0.0f32, 0.0f32,
+                        rhi.MRHI_DYN_INST_VBO_BYTES, mut wscratch, mut no_sd_c, mut no_pd_c, mut buf,
+                    )
+                    b_sl3[0u64].sim.vfx.vfx_draws = move sv_vfx_c
+                    b_sl3[0u64].sim.vfx.decals_64b = move sv_dec_c
+                    b_sl3[0u64].sim.vfx.lights_32b = move sv_lit_c
+                    if cam_res.byte_len >= rhi.MRHI_HEADER_BYTES {
+                        let _cam_ok: bool = mrhi_push_submit(mut b_sl3[0u64], rhi.MRHI_SUBMIT_FLAG_CAMERA_SPACE, buf[0u64..cam_res.byte_len])
+                    }
+                    wres.dropped_vfx_draws = std.u64.saturating_add(wres.dropped_vfx_draws, cam_res.dropped_vfx_draws)
                 }
                 b_sl3[0u64].mrhi_world_scratch = move wscratch
                 if !b_sl3[0u64].mrhi_particle_fold_drops.is_empty() {

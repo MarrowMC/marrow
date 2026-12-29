@@ -140,6 +140,13 @@ pub const WORLD_TEXT_FLAG_VCENTER: u16 = 1u16 << 7u16
 pub const WORLD_TEXT_FLAG_AUTO_LIGHT: u16 = 1u16 << 8u16
 /// `WorldTextCmd.flags` bit 9: with `WORLD_TEXT_FLAG_AUTO_LIGHT`, take `max(sampled, block_light/sky_light)`.
 pub const WORLD_TEXT_FLAG_MIN_LIGHT: u16 = 1u16 << 9u16
+/// `WorldTextCmd.flags` bit 10: interpret `pos` and `quat` in first-person camera/viewmodel space
+/// (`+X` right, `+Y` up, `-Z` forward), matching `WORLD_ITEM_SPACE_CAMERA`. Drawn inside the
+/// 3D HUD hand pass with the unscaled `hud_fov_deg` projection, cleared hand depth, and the same
+/// first-person visibility gates, ordered after camera-space items/arms and camera-space VFX/lines.
+/// `WORLD_TEXT_FLAG_AUTO_LIGHT` samples at the camera position, and `WORLD_TEXT_FLAG_BILLBOARD`
+/// faces `+Z` (toward the camera). Shares `WORLD_TEXT_MAX_PER_FRAME`.
+pub const WORLD_TEXT_FLAG_CAMERA_SPACE: u16 = 1u16 << 10u16
 /// Bitmask of all recognized `WorldTextCmd.flags` bits.
 pub const WORLD_TEXT_FLAG_VALID_MASK: u16 =
     WORLD_TEXT_ALIGN_MASK
@@ -151,6 +158,7 @@ pub const WORLD_TEXT_FLAG_VALID_MASK: u16 =
     | WORLD_TEXT_FLAG_VCENTER
     | WORLD_TEXT_FLAG_AUTO_LIGHT
     | WORLD_TEXT_FLAG_MIN_LIGHT
+    | WORLD_TEXT_FLAG_CAMERA_SPACE
 
 /// Maximum `Ui.entity` 3D entity previews rendered per frame across all mods.
 pub const UI_ENTITY_MAX_PER_FRAME: u32 = 32u32
@@ -251,6 +259,12 @@ pub struct SimWorldTextDraw {
     pub text: str
     /// Optional 8-way outline color in canonical `0xRRGGBBAA` order (`0` for none; alpha `0` is normalized to `0`).
     pub outline_rgba: u32 = 0u32
+}
+
+/// Returns `true` when `d` targets first-person camera/viewmodel space (`WORLD_TEXT_FLAG_CAMERA_SPACE`).
+@budget(max_heap_allocs: 0)
+pub fn SimWorldTextDraw.is_camera_space(d: SimWorldTextDraw) -> bool {
+    (d.cmd.flags & WORLD_TEXT_FLAG_CAMERA_SPACE) != 0u16
 }
 
 /// Normalizes an optional `0xRRGGBBAA` 8-way text outline color so alpha `0` becomes `0` (no outline).

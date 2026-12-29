@@ -98,6 +98,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int SUBMIT_FLAG_PRE_TRANSLUCENT = 32;
     /** Matches {@code rhi.MRHI_SUBMIT_FLAG_SHADOW} (replay opt-in opaque/cutout V32 shadow casters into Bloodstream Pass 0). */
     public static final int SUBMIT_FLAG_SHADOW = 64;
+    /** Matches {@code rhi.MRHI_SUBMIT_FLAG_CAMERA_SPACE} (replay camera/viewmodel-space VFX and lines in {@code render3dHud}). */
+    public static final int SUBMIT_FLAG_CAMERA_SPACE = 128;
     /** Byte size of an arena descriptor payload. */
     public static final int ARENA_DESC_BYTES = 16;
     /** Byte size of the shared-memory {@code MRHI} arena header (per-slab {@code u64 host_drained_count[3]} at offsets 0, 8, 16). */
@@ -153,6 +155,12 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final long HANDLE_SAMPLER_NEAREST_REPEAT_V = 0x4000_0016L;
     /** Matches {@code rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_V} (linear filtering, clamp U, repeat V). */
     public static final long HANDLE_SAMPLER_LINEAR_REPEAT_V = 0x4000_0017L;
+    /** Matches {@code rhi.MRHI_HANDLE_PIPE_VFX_CAMERA_ALPHA}. */
+    public static final long HANDLE_PIPE_VFX_CAMERA_ALPHA = 0x4000_0018L;
+    /** Matches {@code rhi.MRHI_HANDLE_PIPE_VFX_CAMERA_ADDITIVE}. */
+    public static final long HANDLE_PIPE_VFX_CAMERA_ADDITIVE = 0x4000_0019L;
+    /** Matches {@code rhi.MRHI_HANDLE_PIPE_VFX_CAMERA_XRAY}. */
+    public static final long HANDLE_PIPE_VFX_CAMERA_XRAY = 0x4000_001AL;
     /** Per-slot byte capacity of {@link #HANDLE_UI_MESH_UBO} (matches {@code rhi.MRHI_UI_MESH_UBO_BYTES}). */
     public static final int UI_MESH_UBO_BYTES = 64 * 256;
     /** Per-slot byte capacity of the UI {@link #HANDLE_DYN_INST_VBO} ring ({@code 64 * 112} B). */
@@ -390,6 +398,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private final ConcurrentLinkedQueue<QueuedStream> pendingShadowStreams = new ConcurrentLinkedQueue<>();
     /** Single {@code volatile boolean} idle fast path for {@code MESH_FLAG_CAST_SHADOW}. */
     private volatile boolean hasPendingShadow;
+    private final ConcurrentLinkedQueue<QueuedStream> pendingCameraSpaceStreams = new ConcurrentLinkedQueue<>();
+    /** Single {@code volatile boolean} idle fast path for {@link #SUBMIT_FLAG_CAMERA_SPACE}. */
+    private volatile boolean hasPendingCameraSpace;
     private final ConcurrentLinkedQueue<QueuedStream> pendingStreams = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<QueuedStream> pendingUiStreams = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<QueuedStream> pendingUiOverlayStreams = new ConcurrentLinkedQueue<>();
@@ -450,6 +461,12 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     // Lazily allocated 3-frame VBO ring for MESH_FLAG_CAST_SHADOW Vertex32 slot-1 records.
     private final GpuBuffer[] shadowDynInstVboRing = new GpuBuffer[RING_FRAMES];
     private final GpuBuffer[] dynIboRing = new GpuBuffer[RING_FRAMES];
+    // Lazily allocated 3-frame rings for camera/viewmodel-space VFX/lines (zero WAR hazard with world-post).
+    private final GpuBuffer[] camFrameUboRing = new GpuBuffer[RING_FRAMES];
+    private final GpuBuffer[] camDynVboRing = new GpuBuffer[RING_FRAMES];
+    private final GpuBuffer[] camDynIboRing = new GpuBuffer[RING_FRAMES];
+    private int camRingSlot;
+    private final Matrix4f camProjScratch = new Matrix4f();
     private final GpuBuffer[] lightsUboRing = new GpuBuffer[RING_FRAMES];
     private final boolean[] lightsSlotNonZero = new boolean[RING_FRAMES];
     private final ByteBuffer zeroLightsHeader = ByteBuffer.allocateDirect(16).order(ByteOrder.LITTLE_ENDIAN);
@@ -500,6 +517,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private boolean activeIsUi;
     private boolean activeIsUiOverlay;
     private boolean activeIsPreTranslucent;
+    private boolean activeIsCameraSpace;
     // Staged opt-in Vertex32 draws for Bloodstream v2 native Pass 1 (4-MRT G-buffer + opaqueDepth).
     private final java.util.ArrayList<PreparedV32Draw> bsGbufDraws = new java.util.ArrayList<>();
     private int bsPreparedRingSlot;
@@ -1081,6 +1099,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             || handle == HANDLE_PIPE_VFX_XRAY
             || handle == HANDLE_PIPE_VFX_DASH_ALPHA
             || handle == HANDLE_PIPE_VFX_DASH_ADDITIVE
+            || handle == HANDLE_PIPE_VFX_CAMERA_ALPHA
+            || handle == HANDLE_PIPE_VFX_CAMERA_ADDITIVE
+            || handle == HANDLE_PIPE_VFX_CAMERA_XRAY
             || handle == HANDLE_PIPE_UI48
             || handle == HANDLE_PIPE_LOOK_GRADE;
     }
@@ -1190,6 +1211,74 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         hasPendingFinalPost = true;
     }
 
+    /** Queues a camera/viewmodel-space VFX or {@code BEAM_CAMERA_SPACE} {@code MRHI} stream (#3157). */
+    public void enqueueCameraSpaceStream(MemorySegment stream) {
+        Objects.requireNonNull(stream, "stream");
+        pendingCameraSpaceStreams.add(new QueuedStream(stream, false));
+        hasPendingCameraSpace = true;
+    }
+
+    /** Returns {@code true} when at least one camera/viewmodel-space VFX stream is queued. */
+    public boolean hasPendingCameraSpace() {
+        return hasPendingCameraSpace && !pendingCameraSpaceStreams.isEmpty();
+    }
+
+    /** Discards any unconsumed camera/viewmodel-space VFX streams (for example when the hand pass is hidden). */
+    public void discardCameraSpaceStreams() {
+        if (!hasPendingCameraSpace && pendingCameraSpaceStreams.isEmpty()) return;
+        discardStreams(pendingCameraSpaceStreams);
+        hasPendingCameraSpace = !pendingCameraSpaceStreams.isEmpty();
+    }
+
+    /**
+     * Replays queued camera/viewmodel-space VFX and {@code BEAM_CAMERA_SPACE} streams inside
+     * {@code GameRenderer.render3dHud} against {@code mainRenderTarget} color and the cleared
+     * 3D HUD {@code depthView}, using the active unscaled {@code hudFov} projection and identity
+     * view rotation ({@code +X} right, {@code +Y} up, {@code -Z} forward).
+     */
+    public int flushCameraSpace(
+        Minecraft mc, HostCoreRuntime runtime,
+        net.minecraft.client.renderer.state.level.CameraRenderState camera,
+        GpuTextureView depthView
+    ) {
+        if (!hasPendingCameraSpace()) return 0;
+        if (mc == null || mc.gameRenderer == null || depthView == null) {
+            discardCameraSpaceStreams();
+            return 0;
+        }
+        GpuDevice device = RenderSystem.tryGetDevice();
+        RenderTarget rt = mc.gameRenderer.mainRenderTarget();
+        GpuTextureView color = rt != null ? rt.getColorTextureView() : null;
+        if (device == null || rt == null || color == null || rt.width <= 0 || rt.height <= 0) {
+            discardCameraSpaceStreams();
+            return 0;
+        }
+        if (!RenderpearlFrameAccel.copyCurrentProjectionMatrix(camProjScratch)) {
+            float fovDeg = (camera != null && Float.isFinite(camera.hudFov) && camera.hudFov > 1.0f && camera.hudFov < 179.0f)
+                ? camera.hudFov : 70.0f;
+            float aspect = (float) rt.width / (float) rt.height;
+            // Reverse-Z [1 at near, 0 at far] matching Renderpearl's 3D HUD depth buffer.
+            camProjScratch.identity().perspective((float) Math.toRadians(fovDeg), aspect, 100.0f, 0.05f, true);
+        }
+        RenderFrameSync rfs = runtime != null ? runtime.renderFrameSync() : null;
+        return flushCameraSpace(device, color, depthView, rt.width, rt.height, camProjScratch, rfs, runtime);
+    }
+
+    int flushCameraSpace(
+        GpuDevice device, GpuTextureView color, GpuTextureView depthView,
+        int width, int height, Matrix4f hudProj, RenderFrameSync rfs, HostCoreRuntime runtime
+    ) {
+        if (!hasPendingCameraSpace()) return 0;
+        camProjScratch.set(hudProj);
+        activeIsCameraSpace = true;
+        try {
+            return flushQueue(pendingCameraSpaceStreams, device, color, depthView, width, height, rfs, runtime, false, false, false, false);
+        } finally {
+            activeIsCameraSpace = false;
+            hasPendingCameraSpace = !pendingCameraSpaceStreams.isEmpty();
+        }
+    }
+
     /** Queues an opt-in pre-translucent opaque/cutout {@code Vertex32} {@code MRHI} stream. */
     public void enqueuePreTranslucentStream(MemorySegment stream) {
         Objects.requireNonNull(stream, "stream");
@@ -1241,6 +1330,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public int flushPostGui(Minecraft mc, HostCoreRuntime runtime) {
         if (mc == null) return 0;
         if (mc.level == null) {
+            discardCameraSpaceStreams();
             if (!pendingStreams.isEmpty()) {
                 bsGbufDraws.clear();
         bsShadowDraws.clear();
@@ -3523,6 +3613,18 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     uiRingSlot = (uiRingSlot + 1) % RING_FRAMES;
                 }
                 ensureBuiltins(device, encoder);
+            } else if (activeIsCameraSpace) {
+                camRingSlot = (camRingSlot + 1) % RING_FRAMES;
+                ensureBuiltins(device, encoder);
+                if (camFrameUboRing[camRingSlot] == null) {
+                    final int cs = camRingSlot;
+                    camFrameUboRing[cs] = device.createBuffer(
+                        () -> "marrow_cam_frame_ubo_" + cs,
+                        GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST,
+                        FRAME_UBO_BYTES
+                    );
+                }
+                writeFrameUbo(encoder, width, height, rfs);
             } else if (!reuseWorldRing || !worldRingAdvancedThisFrame) {
                 ringSlot = (ringSlot + 1) % RING_FRAMES;
                 worldRingAdvancedThisFrame = true;
@@ -3572,7 +3674,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     markArenaConsumed(qs.segment());
                 }
             }
-            if (!isUi && !activeIsPreTranslucent && !stopBeforeSceneCopy && !sawLightsWrite) {
+            if (!isUi && !activeIsPreTranslucent && !activeIsCameraSpace && !stopBeforeSceneCopy && !sawLightsWrite) {
                 modLightsCount = 0;
             }
             if (submit) {
@@ -3829,7 +3931,16 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
 
     private void writeFrameUbo(CommandEncoder encoder, int width, int height, RenderFrameSync rfs) {
         frameUboScratch.clear();
-        if (rfs != null) {
+        if (activeIsCameraSpace) {
+            camProjScratch.get(mat16Scratch);
+            for (int i = 0; i < 16; i++) frameUboScratch.putFloat(mat16Scratch[i]);
+            for (int i = 0; i < 4; i++) frameUboScratch.putFloat(0.0f);
+            frameUboScratch.putFloat((float) width);
+            frameUboScratch.putFloat((float) height);
+            frameUboScratch.putFloat((float) ((System.nanoTime() - startNanos) * 1.0e-9));
+            frameUboScratch.putFloat(rfs != null ? rfs.getPartialTick() : 0.0f);
+            for (int i = 0; i < 4; i++) frameUboScratch.putFloat(0.0f);
+        } else if (rfs != null) {
             if (hasWorldViewProj) {
                 worldViewProj.get(mat16Scratch);
             } else {
@@ -3893,12 +4004,15 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             }
         }
         frameUboScratch.flip();
-        encoder.writeToBuffer(frameUboRing[ringSlot].slice(), frameUboScratch);
+        GpuBuffer dstUbo = activeIsCameraSpace ? camFrameUboRing[camRingSlot] : frameUboRing[ringSlot];
+        encoder.writeToBuffer(dstUbo.slice(), frameUboScratch);
     }
 
     @Override
     public GpuBuffer buffer(long handle) {
-        if (handle == HANDLE_FRAME_UBO) return frameUboRing[ringSlot];
+        if (handle == HANDLE_FRAME_UBO) {
+            return activeIsCameraSpace ? camFrameUboRing[camRingSlot] : frameUboRing[ringSlot];
+        }
         if (handle == HANDLE_LIGHTS_UBO) {
             return activeIsUi ? uiZeroLightsUbo : lightsUboRing[ringSlot];
         }
@@ -3918,6 +4032,17 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (handle == HANDLE_FOG_UBO) return fogUboRing[ringSlot];
         if (handle == HANDLE_BONES_UBO) return bonesUbo;
         if (handle == HANDLE_DYN_VBO) {
+            if (activeIsCameraSpace) {
+                int s = camRingSlot;
+                if (camDynVboRing[s] == null && activeDevice != null) {
+                    camDynVboRing[s] = activeDevice.createBuffer(
+                        () -> "marrow_cam_dyn_vbo_" + s,
+                        GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
+                        DYN_VBO_BYTES
+                    );
+                }
+                return camDynVboRing[s];
+            }
             if (activeIsUi) {
                 if (activeIsUiOverlay) {
                     int s = uiOverlayRingSlot;
@@ -3995,6 +4120,17 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             return dynInstVboRing[s];
         }
         if (handle == HANDLE_DYN_IBO) {
+            if (activeIsCameraSpace) {
+                int s = camRingSlot;
+                if (camDynIboRing[s] == null && activeDevice != null) {
+                    camDynIboRing[s] = activeDevice.createBuffer(
+                        () -> "marrow_cam_dyn_ibo_" + s,
+                        GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST,
+                        DYN_IBO_BYTES
+                    );
+                }
+                return camDynIboRing[s];
+            }
             if (dynIboRing[ringSlot] == null && activeDevice != null) {
                 dynIboRing[ringSlot] = activeDevice.createBuffer(
                     () -> "marrow_dyn_ibo_" + ringSlot,
@@ -4125,7 +4261,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
 
     /** Returns the {@link com.mojang.renderpearl.api.pipeline.BlendFunction} for a built-in VFX/dash pipeline handle. */
     static com.mojang.renderpearl.api.pipeline.BlendFunction builtinVfxBlend(long handle) {
-        if (handle == HANDLE_PIPE_VFX_ADDITIVE || handle == HANDLE_PIPE_VFX_DASH_ADDITIVE) {
+        if (handle == HANDLE_PIPE_VFX_ADDITIVE || handle == HANDLE_PIPE_VFX_DASH_ADDITIVE || handle == HANDLE_PIPE_VFX_CAMERA_ADDITIVE) {
             return RenderpearlBuiltinPipelines.BLEND_ADDITIVE;
         }
         return com.mojang.renderpearl.api.pipeline.BlendFunction.TRANSLUCENT;
@@ -4135,7 +4271,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public CompiledRenderPipeline pipeline(long handle) {
         if (activeDevice != null && mainColorView != null) {
             try {
-                if (handle == HANDLE_PIPE_VFX_ALPHA) {
+                if (handle == HANDLE_PIPE_VFX_ALPHA || handle == HANDLE_PIPE_VFX_CAMERA_ALPHA) {
                     if (pipeVfxAlpha == null) {
                         pipeVfxAlpha = RenderpearlBuiltinPipelines.compileVfx(
                             activeDevice, "marrow:vfx_alpha", mainLayout(),
@@ -4143,7 +4279,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     }
                     return pipeVfxAlpha;
                 }
-                if (handle == HANDLE_PIPE_VFX_ADDITIVE) {
+                if (handle == HANDLE_PIPE_VFX_ADDITIVE || handle == HANDLE_PIPE_VFX_CAMERA_ADDITIVE) {
                     if (pipeVfxAdditive == null) {
                         pipeVfxAdditive = RenderpearlBuiltinPipelines.compileVfx(
                             activeDevice, "marrow:vfx_additive", mainLayout(),
@@ -4151,7 +4287,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     }
                     return pipeVfxAdditive;
                 }
-                if (handle == HANDLE_PIPE_VFX_XRAY) {
+                if (handle == HANDLE_PIPE_VFX_XRAY || handle == HANDLE_PIPE_VFX_CAMERA_XRAY) {
                     if (pipeVfxXray == null) {
                         pipeVfxXray = RenderpearlBuiltinPipelines.compileVfxXray(activeDevice, mainLayout());
                     }
@@ -4277,6 +4413,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         bsGbufDraws.clear();
         bsShadowDraws.clear();
         bsShadowHash = 0L;
+        discardCameraSpaceStreams();
         discardShadowStreams();
         discardPreTranslucentStreams();
         discardStreams(pendingStreams);
@@ -4338,6 +4475,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         bsGbufDraws.clear();
         bsShadowDraws.clear();
         bsShadowHash = 0L;
+        discardCameraSpaceStreams();
         discardShadowStreams();
         discardPreTranslucentStreams();
         discardStreams(pendingStreams);
@@ -4393,6 +4531,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             if (preTransDynInstVboRing[i] != null) { preTransDynInstVboRing[i].close(); preTransDynInstVboRing[i] = null; }
             if (shadowDynInstVboRing[i] != null) { shadowDynInstVboRing[i].close(); shadowDynInstVboRing[i] = null; }
             if (dynIboRing[i] != null) { dynIboRing[i].close(); dynIboRing[i] = null; }
+            if (camFrameUboRing[i] != null) { camFrameUboRing[i].close(); camFrameUboRing[i] = null; }
+            if (camDynVboRing[i] != null) { camDynVboRing[i].close(); camDynVboRing[i] = null; }
+            if (camDynIboRing[i] != null) { camDynIboRing[i].close(); camDynIboRing[i] = null; }
             if (lightsUboRing[i] != null) { lightsUboRing[i].close(); lightsUboRing[i] = null; }
             lightsSlotNonZero[i] = false;
             if (fogUboRing[i] != null) { fogUboRing[i].close(); fogUboRing[i] = null; }

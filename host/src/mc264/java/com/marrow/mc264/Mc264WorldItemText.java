@@ -112,6 +112,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
     private final WorldItemBuffer cameraItems = new WorldItemBuffer(WorldRenderCodec.MAX_HAND_ITEMS_PER_FRAME);
     private final ArrayList<PlayerArm> playerArms = new ArrayList<>();
     private final ArrayList<WorldText> worldTexts = new ArrayList<>();
+    private final ArrayList<WorldText> cameraTexts = new ArrayList<>();
     private final ArrayList<UiEntity> uiEntities = new ArrayList<>();
     private final ArrayList<UiEntity> hudLayerUiEntities = new ArrayList<>();
 
@@ -544,6 +545,11 @@ public final class Mc264WorldItemText implements AutoCloseable {
         return cameraItems.size();
     }
 
+    /** Returns the queued {@code WORLD_TEXT_FLAG_CAMERA_SPACE} text count (for tests). */
+    public int pendingCameraTextCount() {
+        return cameraTexts.size();
+    }
+
     /** Returns the queued {@code Gpu.player_arm_draw} count (for tests). */
     public int pendingPlayerArmCount() {
         return playerArms.size();
@@ -588,7 +594,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
             return WorldRenderCodec.decodeWorldItems(bb, worldItems, mainHandItems, offHandItems, cameraItems) >= 0;
         }
         if (sub == WorldRenderCodec.MRHI_RES_WORLD_TEXT) {
-            return WorldRenderCodec.decodeWorldTexts(bb, worldTexts) >= 0;
+            return WorldRenderCodec.decodeWorldTexts(bb, worldTexts, cameraTexts) >= 0;
         }
         if (sub == WorldRenderCodec.MRHI_RES_UI_ENTITY) {
             UiEntity cmd = WorldRenderCodec.decodeUiEntity(bb);
@@ -1352,7 +1358,21 @@ public final class Mc264WorldItemText implements AutoCloseable {
         Minecraft mc, HostCoreRuntime runtime,
         CameraRenderState camera, PlayerRenderState player, GpuTextureView depthView
     ) {
-        if (cameraItems.isEmpty() && playerArms.isEmpty()) {
+        flushCameraSpace(mc, runtime, camera, player, depthView, null);
+    }
+
+    /**
+     * Same as {@link #flushCameraSpace(Minecraft, HostCoreRuntime, CameraRenderState, PlayerRenderState, GpuTextureView)},
+     * also running {@code cameraVfxFlush} (camera-space VFX surfaces and {@code BEAM_CAMERA_SPACE}
+     * strokes) after opaque hand items/arms and before {@link WorldRenderCodec#TEXT_FLAG_CAMERA_SPACE}
+     * text under the same first-person visibility gates and cleared 3D HUD {@code depthView}.
+     */
+    public void flushCameraSpace(
+        Minecraft mc, HostCoreRuntime runtime,
+        CameraRenderState camera, PlayerRenderState player, GpuTextureView depthView,
+        Runnable cameraVfxFlush
+    ) {
+        if (cameraItems.isEmpty() && playerArms.isEmpty() && cameraTexts.isEmpty() && cameraVfxFlush == null) {
             return;
         }
         try {
@@ -1411,41 +1431,94 @@ public final class Mc264WorldItemText implements AutoCloseable {
                 mc, level, camera, player,
                 grs.optionsRenderState.bobView, grs.optionsRenderState.damageTiltStrength,
                 invViewRot, levelNodes);
-            if (levelCount == 0 && flatCount == 0 && gui3dCount == 0) {
-                return;
+            if (levelCount > 0 || flatCount > 0 || gui3dCount > 0) {
+                Matrix4fStack mv = RenderSystem.getModelViewStack();
+                mv.pushMatrix();
+                boolean changedLighting = false;
+                try {
+                    CommandEncoder encoder = device.createCommandEncoder();
+                    if (flatCount > 0) {
+                        changedLighting = true;
+                        mc.gameRenderer.lighting().setupFor(Lighting.Entry.ITEMS_FLAT);
+                        executeNodes(encoder, frd, flatNodes, color, depthView, "marrow_camera_items_flat");
+                    }
+                    if (gui3dCount > 0) {
+                        mc.gameRenderer.lighting().setupFor(Lighting.Entry.LEVEL);
+                        changedLighting = false;
+                        executeNodes(encoder, frd, gui3dNodes, color, depthView, "marrow_camera_items_3d");
+                    }
+                    if (changedLighting) {
+                        mc.gameRenderer.lighting().setupFor(Lighting.Entry.LEVEL);
+                        changedLighting = false;
+                    }
+                    if (levelCount > 0) {
+                        mc.gameRenderer.lighting().setupFor(Lighting.Entry.LEVEL);
+                        if (hasViewRot) {
+                            mv.mul(camera.viewRotationMatrix);
+                        }
+                        executeNodes(encoder, frd, levelNodes, color, depthView, "marrow_camera_hand");
+                    }
+                } finally {
+                    if (changedLighting) {
+                        mc.gameRenderer.lighting().setupFor(Lighting.Entry.LEVEL);
+                    }
+                    mv.popMatrix();
+                }
             }
 
-            Matrix4fStack mv = RenderSystem.getModelViewStack();
-            mv.pushMatrix();
-            boolean changedLighting = false;
-            try {
-                CommandEncoder encoder = device.createCommandEncoder();
-                if (flatCount > 0) {
-                    changedLighting = true;
-                    mc.gameRenderer.lighting().setupFor(Lighting.Entry.ITEMS_FLAT);
-                    executeNodes(encoder, frd, flatNodes, color, depthView, "marrow_camera_items_flat");
-                }
-                if (gui3dCount > 0) {
-                    mc.gameRenderer.lighting().setupFor(Lighting.Entry.LEVEL);
-                    changedLighting = false;
-                    executeNodes(encoder, frd, gui3dNodes, color, depthView, "marrow_camera_items_3d");
-                }
-                if (changedLighting) {
-                    mc.gameRenderer.lighting().setupFor(Lighting.Entry.LEVEL);
-                    changedLighting = false;
-                }
-                if (levelCount > 0) {
-                    mc.gameRenderer.lighting().setupFor(Lighting.Entry.LEVEL);
-                    if (hasViewRot) {
-                        mv.mul(camera.viewRotationMatrix);
+            // 2. Camera-space translucent VFX surfaces, then BEAM_CAMERA_SPACE strokes.
+            if (cameraVfxFlush != null) {
+                cameraVfxFlush.run();
+            }
+
+            // 3. Camera-space 3D text in (+X right, +Y up, -Z forward) with identity view rotation.
+            Font font = mc.font;
+            if (font != null && !cameraTexts.isEmpty()) {
+                Vec3 camPos = camera.pos;
+                int textCount = 0;
+                for (int i = 0, n = cameraTexts.size(); i < n; i++) {
+                    WorldText wt = cameraTexts.get(i);
+                    FormattedCharSequence seq = Component.literal(wt.text()).getVisualOrderText();
+                    int tw = font.width(seq);
+                    float tx = computeAlignedTextX(wt.flags(), tw);
+                    float ty = (wt.flags() & WorldRenderCodec.TEXT_FLAG_VCENTER) != 0
+                        ? -font.lineHeight * 0.5f : 0.0f;
+                    Font.DisplayMode mode;
+                    if ((wt.flags() & WorldRenderCodec.TEXT_FLAG_SEE_THROUGH) != 0) {
+                        mode = Font.DisplayMode.SEE_THROUGH;
+                    } else if ((wt.flags() & WorldRenderCodec.TEXT_FLAG_POLYGON_OFFSET) != 0) {
+                        mode = Font.DisplayMode.POLYGON_OFFSET;
+                    } else {
+                        mode = Font.DisplayMode.NORMAL;
                     }
-                    executeNodes(encoder, frd, levelNodes, color, depthView, "marrow_camera_hand");
+                    boolean shadow = (wt.flags() & WorldRenderCodec.TEXT_FLAG_SHADOW) != 0;
+                    int light = resolvePackedLight(
+                        level, posScratch, camPos.x, camPos.y, camPos.z,
+                        wt.blockLight(), wt.skyLight(),
+                        (wt.flags() & WorldRenderCodec.TEXT_FLAG_FULLBRIGHT) != 0,
+                        (wt.flags() & WorldRenderCodec.TEXT_FLAG_AUTO_LIGHT) != 0,
+                        (wt.flags() & WorldRenderCodec.TEXT_FLAG_MIN_LIGHT) != 0);
+                    if ((wt.flags() & WorldRenderCodec.TEXT_FLAG_BILLBOARD) != 0) {
+                        quatScratch.identity();
+                    } else {
+                        quatScratch.set(wt.qx(), wt.qy(), wt.qz(), wt.qw()).normalize();
+                    }
+                    poseStack.pushPose();
+                    try {
+                        poseStack.translate(wt.x(), wt.y(), wt.z());
+                        poseStack.rotate(quatScratch);
+                        poseStack.scale(wt.scale(), -wt.scale(), wt.scale());
+                        flatNodes.order(1).submitText(
+                            poseStack, tx, ty, seq, shadow, mode, light, wt.argb(), wt.bgArgb(), wt.outlineArgb());
+                        textCount++;
+                    } finally {
+                        poseStack.popPose();
+                    }
                 }
-            } finally {
-                if (changedLighting) {
-                    mc.gameRenderer.lighting().setupFor(Lighting.Entry.LEVEL);
+                if (textCount > 0) {
+                    CommandEncoder encoder = device.createCommandEncoder();
+                    executeNodes(encoder, frd, flatNodes, color, depthView, "marrow_camera_text");
                 }
-                mv.popMatrix();
             }
         } catch (RuntimeException ex) {
             // Drop potentially half-populated node storages so a failed frame cannot leak into the next.
@@ -1456,6 +1529,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
         } finally {
             cameraItems.clear();
             playerArms.clear();
+            cameraTexts.clear();
             itemStateCursor = 0;
             blockStateCursor = 0;
         }
@@ -1744,6 +1818,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
         cameraItems.clear();
         playerArms.clear();
         worldTexts.clear();
+        cameraTexts.clear();
         uiEntities.clear();
         hudLayerUiEntities.clear();
         clearPendingWorldEntities();

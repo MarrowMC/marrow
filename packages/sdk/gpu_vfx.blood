@@ -13,6 +13,23 @@ pub const GPU_MAT_V32_OPAQUE: u32 = 8u32
 pub const GPU_MAT_DECAL_ALPHA: u32 = 9u32
 /// Built-in material handle: 24 B `RibbonVertex` depth-always alpha-blended X-Ray VFX (matches `rhi.MRHI_HANDLE_PIPE_VFX_XRAY`).
 pub const GPU_MAT_VFX_XRAY: u32 = 0x4000_000Bu32
+/// Built-in material handle: 24 B `RibbonVertex` camera/viewmodel-space alpha-blended VFX
+/// (`+X` right, `+Y` up, `-Z` forward; depth-tested against cleared 3D HUD hand depth, drawn
+/// after `WORLD_ITEM_SPACE_CAMERA` items/arms and before camera-space text).
+pub const GPU_MAT_VFX_CAMERA_ALPHA: u32 = 0x4000_0018u32
+/// Built-in material handle: 24 B `RibbonVertex` camera/viewmodel-space additive VFX
+/// (depth-tested against cleared 3D HUD hand depth).
+pub const GPU_MAT_VFX_CAMERA_ADDITIVE: u32 = 0x4000_0019u32
+/// Built-in material handle: 24 B `RibbonVertex` camera/viewmodel-space depth-always alpha-blended VFX.
+pub const GPU_MAT_VFX_CAMERA_XRAY: u32 = 0x4000_001Au32
+
+/// Returns `true` when `mat_id` selects a built-in camera/viewmodel-space VFX material.
+@budget(max_heap_allocs: 0)
+pub fn gpu_mat_is_camera_space(mat_id: u32) -> bool {
+    mat_id == GPU_MAT_VFX_CAMERA_ALPHA
+        || mat_id == GPU_MAT_VFX_CAMERA_ADDITIVE
+        || mat_id == GPU_MAT_VFX_CAMERA_XRAY
+}
 /// First handle ID allocated for custom mod materials and post passes (matches `rhi.MRHI_FIRST_USER_HANDLE`).
 pub const GPU_MAT_FIRST_USER: u32 = 16u32
 
@@ -442,6 +459,12 @@ pub struct SimVfxDraw {
     pub indices: Vec<u32>,
 }
 
+/// Returns `true` when `d` targets first-person camera/viewmodel space (`GPU_MAT_VFX_CAMERA_*`).
+@budget(max_heap_allocs: 0)
+pub fn SimVfxDraw.is_camera_space(d: SimVfxDraw) -> bool {
+    gpu_mat_is_camera_space(d.material_id)
+}
+
 priv const GPU_POST_OWNER_NONE: u32 = 0xFFFF_FFFFu32
 priv const GPU_MAT_MAX_USER: u32 = 0x0FFF_FFFFu32
 
@@ -677,7 +700,7 @@ pub fn SimGpuVfxState.add_impulse(mut s: SimGpuVfxState, trauma: f32, fov_kick: 
 
 /// Returns `true` when `mat_id` is a valid built-in VFX/decal material or a registered custom material.
 pub fn SimGpuVfxState.material_is_valid(s: SimGpuVfxState, mat_id: u32) -> bool {
-    if mat_id == GPU_MAT_VFX_ALPHA || mat_id == GPU_MAT_VFX_ADDITIVE || mat_id == GPU_MAT_DECAL_ALPHA || mat_id == GPU_MAT_VFX_XRAY {
+    if mat_id == GPU_MAT_VFX_ALPHA || mat_id == GPU_MAT_VFX_ADDITIVE || mat_id == GPU_MAT_DECAL_ALPHA || mat_id == GPU_MAT_VFX_XRAY || gpu_mat_is_camera_space(mat_id) {
         return true
     }
     let i: u64 = 0u64

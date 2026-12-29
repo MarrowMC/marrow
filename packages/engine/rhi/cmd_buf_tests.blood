@@ -225,6 +225,10 @@ test "rhi built-in handles including repeat samplers, v32, and vfx xray pipeline
     assert MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_U == 0x4000_0015u64
     assert MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_V == 0x4000_0016u64
     assert MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_V == 0x4000_0017u64
+    assert MRHI_HANDLE_PIPE_VFX_CAMERA_ALPHA == 0x4000_0018u64
+    assert MRHI_HANDLE_PIPE_VFX_CAMERA_ADDITIVE == 0x4000_0019u64
+    assert MRHI_HANDLE_PIPE_VFX_CAMERA_XRAY == 0x4000_001Au64
+    assert MRHI_SUBMIT_FLAG_CAMERA_SPACE == 128u16
     assert !is_reserved_mrhi_handle(MRHI_HANDLE_UI_MESH_DEPTH)
     assert !is_reserved_mrhi_handle(MRHI_HANDLE_UI_MESH_UBO)
     assert !is_reserved_mrhi_handle(MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_U)

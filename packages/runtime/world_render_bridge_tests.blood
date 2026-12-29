@@ -905,3 +905,34 @@ test "issue_3121_world_text_presized_cmds_prefix_and_partial_budget" {
         assert wire.get_u32_le(out, 150u64) == 0x0405_06FFu32
     }
 }
+
+test "issue_3157_mrhi_append_beams_routes_camera_space_segments" {
+    let vfx: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    let hidden: Vec<marrow.SimVfxDraw> = Vec.new<marrow.SimVfxDraw>()
+    let extra: u64 = 16u64
+    let seg_w = marrow.BeamSegment {
+        rel_start: [0.0f32, 0.0f32, -1.0f32], width: 0.02f32,
+        rel_end: [1.0f32, 0.0f32, -1.0f32], glow_or_dash: 0.0f32,
+        rgba_start: 0xFFFFFFFFu32, rgba_end: 0xFFFFFFFFu32,
+        uv_flags: [0u16, 0u16, 0u16, 0u16],
+    }
+    let seg_c = marrow.BeamSegment {
+        rel_start: [0.0f32, 0.0f32, -0.5f32], width: 1.0f32,
+        rel_end: [0.2f32, 0.0f32, -0.5f32], glow_or_dash: 0.0f32,
+        rgba_start: 0xFFFFFFFFu32, rgba_end: 0xFFFFFFFFu32,
+        uv_flags: [marrow.BEAM_CAMERA_SPACE | marrow.BEAM_PIXEL_WIDTH, 0u16, 0u16, 0u16],
+    }
+    let seg_cx = marrow.BeamSegment {
+        rel_start: [0.0f32, 0.1f32, -0.5f32], width: 0.01f32,
+        rel_end: [0.2f32, 0.1f32, -0.5f32], glow_or_dash: 0.0f32,
+        rgba_start: 0xFFFFFFFFu32, rgba_end: 0xFFFFFFFFu32,
+        uv_flags: [marrow.BEAM_CAMERA_SPACE | marrow.BEAM_NO_DEPTH, 0u16, 0u16, 0u16],
+    }
+    let call = marrow.BeamDrawCall { segments: [seg_w, seg_c, seg_cx], additive: false }
+    mrhi_append_beams([call], 720i32, 90.0f32, math.v3(1.0f32, 0.0f32, 0.0f32), mut extra, mut hidden, mut vfx)
+    assert vfx.vfx_draws.len() == 3u64
+    assert vfx.vfx_draws[0u64].material_id == marrow.GPU_MAT_VFX_ALPHA
+    assert vfx.vfx_draws[1u64].material_id == marrow.GPU_MAT_VFX_CAMERA_ALPHA
+    assert vfx.vfx_draws[2u64].material_id == marrow.GPU_MAT_VFX_CAMERA_XRAY
+    assert hidden.is_empty()
+}

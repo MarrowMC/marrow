@@ -99,10 +99,11 @@ public final class WorldRenderCodec {
     public static final int TEXT_FLAG_VCENTER = 1 << 7;
     public static final int TEXT_FLAG_AUTO_LIGHT = 1 << 8;
     public static final int TEXT_FLAG_MIN_LIGHT = 1 << 9;
+    public static final int TEXT_FLAG_CAMERA_SPACE = 1 << 10;
     public static final int TEXT_FLAG_VALID_MASK =
         TEXT_ALIGN_MASK | TEXT_FLAG_SHADOW | TEXT_FLAG_FULLBRIGHT | TEXT_FLAG_POLYGON_OFFSET
             | TEXT_FLAG_SEE_THROUGH | TEXT_FLAG_BILLBOARD | TEXT_FLAG_VCENTER
-            | TEXT_FLAG_AUTO_LIGHT | TEXT_FLAG_MIN_LIGHT;
+            | TEXT_FLAG_AUTO_LIGHT | TEXT_FLAG_MIN_LIGHT | TEXT_FLAG_CAMERA_SPACE;
 
     /**
      * Bounded per-thread scratch and per-batch UTF-8 slice cache for {@link #decodeWorldTexts}.
@@ -628,6 +629,15 @@ public final class WorldRenderCodec {
      * on malformed framing.
      */
     public static int decodeWorldTexts(ByteBuffer src, List<WorldText> out) {
+        return decodeWorldTexts(src, out, out);
+    }
+
+    /**
+     * Decodes {@link #MRHI_RES_WORLD_TEXT}, routing {@link #TEXT_FLAG_CAMERA_SPACE} commands into
+     * {@code cameraOut} and all other commands into {@code worldOut} under a shared
+     * {@link #MAX_WORLD_TEXTS_PER_FRAME} cap.
+     */
+    public static int decodeWorldTexts(ByteBuffer src, List<WorldText> worldOut, List<WorldText> cameraOut) {
         if (src == null) return -1;
         ByteBuffer bb = src.order() == ByteOrder.LITTLE_ENDIAN
             ? src
@@ -647,7 +657,8 @@ public final class WorldRenderCodec {
         long expected = (long) HEADER_BYTES + (long) count * WORLD_TEXT_BYTES + poolLen
             + (hasOutlines ? (long) count * WORLD_TEXT_OUTLINE_BYTES : 0L);
         if (rem != expected) return -1;
-        if (count == 0 || out.size() >= MAX_WORLD_TEXTS_PER_FRAME) return 0;
+        int used = worldOut == cameraOut ? worldOut.size() : (worldOut.size() + cameraOut.size());
+        if (count == 0 || used >= MAX_WORLD_TEXTS_PER_FRAME) return 0;
 
         int poolBase = base + HEADER_BYTES + count * WORLD_TEXT_BYTES;
         int outlinesBase = poolBase + poolLen;
@@ -658,7 +669,7 @@ public final class WorldRenderCodec {
 
         int added = 0;
         try {
-            for (int i = 0; i < count && out.size() < MAX_WORLD_TEXTS_PER_FRAME; i++) {
+            for (int i = 0; i < count && used < MAX_WORLD_TEXTS_PER_FRAME; i++) {
                 int o = base + HEADER_BYTES + i * WORLD_TEXT_BYTES;
                 double x = bb.getDouble(o);
                 double y = bb.getDouble(o + 8);
@@ -698,8 +709,10 @@ public final class WorldRenderCodec {
                     }
                     text = scratch.decode(bb, poolBase, heapArr, heapPoolBase, textOff, textLen, dedup);
                 }
-                out.add(new WorldText(x, y, z, qx, qy, qz, qw, scale, argb, rgbaToArgb(bgRgba), outlineArgb, bl, sl, flags, text));
+                List<WorldText> dst = (flags & TEXT_FLAG_CAMERA_SPACE) != 0 ? cameraOut : worldOut;
+                dst.add(new WorldText(x, y, z, qx, qy, qz, qw, scale, argb, rgbaToArgb(bgRgba), outlineArgb, bl, sl, flags, text));
                 added++;
+                used++;
             }
         } finally {
             if (scratch != null && dedup) {

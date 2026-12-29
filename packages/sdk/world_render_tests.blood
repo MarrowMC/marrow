@@ -453,3 +453,59 @@ test "issue_1947_player_arm_draw_ex_codec_and_sim_host" {
         })
     }
 }
+
+test "issue_3157_camera_space_text_beam_and_vfx_flags_and_simhost" {
+    assert WORLD_TEXT_FLAG_CAMERA_SPACE == (1u16 << 10u16)
+    assert (WORLD_TEXT_FLAG_VALID_MASK & WORLD_TEXT_FLAG_CAMERA_SPACE) != 0u16
+    assert BEAM_CAMERA_SPACE == (1u16 << 4u16)
+    assert GPU_MAT_VFX_CAMERA_ALPHA == 0x4000_0018u32
+    assert GPU_MAT_VFX_CAMERA_ADDITIVE == 0x4000_0019u32
+    assert GPU_MAT_VFX_CAMERA_XRAY == 0x4000_001Au32
+    assert gpu_mat_is_camera_space(GPU_MAT_VFX_CAMERA_ALPHA)
+    assert gpu_mat_is_camera_space(GPU_MAT_VFX_CAMERA_ADDITIVE)
+    assert gpu_mat_is_camera_space(GPU_MAT_VFX_CAMERA_XRAY)
+    assert !gpu_mat_is_camera_space(GPU_MAT_VFX_ALPHA)
+    assert !gpu_mat_is_camera_space(GPU_MAT_VFX_XRAY)
+
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        let cmd = WorldTextCmd {
+            pos: [0.15f64, -0.1f64, -0.5f64],
+            quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: 0.005f32,
+            rgba: 0xFFFFFFFFu32,
+            bg_rgba: 0u32,
+            text_off: 0u32,
+            text_len: 3u16,
+            block_light: 15u8,
+            sky_light: 15u8,
+            flags: WORLD_TEXT_ALIGN_CENTER | WORLD_TEXT_FLAG_CAMERA_SPACE | WORLD_TEXT_FLAG_FULLBRIGHT,
+            pad: 0u16,
+        }
+        assert Gpu.world_text_draw([cmd], b"42g") == 1u32
+
+        let tri_v: [u8; 72] = [0u8; 72]
+        assert Gpu.vfx_draw(GPU_MAT_VFX_CAMERA_ALPHA, 0u32, tri_v, [0u32, 1u32, 2u32])
+        assert Gpu.vfx_draw(GPU_MAT_VFX_ALPHA, 0u32, tri_v, [0u32, 1u32, 2u32])
+
+        let seg = BeamSegment {
+            rel_start: [0.0f32, 0.0f32, -0.5f32],
+            width: 1.0f32,
+            rel_end: [0.1f32, 0.0f32, -0.5f32],
+            glow_or_dash: 0.0f32,
+            rgba_start: 0xFFFFFFFFu32,
+            rgba_end: 0xFFFFFFFFu32,
+            uv_flags: [BEAM_PIXEL_WIDTH | BEAM_CAMERA_SPACE, 0u16, 0u16, 0u16],
+        }
+        assert seg.is_camera_space()
+        Gpu.line_draw([seg], false)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.world_text_draws.len() == 1u64 && st.world_text_draws[0u64].is_camera_space()
+        assert st.vfx.vfx_draws.len() == 2u64
+        assert st.vfx.vfx_draws[0u64].is_camera_space()
+        assert !st.vfx.vfx_draws[1u64].is_camera_space()
+        assert st.beam_draws.len() == 1u64 && st.beam_draws[0u64].segments[0u64].is_camera_space()
+    })
+}

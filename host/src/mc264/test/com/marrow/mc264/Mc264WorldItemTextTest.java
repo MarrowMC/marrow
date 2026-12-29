@@ -261,6 +261,30 @@ public final class Mc264WorldItemTextTest {
         check(texts.get(0).argb() == 0xFFFFFFFF, "decoded ARGB");
         check(texts.get(0).outlineArgb() == 0, "legacy world text has outlineArgb=0");
 
+        // #3157: TEXT_FLAG_CAMERA_SPACE (bit 10) routes to cameraOut under the shared cap; bit 11 is rejected.
+        check(WorldRenderCodec.TEXT_FLAG_CAMERA_SPACE == (1 << 10), "TEXT_FLAG_CAMERA_SPACE == 1<<10");
+        ByteBuffer ctb = ByteBuffer.allocate(16 + 2 * 64 + pool.length).order(ByteOrder.LITTLE_ENDIAN);
+        ctb.putInt(0, WorldRenderCodec.MRHI_RES_WORLD_TEXT);
+        ctb.putInt(4, 2);
+        ctb.putInt(8, pool.length);
+        for (int i = 0; i < 2; i++) {
+            int o = 16 + i * 64;
+            ctb.putDouble(o, 0.1); ctb.putDouble(o + 8, -0.1); ctb.putDouble(o + 16, -0.5);
+            ctb.putFloat(o + 36, 1.0f);
+            ctb.putFloat(o + 40, 0.005f);
+            ctb.putInt(o + 44, 0xFFFFFFFF);
+            ctb.putInt(o + 52, 0);
+            ctb.putShort(o + 56, (short) pool.length);
+            ctb.putShort(o + 60, (short) (i == 0 ? WorldRenderCodec.TEXT_FLAG_CAMERA_SPACE : (1 << 11)));
+        }
+        ctb.position(16 + 128);
+        ctb.put(pool);
+        ctb.position(0);
+        ArrayList<WorldText> wtWorld = new ArrayList<>();
+        ArrayList<WorldText> wtCam = new ArrayList<>();
+        check(WorldRenderCodec.decodeWorldTexts(ctb, wtWorld, wtCam) == 1 && wtWorld.isEmpty() && wtCam.size() == 1,
+            "decodeWorldTexts routes TEXT_FLAG_CAMERA_SPACE and rejects bit 11");
+
         // Outlined world text: hdrFlags=TEXT_HDR_FLAG_OUTLINES + trailing count*4 RGBA,
         // including non-zero buffer position, skipped alpha=0 foreground, and alpha=0 outline normalization.
         byte[] opool = "bzz".getBytes(StandardCharsets.UTF_8);

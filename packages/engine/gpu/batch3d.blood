@@ -284,6 +284,9 @@ pub const BEAM_ADDITIVE_HDR: u16 = 1u16 << 2u16
 /// `BeamSegment.uv_flags[0]` bit `3`: disable depth testing (draw through occluding geometry).
 pub const BEAM_NO_DEPTH: u16 = 1u16 << 3u16
 
+/// `BeamSegment.uv_flags[0]` bit `4`: interpret endpoints in first-person camera/viewmodel space.
+pub const BEAM_CAMERA_SPACE: u16 = 1u16 << 4u16
+
 /// Mask selecting the fallback 5-bit shader material ID in `MaterialHint.pbr_params[3]`.
 pub const MAT_ID_MASK: u8 = 0x1Fu8
 
