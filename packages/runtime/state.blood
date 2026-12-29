@@ -1293,6 +1293,10 @@ pub struct HostBridge {
     pub pending_terrain_region_bytes: u64
     /// Coalesced chunk force-load requests staged by `WorldWrite.chunk_force` (bounded by `marrow.WORLD_MAX_FORCED_CHUNKS`).
     pub pending_chunk_forces: Vec<PendingChunkForce>
+    /// Lazy `xxh64(dim, cx, cz) -> index` lookup for `pending_chunk_forces` once length reaches `64`.
+    priv pending_chunk_force_index: Map<u64, u32>
+    /// Queue length that `pending_chunk_force_index` currently reflects (`0` when inactive/invalidated).
+    priv pending_chunk_force_index_len: u64
     /// 1024-bit mask of mod slots that have queued at least one live `wire.CMD_ACT`.
     pub act_slots_seen: [u64; 16]
     /// 1024-bit mask of mod slots awaiting a host-side `wire.CMD_ACT` cancel frame.
@@ -2466,6 +2470,8 @@ pub fn HostBridge.new() -> HostBridge {
         pending_terrain_regions: Vec.new<marrow.TerrainRegionSubmit>(),
         pending_terrain_region_bytes: 0u64,
         pending_chunk_forces: Vec.new<PendingChunkForce>(),
+        pending_chunk_force_index: Map.new<u64, u32>(),
+        pending_chunk_force_index_len: 0u64,
         act_slots_seen: [0u64; 16],
         pending_act_cancels: [0u64; 16],
         act_unscoped_seen: false,
@@ -2874,6 +2880,8 @@ pub const CLIPBOARD_CMD_OP_WRITE: u8 = 1u8
 /// Clears all queued chunk force-load requests staged on `b`.
 pub fn rt_pending_chunk_forces_clear(mut b: HostBridge) {
     b.pending_chunk_forces.clear()
+    b.pending_chunk_force_index.clear()
+    b.pending_chunk_force_index_len = 0u64
 }
 
 /// Clears the pending numeric UI focus target staged on `b`.
@@ -3056,10 +3064,17 @@ pub fn rt_push_chunk_force(
         && rt_bridge_cmd_push(b, wire.CMD_CHUNK_FORCE, 0u16, buf)
 }
 
-/// Stages a chunk force-load request in `b.pending_chunk_forces`, coalescing in place when an
-/// entry for `(dim, cx, cz)` is already queued. Rejects new distinct entries once
-/// `marrow.WORLD_MAX_FORCED_CHUNKS` (`4096`) are pending without allocating.
-pub fn rt_stage_pending_chunk_force(
+priv const PENDING_CHUNK_FORCE_INDEX_THRESHOLD: u64 = 64u64
+
+@budget(max_heap_allocs: 0)
+priv fn rt_chunk_force_key_hash(dim: i32, cx: i32, cz: i32) -> u64 {
+    let buf: [u8; 16] = [0u8; 16]
+    let _: u64 = wire.encode_cmd_chunk_force(wire.ChunkForceCmd { dim, cx, cz, force: 0u8 }, mut buf)
+    std.hash.xxh64(buf[0u64..12u64], 0u64)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_pending_chunk_force_update_linear(
     mut b: HostBridge,
     dim: i32,
     cx: i32,
@@ -3075,10 +3090,62 @@ pub fn rt_stage_pending_chunk_force(
         }
         i += 1u64
     }
-    if b.pending_chunk_forces.len() >= marrow.WORLD_MAX_FORCED_CHUNKS {
+    false
+}
+
+/// Stages a chunk force-load request in `b.pending_chunk_forces`, coalescing in place when an
+/// entry for `(dim, cx, cz)` is already queued. Rejects new distinct entries once
+/// `marrow.WORLD_MAX_FORCED_CHUNKS` (`4096`) are pending without allocating.
+pub fn rt_stage_pending_chunk_force(
+    mut b: HostBridge,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+    force: bool,
+) -> bool {
+    let n: u64 = b.pending_chunk_forces.len()
+    if n < PENDING_CHUNK_FORCE_INDEX_THRESHOLD {
+        if rt_pending_chunk_force_update_linear(mut b, dim, cx, cz, force) {
+            return true
+        }
+        b.pending_chunk_forces.push(PendingChunkForce { dim, cx, cz, force })
+        return true
+    }
+    if b.pending_chunk_force_index_len != n {
+        if n >= marrow.WORLD_MAX_FORCED_CHUNKS {
+            // Never allocate when a full unindexed queue may reject a new distinct entry.
+            return rt_pending_chunk_force_update_linear(mut b, dim, cx, cz, force)
+        }
+        b.pending_chunk_force_index.clear()
+        let ri: u64 = 0u64
+        while ri < n {
+            let e: PendingChunkForce = b.pending_chunk_forces[ri]
+            b.pending_chunk_force_index.insert(rt_chunk_force_key_hash(e.dim, e.cx, e.cz), ri.to_u32())
+            ri += 1u64
+        }
+        b.pending_chunk_force_index_len = n
+    }
+    let h: u64 = rt_chunk_force_key_hash(dim, cx, cz)
+    if b.pending_chunk_force_index.lookup(h) is .Some(idx_u32) {
+        let idx: u64 = idx_u32.to_u64()
+        if idx < n {
+            let e: PendingChunkForce = b.pending_chunk_forces[idx]
+            if e.dim == dim && e.cx == cx && e.cz == cz {
+                b.pending_chunk_forces[idx].force = force
+                return true
+            }
+        }
+        // Hash collision or external mutation: verify with an exact linear scan.
+        if rt_pending_chunk_force_update_linear(mut b, dim, cx, cz, force) {
+            return true
+        }
+    }
+    if n >= marrow.WORLD_MAX_FORCED_CHUNKS {
         return false
     }
     b.pending_chunk_forces.push(PendingChunkForce { dim, cx, cz, force })
+    b.pending_chunk_force_index.insert(h, n.to_u32())
+    b.pending_chunk_force_index_len = n + 1u64
     true
 }
 
@@ -3108,14 +3175,20 @@ pub fn rt_flush_pending_chunk_forces(mut b: HostBridge) -> u64 needs { sys.SysC 
     }
     if pushed == 0u64 {
         b.pending_chunk_forces = move entries
-    } else if pushed < entries.len() {
-        let rest: Vec<PendingChunkForce> = Vec.with_capacity<PendingChunkForce>(entries.len() - pushed)
-        let ri: u64 = pushed
-        while ri < entries.len() {
-            rest.push(entries[ri])
-            ri += 1u64
+    } else {
+        if b.pending_chunk_force_index_len != 0u64 {
+            b.pending_chunk_force_index.clear()
+            b.pending_chunk_force_index_len = 0u64
         }
-        b.pending_chunk_forces = move rest
+        if pushed < entries.len() {
+            let rest: Vec<PendingChunkForce> = Vec.with_capacity<PendingChunkForce>(entries.len() - pushed)
+            let ri: u64 = pushed
+            while ri < entries.len() {
+                rest.push(entries[ri])
+                ri += 1u64
+            }
+            b.pending_chunk_forces = move rest
+        }
     }
     pushed
 }

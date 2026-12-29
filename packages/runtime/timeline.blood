@@ -1819,6 +1819,8 @@ pub fn rt_timeline_run_forecast_with(
         saved_intern_bytes = b_sl[0u64].pending_component_intern_bytes
         b_sl[0u64].pending_component_intern_bytes = 0u64
         saved_cf = std.mem.replace<Vec<PendingChunkForce>>(mut b_sl[0u64].pending_chunk_forces, Vec.new<PendingChunkForce>())
+        b_sl[0u64].pending_chunk_force_index.clear()
+        b_sl[0u64].pending_chunk_force_index_len = 0u64
         prev_b_tick = b_sl[0u64].server_tick
         prev_b_wt = b_sl[0u64].world_time
         prev_b_dt = b_sl[0u64].dt_sec
@@ -1874,6 +1876,8 @@ pub fn rt_timeline_run_forecast_with(
         b_sl[0u64].pending_component_interns = move saved_interns
         b_sl[0u64].pending_component_intern_bytes = saved_intern_bytes
         b_sl[0u64].pending_chunk_forces = move saved_cf
+        b_sl[0u64].pending_chunk_force_index.clear()
+        b_sl[0u64].pending_chunk_force_index_len = 0u64
         b_sl[0u64].server_tick = prev_b_tick
         b_sl[0u64].world_time = prev_b_wt
         b_sl[0u64].dt_sec = prev_b_dt
@@ -1983,6 +1987,8 @@ pub fn rt_timeline_run_forecast_with(
         b_sl[0u64].pending_component_interns = move saved_interns
         b_sl[0u64].pending_component_intern_bytes = saved_intern_bytes
         b_sl[0u64].pending_chunk_forces = move saved_cf
+        b_sl[0u64].pending_chunk_force_index.clear()
+        b_sl[0u64].pending_chunk_force_index_len = 0u64
         b_sl[0u64].server_tick = prev_b_tick
         b_sl[0u64].world_time = prev_b_wt
         b_sl[0u64].dt_sec = prev_b_dt
