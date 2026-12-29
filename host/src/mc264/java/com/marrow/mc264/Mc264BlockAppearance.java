@@ -506,6 +506,7 @@ public final class Mc264BlockAppearance {
         RandomSource rng = RandomSource.create(BAKE_RNG_SEED);
         List<BlockStateModelPart> parts = new ArrayList<>(8);
         IdentityHashMap<BakedQuad, double[]> quadColorCache = new IdentityHashMap<>(4096);
+        BlockAppearanceCodec.UvAverageCache uvCache = new BlockAppearanceCodec.UvAverageCache();
         FaceAccumulator[] faces = new FaceAccumulator[BlockAppearanceCodec.FACE_COUNT];
         for (int f = 0; f < faces.length; f++) {
             faces[f] = new FaceAccumulator();
@@ -574,7 +575,7 @@ public final class Mc264BlockAppearance {
                         for (int q = 0; q < quads.size(); q++) {
                             accumulateQuad(
                                 state, quads.get(q), faceIdx, true, blockColors, thumbs,
-                                quadColorCache, probeA, probeB, faces, tintOut, stats
+                                quadColorCache, uvCache, probeA, probeB, faces, tintOut, stats
                             );
                         }
                     }
@@ -590,7 +591,7 @@ public final class Mc264BlockAppearance {
                         int faceIdx = qd != null ? qd.get3DDataValue() : BlockAppearanceCodec.FACE_UP;
                         accumulateQuad(
                             state, quad, faceIdx, false, blockColors, thumbs,
-                            quadColorCache, probeA, probeB, faces, tintOut, stats
+                            quadColorCache, uvCache, probeA, probeB, faces, tintOut, stats
                         );
                     }
                 }
@@ -838,6 +839,7 @@ public final class Mc264BlockAppearance {
         BlockColors blockColors,
         Map<Identifier, SpriteThumb> thumbs,
         IdentityHashMap<BakedQuad, double[]> quadColorCache,
+        BlockAppearanceCodec.UvAverageCache uvCache,
         TintProbeGetter probeA,
         TintProbeGetter probeB,
         FaceAccumulator[] faces,
@@ -918,7 +920,6 @@ public final class Mc264BlockAppearance {
         }
         double[] lin = quadColorCache.get(quad);
         if (lin == null) {
-            lin = new double[4];
             SpriteThumb thumb = thumbs.get(sprite.contents().name());
             if (thumb != null) {
                 float su0 = sprite.getU0();
@@ -949,10 +950,12 @@ public final class Mc264BlockAppearance {
                             vMax = lv;
                         }
                     }
-                    BlockAppearanceCodec.averageUvRectLinear(thumb, uMin, vMin, uMax, vMax, lin);
+                    lin = uvCache.averageShared(thumb, uMin, vMin, uMax, vMax);
                 } else {
-                    BlockAppearanceCodec.averageUvRectLinear(thumb, 0.0f, 0.0f, 1.0f, 1.0f, lin);
+                    lin = uvCache.averageShared(thumb, 0.0f, 0.0f, 1.0f, 1.0f);
                 }
+            } else {
+                lin = uvCache.averageShared(null, 0.0f, 0.0f, 1.0f, 1.0f);
             }
             quadColorCache.put(quad, lin);
         }

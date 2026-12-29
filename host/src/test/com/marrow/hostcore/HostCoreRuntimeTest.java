@@ -12034,6 +12034,47 @@ public final class HostCoreRuntimeTest {
         checkEq(topHalf, BlockAppearanceCodec.averageUvRectRgba(thumb, 1.0f, 0.5f, 0.0f, 0.0f), "i362: inverted UV");
         checkEq(0, BlockAppearanceCodec.averageUvRectRgba(thumb, 0.0f, 0.5f, 0.5f, 1.0f), "i362: transparent texel -> 0");
 
+        // #3745: UvAverageCache reuses exact (SpriteThumb identity, raw UV bits) results and isolates averageInto.
+        {
+            BlockAppearanceCodec.UvAverageCache uvc = new BlockAppearanceCodec.UvAverageCache(4);
+            double[] z1 = uvc.averageShared(null, 0.0f, 0.0f, 1.0f, 1.0f);
+            double[] z2 = uvc.averageShared(null, 0.2f, 0.2f, 0.8f, 0.8f);
+            check(z1 == z2 && Arrays.equals(z1, new double[4]), "i3745: null thumb returns shared zeros");
+
+            double[] expect = new double[4];
+            BlockAppearanceCodec.averageUvRectLinear(thumb, 0.125f, 0.0f, 0.875f, 0.5f, expect);
+            double[] a1 = uvc.averageShared(thumb, 0.125f, 0.0f, 0.875f, 0.5f);
+            double[] a2 = uvc.averageShared(thumb, 0.125f, 0.0f, 0.875f, 0.5f);
+            check(a1 == a2 && Arrays.equals(a1, expect), "i3745: exact hit reuses array and matches linear average");
+
+            // Distinct raw float bits (-0.0f vs +0.0f) and distinct SpriteThumb identity do not alias.
+            double[] negZ = uvc.averageShared(thumb, 0.125f, -0.0f, 0.875f, 0.5f);
+            check(negZ != a1 && Arrays.equals(negZ, expect), "i3745: -0.0f uses distinct raw-bit key");
+            BlockAppearanceCodec.SpriteThumb thumbCopy = new BlockAppearanceCodec.SpriteThumb(2, 2, bw.clone(), false);
+            double[] c1 = uvc.averageShared(thumbCopy, 0.125f, 0.0f, 0.875f, 0.5f);
+            check(c1 != a1 && Arrays.equals(c1, expect), "i3745: distinct SpriteThumb identity does not alias");
+
+            // averageInto copies into caller scratch so tint multiplication cannot corrupt cached values.
+            double[] scratch = new double[4];
+            uvc.averageInto(thumb, 0.0f, 0.0f, 1.0f, 1.0f, scratch);
+            double[] fullExpect = new double[4];
+            BlockAppearanceCodec.averageUvRectLinear(thumb, 0.0f, 0.0f, 1.0f, 1.0f, fullExpect);
+            check(Arrays.equals(scratch, fullExpect), "i3745: averageInto matches");
+            scratch[0] = -99.0;
+            check(Arrays.equals(uvc.averageShared(thumb, 0.0f, 0.0f, 1.0f, 1.0f), fullExpect),
+                "i3745: mutating averageInto output leaves cache intact");
+
+            // Eviction and non-finite UVs remain exact against averageUvRectLinear.
+            for (int k = 0; k < 16; k++) {
+                float u0 = k == 15 ? Float.NaN : k * 0.05f;
+                float u1 = k == 14 ? Float.POSITIVE_INFINITY : 1.0f - k * 0.02f;
+                double[] ref = new double[4];
+                BlockAppearanceCodec.averageUvRectLinear(thumb, u0, 0.1f, u1, 0.9f, ref);
+                check(Arrays.equals(uvc.averageShared(thumb, u0, 0.1f, u1, 0.9f), ref),
+                    "i3745: exact after eviction k=" + k);
+            }
+        }
+
         // Downsample 32x32 ARGB -> 16x16 thumbnail.
         BlockAppearanceCodec.SpriteThumb ds = BlockAppearanceCodec.captureThumbFromArgb(
             32, 32, (x, y) -> (y < 16) ? 0xFFFF_0000 : 0x8000_00FF, true

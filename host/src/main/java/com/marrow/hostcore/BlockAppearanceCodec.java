@@ -382,6 +382,87 @@ public final class BlockAppearanceCodec {
         }
     }
 
+    /**
+     * Bounded, single-threaded, bake-local direct-mapped cache of untinted
+     * {@link #averageUvRectLinear} results keyed by {@link SpriteThumb} object identity and exact
+     * raw {@code float} bits of {@code (u0, v0, u1, v1)}.
+     *
+     * <p>Hits allocate zero bytes. Arrays returned by {@link #averageShared} are shared across hits
+     * and must be treated as read-only; callers that apply tint or otherwise mutate the result
+     * should use {@link #averageInto}. Discard the cache after each bake or atlas replacement.
+     */
+    public static final class UvAverageCache {
+        /** Default power-of-two slot count for a full {@code MBA1} bake. */
+        public static final int DEFAULT_CAPACITY = 4096;
+        private static final int MAX_CAPACITY = 65536;
+        private static final double[] ZERO_LINEAR = new double[4];
+
+        private final SpriteThumb[] thumbs;
+        private final long[] uvMin;
+        private final long[] uvMax;
+        private final double[][] values;
+        private final int mask;
+
+        /** Creates a cache with {@link #DEFAULT_CAPACITY} slots. */
+        public UvAverageCache() {
+            this(DEFAULT_CAPACITY);
+        }
+
+        /** Creates a cache whose slot count is rounded up to a power of two in {@code 1..65536}. */
+        public UvAverageCache(int requestedCapacity) {
+            int cap = 1;
+            int target = Math.max(1, Math.min(MAX_CAPACITY, requestedCapacity));
+            while (cap < target) {
+                cap <<= 1;
+            }
+            this.thumbs = new SpriteThumb[cap];
+            this.uvMin = new long[cap];
+            this.uvMax = new long[cap];
+            this.values = new double[cap][];
+            this.mask = cap - 1;
+        }
+
+        private static long packBits(float a, float b) {
+            return ((long) Float.floatToRawIntBits(a) << 32) | (Float.floatToRawIntBits(b) & 0xFFFF_FFFFL);
+        }
+
+        /**
+         * Returns a shared, read-only 4-element linear {@code [r, g, b, a]} array for
+         * {@code (thumb, u0, v0, u1, v1)}. Returns a shared zero array when {@code thumb} is null.
+         */
+        public double[] averageShared(SpriteThumb thumb, float u0, float v0, float u1, float v1) {
+            if (thumb == null) {
+                return ZERO_LINEAR;
+            }
+            long lo = packBits(u0, v0);
+            long hi = packBits(u1, v1);
+            long h = (lo ^ Long.rotateLeft(hi, 17) ^ (System.identityHashCode(thumb) & 0xFFFF_FFFFL))
+                * 0x9E37_79B9_7F4A_7C15L;
+            h ^= h >>> 30;
+            h *= 0xBF58_476D_1CE4_E5B9L;
+            int slot = (int) (h ^ (h >>> 27)) & mask;
+            if (thumbs[slot] == thumb && uvMin[slot] == lo && uvMax[slot] == hi) {
+                return values[slot];
+            }
+            double[] out = new double[4];
+            averageUvRectLinear(thumb, u0, v0, u1, v1, out);
+            thumbs[slot] = thumb;
+            uvMin[slot] = lo;
+            uvMax[slot] = hi;
+            values[slot] = out;
+            return out;
+        }
+
+        /** Copies the cached untinted linear {@code [r, g, b, a]} average into {@code out4[0..3]}. */
+        public void averageInto(SpriteThumb thumb, float u0, float v0, float u1, float v1, double[] out4) {
+            double[] v = averageShared(thumb, u0, v0, u1, v1);
+            out4[0] = v[0];
+            out4[1] = v[1];
+            out4[2] = v[2];
+            out4[3] = v[3];
+        }
+    }
+
     /** Convenience wrapper returning {@link #averageUvRectLinear} packed as sRGB {@code 0xRRGGBBAA}. */
     public static int averageUvRectRgba(SpriteThumb thumb, float u0, float v0, float u1, float v1) {
         double[] out = new double[4];
