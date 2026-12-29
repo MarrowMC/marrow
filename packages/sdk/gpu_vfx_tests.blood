@@ -819,3 +819,133 @@ test "issue_2344_vfx_vertex_writer_zero_alloc_and_simhost_roundtrip" {
     })
     assert ok
 }
+
+priv fn gv_2402_ref_encode_mesh_draw(mesh_id: u32, instances: [MeshInstance]) -> Vec<u8> {
+    let w: prim.ByteWriter = prim.ByteWriter.with_capacity(8u64 + instances.len() * wire.MESH_INSTANCE_BYTES)
+    w.push_u32_le(mesh_id)
+    w.push_u32_le(instances.len().to_u32())
+    for i in 0u64..instances.len() {
+        let inst: MeshInstance = instances[i]
+        for k in 0u64..4u64 { w.push_f32_le(inst.rel_pos_sx[k]) }
+        for q in 0u64..4u64 { w.push_f32_le(inst.quat[q]) }
+        w.push_f32_le(inst.scale_yz[0u64])
+        w.push_f32_le(inst.scale_yz[1u64])
+        for u in 0u64..4u64 { w.push_u16_le(inst.uv_rect[u]) }
+        w.push_u32_le(inst.rgba_le)
+        for l in 0u64..4u64 { w.push_u8(inst.light_mat[l]) }
+        for m in 0u64..4u64 { w.push_u16_le(inst.meta[m]) }
+    }
+    w.into_vec()
+}
+
+priv fn gv_2402_make_instances(n: u64) -> Vec<MeshInstance> {
+    let out: Vec<MeshInstance> = Vec.with_capacity<MeshInstance>(n)
+    for i in 0u64..n {
+        let f: f32 = i.to_f32() * 0.125f32
+        let inst: MeshInstance = MeshInstance {
+            rel_pos_sx: [f, -2.5f32 - f, f * 0.5f32, 1.25f32],
+            quat: [0.1f32, -0.2f32, 0.3f32, 0.9f32],
+            scale_yz: [0.75f32, 2.0f32],
+            uv_rect: [
+                (i & 0xFFFFu64).to_u16(),
+                ((i * 7u64 + 3u64) & 0xFFFFu64).to_u16(),
+                ((i * 13u64 + 100u64) & 0xFFFFu64).to_u16(),
+                65535u16,
+            ],
+            rgba_le: ((0x1234_5678u64 + i * 0x0101_0103u64) & 0xFFFF_FFFFu64).to_u32(),
+            light_mat: [240u8, 192u8, (i & 0xFFu64).to_u8(), 255u8],
+            meta: [(i & 0xFFu64).to_u16(), 17u16, 3u16, 9u16],
+        }
+        out.push(inst)
+    }
+    out
+}
+
+priv layer Gv2402CheckInvoker(expect_hash: u64, expect_len: u64): VtableInvoker {
+    fn on_error(ctx: VtableCallCtx, _svc_id: u32, _op: u32, _code: i32) {
+        assert (ctx.granted_caps & abi_vtable.SVC_BIT_GPU) == 0u64
+    }
+    fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut _out: [u8]) -> i32 {
+        assert svc_id == abi_vtable.SVC_GPU && op == OP_GPU_MESH_DRAW_INSTANCED
+        assert in_bytes.len() == expect_len
+        assert std.hash.xxh64(in_bytes, 0u64) == expect_hash
+        0i32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn gv_2402_encode_and_dispatch_zero_alloc(
+    mesh_id: u32,
+    insts: [MeshInstance],
+    mut dst: [u8],
+    expect_hash: u64,
+    expect_len: u64,
+    dispatch_layer: bool,
+) -> u64 {
+    let written: u64 = encode_mesh_draw_req_into(mut dst, mesh_id, insts)
+    if dispatch_layer {
+        let granted: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+        let denied: VtableCallCtx = mock_ctx(0u64)
+        provide { marrow.VtableInvoker = Gv2402CheckInvoker(expect_hash, expect_len) } {
+            provide { marrow.Gpu = BmodGpuLayer(granted) } {
+                Gpu.mesh_draw_instanced(mesh_id, insts)
+            }
+            provide { marrow.Gpu = BmodGpuLayer(denied) } {
+                Gpu.mesh_draw_instanced(mesh_id, insts)
+            }
+        }
+    }
+    written
+}
+
+test "issue_2402_mesh_draw_encode_into_byte_identical_and_zero_alloc" {
+    assert MESH_DRAW_REQ_HDR_WIRE_BYTES == 8u64
+    assert mesh_draw_req_byte_len(0u64) == .Some(8u64)
+    assert mesh_draw_req_byte_len(1u64) == .Some(72u64)
+    assert mesh_draw_req_byte_len(std.u32.MAX.to_u64()) == .Some(8u64 + std.u32.MAX.to_u64() * 64u64)
+    assert mesh_draw_req_byte_len(std.u32.MAX.to_u64() + 1u64) is .None
+    assert mesh_draw_req_byte_len(std.u64.MAX) is .None
+
+    let all: Vec<MeshInstance> = gv_2402_make_instances(512u64)
+    let av: [MeshInstance] = all.view_of()
+    let scratch: Vec<u8> = Vec.filled<u8>(8u64 + 512u64 * 64u64, 0xA5u8)
+    let sizes: [u64; 9] = [0u64, 1u64, 4u64, 5u64, 32u64, 33u64, 256u64, 257u64, 512u64]
+    for si in 0u64..9u64 {
+        let n: u64 = sizes[si]
+        let mid: u32 = 42u32 + si.to_u32()
+        let sub: [MeshInstance] = av[0u64..n]
+        let want: Vec<u8> = gv_2402_ref_encode_mesh_draw(mid, sub)
+        let want_hash: u64 = std.hash.xxh64(want.view_of(), 0u64)
+        let want_len: u64 = want.len()
+
+        // Zero-alloc encode_into for all sizes, plus zero-alloc BmodGpuLayer dispatch up to 256 instances.
+        let used: u64 = gv_2402_encode_and_dispatch_zero_alloc(
+            mid, sub, mut scratch.view_of_mut(), want_hash, want_len, n <= 256u64,
+        )
+        assert used == want_len
+        assert std.bytes.eq(scratch.view_of()[0u64..used], want.view_of())
+
+        // Owning encode_mesh_draw_req and decode round-trip stay byte-identical.
+        let owned: Vec<u8> = encode_mesh_draw_req(mid, sub)
+        assert std.bytes.eq(owned.view_of(), want.view_of())
+        let .Some((d_mid, d_insts)) = decode_mesh_draw_req(owned.view_of()) else { assert false; return }
+        assert d_mid == mid && d_insts.len() == n
+
+        // Above 256 instances, BmodGpuLayer still emits one byte-identical vtable call.
+        if n > 256u64 {
+            let granted: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_GPU)
+            provide { marrow.VtableInvoker = Gv2402CheckInvoker(want_hash, want_len) } {
+                provide { marrow.Gpu = BmodGpuLayer(granted) } {
+                    Gpu.mesh_draw_instanced(mid, sub)
+                }
+            }
+        }
+    }
+
+    // Undersized destination returns 0 with zero partial mutation.
+    let guard: [u8; 72] = [0x5Au8; 72]
+    assert encode_mesh_draw_req_into(mut guard[0u64..0u64], 7u32, av[0u64..0u64]) == 0u64
+    assert encode_mesh_draw_req_into(mut guard[0u64..7u64], 7u32, av[0u64..0u64]) == 0u64
+    assert encode_mesh_draw_req_into(mut guard[0u64..71u64], 7u32, av[0u64..1u64]) == 0u64
+    for i in 0u64..72u64 { assert guard[i] == 0x5Au8 }
+}

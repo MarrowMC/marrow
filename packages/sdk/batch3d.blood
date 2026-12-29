@@ -150,6 +150,7 @@ pub fn MeshInstance.identity() -> MeshInstance {
 
 /// Serializes an already camera-relative `MeshInstance` (64 B) in exact little-endian
 /// layout into `out` at `off`. Performs zero heap allocations. Traps if `off + 64 > out.len()`.
+@budget(max_heap_allocs: 0)
 pub fn write_mesh_instance_rel_le(mut out: [u8], off: u64, inst: MeshInstance) {
     wire.put_f32_le(mut out, off + 0u64, inst.rel_pos_sx[0])
     wire.put_f32_le(mut out, off + 4u64, inst.rel_pos_sx[1])
