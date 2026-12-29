@@ -2410,6 +2410,36 @@ test "issue_3553_encode_tree_json_marks_oversized_ids_unaddressable" {
     assert find_node_bounds(ctx, "mod:rescue/${stem}") is .Some(_)
 }
 
+test "issue_3549_encode_tree_json_emits_visible_bounds_when_clipped" {
+    let r: marrow.Rect = marrow.Rect { x: 100.0f32, y: 100.0f32, w: 100.0f32, h: 18.0f32 }
+    for edge in [100.0f32, 192.0f32] {
+        let ctx: UiContext = UiContext.new()
+        begin_frame_logical(mut ctx, 2560i32, 1440i32, 3.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+        let _ = push_clip(mut ctx, marrow.Rect { x: edge, y: 100.0f32, w: 8.0f32, h: 18.0f32 })
+        let _ = button(mut ctx, "launch", "Launch", r)
+        pop_clip(mut ctx)
+        let js: str = encode_tree_json(ctx)
+        let c: std.json.Cursor = std.json.Cursor.new(js)
+        let ok: bool = try {
+            let n0: std.json.Cursor = c.field("nodes")?.index(0u64)?
+            let vb: std.json.Cursor = n0.field("visible_bounds")?
+            n0.field("visible")?.as_bool()? == true
+                && vb.field("x")?.as_f64()? == edge.to_f64()
+                && vb.field("y")?.as_f64()? == 100.0f64
+                && vb.field("w")?.as_f64()? == 8.0f64
+                && vb.field("h")?.as_f64()? == 18.0f64
+        } catch {
+            std.json.Bad { .. } => false,
+        }
+        assert ok
+    }
+    // Unclipped nodes omit visible_bounds to keep /tree compact.
+    let u: UiContext = UiContext.new()
+    begin_frame_logical(mut u, 2560i32, 1440i32, 3.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    let _ = button(mut u, "full", "Full", r)
+    assert !encode_tree_json(u).contains("visible_bounds")
+}
+
 test "issue_2958_multiline_glyph_run_and_text_bounds_height_and_clip" {
     let ctx: UiContext = UiContext.new()
     begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)

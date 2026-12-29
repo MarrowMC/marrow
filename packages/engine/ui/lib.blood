@@ -657,6 +657,8 @@ pub struct UiNode {
     pub visible: bool
     /// Logical GUI bounds occupied by the widget.
     pub bounds: marrow.Rect
+    /// Clipped visible logical GUI bounds when partially clipped by the active scissor rect.
+    pub visible_bounds: Option<marrow.Rect> = .None
 }
 
 /// Distribution mode for multi-slot container drag-split previews.
@@ -4701,7 +4703,15 @@ priv fn record_node_raw(
     bounds: marrow.Rect,
 ) {
     let safe_bounds: marrow.Rect = sanitize_rect(bounds)
-    let vis: bool = rect_visible(ctx, safe_bounds)
+    let clipped: marrow.Rect = intersect_rect(safe_bounds, effective_clip(ctx))
+    let vis: bool = clipped.w > 0.0f32 && clipped.h > 0.0f32
+    let vis_bounds: Option<marrow.Rect> = if vis
+        && (clipped.x != safe_bounds.x || clipped.y != safe_bounds.y || clipped.w != safe_bounds.w || clipped.h != safe_bounds.h)
+    {
+        .Some(clipped)
+    } else {
+        .None
+    }
     if ctx.current_layer == LAYER_POPOVER && vis {
         push_popover_rect(mut ctx, safe_bounds)
     }
@@ -4717,6 +4727,7 @@ priv fn record_node_raw(
         focused
         visible: vis
         bounds: safe_bounds
+        visible_bounds: vis_bounds
     })
 }
 
@@ -5792,6 +5803,18 @@ pub fn record_text_node(mut ctx: UiContext, id: str, content: str, bounds: marro
             && safe_bounds.y >= c.y
             && safe_bounds.y <= c.y + c.h
     }
+    let vis_bounds: Option<marrow.Rect> = if vis && safe_bounds.w > 0.0f32 {
+        let clipped: marrow.Rect = intersect_rect(safe_bounds, effective_clip(ctx))
+        if clipped.w > 0.0f32 && clipped.h > 0.0f32
+            && (clipped.x != safe_bounds.x || clipped.y != safe_bounds.y || clipped.w != safe_bounds.w || clipped.h != safe_bounds.h)
+        {
+            .Some(clipped)
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
     ctx.nodes.push(UiNode {
         id: full_id
         role: marrow.UiRole.Text
@@ -5803,6 +5826,7 @@ pub fn record_text_node(mut ctx: UiContext, id: str, content: str, bounds: marro
         focused: false
         visible: vis
         bounds: safe_bounds
+        visible_bounds: vis_bounds
     })
 }
 
@@ -6858,7 +6882,19 @@ pub fn encode_tree_json(ctx: UiContext) -> str {
         push_fixed_f32(mut out, node.bounds.w, true)
         out.push_str(",\"h\":")
         push_fixed_f32(mut out, node.bounds.h, true)
-        out.push_str("}}")
+        out.push_byte('}')
+        if node.visible && node.visible_bounds is .Some(vb) {
+            out.push_str(",\"visible_bounds\":{\"x\":")
+            push_fixed_f32(mut out, vb.x, true)
+            out.push_str(",\"y\":")
+            push_fixed_f32(mut out, vb.y, true)
+            out.push_str(",\"w\":")
+            push_fixed_f32(mut out, vb.w, true)
+            out.push_str(",\"h\":")
+            push_fixed_f32(mut out, vb.h, true)
+            out.push_byte('}')
+        }
+        out.push_byte('}')
         i += 1u64
     }
     out.push_str("]}")

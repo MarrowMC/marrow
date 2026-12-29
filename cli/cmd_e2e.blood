@@ -10078,7 +10078,24 @@ priv fn e2e_find_tree_node_center(tree_json: str, filt: E2eTreeFilter, kind_name
             }
             continue
         }
-        let bo: Option<std.json.Cursor> = try { nc.opt_field("bounds")? } catch { std.json.Bad { .. } => .None }
+        let vbo: Option<std.json.Cursor> = try {
+            match nc.opt_field("visible_bounds")? {
+                .Some(vc) => if vc.kind()? == .Null { .None } else { .Some(vc) },
+                .None => .None,
+            }
+        } catch {
+            std.json.Bad { .. } => {
+                bad_bounds_msg = "node '${cid}' has malformed 'visible_bounds'"
+                continue
+            },
+        }
+        let use_vb: bool = vbo is .Some(_)
+        let rect_label: str = if use_vb { "visible_bounds" } else { "bounds" }
+        let bo: Option<std.json.Cursor> = if use_vb {
+            vbo
+        } else {
+            try { nc.opt_field("bounds")? } catch { std.json.Bad { .. } => .None }
+        }
         let .Some(bc) = bo else {
             bad_bounds_msg = "node '${cid}' missing 'bounds'"
             continue
@@ -10088,7 +10105,7 @@ priv fn e2e_find_tree_node_center(tree_json: str, filt: E2eTreeFilter, kind_name
         let bw: f64 = try { bc.field("w")?.as_f64()? } catch { std.json.Bad { .. } => std.f64.NAN }
         let bh: f64 = try { bc.field("h")?.as_f64()? } catch { std.json.Bad { .. } => std.f64.NAN }
         if !std.f64.is_finite(bx) || !std.f64.is_finite(by) || !std.f64.is_finite(bw) || !std.f64.is_finite(bh) || !(bw > 0.0f64) || !(bh > 0.0f64) {
-            bad_bounds_msg = "node '${cid}' has non-positive or invalid bounds (x=${fmt_f64_2(bx)}, y=${fmt_f64_2(by)}, w=${fmt_f64_2(bw)}, h=${fmt_f64_2(bh)})"
+            bad_bounds_msg = "node '${cid}' has non-positive or invalid ${rect_label} (x=${fmt_f64_2(bx)}, y=${fmt_f64_2(by)}, w=${fmt_f64_2(bw)}, h=${fmt_f64_2(bh)})"
             continue
         }
         let cx: f64 = bx + bw * 0.5f64
@@ -15516,6 +15533,25 @@ test "cli_e2e_rejects_unknown_step_and_assertion_keys" {
     assert parse_e2e_scenario_json("{\"id\":\"cs_ok\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"type\":\"state\"}],\"assertions\":[{\"type\":\"conduit_state\",\"pos\":[1,64,3],\"types\":4,\"facade_paint\":\"minecraft:stone\",\"east_wrench_disabled\":true,\"phase\":\"p\"}]}") is .Ok
     assert parse_e2e_scenario_json("{\"id\":\"cs_bad\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"type\":\"state\"}],\"assertions\":[{\"type\":\"conduit_state\",\"pos\":[1,64,3],\"bogus\":[1,2]}]}") is .Err
     assert eval_e2e_conduit_state("{\"conduits\":[{\"pos\":[1,64,3],\"types\":4}]}", "{\"type\":\"conduit_state\",\"pos\":[1,64,3],\"types\":4,\"label\":\"x\"}") is .Err
+}
+
+test "cli_issue_3549_click_and_hover_node_use_visible_bounds" {
+    let left_tree: str = "{\"nodes\":[{\"id\":\"mod:rescue/launch\",\"role\":\"button\",\"visible\":true,\"bounds\":{\"x\":100,\"y\":100,\"w\":100,\"h\":18},\"visible_bounds\":{\"x\":100,\"y\":100,\"w\":8,\"h\":18}}]}"
+    let right_tree: str = "{\"nodes\":[{\"id\":\"mod:rescue/launch\",\"role\":\"button\",\"visible\":true,\"bounds\":{\"x\":100,\"y\":100,\"w\":100,\"h\":18},\"visible_bounds\":{\"x\":192,\"y\":100,\"w\":8,\"h\":18}}]}"
+    let bad_tree: str = "{\"nodes\":[{\"id\":\"mod:rescue/launch\",\"role\":\"button\",\"visible\":true,\"bounds\":{\"x\":100,\"y\":100,\"w\":100,\"h\":18},\"visible_bounds\":{\"x\":100,\"y\":100,\"w\":0,\"h\":18}}]}"
+    let spec: str = "{\"id\":\"mod:rescue/launch\"}"
+
+    let .Ok((_, lcx, lcy, _)) = eval_e2e_find_click_node(left_tree, spec) else { assert false; return }
+    assert lcx == 104.0f64 && lcy == 109.0f64
+    let .Ok((_, rcx, rcy, _)) = eval_e2e_find_click_node(right_tree, spec) else { assert false; return }
+    assert rcx == 196.0f64 && rcy == 109.0f64
+    let .Ok((_, lhx, lhy, _)) = eval_e2e_find_hover_node(left_tree, spec) else { assert false; return }
+    assert lhx == 104.0f64 && lhy == 109.0f64
+    let .Ok((_, rhx, rhy, _)) = eval_e2e_find_hover_node(right_tree, spec) else { assert false; return }
+    assert rhx == 196.0f64 && rhy == 109.0f64
+    // Non-positive visible_bounds fails closed instead of falling back to clipped-out bounds.
+    let .Err(bmsg) = eval_e2e_find_click_node(bad_tree, spec) else { assert false; return }
+    assert bmsg.contains("visible_bounds")
 }
 
 test "cli_e2e_hover_node_matching_errors_and_mock_http" {
