@@ -4500,6 +4500,12 @@ public final class Mc264Hooks {
                 ADAPTER, "onClientDisconnect", "(Lnet/minecraft/client/Minecraft;)V", Arg.THIS),
             Hook.tail("onResourceLoadFinished", "(Lnet/minecraft/client/GameLoadCookie;)V",
                 BLOCK_APPEARANCE, "onResourceLoadFinished", "(Lnet/minecraft/client/Minecraft;)V", Arg.THIS),
+            // #2271: run on_frame_begin before GameRenderer.update (Camera.update) and extract so
+            // Gpu.set_detached_camera takes effect on the same frame as posed block scenes and
+            // camera_matrices, while skipping grabPanoramixScreenshot (which calls update without render).
+            Hook.beforeInvoke("renderFrame", "(Z)V",
+                InvokeMatch.first(CLS_GAME_RENDERER, "update", "(Lnet/minecraft/client/DeltaTracker;)V"),
+                ADAPTER, "onFrameBegin", "()V"),
             Hook.head("tick", "()V",
                 DETACHED_CAM, "onClientTickHead", "(Lnet/minecraft/client/Minecraft;)V", Arg.THIS),
             Hook.headVeto("shouldEntityAppearGlowing", "(Lnet/minecraft/world/entity/Entity;)Z",
@@ -4801,7 +4807,6 @@ public final class Mc264Hooks {
                 ENTITY_CARRIER_CLIENT, "onBeforeExtract",
                 "(Lnet/minecraft/client/DeltaTracker;Z)V",
                 Arg.aload(1), Arg.iload(2)),
-            Hook.head("render", "()V", ADAPTER, "onFrameBegin", "()V"),
             // Ui.entity_ex ENTITY_UI_HUD_LAYER (#1818): flush HUD-layer 3D entity previews right
             // before vanilla GuiRenderer.render() so they stay below chat, F3, toasts, and screens.
             Hook.beforeInvoke("render", "()V",

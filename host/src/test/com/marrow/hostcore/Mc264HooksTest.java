@@ -12291,6 +12291,10 @@ public final class Mc264HooksTest {
             Set<String> hud3dInv = methodInvokes(patched, "render3dHud", hud3dDesc);
             check(hud3dInv.contains(Mc264Hooks.ADAPTER + ".onAfterRenderItemInHand"),
                 "patched 26.4.1 GameRenderer.render3dHud invokes onAfterRenderItemInHand: " + hud3dInv);
+            Set<String> grFrameInv = methodInvokes(patched, "render", "()V");
+            check(!grFrameInv.contains(Mc264Hooks.ADAPTER + ".onFrameBegin")
+                    && grFrameInv.contains(Mc264Hooks.ADAPTER + ".onFrameEnd"),
+                "i2271: GameRenderer.render no longer calls onFrameBegin and still calls onFrameEnd: " + grFrameInv);
             check(invokesBefore(patched, "render", "()V",
                     Mc264Hooks.ADAPTER + ".onBeforeGuiRender",
                     Mc264Hooks.CLS_GUI_RENDERER + ".render"),
@@ -15168,6 +15172,14 @@ public final class Mc264HooksTest {
             check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                 "dedicated server skips patching 26.4.1 ClientConfigurationPacketListenerImpl");
         } else if (Mc264Hooks.CLS_MINECRAFT.equals(internal)) {
+            check(invokesBefore(patched, "renderFrame", "(Z)V",
+                    Mc264Hooks.ADAPTER + ".onFrameBegin",
+                    Mc264Hooks.CLS_GAME_RENDERER + ".update"),
+                "i2271: patched 26.4.1 Minecraft.renderFrame calls onFrameBegin before GameRenderer.update");
+            check(!methodInvokes(patched, "grabPanoramixScreenshot",
+                    "(Ljava/io/File;)Lnet/minecraft/network/chat/Component;")
+                    .contains(Mc264Hooks.ADAPTER + ".onFrameBegin"),
+                "i2271: patched 26.4.1 Minecraft.grabPanoramixScreenshot does not call onFrameBegin");
             check(methodInvokes(patched, "onResourceLoadFinished",
                     "(Lnet/minecraft/client/GameLoadCookie;)V")
                     .contains(Mc264Hooks.BLOCK_APPEARANCE + ".onResourceLoadFinished"),

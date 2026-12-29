@@ -11418,6 +11418,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 camOps.onCameraExtract(state);
             }
             ad.worldBridge.applyCameraOffset(state);
+            if (ad.runtime.isRenderFrameActive() || ad.runtime.isAgentEnabled()) {
+                ad.worldBridge.syncCamera(ad.client, ad.runtime.renderFrameSync());
+            }
             if (camOps != null) {
                 camOps.syncMatrices(ad.client, ad.runtime, state);
             }
