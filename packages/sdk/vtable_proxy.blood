@@ -16559,7 +16559,15 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.toasts.clear()
         let i: u64 = 0u64
         while i < st.client_texts.len() {
-            if st.client_texts[i].source >= SIM_TEXT_SCOREBOARD { st.client_texts[i].runs.clear() }
+            let src: u8 = st.client_texts[i].source
+            if src >= SIM_TEXT_SCOREBOARD
+                || src == CLIENT_TEXT_MESSAGE
+                || src == CLIENT_TEXT_SIDEBAR
+                || src == CLIENT_TEXT_TAB_ENTRY
+                || src == CLIENT_TEXT_TAB_TEXT
+            {
+                st.client_texts[i].runs.clear()
+            }
             i += 1u64
         }
         st.hud.boss_bars.clear()

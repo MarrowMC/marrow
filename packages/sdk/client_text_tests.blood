@@ -495,3 +495,35 @@ test "issue_2656_sim_tab_ping_and_sidebar_chars_scoped_per_mod_slot" {
         st.hidden_sidebar_chars.len()
     }) == 2u64
 }
+
+test "issue_2658_sim_clear_client_hud_clears_styled_hud_sources_only" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let seq: u64 = sim_push_client_message(s, MSG_KIND_SYSTEM, 0, 0, "Round")
+    assert seq != 0u64
+    let runs: Vec<u8> = Vec.new<u8>()
+    encode_text_run(mut runs, "Round", .Some(0xFFD700u32), 0u8, "")
+    let rlen: u32 = runs.len().to_u32()
+    sim_set_client_text(s, CLIENT_TEXT_MESSAGE, seq, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_SIDEBAR, 0u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_TAB_ENTRY, 0u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_TAB_TEXT, 0u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_ACCOUNT, 0u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_SCREEN_TITLE, 0u64, runs.view_of())
+
+    let out: [u8; 64] = [0u8; 64]
+    provide { SimHost(s) } {
+        assert Ui.client_text(CLIENT_TEXT_MESSAGE, seq, mut out) == rlen
+        assert Ui.client_text(CLIENT_TEXT_SIDEBAR, 0u64, mut out) == rlen
+        assert Ui.client_text(CLIENT_TEXT_TAB_ENTRY, 0u64, mut out) == rlen
+        assert Ui.client_text(CLIENT_TEXT_TAB_TEXT, 0u64, mut out) == rlen
+        sim_clear_client_hud(s)
+        assert Ui.client_text(CLIENT_TEXT_MESSAGE, seq, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_SIDEBAR, 0u64, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_TAB_ENTRY, 0u64, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_TAB_TEXT, 0u64, mut out) == 0u32
+        // Unrelated non-HUD sources stay intact.
+        assert Ui.client_text(CLIENT_TEXT_ACCOUNT, 0u64, mut out) == rlen
+        assert Ui.client_text(CLIENT_TEXT_SCREEN_TITLE, 0u64, mut out) == rlen
+    }
+}
