@@ -6708,7 +6708,7 @@ public final class RenderpearlTerrainAccel {
             boolean isMarrow = state.getBlock() instanceof MarrowBlockBases.MarrowBlockRef;
             boolean isSingleVariant = model != null && model.getClass() == SingleVariant.class;
             BlockModelAccel.SingleVariantMeta svMeta = (!DISABLE_FAST_MODEL_CULL && isSingleVariant && !isMarrow)
-                ? BlockModelAccel.extractSingleVariantMeta(model, scratchRandom, scratchParts)
+                ? modelScratch.getOrExtract((SingleVariant) model, scratchRandom, scratchParts)
                 : null;
             boolean noUnculled = !isMarrow && (svMeta != null ? svMeta.unculledQuads == null : hasNoUnculledQuads(model));
             entry = new ModelEntry(model, forceOpaque, noUnculled, isMarrow, isSingleVariant, svMeta);

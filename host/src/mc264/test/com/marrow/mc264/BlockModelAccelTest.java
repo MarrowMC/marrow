@@ -844,6 +844,45 @@ public final class BlockModelAccelTest {
             RenderpearlTerrainAccel.onLevelReset();
             BlockModelAccel.SingleVariantMeta m2 = ctx.modelScratch.getOrExtract(cube, ctx.scratchRandom, ctx.scratchParts);
             check(m1 != null && m2 != null && m1 != m2, "onLevelReset invalidates cached SingleVariantMeta");
+
+            // #3866: distinct BlockStates sharing one SingleVariant reuse one immutable SingleVariantMeta.
+            var noteStates = net.minecraft.world.level.block.Blocks.NOTE_BLOCK.getStateDefinition().getPossibleStates();
+            SingleVariant shared = buildCubeModel(true, -1);
+            SingleVariant other = buildCubeModel(false, 0);
+            SingleVariant custom = new SingleVariant(new CustomPart());
+            var map = new java.util.IdentityHashMap<net.minecraft.world.level.block.state.BlockState,
+                net.minecraft.client.renderer.block.dispatch.BlockStateModel>();
+            for (int i = 0; i < 25; i++) map.put(noteStates.get(i), shared);
+            map.put(noteStates.get(25), other);
+            map.put(noteStates.get(26), custom);
+            var set1 = new net.minecraft.client.renderer.block.BlockStateModelSet(map, shared);
+            var wctx = new RenderpearlTerrainAccel.CompileContext();
+            var entries = new java.util.IdentityHashMap<Object, Boolean>();
+            var first = wctx.getModelEntry(set1, true, noteStates.get(0));
+            check(first.singleVariantMeta != null, "i3866: shared meta extracted");
+            entries.put(first, Boolean.TRUE);
+            for (int i = 1; i < 25; i++) {
+                var ei = wctx.getModelEntry(set1, true, noteStates.get(i));
+                entries.put(ei, Boolean.TRUE);
+                check(ei.singleVariantMeta == first.singleVariantMeta, "i3866: state " + i + " shares SingleVariantMeta");
+            }
+            check(entries.size() == 25, "i3866: 25 distinct ModelEntry objects");
+            var eOther = wctx.getModelEntry(set1, true, noteStates.get(25));
+            check(eOther.singleVariantMeta != null && eOther.singleVariantMeta != first.singleVariantMeta,
+                "i3866: distinct SingleVariant gets distinct meta");
+            check(wctx.getModelEntry(set1, true, noteStates.get(26)).singleVariantMeta == null,
+                "i3866: custom part stays null");
+            var eCutout = wctx.getModelEntry(set1, false, noteStates.get(0));
+            check(eCutout != first && eCutout.singleVariantMeta == first.singleVariantMeta,
+                "i3866: cutout toggle refreshes ModelEntry while reusing meta on same modelSet");
+            var set2 = new net.minecraft.client.renderer.block.BlockStateModelSet(map, shared);
+            var eSwap = wctx.getModelEntry(set2, false, noteStates.get(0));
+            check(eSwap.singleVariantMeta != null && eSwap.singleVariantMeta != first.singleVariantMeta,
+                "i3866: modelSet swap invalidates shared meta");
+            RenderpearlTerrainAccel.onLevelReset();
+            var eEpoch = wctx.getModelEntry(set2, false, noteStates.get(1));
+            check(eEpoch.singleVariantMeta != null && eEpoch.singleVariantMeta != eSwap.singleVariantMeta,
+                "i3866: epoch bump invalidates shared meta on miss");
         }
     }
 
