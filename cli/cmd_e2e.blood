@@ -2610,10 +2610,10 @@ priv fn e2e_act_validate_key(c: std.json.Cursor, bctx: str) -> Result<(bool, u64
             let cv: u64 = try {
                 cc.as_u64()?
             } catch {
-                std.json.Bad { .. } => return .Err("${bctx}.code: expected integer in 1..=65535"),
+                std.json.Bad { .. } => return .Err("${bctx}.code: expected mapped GLFW key code integer in 32..=348"),
             }
-            if cv == 0u64 || cv >= 65536u64 {
-                return .Err("${bctx}.code: must be in 1..=65535")
+            if cv == 0u64 || cv > 348u64 || !manifest.is_valid_keybind_glfw_key(cv.to_u16()) {
+                return .Err("${bctx}.code: unsupported GLFW key code ${cv} (expected a mapped key in 32..=348)")
             }
         },
         .None => {
@@ -17457,4 +17457,23 @@ test "cli_issue_3783_e2e_and_drive_accept_sdk_keyboard_labels" {
     // `marrow drive act key RightBracket tap` forwards the label cleanly.
     let .Ok { value: dp } = parse_drive_args(["drive", "act", "key", "RightBracket", "tap"], ".") else { assert false; return }
     assert dp.path == "/act" && dp.body.contains("\"RightBracket\"")
+}
+
+test "cli_issue_3850_e2e_rejects_unmapped_numeric_key_codes" {
+    for code in [0u32, 1u32, 32u32, 33u32, 87u32, 97u32, 255u32, 314u32, 340u32, 348u32, 349u32, 65535u32] {
+        let valid: bool = code == 32u32 || code == 87u32 || code == 340u32 || code == 348u32
+        for nested in [false, true] {
+            let k: str = "{\"tick\":0,\"type\":\"key\",\"code\":${code}}"
+            let body: str = if nested { "{\"type\":\"sequence\",\"actions\":[${k}]}" } else { k.clone() }
+            let doc: str = e2e_t2667_wrap_step("/act", body, false)
+            if valid {
+                let .Ok(sc) = parse_e2e_scenario_json(doc) else { assert false; return }
+                assert e2e_validate_strict_input_doc(doc, sc) is .Ok
+            } else {
+                let .Err(err) = parse_e2e_scenario_json(doc) else { assert false; return }
+                assert err.contains(".code")
+                if nested { assert err.contains("actions[0].code") }
+            }
+        }
+    }
 }
