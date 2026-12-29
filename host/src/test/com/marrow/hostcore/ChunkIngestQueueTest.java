@@ -81,10 +81,66 @@ public final class ChunkIngestQueueTest {
         check(!sq.hasPendingColumnSections(0, 11, 12), "2979: pending count reaches 0 after drain");
     }
 
+    private static void testDuplicateColumnLoadFastPath(OffHeapRegion ring) {
+        ChunkIngestQueue.FlaggedSectionWriter writer = uniformWriter();
+
+        // 1. Repeated identical loads coalesce cleanly and preserve priority edits.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue q = new ChunkIngestQueue(512, 64, 512);
+        check(q.enqueueColumnLoad(0, 0, 0, -4, 19), "2978: initial load");
+        check(q.enqueueSection(0, 0, 5, 0, true), "2978: promote sy=5 to priority");
+        check(q.enqueueColumnLoad(0, 0, 0, -4, 19), "2978: duplicate load");
+        check(q.pendingSectionCount() == 24 && q.overflowedSections() == 0, "2978: count stays 24");
+        int[] firstSy = { Integer.MIN_VALUE };
+        boolean[] firstPe = { false };
+        int w = q.drainFlagged(ring, 64, 1, List.of(), null, (r, d, sx, sy, sz, gen, pe, extra) -> {
+            firstSy[0] = sy;
+            firstPe[0] = pe;
+            return writer.write(r, d, sx, sy, sz, gen, pe, extra);
+        });
+        check(w == 1 && firstSy[0] == 5 && firstPe[0], "2978: priority edit preserved");
+
+        // 2. Partially drained column: re-enqueueing restores the drained section.
+        check(q.pendingSectionCount() == 23, "2978: 23 left after partial drain");
+        check(q.enqueueColumnLoad(0, 0, 0, -4, 19), "2978: reload after partial drain");
+        check(q.pendingSectionCount() == 24, "2978: drained section re-queued");
+
+        // 3. Changed (expanded) height range queues the new sections.
+        check(q.enqueueColumnLoad(0, 0, 0, -4, 21), "2978: expand range");
+        check(q.pendingSectionCount() == 26, "2978: 2 new sections queued");
+        check(q.enqueueColumnLoad(0, 0, 0, -4, 21), "2978: duplicate expanded range");
+        check(q.pendingSectionCount() == 26, "2978: expanded duplicate stays 26");
+
+        // 4. Biome-only and light-only queued sections are upgraded to REASON_BLOCKS by enqueueColumnLoad.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue rq = new ChunkIngestQueue(512, 64, 512);
+        check(rq.enqueueColumnLoad(0, 2, 2, 0, 3), "2978: initial 0..3");
+        check(rq.drainFlagged(ring, 64, 4, List.of(), null, writer) == 4, "2978: drain 0..3");
+        check(rq.enqueueColumnBiomes(0, 2, 2, 0, 3), "2978: queue biomes");
+        check(rq.enqueueSection(0, 2, 1, 2, false, ChunkIngestQueue.REASON_LIGHT), "2978: queue light");
+        check(rq.pendingSectionCount() == 4, "2978: 4 non-block sections");
+        check(rq.enqueueColumnLoad(0, 2, 2, 0, 3), "2978: upgrade via enqueueColumnLoad");
+        int[] sawNonBlock = { 0 };
+        int rw = rq.drainFlagged(ring, 64, 4, List.of(), null, (r, d, sx, sy, sz, gen, pe, extra) -> {
+            int mask = ChunkIngestBridge.FLAG_REASON_LIGHT_ONLY | ChunkIngestBridge.FLAG_REASON_BIOME_ONLY;
+            if ((extra & mask) != 0) {
+                sawNonBlock[0]++;
+            }
+            return writer.write(r, d, sx, sy, sz, gen, pe, extra);
+        });
+        check(rw == 4 && sawNonBlock[0] == 0, "2978: all upgraded to REASON_BLOCKS");
+
+        // 5. Overflowed partial load is NOT marked full-block-loaded.
+        ChunkIngestQueue oq = new ChunkIngestQueue(2, 8, 16);
+        check(!oq.enqueueColumnLoad(0, 4, 4, 0, 3), "2978: overflow 4 into cap 2");
+        check(oq.pendingSectionCount() == 2 && oq.overflowedSections() == 2, "2978: 2 queued, 2 overflowed");
+        check(!oq.enqueueColumnLoad(0, 4, 4, 0, 3), "2978: repeat still reports overflow");
+    }
     public static void main(String[] args) {
         HostSuite.expectHostErrors();
         OffHeapRegion ring = ChunkIngestBridge.allocateRing(new FfmNativeBackend());
         testUnloadSkipsAndStopsEarlyOnPendingCount(ring);
+        testDuplicateColumnLoadFastPath(ring);
         System.out.println("ChunkIngestQueueTest: OK");
     }
 }

@@ -150,6 +150,8 @@ public final class ChunkIngestQueue {
     // Absent entry means REASON_BLOCKS for any queued SectionKey.
     private final HashMap<SectionKey, Integer> sectionReasons = new HashMap<>();
     private final HashMap<ColumnKey, Integer> pendingPerColumn = new HashMap<>();
+    // Loaded columns whose entire recorded [minSy, maxSy] range is currently queued with REASON_BLOCKS.
+    private final HashSet<ColumnKey> fullBlockLoadColumns = new HashSet<>();
     // Columns unloaded before their pending load drained, kept within bound when preserveTransient is requested.
     private final HashMap<ColumnKey, Long> transientColumns = new HashMap<>();
     private int transientFlushedThisCycle;
@@ -501,6 +503,9 @@ public final class ChunkIngestQueue {
     }
 
     private int decPendingColLocked(ColumnKey col) {
+        if (!fullBlockLoadColumns.isEmpty()) {
+            fullBlockLoadColumns.remove(col);
+        }
         Integer cur = pendingPerColumn.get(col);
         if (cur == null || cur <= 1) {
             pendingPerColumn.remove(col);
@@ -567,6 +572,9 @@ public final class ChunkIngestQueue {
                 }
             }
         }
+        if (remaining != start && !fullBlockLoadColumns.isEmpty()) {
+            fullBlockLoadColumns.remove(col);
+        }
         if (remaining <= 0) {
             pendingPerColumn.remove(col);
         } else if (remaining != start) {
@@ -592,6 +600,7 @@ public final class ChunkIngestQueue {
                 incPendingColLocked(col);
             }
         }
+        fullBlockLoadColumns.add(col);
     }
 
     private List<ColumnKey> selectVictimsLocked(
@@ -843,17 +852,29 @@ public final class ChunkIngestQueue {
             return true;
         }
         ColumnKey col = new ColumnKey(dim, cx, cz);
-        transientColumns.remove(col);
+        if (!transientColumns.isEmpty()) {
+            transientColumns.remove(col);
+        }
         long range = packRange(minSy, maxSy);
         int newSecs = sectionCount(range);
-        Long prevRange = loadedColumns.put(col, range);
-        loadedSections += newSecs - (prevRange != null ? sectionCount(prevRange) : 0);
-        Integer prevEmitted = emittedColumns.get(col);
-        if (prevEmitted != null && prevEmitted != newSecs) {
-            emittedColumns.put(col, newSecs);
-            emittedSections += newSecs - prevEmitted;
+        Long prevRange = loadedColumns.get(col);
+        boolean sameRange = prevRange != null && prevRange.longValue() == range;
+        if (!sameRange) {
+            loadedColumns.put(col, range);
+            loadedSections += newSecs - (prevRange != null ? sectionCount(prevRange) : 0);
+            if (prevRange != null && !fullBlockLoadColumns.isEmpty()) {
+                fullBlockLoadColumns.remove(col);
+            }
+            Integer prevEmitted = emittedColumns.get(col);
+            if (prevEmitted != null && prevEmitted != newSecs) {
+                emittedColumns.put(col, newSecs);
+                emittedSections += newSecs - prevEmitted;
+            }
         }
-        if (deferredColumns.contains(col)) {
+        if (!deferredColumns.isEmpty() && deferredColumns.contains(col)) {
+            return true;
+        }
+        if (sameRange && fullBlockLoadColumns.contains(col)) {
             return true;
         }
         boolean allQueued = true;
@@ -871,6 +892,11 @@ public final class ChunkIngestQueue {
             pendingLoads.add(key);
             sectionReasons.remove(key);
             incPendingColLocked(col);
+        }
+        if (allQueued) {
+            fullBlockLoadColumns.add(col);
+        } else if (!fullBlockLoadColumns.isEmpty()) {
+            fullBlockLoadColumns.remove(col);
         }
         if (!allQueued && !emittedColumns.containsKey(col)
             && newSecs <= maxPendingSections && newSecs <= maxMirrorSections) {
@@ -983,6 +1009,9 @@ public final class ChunkIngestQueue {
     public synchronized void enqueueColumnUnload(int dim, int cx, int cz, boolean preserveTransient) {
         ColumnKey col = new ColumnKey(dim, cx, cz);
         Long range = loadedColumns.remove(col);
+        if (!fullBlockLoadColumns.isEmpty()) {
+            fullBlockLoadColumns.remove(col);
+        }
         boolean wasDeferred = deferredColumns.remove(col);
         if (range != null) {
             loadedSections -= sectionCount(range);
@@ -1160,6 +1189,7 @@ public final class ChunkIngestQueue {
                     return false;
                 }
                 Long range = loadedColumns.remove(col);
+                fullBlockLoadColumns.remove(col);
                 deferredColumns.remove(col);
                 transientColumns.remove(col);
                 if (range != null) {
@@ -1226,6 +1256,7 @@ public final class ChunkIngestQueue {
         pendingLoads.clear();
         sectionReasons.clear();
         pendingPerColumn.clear();
+        fullBlockLoadColumns.clear();
         transientColumns.clear();
         transientFlushedThisCycle = 0;
         for (ColumnKey col : emittedColumns.keySet()) {
@@ -1250,6 +1281,7 @@ public final class ChunkIngestQueue {
         pendingLoads.clear();
         sectionReasons.clear();
         pendingPerColumn.clear();
+        fullBlockLoadColumns.clear();
         transientColumns.clear();
         transientFlushedThisCycle = 0;
         loadedSections = 0L;
