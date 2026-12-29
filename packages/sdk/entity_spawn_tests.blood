@@ -881,3 +881,63 @@ test "issue_1520 SPAWN_KIND_ADDED encodes, decodes, zeroes pad, and rejects SPAW
         i += 1u64
     }
 }
+
+test "issue_2434_simhost_finalize_spawn_rider_persists_after_hook" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    let pos: Vec3d = Vec3d { x: 7.0f64, y: 64.0f64, z: -3.0f64 }
+    let boat: ai.EntityId = sim_add_entity(s, "minecraft:oak_boat", 0i32, pos, 0.69f32, 0.56f32, 4.0f32)
+    let mob: ai.EntityId = sim_add_entity(s, "minecraft:frog", 0i32, pos, 0.25f32, 0.5f32, 10.0f32)
+    let p_back: ai.EntityId = sim_add_player(s, 9u32, 0i32, pos)
+    let p_live: ai.EntityId = player_entity(9u32)
+    let ev: EntitySpawnEvent = EntitySpawnEvent {
+        kind: SPAWN_KIND_FINALIZE,
+        reason: SPAWN_REASON_NATURAL,
+        category: MOB_CAT_CREATURE,
+        flags: 0u8,
+        dim: 0i32,
+        player_id: ai.EntityId.index(mob),
+        pad: 0u32,
+        entity_type_hash: std.hash.xxh64("minecraft:frog", 0u64),
+        x: pos.x,
+        y: pos.y,
+        z: pos.z,
+    }
+    let temp: ai.EntityId = spawn_event_entity_id(ev)
+    assert temp != mob
+
+    // Mount during finalize, close hook, then verify backing handle readback and dismount.
+    sim_set_entity_spawn_event(s, .Some(ev))
+    provide { SimHost(s) } {
+        assert WorldRead.entity_get(temp) is .Some(_)
+        assert WorldWrite.entity_mount(temp, boat, 0u32)
+    }
+    sim_set_entity_spawn_event(s, .None)
+    provide { SimHost(s) } {
+        let riders: [ai.EntityId; 2] = [ai.ENTITY_NULL; 2]
+        assert WorldRead.entity_get(mob) is .Some(_)
+        assert WorldRead.entity_passengers(boat, mut riders) == 1u32
+        assert riders[0u64] == mob
+        assert WorldRead.entity_get(riders[0u64]) is .Some(_)
+        assert WorldWrite.entity_dismount(mob)
+        assert WorldRead.entity_passengers(boat, mut riders) == 0u32
+    }
+
+    // Re-mount during finalize, close hook, then verify despawn clears the seat.
+    sim_set_entity_spawn_event(s, .Some(ev))
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_mount(temp, boat, 0u32)
+        assert WorldWrite.entity_mount(p_live, boat, 1u32)
+    }
+    sim_set_entity_spawn_event(s, .None)
+    provide { SimHost(s) } {
+        let riders: [ai.EntityId; 2] = [ai.ENTITY_NULL; 2]
+        assert WorldWrite.entity_despawn(mob)
+        assert WorldRead.entity_passengers(boat, mut riders) == 1u32
+        // Player passenger continues to report its public player_entity(id) handle.
+        assert riders[0u64] == p_live
+        assert WorldWrite.entity_dismount(p_back)
+        assert WorldRead.entity_passengers(boat, mut riders) == 0u32
+    }
+}

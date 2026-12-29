@@ -7438,7 +7438,7 @@ pub fn sim_entity_passengers_locked(st: SimState, vehicle: ai.EntityId, mut out:
             if lk_v.bits == rv.bits && lk.seat == seat {
                 let lk_r: ai.EntityId = sim_resolve_entity_locked(st, lk.rider)
                 if !sim_entity_is_stale_locked(st, lk_r) {
-                    out[written] = lk.rider
+                    out[written] = sim_public_entity_id_locked(st, lk.rider)
                     written += 1u64
                 }
                 break
@@ -7494,7 +7494,7 @@ pub fn sim_entity_mount_locked(mut st: SimState, rider: ai.EntityId, vehicle: ai
         i += 1u64
     }
     let _rm: bool = sim_entity_dismount_locked(mut st, rider)
-    st.ride_links.push(SimRideLink { vehicle: rv, rider: rider, seat: seat })
+    st.ride_links.push(SimRideLink { vehicle: rv, rider: rr, seat: seat })
     true
 }
 
