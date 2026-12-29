@@ -347,6 +347,8 @@ pub struct ParityCase {
     pub max_mae_full: f64
     /// Maximum allowed cropped-region normalized RGBA MAE on the `0..1` scale.
     pub max_mae_crop: f64
+    /// Optional maximum allowed percentage of changed pixels (`0..100`) for both full frame and crop.
+    pub max_changed_pixel_pct: Option<f64>
 }
 
 /// Evaluation outcome for one parity case.
@@ -363,10 +365,16 @@ pub struct ParityCaseOutcome {
     pub max_mae_full: f64
     /// Effective cropped-region normalized MAE threshold applied to this case.
     pub max_mae_crop: f64
+    /// Effective changed-pixel percentage threshold (`0..100`), or `.None` when omitted.
+    pub max_changed_pixel_pct: Option<f64>
     /// Measured full-frame normalized RGBA MAE (`0..1`), or `.None` when not compared.
     pub full_mae: Option<f64>
     /// Measured cropped-region normalized RGBA MAE (`0..1`), or `.None` when not compared.
     pub crop_mae: Option<f64>
+    /// Measured full-frame changed-pixel percentage (`0..100`), or `.None` when not compared.
+    pub full_changed_pct: Option<f64>
+    /// Measured cropped-region changed-pixel percentage (`0..100`), or `.None` when not compared.
+    pub crop_changed_pct: Option<f64>
     /// Whether the full-frame MAE met `max_mae_full`, or `.None` when not compared.
     pub full_passed: Option<bool>
     /// Whether the cropped-region MAE met `max_mae_crop`, or `.None` when not compared.
@@ -432,6 +440,47 @@ priv fn parity_json_opt_mae(obj: std.json.Cursor, key: str, fallback: f64, ctx: 
         return .Err("${ctx}.${key} must be a finite number in [0, 1]")
     }
     .Ok(v)
+}
+
+priv fn parity_json_opt_pct(
+    obj: std.json.Cursor,
+    key: str,
+    fallback: Option<f64>,
+    ctx: str,
+) -> Result<Option<f64>, str> {
+    let field_opt: Option<std.json.Cursor> = try {
+        obj.opt_field(key)?
+    } catch {
+        std.json.Bad { .. } => return .Err("malformed JSON while reading ${ctx}.${key}"),
+    }
+    let .Some(fc) = field_opt else {
+        return .Ok(fallback)
+    }
+    let k: std.json.Kind = try {
+        fc.kind()?
+    } catch {
+        std.json.Bad { .. } => return .Err("malformed JSON value for ${ctx}.${key}"),
+    }
+    if k != .Number {
+        return .Err("${ctx}.${key} must be a number in [0, 100]")
+    }
+    let v: f64 = try {
+        fc.as_f64()?
+    } catch {
+        std.json.Bad { .. } => return .Err("invalid numeric value for ${ctx}.${key}"),
+    }
+    if !std.f64.is_finite(v) || v < 0.0f64 || v > 100.0f64 {
+        return .Err("${ctx}.${key} must be a finite number in [0, 100]")
+    }
+    .Ok(.Some(v))
+}
+
+priv fn parity_changed_pct(d: PngDiff) -> f64 {
+    if d.total_pixels > 0u64 {
+        (d.changed_pixels.to_f64() / d.total_pixels.to_f64()) * 100.0f64
+    } else {
+        0.0f64
+    }
 }
 
 priv fn parity_json_req_crop(obj: std.json.Cursor, ctx: str) -> Result<CropRect, str> {
@@ -555,6 +604,7 @@ pub fn parse_parity_cases_json(src: str) -> Result<Vec<ParityCase>, str> {
 
     let def_full: f64 = DEFAULT_PARITY_MAX_MAE_FULL
     let def_crop: f64 = DEFAULT_PARITY_MAX_MAE_CROP
+    let def_chg_pct: Option<f64> = .None
     let defs_opt: Option<std.json.Cursor> = try {
         root.opt_field("defaults")?
     } catch {
@@ -574,6 +624,10 @@ pub fn parse_parity_cases_json(src: str) -> Result<Vec<ParityCase>, str> {
             .Err(msg) => return .Err(msg),
         }
         def_crop = match parity_json_opt_mae(dc, "max_mae_crop", def_crop, "defaults") {
+            .Ok(v) => v,
+            .Err(msg) => return .Err(msg),
+        }
+        def_chg_pct = match parity_json_opt_pct(dc, "max_changed_pixel_pct", def_chg_pct, "defaults") {
             .Ok(v) => v,
             .Err(msg) => return .Err(msg),
         }
@@ -650,6 +704,10 @@ pub fn parse_parity_cases_json(src: str) -> Result<Vec<ParityCase>, str> {
             .Ok(v) => v,
             .Err(msg) => return .Err(msg),
         }
+        let max_chg_pct: Option<f64> = match parity_json_opt_pct(ec, "max_changed_pixel_pct", def_chg_pct, ctx) {
+            .Ok(v) => v,
+            .Err(msg) => return .Err(msg),
+        }
         seen_ids.push(id.clone())
         out.push(ParityCase {
             id: move id
@@ -657,6 +715,7 @@ pub fn parse_parity_cases_json(src: str) -> Result<Vec<ParityCase>, str> {
             crop: crop
             max_mae_full: max_full
             max_mae_crop: max_crop
+            max_changed_pixel_pct: max_chg_pct
         })
         idx += 1u64
     }
@@ -796,8 +855,11 @@ priv fn parity_make_simple_outcome(
         crop: c.crop
         max_mae_full: max_full
         max_mae_crop: max_crop
+        max_changed_pixel_pct: c.max_changed_pixel_pct
         full_mae: .None
         crop_mae: .None
+        full_changed_pct: .None
+        crop_changed_pct: .None
         full_passed: .None
         crop_passed: .None
         full_diff_path: ""
@@ -873,10 +935,21 @@ priv fn parity_eval_one(
         .None => return parity_make_simple_outcome(c, "failed", max_full, max_crop, "failed to compare full-frame RGBA8 buffers"),
     }
     let full_mae: f64 = diff_png_mae(full_diff)
-    let full_ok: bool = full_mae <= max_full
+    let full_chg_pct: f64 = parity_changed_pct(full_diff)
+    let full_mae_ok: bool = full_mae <= max_full
+    let full_chg_ok: bool = match c.max_changed_pixel_pct {
+        .Some(lim) => full_chg_pct <= lim,
+        .None => true,
+    }
+    let full_ok: bool = full_mae_ok && full_chg_ok
     let reason: str = ""
-    if !full_ok {
+    if !full_mae_ok {
         parity_append_reason(mut reason, "full_mae ${fmt_f64_n(full_mae, 6u8)} > ${fmt_f64_n(max_full, 6u8)}")
+    }
+    if !full_chg_ok {
+        if c.max_changed_pixel_pct is .Some(lim) {
+            parity_append_reason(mut reason, "full_changed_pct ${fmt_f64_n(full_chg_pct, 4u8)}% > ${fmt_f64_n(lim, 4u8)}%")
+        }
     }
 
     let full_diff_out: str = ""
@@ -893,6 +966,7 @@ priv fn parity_eval_one(
     }
 
     let crop_mae_opt: Option<f64> = .None
+    let crop_chg_opt: Option<f64> = .None
     let crop_ok_opt: Option<bool> = .None
     let crop_ok: bool = false
     let crop_diff_out: str = ""
@@ -912,12 +986,24 @@ priv fn parity_eval_one(
                         },
                         .Some((cdiff, cdiff_px)) => {
                             let cmae: f64 = diff_png_mae(cdiff)
-                            let cok: bool = cmae <= max_crop
+                            let cchg: f64 = parity_changed_pct(cdiff)
+                            let cmae_ok: bool = cmae <= max_crop
+                            let cchg_ok: bool = match c.max_changed_pixel_pct {
+                                .Some(lim) => cchg <= lim,
+                                .None => true,
+                            }
+                            let cok: bool = cmae_ok && cchg_ok
                             crop_mae_opt = .Some(cmae)
+                            crop_chg_opt = .Some(cchg)
                             crop_ok_opt = .Some(cok)
                             crop_ok = cok
-                            if !cok {
+                            if !cmae_ok {
                                 parity_append_reason(mut reason, "crop_mae ${fmt_f64_n(cmae, 6u8)} > ${fmt_f64_n(max_crop, 6u8)}")
+                            }
+                            if !cchg_ok {
+                                if c.max_changed_pixel_pct is .Some(lim) {
+                                    parity_append_reason(mut reason, "crop_changed_pct ${fmt_f64_n(cchg, 4u8)}% > ${fmt_f64_n(lim, 4u8)}%")
+                                }
                             }
                             let crop_diff_candidate: str = if want_diff { pjoin(diff_dir, "${c.id}_crop_diff.png") } else { "" }
                             if should_write_diff_png(crop_diff_candidate, cdiff.changed_pixels, false) {
@@ -944,8 +1030,11 @@ priv fn parity_eval_one(
         crop: c.crop
         max_mae_full: max_full
         max_mae_crop: max_crop
+        max_changed_pixel_pct: c.max_changed_pixel_pct
         full_mae: .Some(full_mae)
         crop_mae: crop_mae_opt
+        full_changed_pct: .Some(full_chg_pct)
+        crop_changed_pct: crop_chg_opt
         full_passed: .Some(full_ok)
         crop_passed: crop_ok_opt
         full_diff_path: move full_diff_out
@@ -1038,10 +1127,16 @@ pub fn format_parity_json(rep: ParityReport) -> str {
         json_push_f64(mut jb, o.max_mae_full, 6u8)
         jb.push_str(",\"max_mae_crop\":")
         json_push_f64(mut jb, o.max_mae_crop, 6u8)
+        jb.push_str(",\"max_changed_pixel_pct\":")
+        parity_push_opt_f64(mut jb, o.max_changed_pixel_pct, 6u8)
         jb.push_str(",\"full_mae\":")
         parity_push_opt_f64(mut jb, o.full_mae, 6u8)
         jb.push_str(",\"crop_mae\":")
         parity_push_opt_f64(mut jb, o.crop_mae, 6u8)
+        jb.push_str(",\"full_changed_pct\":")
+        parity_push_opt_f64(mut jb, o.full_changed_pct, 6u8)
+        jb.push_str(",\"crop_changed_pct\":")
+        parity_push_opt_f64(mut jb, o.crop_changed_pct, 6u8)
         jb.push_str(",\"full_passed\":")
         parity_push_opt_bool(mut jb, o.full_passed)
         jb.push_str(",\"crop_passed\":")
@@ -3602,5 +3697,73 @@ test "issue_2608_snapshot_update_rejects_invalid_png_and_preserves_golden" {
         let j_cmp: str = install_capture_take(out_cap)
         assert_valid_json_str(j_cmp.trim())
         assert j_cmp.contains("\"ok\":true") && j_cmp.contains("\"passed\":2") && j_cmp.contains("\"failed\":0")
+    }
+}
+
+test "cli_issue_2623_parity_max_changed_pixel_pct" {
+    // Schema validation: omitted -> .None, defaults inherited, per-case overrides, out-of-range/non-number rejected.
+    let s_ok: str = "{\"version\":1,\"defaults\":{\"max_changed_pixel_pct\":0.5},\"cases\":[{\"id\":\"a\",\"mod\":\"m\",\"crop\":[0,0,4,4]},{\"id\":\"b\",\"mod\":\"m\",\"crop\":[0,0,4,4],\"max_changed_pixel_pct\":100}]}"
+    match parse_parity_cases_json(s_ok) {
+        .Ok(cs) => {
+            assert cs.len() == 2u64
+            assert cs[0u64].max_changed_pixel_pct == .Some(0.5f64)
+            assert cs[1u64].max_changed_pixel_pct == .Some(100.0f64)
+        },
+        .Err(_) => assert false,
+    }
+    match parse_parity_cases_json("{\"cases\":[{\"id\":\"a\",\"mod\":\"m\",\"crop\":[0,0,4,4]}]}") {
+        .Ok(cs) => assert cs[0u64].max_changed_pixel_pct is .None,
+        .Err(_) => assert false,
+    }
+    assert parse_parity_cases_json("{\"defaults\":{\"max_changed_pixel_pct\":-0.1},\"cases\":[]}") is .Err
+    assert parse_parity_cases_json("{\"defaults\":{\"max_changed_pixel_pct\":100.1},\"cases\":[]}") is .Err
+    assert parse_parity_cases_json("{\"cases\":[{\"id\":\"a\",\"mod\":\"m\",\"crop\":[0,0,4,4],\"max_changed_pixel_pct\":\"0\"}]}") is .Err
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, InstallCaptureStdio(out_cap, err_cap) } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2623-${std.sys.Clock.now()}")
+        let cleanup: str = base.clone()
+        defer { fs_remove_tree_quiet(cleanup) }
+        let ref_dir: str = pjoin(base, "ref")
+        let act_dir: str = pjoin(base, "act")
+        assert fs_mkdir_all(ref_dir)
+        assert fs_mkdir_all(act_dir)
+
+        // 16x128 strip with 1 changed pixel (0.048828% changed), permissive MAE limits (1.0).
+        let r_px: Vec<u8> = parity_test_solid_rgba(16u32, 128u32, 10u8, 20u8, 30u8, 255u8)
+        let a_px: Vec<u8> = parity_test_solid_rgba(16u32, 128u32, 10u8, 20u8, 30u8, 255u8)
+        a_px[0u64] = 250u8
+        assert parity_test_write_png(pjoin(ref_dir, "strip.png"), 16u32, 128u32, r_px)
+        assert parity_test_write_png(pjoin(act_dir, "strip.png"), 16u32, 128u32, a_px)
+
+        // Limit 0 (inherited from defaults) -> fails even though MAE <= 1.0.
+        let c0: str = pjoin(base, "c0.json")
+        assert fs_write_text(c0, "{\"version\":1,\"defaults\":{\"max_changed_pixel_pct\":0},\"cases\":[{\"id\":\"strip\",\"mod\":\"m\",\"crop\":[0,0,16,128],\"max_mae_full\":1,\"max_mae_crop\":1}]}")
+        assert cmd_parity(["parity", "--cases", c0.clone(), "--ref-dir", ref_dir.clone(), "--actual-dir", act_dir.clone(), "--strict", "--json"]) == 1u8
+        let j0: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j0.trim())
+        assert j0.contains("\"passed\":0,\"failed\":1")
+        assert j0.contains("full_changed_pct")
+        assert j0.contains("crop_changed_pct")
+
+        // Per-case override 100 -> passes.
+        let c100: str = pjoin(base, "c100.json")
+        assert fs_write_text(c100, "{\"version\":1,\"defaults\":{\"max_changed_pixel_pct\":0},\"cases\":[{\"id\":\"strip\",\"mod\":\"m\",\"crop\":[0,0,16,128],\"max_mae_full\":1,\"max_mae_crop\":1,\"max_changed_pixel_pct\":100}]}")
+        assert cmd_parity(["parity", "--cases", c100.clone(), "--ref-dir", ref_dir.clone(), "--actual-dir", act_dir.clone(), "--strict", "--json"]) == 0u8
+        let j100: str = install_capture_take(out_cap)
+        assert j100.contains("\"passed\":1,\"failed\":0")
+
+        // Omitted limit -> passes (preserves minimal manifests).
+        let cnone: str = pjoin(base, "cnone.json")
+        assert fs_write_text(cnone, "{\"version\":1,\"cases\":[{\"id\":\"strip\",\"mod\":\"m\",\"crop\":[0,0,16,128],\"max_mae_full\":1,\"max_mae_crop\":1}]}")
+        assert cmd_parity(["parity", "--cases", cnone.clone(), "--ref-dir", ref_dir.clone(), "--actual-dir", act_dir.clone(), "--strict", "--json"]) == 0u8
+        let jnone: str = install_capture_take(out_cap)
+        assert jnone.contains("\"max_changed_pixel_pct\":null")
     }
 }
