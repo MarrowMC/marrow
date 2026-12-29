@@ -5292,3 +5292,55 @@ test "issue_3783_parse_key_name_accepts_all_117_sdk_keyboard_labels" {
     let (sc, sb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"key\",\"key\":\"F25\"}")
     assert sc == 400u16 && sb.contains("f1-f24") && sb.contains("right_bracket") && sb.contains("kp0-kp9") && sb.contains("menu")
 }
+
+test "state_view_screen_parity_cases_and_validation" {
+    let port: u32 = 43992u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    srv.ready = true
+    let frame: wire.HostFrame = make_frame()
+    wire.put_u64_le(mut frame.bytes, wire.HF_FRAME_INDEX, 420u64)
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // Auth & firewall unchanged (401, 403, 405).
+    let r_401: Vec<u8> = make_req("GET", "/state?view=screen", port, "deadbeef", "", "")
+    assert split_resp(dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, r_401.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 401u16
+    let r_403: Vec<u8> = make_req("GET", "/state?view=screen", port, TEST_TOKEN, "Origin: https://evil.example\r\n", "")
+    assert split_resp(dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, r_403.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 403u16
+    let (c_405, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/state?view=screen", 0u64, "{}")
+    assert c_405 == 405u16
+
+    // Case-sensitive and duplicate view values -> 400 bad_query.
+    for bq in ["/state?view=SCREEN", "/state?view=screen&view=motion", "/state?view=screen&view=screen", "/state?view=full&view=screen"] {
+        let (cb, bb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", bq, 0u64, "")
+        assert cb == 400u16 && bb == "{\"error\":\"bad_query\"}"
+    }
+
+    // 1. No client snapshot (e.g. dedicated server) -> client: null.
+    let (cs0, bs0) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=screen", 10u64, "")
+    assert cs0 == 200u16 && bs0 == "{\"frame\":420,\"client\":null}"
+
+    // 2. Full client snapshot -> projects only screen_class, gui_scale, gui_size, window_size with exact parity.
+    let cli_full: str = "{\"ready\":true,\"client_loaded\":true,\"screen_class\":\"net.minecraft.client.gui.screens.inventory.InventoryScreen\",\"overlay_class\":null,\"marrow_screen_open\":false,\"window_size\":[1280,720],\"fb_size\":[2560,1440],\"gui_size\":[640,360],\"gui_scale\":2,\"screen_widgets\":[{\"id\":\"w1\"}],\"menu\":{\"slots\":[1,2,3]},\"player\":{\"pos\":[1.0,64.0,2.0]}}"
+    assert set_client_state_json(mut srv, cli_full)
+    let (cf, bf) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 20u64, "")
+    let (cs, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=screen", 20u64, "")
+    assert cf == 200u16 && cs == 200u16
+    assert bs == "{\"frame\":420,\"client\":{\"screen_class\":\"net.minecraft.client.gui.screens.inventory.InventoryScreen\",\"gui_scale\":2,\"gui_size\":[640,360],\"window_size\":[1280,720]}}"
+    assert st_raw_field(bs, "client", "screen_class", "") == st_raw_field(bf, "client", "screen_class", "")
+    assert st_raw_field(bs, "client", "gui_scale", "") == st_raw_field(bf, "client", "gui_scale", "")
+    assert st_raw_field(bs, "client", "gui_size", "") == st_raw_field(bf, "client", "gui_size", "")
+    assert st_raw_field(bs, "client", "window_size", "") == st_raw_field(bf, "client", "window_size", "")
+    assert bs.len() < bf.len()
+    assert !bs.contains("\"player\"") && !bs.contains("\"server\"") && !bs.contains("\"screen_widgets\"")
+
+    // 3. Partial client snapshot -> absent fields emit null.
+    assert set_client_state_json(mut srv, "{\"ready\":true,\"screen_class\":null}")
+    let (csp, bsp) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=screen", 30u64, "")
+    assert csp == 200u16 && bsp == "{\"frame\":420,\"client\":{\"screen_class\":null,\"gui_scale\":null,\"gui_size\":null,\"window_size\":null}}"
+
+    // 4. player= validation remains unchanged (400 invalid_name, 404 player_not_found).
+    let (cinv, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=screen&player=bad!", 40u64, "")
+    let (cnf, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=screen&player=Ghost", 40u64, "")
+    assert cinv == 400u16 && cnf == 404u16
+}

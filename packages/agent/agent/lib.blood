@@ -5244,6 +5244,7 @@ priv fn effective_in_world(srv: AgentServer, frame: wire.HostFrame) -> bool {
 priv enum StateView {
     Full,
     Motion,
+    Screen,
 }
 
 @budget(max_heap_allocs: 0)
@@ -5263,6 +5264,8 @@ priv fn parse_state_view(query: [u8]) -> Option<StateView> {
         .Some(.Full)
     } else if eq_str_bytes("motion", v) {
         .Some(.Motion)
+    } else if eq_str_bytes("screen", v) {
+        .Some(.Screen)
     } else {
         .None
     }
@@ -5370,6 +5373,43 @@ priv fn push_motion_server_json(mut out: std.bytes.Bytes, server_json: str) {
         },
     }
     out.push_byte('}')
+}
+
+priv fn push_screen_client_json(mut out: std.bytes.Bytes, client_json: str) {
+    if client_json.len() == 0u64 {
+        out.push_str("null")
+        return
+    }
+    let raw: [u8] = client_json
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let is_obj: bool = try { c.kind()? is .Object } catch { std.json.Bad { .. } => false }
+    if !is_obj {
+        out.push_str("null")
+        return
+    }
+    out.push_str("{\"screen_class\":")
+    push_json_field_raw_or_null(mut out, c, "screen_class")
+    out.push_str(",\"gui_scale\":")
+    push_json_field_raw_or_null(mut out, c, "gui_scale")
+    out.push_str(",\"gui_size\":")
+    push_json_field_raw_or_null(mut out, c, "gui_size")
+    out.push_str(",\"window_size\":")
+    push_json_field_raw_or_null(mut out, c, "window_size")
+    out.push_byte('}')
+}
+
+priv fn encode_state_screen_json(
+    srv: AgentServer,
+    frame: wire.HostFrame,
+) -> str {
+    let frame_idx: u64 = wire.get_u64_le(frame.bytes, wire.HF_FRAME_INDEX)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(192u64)
+    out.push_str("{\"frame\":")
+    push_dec_u64(mut out, frame_idx)
+    out.push_str(",\"client\":")
+    push_screen_client_json(mut out, srv.client_state_json)
+    out.push_byte('}')
+    finish_utf8(out)
 }
 
 priv fn encode_state_motion_json(
@@ -7206,12 +7246,14 @@ priv fn dispatch_http_core(
             let body_json: str = match view {
                 .Full => encode_state_json_with_server(srv, frame, gpu_ctx, include_dropped, rewritten),
                 .Motion => encode_state_motion_json(srv, frame, include_dropped, rewritten),
+                .Screen => encode_state_screen_json(srv, frame),
             }
             return .Reply(build_json_response(200u16, body_json))
         }
         let body_json: str = match view {
             .Full => encode_state_json(srv, frame, gpu_ctx, include_dropped),
             .Motion => encode_state_motion_json(srv, frame, include_dropped, srv.server_state_json),
+            .Screen => encode_state_screen_json(srv, frame),
         }
         return .Reply(build_json_response(200u16, body_json))
     }
