@@ -307,8 +307,12 @@ pub fn quart_layers_for(height: u16) -> u64 {
 /// Allocates a new reusable `ChunkWork` covering `Y in [min_y, min_y + height)`.
 ///
 /// Pre-allocates the voxel, biome quart, and sideband buffers so subsequent calls
-/// to `reset`, `stage_noise`, `stage_surface`, `stage_carve`, and `recompute_heightmaps`
-/// perform zero heap allocations.
+/// to `reset`, `stage_surface`, `stage_carve`, and `recompute_heightmaps` perform
+/// zero heap allocations. `stage_noise` also performs zero heap allocations when
+/// `cfg.density.node_count() <= MAX_INLINE_DENSITY_NODES` (`256`); for larger density
+/// graphs, allocate a worker-local `f64` scratch buffer with at least
+/// `cfg.density.node_count()` entries once and call `stage_noise_with_scratch` for
+/// each chunk.
 pub fn ChunkWork.new(min_y: i16, height: u16) -> ChunkWork {
     let total_voxels: u64 = CHUNK_COLUMNS * height.to_u64()
     let total_biomes: u64 = QUARTS_PER_LAYER * quart_layers_for(height)
