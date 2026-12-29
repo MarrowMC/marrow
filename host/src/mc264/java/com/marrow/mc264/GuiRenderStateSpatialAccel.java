@@ -623,6 +623,7 @@ public final class GuiRenderStateSpatialAccel {
         // Lazy 64-tile bucket index activated only when count reaches BUCKET_THRESHOLD (128).
         boolean bucketActive;
         int[] tileHead;
+        int[] tileCount;
         int[] bucketRectIdx;
         int[] bucketNext;
         int bucketSize;
@@ -634,6 +635,7 @@ public final class GuiRenderStateSpatialAccel {
             this.count = 0;
             if (this.bucketActive) {
                 Arrays.fill(this.tileHead, -1);
+                Arrays.fill(this.tileCount, 0);
                 this.bucketSize = 0;
                 this.largeCount = 0;
                 this.bucketActive = false;
@@ -649,6 +651,7 @@ public final class GuiRenderStateSpatialAccel {
                 this.bucketNext = null;
                 this.largeRects = null;
                 this.tileHead = null;
+                this.tileCount = null;
                 this.bucketActive = false;
                 this.bucketSize = 0;
                 this.largeCount = 0;
@@ -714,6 +717,7 @@ public final class GuiRenderStateSpatialAccel {
             if (this.tileHead == null) {
                 this.tileHead = new int[64];
                 Arrays.fill(this.tileHead, -1);
+                this.tileCount = new int[64];
             }
             if (this.bucketRectIdx == null) {
                 this.bucketRectIdx = new int[512];
@@ -749,6 +753,7 @@ public final class GuiRenderStateSpatialAccel {
                 this.bucketNext = Arrays.copyOf(this.bucketNext, newCap);
             }
             int[] heads = this.tileHead;
+            int[] counts = this.tileCount;
             int[] rIdx = this.bucketRectIdx;
             int[] next = this.bucketNext;
             int bs = this.bucketSize;
@@ -757,6 +762,7 @@ public final class GuiRenderStateSpatialAccel {
                 rIdx[bs] = rectIdx4;
                 next[bs] = heads[tile];
                 heads[tile] = bs;
+                counts[tile]++;
                 bs++;
             }
             this.bucketSize = bs;
@@ -786,12 +792,36 @@ public final class GuiRenderStateSpatialAccel {
 
             if (this.bucketActive) {
                 long hitMask = this.tileMask & qMask;
-                if (Long.bitCount(hitMask) <= LARGE_RECT_TILE_LIMIT) {
+                if (hitMask == 0L) {
+                    return false;
+                }
+                if (Long.bitCount(hitMask) <= LARGE_RECT_TILE_LIMIT && shouldUseBuckets(hitMask, n)) {
                     return intersectsBuckets(hitMask, qLeft, qTop, qRight, qBottom);
                 }
             }
 
             return intersectsChunks(qMask, qLeft, qTop, qRight, qBottom);
+        }
+
+        /**
+         * Prefers sequential 8-rect chunk AABB pruning when the touched tile lists plus
+         * {@code largeRects} would visit more than {@code 2 * numChunks} (~{@code n / 4})
+         * linked-list entries (for example a crowded clamped edge tile).
+         */
+        boolean shouldUseBuckets(long hitMask, int n) {
+            int budget = ((n + CHUNK_MASK) >>> CHUNK_SHIFT) << 1;
+            int candidates = this.largeCount;
+            if (candidates > budget) {
+                return false;
+            }
+            int[] counts = this.tileCount;
+            for (long m = hitMask; m != 0L; m &= m - 1L) {
+                candidates += counts[Long.numberOfTrailingZeros(m)];
+                if (candidates > budget) {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private boolean intersectsChunks(long qMask, int qLeft, int qTop, int qRight, int qBottom) {

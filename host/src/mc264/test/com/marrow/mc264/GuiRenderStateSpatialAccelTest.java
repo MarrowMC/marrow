@@ -311,6 +311,36 @@ public final class GuiRenderStateSpatialAccelTest {
         check(layer.largeCount == 2, "large rects tracked separately in bucket mode");
         layer.clear();
         check(layer.count == 0 && layer.tileMask == 0L && !layer.bucketActive, "layer.clear resets state");
+
+        // #3219: Crowded clamped edge tile falls back to 8-rect chunk AABBs while sparse tiles
+        // still use buckets; tileCount resets on clear() and exact hit/touch/miss parity holds.
+        idx.updateGrid(640, 360);
+        for (int i = 0; i < 128; i++) {
+            int l = 448 + 11 * (i & 15);
+            int t = 7 * (i >>> 4);
+            long m = idx.computeTileMask(l, t, l + 10, t + 6);
+            layer.addBounds(idx, l, t, l + 10, t + 6, m);
+        }
+        check(layer.bucketActive, "crowded edge layer promoted at 128");
+        long edgeMask = idx.computeTileMask(630, 24, 631, 25);
+        check(!layer.shouldUseBuckets(layer.tileMask & edgeMask, layer.count),
+            "crowded edge tile prefers chunk bounds over 128-entry bucket chain");
+        check(!layer.intersects(edgeMask, 630, 24, 631, 25), "crowded edge miss returns false");
+        // Touching edge (right == 458, next starts at 459) does not overlap; interior does.
+        long touchMask = idx.computeTileMask(458, 0, 459, 6);
+        check(!layer.intersects(touchMask, 458, 0, 459, 6), "crowded edge touching gap returns false");
+        long hitMask = idx.computeTileMask(457, 0, 458, 1);
+        check(layer.intersects(hitMask, 457, 0, 458, 1), "crowded edge overlap returns true");
+        // Add one rect in a sparse tile (0, 200) and verify it still selects buckets.
+        long sparseMask = idx.computeTileMask(0, 200, 10, 210);
+        layer.addBounds(idx, 0, 200, 10, 210, sparseMask);
+        check(layer.shouldUseBuckets(layer.tileMask & sparseMask, layer.count),
+            "sparse tile continues to use bucket lookup");
+        check(layer.intersects(sparseMask, 2, 202, 4, 204), "sparse tile hit returns true");
+        layer.clear();
+        int sumCounts = 0;
+        for (int c : layer.tileCount) sumCounts += c;
+        check(sumCounts == 0, "layer.clear zeroes tileCount");
     }
 
     // ---- Reflection helpers for bit-for-bit GuiRenderState tree comparison ----
