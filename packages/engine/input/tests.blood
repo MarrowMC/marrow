@@ -780,3 +780,85 @@ test "bcfg_never_saves_a_name_that_would_read_back_as_another_binding" {
     assert KeybindRegistry.rebind(mut reg, odd, KeyChord.from_key(KEY_A, MOD_NONE))
     assert encode_bcfg(reg) == "zoom=R\n"
 }
+
+test "issue_2512_dispatch_matches_previews_coactivation_without_mutation" {
+    let reg: KeybindRegistry = KeybindRegistry.new()
+    let a: u32 = KeybindRegistry.register(mut reg, "fly", "Pilot", KeyContext.InGame, KeyChord.from_key(KEY_G, MOD_CTRL))
+    let b: u32 = KeybindRegistry.register(mut reg, "map", "Pilot", KeyContext.InGame, KeyChord.from_key(KEY_G, MOD_SHIFT))
+    let gui_only: u32 = KeybindRegistry.register(mut reg, "gui", "Ui", KeyContext.Gui, KeyChord.from_key(KEY_G, MOD_CTRL))
+    let mouse_g: u32 = KeybindRegistry.register(mut reg, "mg", "Pilot", KeyContext.InGame, KeyChord.from_mouse(KEY_G, MOD_CTRL))
+    let both: u8 = MOD_CTRL | MOD_SHIFT
+
+    // No exact conflict, yet Ctrl+Shift+G co-activates both a and b.
+    assert !KeybindRegistry.has_conflict(reg, a) && !KeybindRegistry.has_conflict(reg, b)
+    let buf: [u32; 4] = [0u32; 4]
+    assert KeybindRegistry.dispatch_matches(reg, KEY_G, both, false, KeyContext.InGame, mut buf) == 2u32
+    assert buf[0u64] == a && buf[1u64] == b
+
+    // Pure: no hold, tap, or Escape mutation.
+    assert !KeybindRegistry.is_down(reg, a) && !KeybindRegistry.was_tapped(reg, a)
+    assert !KeybindRegistry.is_down(reg, b) && !KeybindRegistry.was_tapped(reg, b)
+    assert KeybindRegistry.dispatch_matches(reg, KEY_ESCAPE, MOD_NONE, false, KeyContext.InGame, mut buf) == 0u32
+    assert !reg.escape_down && !reg.escape_pending
+
+    // Truncation: returns full total while writing at most out.len().
+    let one: [u32; 1] = [99u32]
+    assert KeybindRegistry.dispatch_matches(reg, KEY_G, both, false, KeyContext.InGame, mut one) == 2u32
+    assert one[0u64] == a
+    let empty: [u32; 0] = []
+    assert KeybindRegistry.dispatch_matches(reg, KEY_G, both, false, KeyContext.InGame, mut empty) == 2u32
+
+    // Context, mouse-vs-key, and KEY_UNBOUND checks.
+    assert KeybindRegistry.dispatch_matches(reg, KEY_G, MOD_CTRL, false, KeyContext.Gui, mut buf) == 1u32
+    assert buf[0u64] == gui_only
+    assert KeybindRegistry.dispatch_matches(reg, KEY_G, MOD_CTRL, true, KeyContext.InGame, mut buf) == 1u32
+    assert buf[0u64] == mouse_g
+    assert KeybindRegistry.dispatch_matches(reg, KEY_UNBOUND, MOD_NONE, false, KeyContext.InGame, mut buf) == 0u32
+
+    // Previews a fresh press even while a binding is currently held.
+    KeybindRegistry.on_key_event(mut reg, KEY_G, MOD_CTRL, false, true, KeyContext.InGame, 1u64)
+    assert KeybindRegistry.is_down(reg, a)
+    assert KeybindRegistry.dispatch_matches(reg, KEY_G, both, false, KeyContext.InGame, mut buf) == 2u32
+    KeybindRegistry.on_key_event(mut reg, KEY_G, MOD_CTRL, false, false, KeyContext.InGame, 2u64)
+
+    // Adding a more specific Ctrl+Shift+G binding removes the tie.
+    let c: u32 = KeybindRegistry.register(mut reg, "third", "Pilot", KeyContext.InGame, KeyChord.from_key(KEY_G, both))
+    assert KeybindRegistry.dispatch_matches(reg, KEY_G, both, false, KeyContext.InGame, mut buf) == 1u32
+    assert buf[0u64] == c
+
+    // Exhaustive parity across all 120 unordered pairs of distinct 4-bit modifier masks x 16 states.
+    let coact_pairs: u32 = 0u32
+    let coact_events: u32 = 0u32
+    let m1: u8 = 0u8
+    while m1 < 16u8 {
+        let m2: u8 = m1 + 1u8
+        while m2 < 16u8 {
+            let r: KeybindRegistry = KeybindRegistry.new()
+            let i1: u32 = KeybindRegistry.register(mut r, "p1", "C", KeyContext.InGame, KeyChord.from_key(KEY_G, m1))
+            let i2: u32 = KeybindRegistry.register(mut r, "p2", "C", KeyContext.InGame, KeyChord.from_key(KEY_G, m2))
+            let pair_hit: bool = false
+            let st: u8 = 0u8
+            while st < 16u8 {
+                let out2: [u32; 2] = [0u32; 2]
+                let cnt: u32 = KeybindRegistry.dispatch_matches(r, KEY_G, st, false, KeyContext.InGame, mut out2)
+                KeybindRegistry.begin_frame(mut r, 16u32, st.to_u64() * 100u64)
+                KeybindRegistry.on_key_event(mut r, KEY_G, st, false, true, KeyContext.InGame, st.to_u64() * 100u64 + 1u64)
+                let t1: bool = KeybindRegistry.was_tapped(r, i1)
+                let t2: bool = KeybindRegistry.was_tapped(r, i2)
+                let want: u32 = (if t1 { 1u32 } else { 0u32 }) + (if t2 { 1u32 } else { 0u32 })
+                assert cnt == want
+                if cnt == 2u32 {
+                    assert out2[0u64] == i1 && out2[1u64] == i2
+                    pair_hit = true
+                    coact_events += 1u32
+                }
+                KeybindRegistry.on_key_event(mut r, KEY_G, st, false, false, KeyContext.InGame, st.to_u64() * 100u64 + 2u64)
+                st += 1u8
+            }
+            if pair_hit { coact_pairs += 1u32 }
+            m2 += 1u8
+        }
+        m1 += 1u8
+    }
+    assert coact_pairs == 27u32 && coact_events == 57u32
+}

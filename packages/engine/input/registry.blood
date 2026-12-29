@@ -380,22 +380,29 @@ pub fn KeybindRegistry.on_key_event(
 /// `(key, is_mouse)` regardless of modifiers or context, finds the highest modifier
 /// specificity among active subset matches, then fires rising-edge transitions only for
 /// bindings tied at that specificity.
-priv fn dispatch_press(
-    mut reg: KeybindRegistry,
+/// Shared highest-specificity pass used by both `dispatch_press` and `KeybindRegistry.dispatch_matches`.
+/// Returns `.None` when no binding matches, or when `reject_if_held` is `true` and any binding
+/// already holds `(key, is_mouse)`.
+@budget(max_heap_allocs: 0)
+priv fn best_press_specificity(
+    reg: KeybindRegistry,
     key: u32,
     mods: u8,
     is_mouse: bool,
     active_ctx: KeyContext,
-    now_ms: u64,
-) {
+    reject_if_held: bool,
+) -> Option<u8> {
+    if key == KEY_UNBOUND {
+        return .None
+    }
     let n: u64 = reg.bindings.len()
     let found: bool = false
     let best_spec: u8 = 0u8
     let i: u64 = 0u64
     while i < n {
         let c: KeyChord = reg.bindings[i].chord
-        if reg.bindings[i].down && c.key == key && c.is_mouse == is_mouse {
-            return
+        if reject_if_held && reg.bindings[i].down && c.key == key && c.is_mouse == is_mouse {
+            return .None
         }
         if context_overlaps(reg.bindings[i].context, active_ctx) && chord_matches_subset(c, key, mods, is_mouse) {
             let spec: u8 = chord_specificity(c)
@@ -406,9 +413,63 @@ priv fn dispatch_press(
         }
         i += 1u64
     }
-    if !found {
+    if found { .Some(best_spec) } else { .None }
+}
+
+/// Writes the indices of bindings that would win a hypothetical fresh press of
+/// `(key, mods, is_mouse)` in `active_ctx` into `out` in registration order, and
+/// returns the total number of winning bindings.
+///
+/// When `out` is shorter than the total match count, at most `out.len()` indices
+/// are written and the full total is still returned (so `total > out.len()` signals
+/// truncation, and an empty `out` counts winners). Shares the exact specificity
+/// logic of `on_key_event` without mutating hold, tap, double-tap, repeat, or
+/// Escape state, and ignores currently held bindings. Returns `0` for `KEY_UNBOUND`
+/// or when no binding matches. Zero heap allocations.
+@budget(max_heap_allocs: 0)
+pub fn KeybindRegistry.dispatch_matches(
+    reg: KeybindRegistry,
+    key: u32,
+    mods: u8,
+    is_mouse: bool,
+    active_ctx: KeyContext,
+    mut out: [u32],
+) -> u32 {
+    let .Some(best_spec) = best_press_specificity(reg, key, mods, is_mouse, active_ctx, false) else {
+        return 0u32
+    }
+    let n: u64 = reg.bindings.len()
+    let cap: u64 = out.len()
+    let total: u64 = 0u64
+    let j: u64 = 0u64
+    while j < n {
+        let c: KeyChord = reg.bindings[j].chord
+        if context_overlaps(reg.bindings[j].context, active_ctx)
+            && chord_matches_subset(c, key, mods, is_mouse)
+            && chord_specificity(c) == best_spec
+        {
+            if total < cap {
+                out[total] = j.to_u32()
+            }
+            total += 1u64
+        }
+        j += 1u64
+    }
+    total.to_u32()
+}
+
+priv fn dispatch_press(
+    mut reg: KeybindRegistry,
+    key: u32,
+    mods: u8,
+    is_mouse: bool,
+    active_ctx: KeyContext,
+    now_ms: u64,
+) {
+    let .Some(best_spec) = best_press_specificity(reg, key, mods, is_mouse, active_ctx, true) else {
         return
     }
+    let n: u64 = reg.bindings.len()
     let j: u64 = 0u64
     while j < n {
         let c: KeyChord = reg.bindings[j].chord
