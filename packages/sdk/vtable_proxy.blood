@@ -4565,7 +4565,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let vh: f64 = sim_clamp_scroll(view_h).to_f64()
             let step: f64 = sim_clamp_scroll(step_px).to_f64()
             let max_off: f64 = if ch > vh { ch - vh } else { 0.0f64 }
-            let cur: f32 = sim_clamp_scroll(st.scroll_offsets.lookup(id) ?? 0.0f32)
+            let key: str = sim_qualify_scroll_id(st, id)
+            let cur: f32 = sim_clamp_scroll(st.scroll_offsets.lookup(key) ?? 0.0f32)
             let prev: f32 = sim_clamp_scroll(std.num.clamp(cur.to_f64(), 0.0f64, max_off).to_f32())
             let next: f32 = prev
             let hovered: bool = rect_is_finite(area)
@@ -4580,13 +4581,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                     st.scroll = 0.0f32
                 }
             }
-            sim_set_scroll_offset_locked(mut st, id, next)
+            sim_set_scroll_offset_locked(mut st, key, next)
             next
         })
     }
     fn set_scroll_offset(id: str, y: f32) {
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-            sim_set_scroll_offset_locked(mut st, id, y)
+            let key: str = sim_qualify_scroll_id(st, id)
+            sim_set_scroll_offset_locked(mut st, key, y)
         })
     }
     fn capture_mouse() {

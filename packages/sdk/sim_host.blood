@@ -4917,6 +4917,20 @@ priv fn sim_clamp_scroll(offset: f32) -> f32 {
     }
 }
 
+priv fn sim_qualify_scroll_id(st: SimState, id: str) -> str {
+    let idx: u64 = st.active_mod_slot.to_u64()
+    if idx < st.mod_ids.len() && st.mod_ids[idx].len() > 0u64 {
+        return "mod:${st.mod_ids[idx]}/${id}"
+    }
+    if st.screen_meta.owner_mod.len() > 0u64 {
+        return "mod:${st.screen_meta.owner_mod}/${id}"
+    }
+    if st.active_mod_slot != 0u16 {
+        return "mod:slot_${st.active_mod_slot}/${id}"
+    }
+    id.clone()
+}
+
 priv fn sim_set_scroll_offset_locked(mut st: SimState, id: str, y: f32) {
     let clean: f32 = sim_clamp_scroll(y)
     if clean == 0.0f32 {

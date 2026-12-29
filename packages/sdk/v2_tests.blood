@@ -6818,3 +6818,29 @@ test "issue_2654_sim_close_last_local_screen_clears_editor_focus" {
         assert Ui.text_edit("title", "", "Second", 16u32, r, 0u8).value == ""
     }
 }
+
+test "issue_2655_sim_scroll_offsets_isolated_per_mod_owner" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let r: Rect = rect(8.0f32, 8.0f32, 100.0f32, 60.0f32)
+    sim_set_mod_slot_id(s, 1u16, "alpha")
+    sim_set_mod_slot_id(s, 2u16, "beta")
+    provide { SimHost(s) } {
+        sim_set_active_mod_slot(s, 1u16)
+        Ui.set_scroll_offset("items", 120.0f32)
+        sim_set_active_mod_slot(s, 2u16)
+        assert Ui.scroll_offset("items", r, 360.0f32, 60.0f32, 20.0f32) == 0.0f32
+        Ui.set_scroll_offset("items", 40.0f32)
+        assert Ui.scroll_offset("items", r, 20.0f32, 60.0f32, 20.0f32) == 0.0f32
+        sim_set_active_mod_slot(s, 1u16)
+        assert Ui.scroll_offset("items", r, 360.0f32, 60.0f32, 20.0f32) == 120.0f32
+
+        // Unnamed non-zero slots are also isolated from slot 0 and each other.
+        sim_set_active_mod_slot(s, 0u16)
+        Ui.set_scroll_offset("items", 50.0f32)
+        sim_set_active_mod_slot(s, 3u16)
+        assert Ui.scroll_offset("items", r, 360.0f32, 60.0f32, 20.0f32) == 0.0f32
+        sim_set_active_mod_slot(s, 0u16)
+        assert Ui.scroll_offset("items", r, 360.0f32, 60.0f32, 20.0f32) == 50.0f32
+    }
+}
