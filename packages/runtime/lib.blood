@@ -11663,8 +11663,13 @@ priv fn poll_control_inner(
                     try { std.sys.Fs.remove(meta_path)? } catch { _ => () }
                     if png.len() > 0u64 {
                         if ps_raw {
-                            let dropped: u64 = agent.complete_raw_capture_frame(mut core.agent, ps_gen)
-                            agent.reply_raw_frame_mrf1(ps_cid, png.view_of(), dropped)
+                            match agent.try_complete_raw_capture_frame(mut core.agent, ps_gen) {
+                                .Some(dropped) => agent.reply_raw_frame_mrf1(ps_cid, png.view_of(), dropped),
+                                .None => {
+                                    let cj: [u8] = "{\"error\":\"capture_closed\",\"reason\":\"frame_limit\"}"
+                                    agent.reply_json_bytes(ps_cid, 409u16, cj)
+                                },
+                            }
                         } else {
                             agent.reply_screenshot_png_with_meta(ps_cid, png.view_of(), meta_opt)
                         }

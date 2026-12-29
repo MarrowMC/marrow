@@ -847,6 +847,45 @@ test "issue_3570_probe_get_release_and_expected_gen_guard" {
     assert cp == 200u16 && bp.contains("\"count\":1") && bp.contains("\"remaining\":255") && bp.contains("\"gen\":4") && bp.contains("\"pending\":true")
 }
 
+test "issue_3665_raw_capture_max_frames_reserves_in_flight" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40291u32)
+    srv.host_screenshot_enabled = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    wire.put_i32_le(mut frame.bytes, wire.HF_FB_WIDTH, 960i32)
+    wire.put_i32_le(mut frame.bytes, wire.HF_FB_HEIGHT, 600i32)
+
+    // 1. Start with max_frames=1, max_fps=30. First request parks; overlapping requests get 409 frame_limit_pending.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/capture/raw/start", 0u64, "{\"max_frames\":1,\"max_fps\":30}").0 == 200u16
+    let req: Vec<u8> = make_req("GET", "/capture/raw/frame", 40291u32, TEST_TOKEN, "", "")
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 40_000_000u64, req.view_of()) is .None
+    assert in_flight_raw_capture_frames(srv, 1u64) == 1u64
+    assert outstanding_raw_frame_bytes(srv) == 2_304_064u64
+
+    for i in 2u64..5u64 {
+        let (code, body) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/frame", i * 40_000_000u64, "")
+        assert code == 409u16 && body.contains("\"frame_limit_pending\"") && body.contains("\"in_flight_frames\":1")
+    }
+    assert srv.pending_shots.len() == 1u64 && outstanding_raw_frame_bytes(srv) == 2_304_064u64
+
+    // 2. If the in-flight shot is shed/fails and removed, the reservation is released and a retry can park.
+    assert note_raw_capture_drop(mut srv, 1u64) == 1u64
+    srv.pending_shots.clear()
+    assert in_flight_raw_capture_frames(srv, 1u64) == 0u64
+    assert dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 5i32, 200_000_000u64, req.view_of()) is .None
+
+    // 3. Completing the 1 frame delivers it and closes with frame_limit; extra completions cannot overrun.
+    assert try_complete_raw_capture_frame(mut srv, 1u64) == .Some(1u64)
+    srv.pending_shots.clear()
+    assert try_complete_raw_capture_frame(mut srv, 1u64) is .None
+    let _ = complete_raw_capture_frame(mut srv, 1u64)
+    let (_, st) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/status", 240_000_000u64, "")
+    assert st.contains("\"active\":false") && st.contains("\"delivered_frames\":1") && st.contains("\"in_flight_frames\":0") && st.contains("\"close_reason\":\"frame_limit\"")
+    let (cf, bf) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/capture/raw/frame", 280_000_000u64, "")
+    assert cf == 409u16 && bf.contains("\"capture_closed\"") && bf.contains("\"frame_limit\"")
+}
+
 test "player trace routes enforce auth, cursor, truncation, consume, and keep /state unchanged (pure)" {
     let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40106u32)
     let frame: wire.HostFrame = make_frame()

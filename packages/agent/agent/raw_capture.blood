@@ -94,18 +94,58 @@ pub fn outstanding_raw_frame_bytes(srv: AgentServer) -> u64 {
     total
 }
 
-/// Records a completed raw frame for `session_gen` (if matching) and returns cumulative `dropped_frames`.
+/// Returns the number of currently parked raw-frame requests belonging to `session_gen`.
 @budget(max_heap_allocs: 0)
-pub fn complete_raw_capture_frame(mut srv: AgentServer, session_gen: u64) -> u64 {
-    if session_gen != 0u64 && session_gen == srv.raw_cap.gen {
-        srv.raw_cap.delivered_frames += 1u64
-        if srv.raw_cap.active && srv.raw_cap.max_frames > 0u64 && srv.raw_cap.delivered_frames >= srv.raw_cap.max_frames {
+pub fn in_flight_raw_capture_frames(srv: AgentServer, session_gen: u64) -> u64 {
+    if session_gen == 0u64 {
+        return 0u64
+    }
+    let count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < srv.pending_shots.len() {
+        if srv.pending_shots[i].raw_rgba8 && srv.pending_shots[i].raw_session_gen == session_gen {
+            count += 1u64
+        }
+        i += 1u64
+    }
+    count
+}
+
+/// Attempts to record a completed raw frame for `session_gen`.
+/// Returns `.Some(dropped_frames)` when the frame may be delivered (always `.Some(0)` for
+/// standalone `session_gen == 0`), or `.None` when the session generation was superseded or has
+/// already reached `max_frames`.
+@budget(max_heap_allocs: 0)
+pub fn try_complete_raw_capture_frame(mut srv: AgentServer, session_gen: u64) -> Option<u64> {
+    if session_gen == 0u64 {
+        return .Some(0u64)
+    }
+    if session_gen != srv.raw_cap.gen {
+        return .None
+    }
+    if srv.raw_cap.max_frames > 0u64 && srv.raw_cap.delivered_frames >= srv.raw_cap.max_frames {
+        if srv.raw_cap.active {
             srv.raw_cap.active = false
             srv.raw_cap.close_reason = "frame_limit"
         }
-        return srv.raw_cap.dropped_frames
+        return .None
     }
-    0u64
+    srv.raw_cap.delivered_frames += 1u64
+    if srv.raw_cap.active && srv.raw_cap.max_frames > 0u64 && srv.raw_cap.delivered_frames >= srv.raw_cap.max_frames {
+        srv.raw_cap.active = false
+        srv.raw_cap.close_reason = "frame_limit"
+    }
+    .Some(srv.raw_cap.dropped_frames)
+}
+
+/// Records a completed raw frame for `session_gen` (if matching and within `max_frames`) and
+/// returns cumulative `dropped_frames`.
+@budget(max_heap_allocs: 0)
+pub fn complete_raw_capture_frame(mut srv: AgentServer, session_gen: u64) -> u64 {
+    match try_complete_raw_capture_frame(mut srv, session_gen) {
+        .Some(d) => d,
+        .None => if session_gen != 0u64 && session_gen == srv.raw_cap.gen { srv.raw_cap.dropped_frames } else { 0u64 },
+    }
 }
 
 /// Increments and returns `dropped_frames` when a raw frame is shed for `session_gen`.
@@ -226,6 +266,8 @@ priv fn encode_raw_capture_status_json(srv: AgentServer, include_ok: bool) -> st
     push_dec_u64(mut out, srv.raw_cap.max_bytes)
     out.push_str(",\"outstanding_bytes\":")
     push_dec_u64(mut out, outstanding_raw_frame_bytes(srv))
+    out.push_str(",\"in_flight_frames\":")
+    push_dec_u64(mut out, in_flight_raw_capture_frames(srv, srv.raw_cap.gen))
     out.push_str(",\"delivered_frames\":")
     push_dec_u64(mut out, srv.raw_cap.delivered_frames)
     out.push_str(",\"dropped_frames\":")
@@ -379,9 +421,18 @@ priv fn handle_raw_capture_frame(
             return .Reply(raw_capture_closed_resp(srv))
         }
     }
-    if srv.raw_cap.max_frames > 0u64 && srv.raw_cap.delivered_frames >= srv.raw_cap.max_frames {
-        close_raw_capture(mut srv, "frame_limit")
-        return .Reply(raw_capture_closed_resp(srv))
+    if srv.raw_cap.max_frames > 0u64 {
+        if srv.raw_cap.delivered_frames >= srv.raw_cap.max_frames {
+            close_raw_capture(mut srv, "frame_limit")
+            return .Reply(raw_capture_closed_resp(srv))
+        }
+        let in_flight: u64 = in_flight_raw_capture_frames(srv, srv.raw_cap.gen)
+        if std.u64.saturating_add(srv.raw_cap.delivered_frames, in_flight) >= srv.raw_cap.max_frames {
+            return .Reply(build_json_response(
+                409u16,
+                "{\"error\":\"frame_limit_pending\",\"gen\":${srv.raw_cap.gen},\"max_frames\":${srv.raw_cap.max_frames},\"delivered_frames\":${srv.raw_cap.delivered_frames},\"in_flight_frames\":${in_flight}}",
+            ))
+        }
     }
     let min_interval_ns: u64 = 1_000_000_000u64 / srv.raw_cap.max_fps.to_u64()
     if srv.raw_cap.has_last_req && now_ns >= srv.raw_cap.last_req_ns && now_ns - srv.raw_cap.last_req_ns < min_interval_ns {
