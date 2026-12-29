@@ -242,6 +242,8 @@ public final class WorldgenAccelRuntime {
             int paletteSize = 0;
             IdentityHashMap<Holder<Biome>, Integer> idMap = null;
             boolean hasAliased = false;
+            // Exact Holder.Reference inherits Object.equals (reference identity) on MC 26.4.1.
+            boolean allIdentityHolders = true;
             Holder<Biome> lastHolder = null;
             int lastId = -1;
 
@@ -320,17 +322,26 @@ public final class WorldgenAccelRuntime {
                                     int nextCap = Math.min(MAX_COMPACT_PALETTE, palette.length << 2);
                                     palette = Arrays.copyOf(palette, nextCap);
                                 }
+                                if (h.getClass() != Holder.Reference.class) {
+                                    allIdentityHolders = false;
+                                }
                                 id = paletteSize++;
                                 palette[id] = h;
                                 if (idMap != null) {
                                     idMap.put(h, Integer.valueOf(id));
+                                    if (!allIdentityHolders) {
+                                        hasAliased = true;
+                                    }
                                 } else if (paletteSize > LINEAR_PALETTE_LIMIT) {
                                     idMap = new IdentityHashMap<>(64);
                                     for (int i = 0; i < paletteSize; i++) {
                                         idMap.put(palette[i], Integer.valueOf(i));
                                     }
-                                    // Conservatively use equals() above 16 distinct references.
-                                    hasAliased = true;
+                                    // Only fall back to equals() above 16 when a non-Holder.Reference
+                                    // (e.g. Holder.Direct or subclass) could alias by value.
+                                    if (!allIdentityHolders) {
+                                        hasAliased = true;
+                                    }
                                 }
                             }
                             lastHolder = h;
@@ -417,6 +428,10 @@ public final class WorldgenAccelRuntime {
             return overflow != null;
         }
 
+        boolean hasAliasedHolders() {
+            return hasAliasedHolders;
+        }
+
         int distinctMixedSliceCount() {
             if (slices == null) {
                 return 0;
@@ -475,7 +490,7 @@ public final class WorldgenAccelRuntime {
             return container;
         }
 
-        private int countPossibleBiomesInSection(int baseY) {
+        int countPossibleBiomesInSection(int baseY) {
             if (overflow == null && !hasAliasedHolders) {
                 long b0 = 0L;
                 long b1 = 0L;

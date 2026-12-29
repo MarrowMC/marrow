@@ -1966,6 +1966,73 @@ public final class Mc264WorldgenAdditionsTest {
                         "alternating A/B section " + s);
                 }
 
+                // 4c. #3013: exact Holder.Reference palettes stay on the zero-alloc bitset count path
+                //     past 16 distinct biomes (including > 192 spanning all 4 64-bit words), while
+                //     non-Reference holders (e.g. Holder.direct) still fall back to equals().
+                var refReg = ResourceKey.<Biome>createRegistryKey(
+                    Identifier.fromNamespaceAndPath("marrow_test", "biome_3013"));
+                net.minecraft.core.HolderOwner<Biome> refOwner = new net.minecraft.core.HolderOwner<>() {};
+                List<Holder<Biome>> refs200 = new ArrayList<>(200);
+                for (int i = 0; i < 200; i++) {
+                    refs200.add(Holder.Reference.createStandAlone(
+                        refOwner, ResourceKey.create(refReg, Identifier.fromNamespaceAndPath("marrow_test", "b" + i))));
+                }
+                for (int distinct : new int[] { 16, 17, 200 }) {
+                    net.minecraft.world.level.biome.NoiseBiomeResolver r = (qx, qy, qz) -> {
+                        if (qy < 10) {
+                            return refs200.get(qx & 1);
+                        }
+                        int idx = Math.floorMod((qy - 10) * 36 + (qx + 1) * 6 + (qz + 1), distinct);
+                        return refs200.get(idx);
+                    };
+                    var snap = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(-1, -1, -1, 98, r, seed);
+                    check(!snap.isOverflowed() && !snap.hasAliasedHolders(),
+                        "exact Holder.Reference distinct=" + distinct + " keeps compact count path");
+                    check(snap.countPossibleBiomesInSection(1) == 2,
+                        "lower section count == 2 for distinct=" + distinct);
+                    // Section starting at qy=11 (baseY=12 -> slices 11..16 = qy 10..15, 6*36=216 cells).
+                    check(snap.countPossibleBiomesInSection(12) == distinct,
+                        "upper section count == " + distinct);
+                }
+                // 16 Holder.Reference + 2 equal-but-distinct Holder.direct inserted after idMap promotion.
+                net.minecraft.world.level.biome.NoiseBiomeResolver directAfter16 = (qx, qy, qz) -> {
+                    if (qy < 10) {
+                        return refs200.get(Math.floorMod((qx + 1) * 6 + (qz + 1), 16));
+                    }
+                    return ((qx + qz) & 1) == 0 ? aliasA : aliasB;
+                };
+                var snapDirAfter = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                    -1, -1, -1, 30, directAfter16, seed);
+                check(snapDirAfter.hasAliasedHolders(),
+                    "Holder.direct after 16 Holder.Reference enables equals() fallback");
+                check(snapDirAfter.countPossibleBiomesInSection(15) == 1,
+                    "aliased Holder.direct pair after 16 refs counts as 1");
+                // 2 equal Holder.direct before promotion + 16 Holder.Reference.
+                net.minecraft.world.level.biome.NoiseBiomeResolver directBefore16 = (qx, qy, qz) -> {
+                    if (qy < 10) {
+                        return ((qx + qz) & 1) == 0 ? aliasA : aliasB;
+                    }
+                    return refs200.get(Math.floorMod((qx + 1) * 6 + (qz + 1), 16));
+                };
+                var snapDirBefore = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                    -1, -1, -1, 30, directBefore16, seed);
+                check(snapDirBefore.hasAliasedHolders() && snapDirBefore.countPossibleBiomesInSection(1) == 1,
+                    "aliased Holder.direct pair before 16 refs counts as 1");
+                // Single Holder.direct before promotion + 16 Holder.Reference + matching alias after promotion.
+                net.minecraft.world.level.biome.NoiseBiomeResolver directSplit = (qx, qy, qz) -> {
+                    if (qy < 2) {
+                        return aliasA;
+                    }
+                    if (qy < 10) {
+                        return refs200.get(Math.floorMod((qx + 1) * 6 + (qz + 1), 16));
+                    }
+                    return ((qx + qz) & 1) == 0 ? aliasA : aliasB;
+                };
+                var snapDirSplit = WorldgenAccelRuntime.CompactChunkBiomeResolver.snapshot(
+                    -1, -1, -1, 30, directSplit, seed);
+                check(snapDirSplit.hasAliasedHolders() && snapDirSplit.countPossibleBiomesInSection(15) == 1,
+                    "split Holder.direct alias across promotion counts as 1");
+
                 // 5. Multi-threaded determinism across 4 threads.
                 long[] refWords = mixV.getSection(3).getBiomes().pack(biomeStrat).storage().orElseThrow().toArray();
                 List<Thread> threads = new ArrayList<>();
