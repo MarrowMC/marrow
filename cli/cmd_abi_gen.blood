@@ -54,6 +54,14 @@ priv fn abi_normalize_lf(s: str) -> str {
     bytes_to_str_lossy(out)
 }
 
+priv struct AbiTargetReport {
+    pub kind: str
+    pub path: str
+    pub status: str
+    pub expected_bytes: u64
+    pub actual_bytes: Option<u64>
+}
+
 priv fn abi_apply_target(
     label: str,
     path: str,
@@ -62,24 +70,34 @@ priv fn abi_apply_target(
     as_json: bool,
     mut drifted: bool,
     mut failed: bool,
+    mut reports: Vec<AbiTargetReport>,
 ) needs { std.sys.Fs, std.sys.Stdio } {
     if path.len() == 0u64 {
         return
     }
+    let exp_len: u64 = expected.len()
+    let status: str = ""
+    let actual_len: Option<u64> = .None
     if check_only {
         match fs_read_text(path) {
             .Some(actual) => {
+                actual_len = .Some(actual.len())
                 if abi_normalize_lf(actual) != abi_normalize_lf(expected) {
                     drifted = true
+                    status = "drifted"
                     if !as_json {
                         err_line("abi-gen: drift detected in ${label} (${path})")
                     }
-                } else if !as_json {
-                    out_line("abi-gen: ok ${label} (${path}, ${expected.len()} B)")
+                } else {
+                    status = "ok"
+                    if !as_json {
+                        out_line("abi-gen: ok ${label} (${path}, ${exp_len} B)")
+                    }
                 }
             },
             .None => {
                 drifted = true
+                status = "missing"
                 if !as_json {
                     err_line("abi-gen: missing ${label} (${path})")
                 }
@@ -88,13 +106,25 @@ priv fn abi_apply_target(
     } else {
         if !fs_write_text(path, expected) {
             failed = true
+            status = "write_failed"
             if !as_json {
                 err_line("error: failed to write ${label} (${path})")
             }
-        } else if !as_json {
-            out_line("abi-gen: wrote ${label} -> ${path} (${expected.len()} B)")
+        } else {
+            status = "written"
+            actual_len = .Some(exp_len)
+            if !as_json {
+                out_line("abi-gen: wrote ${label} -> ${path} (${exp_len} B)")
+            }
         }
     }
+    reports.push(AbiTargetReport {
+        kind: label.clone()
+        path: path.clone()
+        status: move status
+        expected_bytes: exp_len
+        actual_bytes: actual_len
+    })
 }
 
 priv fn print_abi_gen_usage() needs { std.sys.Stdio } {
@@ -165,7 +195,7 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let gen: AbiGenOutputs = match generate_abi_outputs() {
         .Ok { value } => move value,
         .Err { error } => {
-            err_line("error: ${error}")
+            cli_err_out(as_json, error)
             return 1u8
         },
     }
@@ -173,18 +203,20 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let hash_hex: str = wire.format_abi_hash_hex(gen.schema_hash)
     let sdk_schema: wire.SdkSchema = wire.canonical_sdk_schema()
     if wire.validate_sdk_schema(sdk_schema) is .Err(sdk_err) {
-        err_line("error: canonical SDK schema validation failed: ${sdk_err}")
+        cli_err_out(as_json, "canonical SDK schema validation failed: ${sdk_err}")
         return 1u8
     }
+    let sdk_hash_hex: str = wire.format_abi_hash_hex(wire.sdk_schema_hash(sdk_schema))
     let sdk_opcodes_src: str = wire.emit_sdk_opcodes(sdk_schema)
     let has_any_out: bool = out_blood.len() > 0u64 || out_java.len() > 0u64 || out_manifest.len() > 0u64 || out_sdk_opcodes.len() > 0u64
     let drifted: bool = false
     let failed: bool = false
+    let reports: Vec<AbiTargetReport> = Vec.with_capacity<AbiTargetReport>(4u64)
 
-    abi_apply_target("blood", out_blood, gen.blood_src, check_only, as_json, mut drifted, mut failed)
-    abi_apply_target("java", out_java, gen.java_src, check_only, as_json, mut drifted, mut failed)
-    abi_apply_target("manifest", out_manifest, gen.manifest_src, check_only, as_json, mut drifted, mut failed)
-    abi_apply_target("sdk-opcodes", out_sdk_opcodes, sdk_opcodes_src, check_only, as_json, mut drifted, mut failed)
+    abi_apply_target("blood", out_blood, gen.blood_src, check_only, as_json, mut drifted, mut failed, mut reports)
+    abi_apply_target("java", out_java, gen.java_src, check_only, as_json, mut drifted, mut failed, mut reports)
+    abi_apply_target("manifest", out_manifest, gen.manifest_src, check_only, as_json, mut drifted, mut failed, mut reports)
+    abi_apply_target("sdk-opcodes", out_sdk_opcodes, sdk_opcodes_src, check_only, as_json, mut drifted, mut failed, mut reports)
 
     let ok: bool = !drifted && !failed
     if as_json {
@@ -205,7 +237,46 @@ priv fn cmd_abi_gen(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
         jb.push_u64(gen.java_src.len())
         jb.push_str(",\"manifest_bytes\":")
         jb.push_u64(gen.manifest_src.len())
-        jb.push_byte('}')
+        jb.push_str(",\"sdk_opcodes_bytes\":")
+        jb.push_u64(sdk_opcodes_src.len())
+        jb.push_str(",\"sdk_version\":")
+        json_push_str(mut jb, wire.MARROW_VERSION)
+        jb.push_str(",\"bmod_abi\":")
+        jb.push_u64(abi_vtable.ABI_VTABLE_VERSION.to_u64())
+        jb.push_str(",\"sdk_schema_hash\":")
+        json_push_str(mut jb, sdk_hash_hex)
+        jb.push_str(",\"sdk_service_count\":")
+        jb.push_u64(sdk_schema.services.len())
+        jb.push_str(",\"sdk_opcode_count\":")
+        jb.push_u64(sdk_schema.ops.len())
+        jb.push_str(",\"sdk_op_counts\":[")
+        let si: u64 = 0u64
+        while si < sdk_schema.services.len() {
+            if si > 0u64 { jb.push_byte(',') }
+            jb.push_u64(sdk_schema.services[si].op_count.to_u64())
+            si += 1u64
+        }
+        jb.push_str("],\"outputs\":[")
+        let ri: u64 = 0u64
+        while ri < reports.len() {
+            if ri > 0u64 { jb.push_byte(',') }
+            jb.push_str("{\"kind\":")
+            json_push_str(mut jb, reports[ri].kind)
+            jb.push_str(",\"path\":")
+            json_push_str(mut jb, reports[ri].path)
+            jb.push_str(",\"status\":")
+            json_push_str(mut jb, reports[ri].status)
+            jb.push_str(",\"expected_bytes\":")
+            jb.push_u64(reports[ri].expected_bytes)
+            jb.push_str(",\"actual_bytes\":")
+            match reports[ri].actual_bytes {
+                .Some(ab) => jb.push_u64(ab),
+                .None => jb.push_str("null"),
+            }
+            jb.push_byte('}')
+            ri += 1u64
+        }
+        jb.push_str("]}")
         out_line(bytes_to_str_lossy(jb))
     } else if !has_any_out {
         out_line("abi-gen: schema v${gen.abi_version} valid, hash ${hash_hex} (blood ${gen.blood_src.len()} B, java ${gen.java_src.len()} B, manifest ${gen.manifest_src.len()} B)")
@@ -606,5 +677,115 @@ test "cli_issue_2340_fuse_and_abi_gen_reject_colliding_outputs" {
         let iok: str = install_capture_take(out_cap)
         assert_valid_json_str(iok)
         assert iok.contains("\"digest_ok\":true")
+    }
+}
+
+test "cli_issue_2352_abi_gen_json_sdk_identity_and_per_output_drift" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2352-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        assert fs_mkdir_all(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let sdk: wire.SdkSchema = wire.canonical_sdk_schema()
+        let want_sdk_hash: str = wire.format_abi_hash_hex(wire.sdk_schema_hash(sdk))
+        let want_ops_len: u64 = wire.emit_sdk_opcodes(sdk).len()
+
+        // 1. Empty --check --json reports full SDK identity, legacy fields, and outputs: [].
+        assert cmd_abi_gen(["abi-gen", "--check", "--json"]) == 0u8
+        let j0: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(j0)
+        assert j0.contains("\"ok\":true") && j0.contains("\"check\":true") && j0.contains("\"drifted\":false")
+        assert j0.contains("\"abi_version\":") && j0.contains("\"schema_hash\":\"0x")
+        assert j0.contains("\"blood_bytes\":") && j0.contains("\"java_bytes\":") && j0.contains("\"manifest_bytes\":")
+        assert j0.contains("\"sdk_opcodes_bytes\":${want_ops_len}")
+        assert j0.contains("\"sdk_version\":\"${wire.MARROW_VERSION}\"")
+        assert j0.contains("\"bmod_abi\":${abi_vtable.ABI_VTABLE_VERSION}")
+        assert j0.contains("\"sdk_schema_hash\":\"${want_sdk_hash}\"")
+        assert j0.contains("\"sdk_service_count\":${sdk.services.len()}")
+        assert j0.contains("\"sdk_opcode_count\":${sdk.ops.len()}")
+        assert j0.contains("\"outputs\":[]")
+        let j0b: [u8] = j0
+        let .Ok { value: d0 } = car_parse_json_doc(j0b) else { assert false; return }
+        let .Some(counts) = d0.root().get("sdk_op_counts") else { assert false; return }
+        assert counts.is_array() && counts.len() == sdk.services.len()
+
+        // 2. SDK-only write -> status "written", only 1 entry in outputs.
+        let ops_p: str = pjoin(base, "ops.blood")
+        assert cmd_abi_gen(["abi-gen", "--out-sdk-opcodes", ops_p.clone(), "--json"]) == 0u8
+        let j1: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(j1)
+        let j1b: [u8] = j1
+        let .Ok { value: d1 } = car_parse_json_doc(j1b) else { assert false; return }
+        let .Some(o1) = d1.root().get("outputs") else { assert false; return }
+        assert o1.is_array() && o1.len() == 1u64
+        let .Some(e1) = o1.at(0u64) else { assert false; return }
+        assert (e1.get("kind") is .Some(k) && (k.as_str() ?? "") == "sdk-opcodes")
+        assert (e1.get("status") is .Some(st) && (st.as_str() ?? "") == "written")
+        assert j1.contains("\"expected_bytes\":${want_ops_len},\"actual_bytes\":${want_ops_len}")
+
+        // 3. SDK-only check (matching) -> status "ok".
+        assert cmd_abi_gen(["abi-gen", "--out-sdk-opcodes", ops_p.clone(), "--check", "--json"]) == 0u8
+        let j2: str = install_capture_take(out_cap)
+        assert_valid_json_str(j2)
+        assert j2.contains("\"ok\":true") && j2.contains("\"status\":\"ok\"")
+
+        // 4. SDK-only check (missing) -> exit 1, drifted: true, status "missing", actual_bytes: null.
+        let absent_p: str = pjoin(base, "absent.blood")
+        assert cmd_abi_gen(["abi-gen", "--out-sdk-opcodes", absent_p.clone(), "--check", "--json"]) == 1u8
+        let j3: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(j3)
+        assert j3.contains("\"ok\":false") && j3.contains("\"drifted\":true")
+        assert j3.contains("\"status\":\"missing\"") && j3.contains("\"actual_bytes\":null")
+
+        // 5. Mixed check: java=ok, manifest=drifted (edited), sdk-opcodes=missing; blood unrequested (omitted).
+        let java_p: str = pjoin(base, "HostAbi.java")
+        let man_p: str = pjoin(base, "hooks.blood")
+        assert cmd_abi_gen(["abi-gen", "--out-java", java_p.clone(), "--out-manifest", man_p.clone(), "--json"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        assert fs_write_text(man_p, "// edited\n")
+        assert cmd_abi_gen(["abi-gen", "--out-java", java_p, "--out-manifest", man_p, "--out-sdk-opcodes", absent_p, "--check", "--json"]) == 1u8
+        let j4: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(j4)
+        let j4b: [u8] = j4
+        let .Ok { value: d4 } = car_parse_json_doc(j4b) else { assert false; return }
+        let .Some(o4) = d4.root().get("outputs") else { assert false; return }
+        assert o4.len() == 3u64
+        let .Some(m0) = o4.at(0u64) else { assert false; return }
+        let .Some(m1) = o4.at(1u64) else { assert false; return }
+        let .Some(m2) = o4.at(2u64) else { assert false; return }
+        assert (m0.get("kind") is .Some(k0) && (k0.as_str() ?? "") == "java")
+        assert (m0.get("status") is .Some(s0) && (s0.as_str() ?? "") == "ok")
+        assert (m1.get("kind") is .Some(k1) && (k1.as_str() ?? "") == "manifest")
+        assert (m1.get("status") is .Some(s1) && (s1.as_str() ?? "") == "drifted")
+        assert (m2.get("kind") is .Some(k2) && (k2.as_str() ?? "") == "sdk-opcodes")
+        assert (m2.get("status") is .Some(s2) && (s2.as_str() ?? "") == "missing")
+        assert j4.contains("\"actual_bytes\":10")
+
+        // 6. write_failed when target path is an existing directory.
+        let dir_target: str = pjoin(base, "is_a_dir")
+        assert fs_mkdir_all(dir_target)
+        assert cmd_abi_gen(["abi-gen", "--out-manifest", dir_target, "--json"]) == 1u8
+        let j5: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(j5)
+        assert j5.contains("\"ok\":false") && j5.contains("\"drifted\":false")
+        assert j5.contains("\"status\":\"write_failed\"") && j5.contains("\"actual_bytes\":null")
     }
 }
