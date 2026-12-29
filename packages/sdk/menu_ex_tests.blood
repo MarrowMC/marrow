@@ -362,3 +362,77 @@ test "issue_2460_sim_player_menu_move_and_permute_preserve_slot_stacks" {
         assert stack_handle_is_empty(WorldRead.player_menu_slot_get(7u32, 4i32, 4u32))
     }
 }
+
+priv fn i2462_mk_menu(pid: u32, cid: i32, flags: u32, item_h: u64) -> SimServerMenu {
+    let slots: Vec<ServerMenuSlot> = Vec.new<ServerMenuSlot>()
+    slots.push(i2460_mk_slot(0u16, item_h, if item_h == 0u64 { 0u64 } else { 1u64 }, if item_h == 0u64 { 0u32 } else { 1u32 }, 64u16))
+    SimServerMenu {
+        player_id: pid,
+        player_can_mutate: true,
+        info: ServerMenuInfo { container_id: cid, state_id: 1i32, slot_count: 1u32, flags, menu_type_hash: 0u64 },
+        texts: ["ChestMenu", "", ""],
+        slots: move slots,
+        may_place_deny: Vec.new<(u16, u16)>(),
+    }
+}
+
+test "issue_2462_sim_set_server_menu_replaces_active_non_inv_menu" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let paper_h: u64 = std.hash.xxh64("minecraft:paper", 0u64)
+    let valid: u32 = SERVER_MENU_FLAG_STILL_VALID
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        // Player 7 inventoryMenu (0) and player 8 active menu (4) must remain untouched.
+        sim_set_server_menu(mut st, i2462_mk_menu(7u32, 0i32, valid | SERVER_MENU_FLAG_IS_INV_MENU, paper_h))
+        sim_set_server_menu_slot_stack(mut st, 7u32, 0i32, 0u32, StackHandle { key: resource.key_from_bits(paper_h), amount: 1i64, aux_val: 7u64 })
+        sim_set_server_menu(mut st, i2462_mk_menu(8u32, 4i32, valid, paper_h))
+        sim_set_server_menu_data(mut st, 8u32, 4i32, [88i32])
+        sim_set_server_menu_slot_stack(mut st, 8u32, 4i32, 0u32, StackHandle { key: resource.key_from_bits(paper_h), amount: 1i64, aux_val: 88u64 })
+
+        // Player 7 opens menu 4, then replaces it with menu 5.
+        sim_set_server_menu(mut st, i2462_mk_menu(7u32, 4i32, valid, paper_h))
+        sim_set_server_menu_data(mut st, 7u32, 4i32, [4i32])
+        sim_set_server_menu_slot_stack(mut st, 7u32, 4i32, 0u32, StackHandle { key: resource.key_from_bits(paper_h), amount: 1i64, aux_val: 11u64 })
+
+        sim_set_server_menu(mut st, i2462_mk_menu(7u32, 5i32, valid, paper_h))
+        sim_set_server_menu_data(mut st, 7u32, 5i32, [5i32])
+        sim_set_server_menu_slot_stack(mut st, 7u32, 5i32, 0u32, StackHandle { key: resource.key_from_bits(paper_h), amount: 1i64, aux_val: 22u64 })
+    })
+
+    provide { SimHost(s) } {
+        let out: [i32; 1] = [0i32]
+        assert WorldRead.player_menu_data(7u32, 4i32, mut out) == 0u32
+        assert WorldRead.player_menu_data(7u32, 5i32, mut out) == 1u32 && out[0u64] == 5i32
+
+        let .Some(active) = WorldRead.player_menu_info(7u32, -1i32) else { assert false; return }
+        assert active.container_id == 5i32
+        assert WorldRead.player_menu_info(7u32, 5i32).is_some()
+        assert WorldRead.player_menu_info(7u32, 4i32) is .None
+        assert WorldRead.player_menu_info(7u32, 0i32).is_some()
+
+        // Mutations and slot reads against replaced menu 4 are rejected.
+        assert WorldWrite.player_menu_move(7u32, 4i32, [0u16], [0u16], MENU_MOVE_COLLECT_SAME, 0u32) == MENU_OP_ERR_NO_MENU
+        assert stack_handle_is_empty(WorldRead.player_menu_slot_get(7u32, 4i32, 0u32))
+        assert WorldRead.player_menu_slot_get(7u32, -1i32, 0u32).aux_val == 22u64
+
+        // Player 8's menu 4 is untouched.
+        let .Some(p8) = WorldRead.player_menu_info(8u32, -1i32) else { assert false; return }
+        assert p8.container_id == 4i32
+        assert WorldRead.player_menu_data(8u32, 4i32, mut out) == 1u32 && out[0u64] == 88i32
+        assert WorldRead.player_menu_slot_get(8u32, 4i32, 0u32).aux_val == 88u64
+    }
+
+    // Re-opening container_id 4 later must not resurrect the stale aux_val 11 override;
+    // player 7's inventoryMenu (0) override remains intact.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_server_menu(mut st, i2462_mk_menu(7u32, 4i32, valid, paper_h))
+        assert sim_menu_slot_stack_get_opt(st.menu_ex, 7u32, 0i32, 0u32)
+            == .Some(StackHandle { key: resource.key_from_bits(paper_h), amount: 1i64, aux_val: 7u64 })
+    })
+    provide { SimHost(s) } {
+        let reopened: StackHandle = WorldRead.player_menu_slot_get(7u32, 4i32, 0u32)
+        assert reopened.key.bits == paper_h && reopened.amount == 1i64 && reopened.aux_val == 0u64
+        assert WorldRead.player_menu_info(7u32, 5i32) is .None
+    }
+}

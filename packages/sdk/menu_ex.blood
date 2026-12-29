@@ -682,6 +682,23 @@ pub fn sim_set_menu_creative_order(mut st: SimState, order: [u32]) {
     st.menu_ex.creative_order = move v
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_menu_slot_stacks_drop_container(mut ex: SimMenuExState, player_id: u32, container_id: i32) {
+    let si: u64 = 0u64
+    while si < ex.server_menu_slot_stacks.len() {
+        let cur: SimServerMenuSlotStack = ex.server_menu_slot_stacks[si]
+        if cur.player_id == player_id && cur.container_id == container_id {
+            let last: u64 = ex.server_menu_slot_stacks.len() - 1u64
+            if si != last {
+                ex.server_menu_slot_stacks[si] = ex.server_menu_slot_stacks[last]
+            }
+            let _: Option<SimServerMenuSlotStack> = try { .Some(ex.server_menu_slot_stacks.pop()?) } catch { std.NotFound { .. } => .None }
+        } else {
+            si += 1u64
+        }
+    }
+}
+
 /// Inserts or replaces a simulated server-side menu for `(menu.player_id, menu.info.container_id)`.
 pub fn sim_set_server_menu(mut st: SimState, move menu: SimServerMenu) {
     let pid: u32 = menu.player_id
@@ -694,9 +711,54 @@ pub fn sim_set_server_menu(mut st: SimState, move menu: SimServerMenu) {
                 && st.menu_ex.server_menu_data[di].container_id != cid
             {
                 let _rm = try { st.menu_ex.server_menu_data.remove(di)? } catch { std.NotFound { .. } => SimServerMenuData { player_id: 0u32, container_id: -1i32, data: Vec.new<i32>() } }
+            } else {
+                di += 1u64
+            }
+        }
+    }
+    // Mirror `Mc264ServerMenu.resolveMenu`: a player has at most one active non-inventory
+    // `containerMenu` and one `inventoryMenu`. Drop any prior menu of the same kind with a
+    // different `container_id`, along with its stale full-stack overrides.
+    let ri: u64 = 0u64
+    while ri < st.menu_ex.server_menus.len() {
+        let cur_pid: u32 = st.menu_ex.server_menus[ri].player_id
+        let cur_cid: i32 = st.menu_ex.server_menus[ri].info.container_id
+        let cur_is_inv: bool = (st.menu_ex.server_menus[ri].info.flags & SERVER_MENU_FLAG_IS_INV_MENU) != 0u32
+        if cur_pid == pid && cur_is_inv == is_inv && cur_cid != cid {
+            let _: Option<SimServerMenu> = try { .Some(st.menu_ex.server_menus.remove(ri)?) } catch { std.NotFound { .. } => .None }
+            sim_menu_slot_stacks_drop_container(mut st.menu_ex, pid, cur_cid)
+        } else {
+            ri += 1u64
+        }
+    }
+    if !is_inv {
+        let inv_cid: Option<i32> = .None
+        let ii: u64 = 0u64
+        while ii < st.menu_ex.server_menus.len() {
+            if st.menu_ex.server_menus[ii].player_id == pid
+                && (st.menu_ex.server_menus[ii].info.flags & SERVER_MENU_FLAG_IS_INV_MENU) != 0u32
+            {
+                inv_cid = .Some(st.menu_ex.server_menus[ii].info.container_id)
                 break
             }
-            di += 1u64
+            ii += 1u64
+        }
+        let si: u64 = 0u64
+        while si < st.menu_ex.server_menu_slot_stacks.len() {
+            let cur: SimServerMenuSlotStack = st.menu_ex.server_menu_slot_stacks[si]
+            let keep_inv: bool = match inv_cid {
+                .Some(ic) => cur.container_id == ic,
+                .None => false,
+            }
+            if cur.player_id == pid && cur.container_id != cid && !keep_inv {
+                let last: u64 = st.menu_ex.server_menu_slot_stacks.len() - 1u64
+                if si != last {
+                    st.menu_ex.server_menu_slot_stacks[si] = st.menu_ex.server_menu_slot_stacks[last]
+                }
+                let _: Option<SimServerMenuSlotStack> = try { .Some(st.menu_ex.server_menu_slot_stacks.pop()?) } catch { std.NotFound { .. } => .None }
+            } else {
+                si += 1u64
+            }
         }
     }
     let m: SimServerMenu = move menu
