@@ -931,6 +931,22 @@ priv fn ws_fold_neg_zero_f32(v: f32) -> f32 {
     if v.to_bits() == 0x8000_0000u32 { 0.0f32 } else { v }
 }
 
+/// Matches `26.4.1` `Mth.wrapDegrees(float)` (`[-180, 180)`) and folds `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+priv fn ws_wrap_yaw_f32(yaw: f32) -> f32 {
+    let r: f32 = yaw % 360.0f32
+    if r >= 180.0f32 { r -= 360.0f32 }
+    if r < -180.0f32 { r += 360.0f32 }
+    ws_fold_neg_zero_f32(r)
+}
+
+/// Matches `26.4.1` `Math.clamp(pitch, -90.0f, 90.0f)` in `LevelData.RespawnData.of` and folds `-0.0` to `+0.0`.
+@budget(max_heap_allocs: 0)
+priv fn ws_clamp_pitch_f32(pitch: f32) -> f32 {
+    let p: f32 = if pitch < -90.0f32 { -90.0f32 } else if pitch > 90.0f32 { 90.0f32 } else { pitch }
+    ws_fold_neg_zero_f32(p)
+}
+
 /// Encodes `sp` into `dst[0..24]` in little-endian order, folding `-0.0` to `+0.0`.
 /// Returns `false` when `dst.len() < 24` or `yaw`/`pitch` is not finite.
 @budget(max_heap_allocs: 0)
@@ -1799,7 +1815,11 @@ pub fn sim_set_world_spawn_locked(
         st.worldgen.find_spawn_override = .Some(sp)
         return true
     }
-    st.worldgen.world_spawn = .Some(sp)
+    st.worldgen.world_spawn = .Some(SimWorldSpawn {
+        dim: sp.dim, x: sp.x, y: sp.y, z: sp.z,
+        yaw: ws_wrap_yaw_f32(sp.yaw),
+        pitch: ws_clamp_pitch_f32(sp.pitch),
+    })
     true
 }
 
@@ -1842,8 +1862,8 @@ pub fn sim_set_world_spawn(
         x: spawn.x,
         y: spawn.y,
         z: spawn.z,
-        yaw: ws_fold_neg_zero_f32(spawn.yaw),
-        pitch: ws_fold_neg_zero_f32(spawn.pitch),
+        yaw: ws_wrap_yaw_f32(spawn.yaw),
+        pitch: ws_clamp_pitch_f32(spawn.pitch),
     }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.worldgen.world_spawn = .Some(sp)
