@@ -1776,6 +1776,9 @@ pub fn sim_set_chunk_loaded_locked(mut st: SimState, dim: i32, cx: i32, cz: i32,
     }
     let _: bool = st.dims[idx].loaded_chunks.remove(key)
     if !still_forced {
+        if !sim_is_chunk_loaded_locked(st, dim, cx, cz) {
+            let _ev: u32 = sim_container_evict_chunk_locked(mut st, dim, cx, cz)
+        }
         let _seq: u64 = sim_push_chunk_event_locked(mut st, dim, cx, cz, CHUNK_EVENT_UNLOAD, min_sy.to_i16(), mask, g)
     }
 }

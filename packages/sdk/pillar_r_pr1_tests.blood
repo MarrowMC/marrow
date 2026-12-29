@@ -66,6 +66,7 @@ test "pillar_r_pr1_bev_sound_comparator_and_flag_override_sim" {
 
     let s = sim_new()
     let bh: u64 = std.hash.xxh64("dynamictrees:oak_branch", 0u64)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
     sim_set_comparator_signal(s, 0i32, 2i32, 64i32, 3i32, 11u8)
     sim_set_comparator_signal(s, 0i32, 2i32, 64i32, 4i32, 99u8)
     let fo: BlockHookEvent = block_hook_event_empty()

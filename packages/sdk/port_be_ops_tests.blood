@@ -1153,6 +1153,7 @@ test "issue_1207_comparator_output_signal_codec_and_sim_host" {
     sim_set_comparator_output_signal(s, 0i32, 4i32, 64i32, -2i32, 0u8)
     sim_set_comparator_output_signal(s, -1i32, 4i32, 64i32, -2i32, 15u8)
     sim_set_comparator_output_signal(s, 0i32, -1i32, -16i32, -1i32, 99u8)
+    sim_set_chunk_loaded(s, 0i32, 0i32, -1i32, true)
     sim_set_comparator_signal(s, 0i32, 4i32, 64i32, -2i32, 11u8)
     provide { SimHost(s) } {
         assert WorldRead.comparator_output_signal(0i32, 4i32, 64i32, -2i32) == .Some(0u8)
@@ -1472,6 +1473,7 @@ test "sim_comparator_signal_mbcp_table_and_override" {
     let .Ok(mcnt) = content.ContentPackBuilder.finish_checked(move b) else { assert false; return }
 
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
     sim_set_content_pack(s, move mcnt)
     sim_register_block_state(s, 100u32, "bakery:cake", true, 0u32, 0.5f32, [])
     sim_register_block_state(s, 101u32, "bakery:cake[bites=2]", false, 0u32, 0.5f32, [])
@@ -1795,5 +1797,43 @@ test "issue_2503_sim_container_unpack_loot_opens_both_double_chest_halves" {
         assert WorldWrite.container_unpack_loot(0i32, 5i32, 64i32, 1i32, 0u32)
         assert WorldRead.port_info(0i32, 6i32, 64i32, 1i32, prim.FACE_NONE) is .Some(_)
         assert !WorldWrite.container_unpack_loot(0i32, 6i32, 64i32, 1i32, 0u32)
+    }
+}
+
+test "issue_2504_sim_comparator_evicted_on_chunk_unload" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, -1i32, -1i32, true)
+
+    provide { SimHost(s) } {
+        WorldWrite.comparator_set(0i32, 1i32, 64i32, 1i32, 12u8)
+        WorldWrite.comparator_set(0i32, 20i32, 64i32, 1i32, 9u8)
+        WorldWrite.comparator_set(0i32, -1i32, 64i32, -1i32, 6u8)
+        assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == 12u8
+        assert WorldWrite.chunk_force(0i32, 1i32, 0i32, true)
+    }
+
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, false)
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, false)
+    sim_set_chunk_loaded(s, 0i32, -1i32, -1i32, false)
+
+    provide { SimHost(s) } {
+        assert !WorldRead.is_loaded(0i32, 0i32, 0i32)
+        assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == 0u8
+        assert WorldRead.comparator_signal(0i32, -1i32, 64i32, -1i32, prim.FACE_NONE) == 0u8
+        // Force-loaded chunk stays loaded and retains its comparator override.
+        assert WorldRead.is_loaded(0i32, 1i32, 0i32)
+        assert WorldRead.comparator_signal(0i32, 20i32, 64i32, 1i32, prim.FACE_NONE) == 9u8
+    }
+    assert sim_comparator_get(s, 0i32, 1i32, 64i32, 1i32) == 0u8
+    assert sim_comparator_get(s, 0i32, -1i32, 64i32, -1i32) == 0u8
+
+    // Reloading does not resurrect the evicted override.
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    assert sim_comparator_get(s, 0i32, 1i32, 64i32, 1i32) == 0u8
+    provide { SimHost(s) } {
+        assert WorldRead.comparator_signal(0i32, 1i32, 64i32, 1i32, prim.FACE_NONE) == 0u8
     }
 }

@@ -2873,6 +2873,7 @@ pub fn sim_redstone_signal_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32
 /// `sim_set_content_pack` for the block state at `(dim, x, y, z)`.
 pub fn sim_comparator_signal_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32, face: u8) -> u8 {
     if !port_be_valid_face(face) { return 0u8 }
+    if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) { return 0u8 }
     let i: u64 = 0u64
     while i < st.containers.comparators.len() {
         let e: SimComparatorEntry = st.containers.comparators[i]
