@@ -2374,6 +2374,42 @@ test "issue_3555_glyph_run_no_node_skips_qualify_id_alloc" {
     assert ctx.nodes.len() == 1u64 && ctx.nodes[0u64].id == "mod:rescue/keep"
 }
 
+test "issue_3553_encode_tree_json_marks_oversized_ids_unaddressable" {
+    let ctx: UiContext = UiContext.new()
+    begin_frame_logical(mut ctx, 1280i32, 720i32, 2.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    set_owner_mod(mut ctx, "rescue")
+    // "mod:rescue/" is 11 bytes, so a 501-byte stem reaches exactly MAX_TREE_STR_BYTES (512).
+    let sb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(501u64)
+    for _i in 0u64..501u64 { sb.push_byte('x') }
+    let stem: str = finish_utf8(sb)
+    glyph_run(mut ctx, "${stem}A", "A", 10.0f32, 10.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, 0u8)
+    glyph_run(mut ctx, "${stem}B", "B", 10.0f32, 30.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, 0u8)
+    glyph_run(mut ctx, stem, "Exact", 10.0f32, 50.0f32, 0u8, 1.0f32, 0xFFFF_FFFFu32, 0u8)
+    ctx.focused_id = "mod:rescue/${stem}A"
+
+    let js: str = encode_tree_json(ctx)
+    let c: std.json.Cursor = std.json.Cursor.new(js)
+    let ok: bool = try {
+        let nodes: std.json.Cursor = c.field("nodes")?
+        let n0: std.json.Cursor = nodes.index(0u64)?
+        let n1: std.json.Cursor = nodes.index(1u64)?
+        let n2: std.json.Cursor = nodes.index(2u64)?
+        let exact_id: str = n2.field("id")?.as_str()?
+        c.field("focused_id")?.kind()? == .Null
+            && c.field("focused_id_overflow")?.as_bool()? == true
+            && n0.field("id")?.kind()? == .Null
+            && n0.field("id_overflow")?.as_bool()? == true
+            && n1.field("id")?.kind()? == .Null
+            && n1.field("id_overflow")?.as_bool()? == true
+            && exact_id.len() == MAX_TREE_STR_BYTES
+            && n2.opt_field("id_overflow")? is .None
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    assert ok
+    assert find_node_bounds(ctx, "mod:rescue/${stem}") is .Some(_)
+}
+
 test "issue_2958_multiline_glyph_run_and_text_bounds_height_and_clip" {
     let ctx: UiContext = UiContext.new()
     begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)

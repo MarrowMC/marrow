@@ -6799,8 +6799,11 @@ priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
 
 /// Encodes the live semantic UI tree of `ctx` as compact, RFC 8259 valid JSON:
 /// `{"gui_size":[w,h],"gui_scale":s,"focused_id":...,"nodes":[...]}`.
-/// Escapes quotes, backslashes, and control bytes, and caps untrusted strings at
-/// `MAX_TREE_STR_BYTES` (512 bytes) without splitting UTF-8 code points.
+/// Escapes quotes, backslashes, and control bytes, and caps untrusted `owner_mod` and
+/// `label` strings at `MAX_TREE_STR_BYTES` (512 bytes) without splitting UTF-8 code points.
+/// Qualified `id` and `focused_id` values longer than `MAX_TREE_STR_BYTES` are emitted as
+/// `null` with `"id_overflow":true` (or `"focused_id_overflow":true`) instead of being
+/// truncated, so they never alias a shorter addressable widget ID.
 pub fn encode_tree_json(ctx: UiContext) -> str {
     let n: u64 = ctx.nodes.len()
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64 + n * 160u64)
@@ -6813,6 +6816,8 @@ pub fn encode_tree_json(ctx: UiContext) -> str {
     out.push_str(",\"focused_id\":")
     if ctx.focused_id.len() == 0u64 {
         out.push_str("null")
+    } else if ctx.focused_id.len() > MAX_TREE_STR_BYTES {
+        out.push_str("null,\"focused_id_overflow\":true")
     } else {
         push_json_str(mut out, ctx.focused_id)
     }
@@ -6823,8 +6828,12 @@ pub fn encode_tree_json(ctx: UiContext) -> str {
             out.push_byte(',')
         }
         let node: UiNode = ctx.nodes[i]
-        out.push_str("{\"id\":")
-        push_json_str(mut out, node.id)
+        if node.id.len() > MAX_TREE_STR_BYTES {
+            out.push_str("{\"id\":null,\"id_overflow\":true")
+        } else {
+            out.push_str("{\"id\":")
+            push_json_str(mut out, node.id)
+        }
         out.push_str(",\"role\":\"")
         out.push_str(role_name(node.role))
         out.push_str("\",\"owner_mod\":")
