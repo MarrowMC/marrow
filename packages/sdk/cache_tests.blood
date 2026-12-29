@@ -281,6 +281,35 @@ test "issue_3669_sim_cache_poll_empty_other_slot_zero_alloc_and_fifo" {
     }
 }
 
+test "issue_3692_sim_cache_put_bulk_4mib_roundtrip" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let w: WorldIdentity = world_identity_empty()
+    w.source = WORLD_SOURCE_LOCAL
+    w.world_id[0u64] = 1u8
+    w.world_epoch = 1u64
+    sim_set_world_identity(s, w)
+
+    let n: u64 = 4_194_304u64
+    let src: Vec<u8> = Vec.filled<u8>(n, 42u8)
+    let dst: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let d: [CacheDone; 1] = [cache_done_empty(); 1]
+    provide { SimHost(s) } {
+        for i in 0u64..16u64 {
+            src[0u64] = (i + 1u64).to_u8()
+            src[n - 1u64] = (i + 100u64).to_u8()
+            let id: u64 = Cache.put(1u64, 7u64, src.view_of())
+            assert id != 0u64
+            assert Cache.poll(mut d) == 1u32 && d[0u64].id == id && d[0u64].status == CACHE_STATUS_OK
+        }
+        let rid: u64 = Cache.get(1u64, 7u64)
+        assert rid != 0u64
+        assert Cache.poll(mut d) == 1u32 && d[0u64].id == rid && d[0u64].len.to_u64() == n
+        assert Cache.take(rid, mut dst.view_of_mut()) == n.to_i64()
+        assert dst[0u64] == 16u8 && dst[n / 2u64] == 42u8 && dst[n - 1u64] == 115u8
+    }
+}
+
 test "cache_issue_2751_discard_frees_unclaimed_budget_without_copy" {
     let s = sim_new()
     defer sim_close(move s)

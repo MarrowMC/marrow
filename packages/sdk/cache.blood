@@ -721,11 +721,7 @@ priv fn sim_cache_put_locked(mut cs: SimCacheState, owner: u32, wid: WorldIdenti
         return id
     }
     let buf: Vec<u8> = Vec.with_capacity<u8>(data.len())
-    let i: u64 = 0u64
-    while i < data.len() {
-        buf.push(data[i])
-        i += 1u64
-    }
+    buf.push_bytes(data)
     if existing is .Some(ei) {
         cs.entries[ei].data = move buf
     } else {
