@@ -1708,9 +1708,187 @@ priv fn wo_encode_snbt_mcp1_payload(key: str, val: str) -> Option<Vec<u8>> {
         return .Some(std.bytes.Bytes.into_vec(move out))
     }
     if std.bytes.eq(kb, "minecraft:enchantments") || std.bytes.eq(kb, "minecraft:stored_enchantments") {
+        // Match Mc264StackSerializer: encode all-IntTag compounds with <= MAX_ENCHANTMENTS
+        // entries (including `{}`) as canonical MCP1 enchantment payloads; fall back to the
+        // 0xFFFF_FFFF NBT wrapper only for non-int or oversized compounds.
+        if wo_encode_snbt_enchantments(vb) is .Some(enc) {
+            return .Some(move enc)
+        }
         return .Some(wo_encode_snbt_wrap_compound(vb, true, true))
     }
     .Some(wo_encode_snbt_wrap_compound(vb, true, false))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wo_parse_snbt_int_tag(val: str) -> Option<i32> {
+    // Scan byte indices directly instead of `str.trim()` so non-int values longer than SSO
+    // (such as nested compounds) never allocate under `@budget(max_heap_allocs: 0)`.
+    let raw: [u8] = val
+    let lo: u64 = wo_skip_ws(raw, 0u64)
+    let hi: u64 = raw.len()
+    while hi > lo {
+        let c: u8 = raw[hi - 1u64]
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+            hi -= 1u64
+        } else {
+            break
+        }
+    }
+    if lo >= hi {
+        return .None
+    }
+    let last: u8 = raw[hi - 1u64]
+    // Accept only unsuffixed integers or explicit `i`/`I` (reject `b`/`s`/`l`/`f`/`d`)
+    // to match live `Mc264StackSerializer.isAllIntEntries` (`instanceof IntTag`).
+    if last == 'i' || last == 'I' {
+        hi -= 1u64
+        if lo >= hi { return .None }
+    }
+    let neg: bool = false
+    if raw[lo] == '-' {
+        neg = true
+        lo += 1u64
+    } else if raw[lo] == '+' {
+        lo += 1u64
+    }
+    if lo >= hi {
+        return .None
+    }
+    let limit: u64 = if neg { 2_147_483_648u64 } else { 2_147_483_647u64 }
+    let acc: u64 = 0u64
+    while lo < hi {
+        let c: u8 = raw[lo]
+        if c < '0' || c > '9' {
+            return .None
+        }
+        acc = acc * 10u64 + (c - '0').to_u64()
+        if acc > limit {
+            return .None
+        }
+        lo += 1u64
+    }
+    if neg {
+        if acc == 2_147_483_648u64 { .Some(-2_147_483_648i32) } else { .Some(0i32 - acc.to_i32()) }
+    } else {
+        .Some(acc.to_i32())
+    }
+}
+
+priv fn wo_encode_snbt_enchantments(vb: [u8]) -> Option<Vec<u8>> {
+    let .Some(fields) = wo_parse_snbt_compound(vb, 0u32, SNBT_MAX_DEPTH) else {
+        return .None
+    }
+    let entries: Vec<(str, i32)> = Vec.with_capacity<(str, i32)>(
+        if fields.len() <= SIM_MCP1_MAX_ENCHANTMENTS.to_u64() { fields.len() } else { SIM_MCP1_MAX_ENCHANTMENTS.to_u64() }
+    )
+    let fi: u64 = 0u64
+    while fi < fields.len() {
+        let .Some(lvl) = wo_parse_snbt_int_tag(fields[fi].1) else {
+            return .None
+        }
+        let kb: [u8] = fields[fi].0
+        if kb.is_empty() || kb.len() > SIM_MCP1_MAX_KEY {
+            return .None
+        }
+        // CompoundTag keeps the last value for duplicate keys.
+        let replaced: bool = false
+        let ei: u64 = 0u64
+        while ei < entries.len() {
+            if std.bytes.eq(entries[ei].0, kb) {
+                entries[ei] = (fields[fi].0.clone(), lvl)
+                replaced = true
+                break
+            }
+            ei += 1u64
+        }
+        if !replaced {
+            if entries.len() >= SIM_MCP1_MAX_ENCHANTMENTS.to_u64() {
+                return .None
+            }
+            entries.push((fields[fi].0.clone(), lvl))
+        }
+        fi += 1u64
+    }
+    let n: u64 = entries.len()
+    let total: u64 = 4u64
+    let vi: u64 = 0u64
+    while vi < n {
+        let need: u64 = 7u64 + entries[vi].0.len()
+        if SIM_MCP1_MAX_PAYLOAD - total < need {
+            return .None
+        }
+        total += need
+        vi += 1u64
+    }
+    let ord: Vec<u64> = Vec.with_capacity<u64>(n)
+    let oi: u64 = 0u64
+    while oi < n {
+        ord.push(oi)
+        oi += 1u64
+    }
+    let si: u64 = 1u64
+    while si < n {
+        let cur: u64 = ord[si]
+        let j: u64 = si
+        while j > 0u64 {
+            let prev: u64 = ord[j - 1u64]
+            let c: i32 = wo_cmp_bytes(entries[prev].0, entries[cur].0)
+            if c < 0i32 || (c == 0i32 && entries[prev].1 <= entries[cur].1) {
+                break
+            }
+            ord[j] = prev
+            j -= 1u64
+        }
+        ord[j] = cur
+        si += 1u64
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(n.to_u32())
+    let ri: u64 = 0u64
+    while ri < n {
+        let idx: u64 = ord[ri]
+        let kb: [u8] = entries[idx].0
+        out.push_byte(SIM_MCP1_ENCH_KIND_NAMED)
+        out.push_u32_le(entries[idx].1.to_u32())
+        out.push_u16_le(kb.len().to_u16())
+        out.push_bytes(kb)
+        ri += 1u64
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn wo_decode_snbt_enchantments(payload: [u8]) -> Option<str> {
+    if !sim_mcp1_enchantments_payload_valid(payload) {
+        return .None
+    }
+    let count: u32 = wire.get_u32_le(payload, 0u64)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload.len() + 2u64)
+    out.push_byte('{')
+    let pos: u64 = 4u64
+    let i: u32 = 0u32
+    while i < count {
+        if i > 0u32 {
+            out.push_byte(',')
+        }
+        let lvl: i32 = wire.get_i32_le(payload, pos + 1u64)
+        let slen: u64 = wire.get_u16_le(payload, pos + 5u64).to_u64()
+        pos += 7u64
+        let kstr: str = match try std.text.from_utf8_slice(payload[pos..pos + slen]) {
+            .Ok(s) => move s,
+            .Err(_) => return .None,
+        }
+        pos += slen
+        out.push_bytes(wo_quote_snbt_str(kstr))
+        out.push_byte(':')
+        let lstr: str = "${lvl}"
+        out.push_bytes(lstr)
+        i += 1u32
+    }
+    out.push_byte('}')
+    match try std.text.from_utf8(std.bytes.Bytes.into_vec(move out)) {
+        .Ok(s) => .Some(move s),
+        .Err(_) => .None,
+    }
 }
 
 priv fn wo_quote_snbt_str(s: str) -> str {
@@ -1766,7 +1944,7 @@ priv fn wo_decode_snbt_mcp1_payload(kb: [u8], payload: [u8]) -> Option<str> {
         if sim_mcp1_has_nbt_marker(payload) {
             return wo_decode_snbt_wrap_compound(payload[SIM_MCP1_NBT_MARKER_BYTES..payload.len()], true)
         }
-        return .None
+        return wo_decode_snbt_enchantments(payload)
     }
     wo_decode_snbt_wrap_compound(payload, true)
 }
