@@ -1429,3 +1429,58 @@ test "find_safe_pad_exact_preferred_fast_path_and_fallbacks" {
     let short: [u8; 4] = [1u8, 0u8, 0u8, 0u8]
     assert find_safe_pad(short, sx, sy, sz, 2u32, 2u32, 2u32, 1u32, 4u32).is_none()
 }
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_bounds_probe(c: PortalCache, b: PortalBounds) -> Option<PortalRecord> {
+    c.find_closest_in_bounds(7u16, 31i32, 63.0f64, 78.0f64, 0.0f64, 128i32, b)
+}
+
+test "portal_find_closest_in_bounds_filters_interior_and_zero_alloc" {
+    let bounds: PortalBounds = PortalBounds.new(-64i32, 0i32, -64i32, 64i32, 80i32, 64i32)
+    let oversize: PortalRecord = mk_rec(1u32, 7u16, 31i32, .X, 63i32, 78i32, 0i32) // X:[63,65), Y:[78,81)
+    let safe: PortalRecord = mk_rec(2u32, 7u16, 31i32, .X, 57i32, 74i32, 0i32)
+    let c: PortalCache = PortalCache.new()
+    assert c.insert(oversize)
+    assert c.insert(safe)
+
+    assert !oversize.fits_in_bounds(bounds)
+    assert safe.fits_in_bounds(bounds)
+    assert c.find_closest(7u16, 31i32, 63.0f64, 78.0f64, 0.0f64, 128i32) == .Some(oversize)
+    assert zero_alloc_bounds_probe(c, bounds) == .Some(safe)
+
+    // Empty / inverted bounds on each axis return None.
+    assert c.find_closest_in_bounds(7u16, 31i32, 63.0f64, 78.0f64, 0.0f64, 128i32, PortalBounds.new(0i32, 0i32, 0i32, 0i32, 80i32, 64i32)).is_none()
+    assert c.find_closest_in_bounds(7u16, 31i32, 63.0f64, 78.0f64, 0.0f64, 128i32, PortalBounds.new(-64i32, 80i32, -64i32, 64i32, 80i32, 64i32)).is_none()
+    assert c.find_closest_in_bounds(7u16, 31i32, 63.0f64, 78.0f64, 0.0f64, 128i32, PortalBounds.new(-64i32, 0i32, 5i32, 64i32, 80i32, 4i32)).is_none()
+
+    // Turning id=1 to .Z at y=74 fits [63,64) x [74,77) x [0,2) and wins.
+    let turned: PortalRecord = mk_rec(1u32, 7u16, 31i32, .Z, 63i32, 74i32, 0i32)
+    assert !c.insert(turned)
+    assert turned.fits_in_bounds(bounds)
+    assert zero_alloc_bounds_probe(c, bounds) == .Some(turned)
+
+    // Exact boundary, zero-size, and i32-extreme overflow safety.
+    assert mk_rec(3u32, 7u16, 31i32, .X, 62i32, 77i32, 63i32).fits_in_bounds(bounds)
+    assert !mk_rec(3u32, 7u16, 31i32, .X, 62i32, 78i32, 63i32).fits_in_bounds(bounds)
+    assert !mk_rec(3u32, 7u16, 31i32, .Z, 62i32, 77i32, 63i32).fits_in_bounds(bounds)
+    assert mk_rec(3u32, 7u16, 31i32, .X, -64i32, 0i32, -64i32).fits_in_bounds(bounds)
+    assert !mk_rec(3u32, 7u16, 31i32, .X, -65i32, 0i32, -64i32).fits_in_bounds(bounds)
+    let zero_w: PortalRecord = PortalRecord { id: 4u32, spec_id: 7u16, dim: 31i32, axis: .X, x: 0i32, y: 10i32, z: 0i32, width: 0u8, height: 3u8 }
+    assert !zero_w.fits_in_bounds(bounds)
+    let full_i32: PortalBounds = PortalBounds.new(-2147483648i32, -2147483648i32, -2147483648i32, 2147483647i32, 2147483647i32, 2147483647i32)
+    assert !mk_rec(5u32, 7u16, 31i32, .X, 2147483646i32, 0i32, 0i32).fits_in_bounds(full_i32)
+    assert mk_rec(5u32, 7u16, 31i32, .X, 2147483645i32, 0i32, 0i32).fits_in_bounds(full_i32)
+    assert mk_rec(5u32, 7u16, 31i32, .Z, -2147483648i32, -2147483648i32, -2147483648i32).fits_in_bounds(full_i32)
+
+    // Disjoint search square vs bounds returns None.
+    assert c.find_closest_in_bounds(7u16, 31i32, 500.0f64, 74.0f64, 0.0f64, 16i32, bounds).is_none()
+
+    // Grid path matches linear path (restore oversize, add 600 unrelated records).
+    assert !c.insert(oversize)
+    let k: u32 = 10u32
+    while k < 620u32 {
+        assert c.insert(mk_rec(k, 7u16, 100i32 + k.to_i32(), .X, 0i32, 64i32, 0i32))
+        k += 1u32
+    }
+    assert zero_alloc_bounds_probe(c, bounds) == .Some(safe)
+}

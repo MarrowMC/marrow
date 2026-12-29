@@ -149,6 +149,79 @@ pub fn PortalRecord.contains(rec: PortalRecord, dim: i32, bx: i32, by: i32, bz: 
     }
 }
 
+/// Half-open integer block bounds `[min_x, max_x) x [min_y, max_y) x [min_z, max_z)` used to
+/// filter portal interiors in `PortalCache.find_closest_in_bounds` and `PortalRecord.fits_in_bounds`.
+@derive(Copy, Eq)
+pub struct PortalBounds {
+    /// Inclusive minimum world block X coordinate.
+    pub min_x: i32
+    /// Inclusive minimum world block Y coordinate.
+    pub min_y: i32
+    /// Inclusive minimum world block Z coordinate.
+    pub min_z: i32
+    /// Exclusive maximum world block X coordinate.
+    pub max_x: i32
+    /// Exclusive maximum world block Y coordinate.
+    pub max_y: i32
+    /// Exclusive maximum world block Z coordinate.
+    pub max_z: i32
+}
+
+/// Constructs half-open block bounds `[min_x, max_x) x [min_y, max_y) x [min_z, max_z)`.
+@budget(max_heap_allocs: 0)
+pub fn PortalBounds.new(
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    max_x: i32,
+    max_y: i32,
+    max_z: i32,
+) -> PortalBounds {
+    PortalBounds {
+        min_x: min_x
+        min_y: min_y
+        min_z: min_z
+        max_x: max_x
+        max_y: max_y
+        max_z: max_z
+    }
+}
+
+/// Returns `true` when any axis of `bounds` is empty or inverted (`min >= max`).
+@budget(max_heap_allocs: 0)
+pub fn PortalBounds.is_empty(bounds: PortalBounds) -> bool {
+    bounds.min_x >= bounds.max_x || bounds.min_y >= bounds.max_y || bounds.min_z >= bounds.max_z
+}
+
+/// Returns `true` when `rec` has a non-empty hollow interior (`width > 0` and `height > 0`) whose
+/// entire block rectangle lies inside the half-open `bounds`.
+///
+/// Evaluated in `i64` so anchors near `i32` extremes never overflow. Checks only the hollow
+/// interior rectangle (not the surrounding frame or standing pad); inset `bounds` beforehand if
+/// extra clearance is required, and use `find_safe_pad` for terrain safety.
+@budget(max_heap_allocs: 0)
+pub fn PortalRecord.fits_in_bounds(rec: PortalRecord, bounds: PortalBounds) -> bool {
+    if rec.width == 0u8 || rec.height == 0u8 || PortalBounds.is_empty(bounds) {
+        return false
+    }
+    let rx: i64 = rec.x.to_i64()
+    let ry: i64 = rec.y.to_i64()
+    let rz: i64 = rec.z.to_i64()
+    let w: i64 = rec.width.to_i64()
+    let h: i64 = rec.height.to_i64()
+    let (end_x, end_z): (i64, i64) = match rec.axis {
+        .X => (rx + w, rz + 1i64),
+        .Z => (rx + 1i64, rz + w),
+    }
+    let end_y: i64 = ry + h
+    rx >= bounds.min_x.to_i64()
+        && end_x <= bounds.max_x.to_i64()
+        && ry >= bounds.min_y.to_i64()
+        && end_y <= bounds.max_y.to_i64()
+        && rz >= bounds.min_z.to_i64()
+        && end_z <= bounds.max_z.to_i64()
+}
+
 priv fn cell_coord(v: i64) -> i64 {
     let q: i64 = v / PORTAL_CELL_SIZE
     let r: i64 = v % PORTAL_CELL_SIZE
@@ -757,9 +830,49 @@ pub fn PortalCache.find_closest(
     tz: f64,
     radius: i32,
 ) -> Option<PortalRecord> {
+    let dummy: PortalBounds = PortalBounds.new(0i32, 0i32, 0i32, 0i32, 0i32, 0i32)
+    find_closest_impl(cache, spec_id, dim, tx, ty, tz, radius, false, dummy)
+}
+
+/// Finds the closest active portal matching `spec_id` and `dim` within the horizontal square
+/// `|x - tx| <= radius` and `|z - tz| <= radius` whose entire hollow interior fits inside the
+/// half-open `bounds` (checked in `i64` via `PortalRecord.fits_in_bounds` before ranking).
+///
+/// Uses the same exact 3D Euclidean squared-distance ranking and `(y, x, z, id)` tie-break order
+/// as `PortalCache.find_closest`. Checks only the hollow interior rectangle; inset `bounds` when
+/// frame or standing-pad clearance is needed, and use `find_safe_pad` for terrain safety.
+///
+/// Strictly zero-allocation. Returns `.None` when `bounds` is empty, `radius < 0`, any target
+/// coordinate is non-finite, or no fitting portal lies within the search square.
+@budget(max_heap_allocs: 0)
+pub fn PortalCache.find_closest_in_bounds(
+    cache: PortalCache,
+    spec_id: u16,
+    dim: i32,
+    tx: f64,
+    ty: f64,
+    tz: f64,
+    radius: i32,
+    bounds: PortalBounds,
+) -> Option<PortalRecord> {
+    find_closest_impl(cache, spec_id, dim, tx, ty, tz, radius, true, bounds)
+}
+
+priv fn find_closest_impl(
+    cache: PortalCache,
+    spec_id: u16,
+    dim: i32,
+    tx: f64,
+    ty: f64,
+    tz: f64,
+    radius: i32,
+    has_bounds: bool,
+    bounds: PortalBounds,
+) -> Option<PortalRecord> {
     let n: u64 = cache.records.len()
     if n == 0u64
         || radius < 0i32
+        || (has_bounds && PortalBounds.is_empty(bounds))
         || !std.f64.is_finite(tx)
         || !std.f64.is_finite(ty)
         || !std.f64.is_finite(tz)
@@ -787,6 +900,19 @@ pub fn PortalCache.find_closest(
     let hi_x: i64 = std.f64.floor(math.clamp_f64(max_xf, I32_MIN_F64, I32_MAX_F64)).to_i64() + 1i64
     let lo_z: i64 = std.f64.floor(math.clamp_f64(min_zf, I32_MIN_F64, I32_MAX_F64)).to_i64()
     let hi_z: i64 = std.f64.floor(math.clamp_f64(max_zf, I32_MIN_F64, I32_MAX_F64)).to_i64() + 1i64
+    if has_bounds {
+        let b_lo_x: i64 = bounds.min_x.to_i64()
+        let b_hi_x: i64 = bounds.max_x.to_i64() - 1i64
+        let b_lo_z: i64 = bounds.min_z.to_i64()
+        let b_hi_z: i64 = bounds.max_z.to_i64() - 1i64
+        if b_lo_x > lo_x { lo_x = b_lo_x }
+        if b_hi_x < hi_x { hi_x = b_hi_x }
+        if b_lo_z > lo_z { lo_z = b_lo_z }
+        if b_hi_z < hi_z { hi_z = b_hi_z }
+        if lo_x > hi_x || lo_z > hi_z {
+            return .None
+        }
+    }
 
     let min_cx: i64 = cell_coord(lo_x)
     let max_cx: i64 = cell_coord(hi_x)
@@ -812,6 +938,7 @@ pub fn PortalCache.find_closest(
                         && rec.spec_id == spec_id
                         && cell_coord(rec.x.to_i64()) == cx
                         && cell_coord(rec.z.to_i64()) == cz
+                        && (!has_bounds || PortalRecord.fits_in_bounds(rec, bounds))
                     {
                         let (better, d2): (bool, f64) =
                             is_better_candidate(rec, tx, ty, tz, r, has_best, best, best_d2)
@@ -831,7 +958,10 @@ pub fn PortalCache.find_closest(
         let i: u64 = 0u64
         while i < n {
             let rec: PortalRecord = cache.records[i]
-            if rec.dim == dim && rec.spec_id == spec_id {
+            if rec.dim == dim
+                && rec.spec_id == spec_id
+                && (!has_bounds || PortalRecord.fits_in_bounds(rec, bounds))
+            {
                 let (better, d2): (bool, f64) =
                     is_better_candidate(rec, tx, ty, tz, r, has_best, best, best_d2)
                 if better {
