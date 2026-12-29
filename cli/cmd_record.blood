@@ -2770,7 +2770,7 @@ priv fn rec_format_report_json(r: RecordReport) -> str {
     w.bool_val(r.has_audio)
     w.key("elapsed_ms")
     w.u64_val(r.elapsed_ms)
-    if r.frames > 1u64 && r.unique_frames <= 1u64 {
+    if !r.dry_run && r.frames > 1u64 && r.unique_frames == 1u64 {
         w.key("frozen")
         w.bool_val(true)
     }
@@ -2842,7 +2842,7 @@ priv fn rec_emit_report(as_json: bool, rep: RecordReport) needs { std.sys.Stdio 
     if rep.frames_dir.len() > 0u64 {
         out_line("kept frames: ${rep.frames_dir}")
     }
-    if rep.frames > 1u64 && rep.unique_frames <= 1u64 {
+    if rep.frames > 1u64 && rep.unique_frames == 1u64 {
         err_line("warning: all ${rep.frames} captured frames are identical (frozen video)")
     }
 }
@@ -3666,6 +3666,7 @@ test "cli_record_entry_validate_and_strict_wiring" {
             assert out_ok.contains("\"frames\":15")
             assert out_ok.contains("\"duration_ms\":500")
             assert out_ok.contains("\"dry_run\":true")
+            assert !out_ok.contains("\"frozen\"")
             assert out_ok.contains("\"has_audio\":false")
 
             assert cmd_record(["record", "--scenario", ok_path.clone(), "--dry-run", "--fps", "60", "--crf", "24", "--json"]) == 0i32
@@ -3921,4 +3922,36 @@ test "issue_2538_record_keyframe_duration_frame_budget" {
     let .Ok(sc_edge) = parse_record_scenario_json(edge_dur) else { assert false; return }
     assert rec_count_planned_frames(sc_edge, 30u32) is .Err
     assert rec_count_planned_frames(sc_edge, 60u32) == .Ok(12u64)
+}
+
+priv fn rec_test_report_json(dry: bool, frames: u64, uniq: u64) -> str {
+    rec_format_report_json(RecordReport {
+        ok: true,
+        dry_run: dry,
+        title: "",
+        steps: 1u64,
+        out: "",
+        bytes: 0u64,
+        frames: frames,
+        unique_frames: uniq,
+        fps: 30u32,
+        crf: 28u32,
+        duration_ms: rec_duration_ms(frames, 30u32),
+        avg_capture_ms: 0.0f64,
+        contact_sheet: "",
+        has_audio: false,
+        frames_dir: "",
+        elapsed_ms: 0u64,
+        error: "",
+    })
+}
+
+test "issue_2541_record_dry_run_omits_frozen" {
+    assert !rec_test_report_json(true, 1u64, 0u64).contains("\"frozen\"")
+    assert !rec_test_report_json(true, 2u64, 0u64).contains("\"frozen\"")
+    assert !rec_test_report_json(true, 30u64, 0u64).contains("\"frozen\"")
+    assert !rec_test_report_json(false, 1u64, 1u64).contains("\"frozen\"")
+    assert !rec_test_report_json(false, 2u64, 0u64).contains("\"frozen\"")
+    assert rec_test_report_json(false, 2u64, 1u64).contains("\"frozen\":true")
+    assert !rec_test_report_json(false, 2u64, 2u64).contains("\"frozen\"")
 }
