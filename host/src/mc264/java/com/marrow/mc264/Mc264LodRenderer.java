@@ -551,7 +551,9 @@ public final class Mc264LodRenderer implements AutoCloseable {
     private float[] visRelX = new float[0];
     private float[] visRelY = new float[0];
     private float[] visRelZ = new float[0];
+    private double[] visDistSq = new double[0];
     private int[] sortedOrder = new int[0];
+    private int[] sortTmp = new int[0];
     private int[] bucketCounts = new int[0];
     private int[] bucketStarts = new int[0];
     private int[] bucketCursor = new int[0];
@@ -2058,7 +2060,9 @@ public final class Mc264LodRenderer implements AutoCloseable {
             visRelX = new float[n];
             visRelY = new float[n];
             visRelZ = new float[n];
+            visDistSq = new double[n];
             sortedOrder = new int[n];
+            sortTmp = new int[n];
         }
 
         int vis = 0;
@@ -2108,6 +2112,10 @@ public final class Mc264LodRenderer implements AutoCloseable {
                 opq++;
             } else {
                 variant = VAR_TRANS_CULL + dbl;
+                double cx = 0.5 * (bx0 + bx1);
+                double cy = 0.5 * (by0 + by1);
+                double cz = 0.5 * (bz0 + bz1);
+                visDistSq[vis] = cx * cx + cy * cy + cz * cz;
                 trn++;
             }
             int fmt = rFormat[i] & 0xFF;
@@ -2140,10 +2148,78 @@ public final class Mc264LodRenderer implements AutoCloseable {
             int b = visBucket[v];
             sortedOrder[bucketCursor[b]++] = v;
         }
+        if (trn > 1) {
+            int firstTransBucket = VAR_TRANS_CULL * FORMAT_COUNT * heapCnt;
+            for (int b = firstTransBucket; b < totalBuckets; b++) {
+                int cnt = bucketCounts[b];
+                if (cnt > 1) {
+                    sortTranslucentBucket(bucketStarts[b], cnt);
+                }
+            }
+        }
         preparedVisCount = vis;
         preparedOpaqueCount = opq;
         preparedTranslucentCount = trn;
         return maxQuads;
+    }
+
+    private int compareTranslucentBackToFront(int va, int vb) {
+        int dc = Double.compare(visDistSq[vb], visDistSq[va]);
+        if (dc != 0) return dc;
+        int ra = visRegion[va];
+        int rb = visRegion[vb];
+        int sc = Integer.compare(rModSlot[ra], rModSlot[rb]);
+        if (sc != 0) return sc;
+        return Long.compareUnsigned(rId[ra], rId[rb]);
+    }
+
+    /** Zero-allocation back-to-front sort of {@code sortedOrder[start..start+count)} with deterministic tie-break. */
+    private void sortTranslucentBucket(int start, int count) {
+        final int cutoff = 32;
+        int end = start + count;
+        int[] src = sortedOrder;
+        for (int lo = start; lo < end; lo += cutoff) {
+            int hi = Math.min(lo + cutoff, end);
+            for (int i = lo + 1; i < hi; i++) {
+                int v = src[i];
+                int j = i - 1;
+                while (j >= lo && compareTranslucentBackToFront(src[j], v) > 0) {
+                    src[j + 1] = src[j];
+                    j--;
+                }
+                src[j + 1] = v;
+            }
+        }
+        if (count <= cutoff) return;
+        int[] dst = sortTmp;
+        for (int width = cutoff; width < count; width <<= 1) {
+            for (int lo = start; lo < end; lo += width << 1) {
+                int mid = Math.min(lo + width, end);
+                int hi = Math.min(mid + width, end);
+                if (mid >= hi || compareTranslucentBackToFront(src[mid - 1], src[mid]) <= 0) {
+                    System.arraycopy(src, lo, dst, lo, hi - lo);
+                    continue;
+                }
+                int i = lo;
+                int j = mid;
+                int k = lo;
+                while (i < mid && j < hi) {
+                    if (compareTranslucentBackToFront(src[i], src[j]) <= 0) {
+                        dst[k++] = src[i++];
+                    } else {
+                        dst[k++] = src[j++];
+                    }
+                }
+                if (i < mid) System.arraycopy(src, i, dst, k, mid - i);
+                else if (j < hi) System.arraycopy(src, j, dst, k, hi - j);
+            }
+            int[] swap = src;
+            src = dst;
+            dst = swap;
+        }
+        if (src != sortedOrder) {
+            System.arraycopy(src, start, sortedOrder, start, count);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -2771,6 +2847,7 @@ public final class Mc264LodRenderer implements AutoCloseable {
     float sortedRelXForTest(int k) { return visRelX[sortedOrder[k]]; }
     float sortedRelYForTest(int k) { return visRelY[sortedOrder[k]]; }
     float sortedRelZForTest(int k) { return visRelZ[sortedOrder[k]]; }
+    long sortedRegionIdForTest(int k) { return rId[visRegion[sortedOrder[k]]]; }
     int pendingRejectCountForTest() { return pendingRejects.size(); }
     byte[] pollRejectRecordForTest() {
         LodBridgeCodec.LodReject r = pendingRejects.pollFirst();

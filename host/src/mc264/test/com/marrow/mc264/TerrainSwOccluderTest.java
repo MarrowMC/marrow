@@ -746,6 +746,39 @@ public final class TerrainSwOccluderTest {
             lr.onWorldChanged(null);
             check(lr.pendingRejectCountForTest() == 0, "i3370: world change clears pending rejects");
             lr.setLodBudgetForTest(4096L);
+
+            // #3396: translucent LOD regions sort back-to-front by AABB-center distance with deterministic (slot, id) tie-break.
+            try (Mc264LodRenderer tr = new Mc264LodRenderer(8192, null, 4096)) {
+                tr.setLodBudgetForTest(8192L);
+                int nn = com.marrow.hostcore.LodBridgeCodec.encodeUpsert(
+                    rec, 0, 1, lodDesc(0L, 0, com.marrow.hostcore.LodBridgeCodec.PASS_OPAQUE, 0,
+                        com.marrow.hostcore.LodBridgeCodec.FLAG_HIDDEN, -8, -8, -50, 0f, 0f), q64, 0, q64.length);
+                check(tr.applyCommand(rec, nn, null, null) == 64, "i3396: hidden 0");
+                nn = com.marrow.hostcore.LodBridgeCodec.encodeUpsert(
+                    rec, 0, 1, lodDesc(1L, 0, com.marrow.hostcore.LodBridgeCodec.PASS_TRANSLUCENT, 0,
+                        com.marrow.hostcore.LodBridgeCodec.FLAG_DOUBLE_SIDED, -8, -8, -120, 0f, 0f), q64, 0, q64.length);
+                check(tr.applyCommand(rec, nn, null, null) == 64, "i3396: far 1");
+                nn = com.marrow.hostcore.LodBridgeCodec.encodeUpsert(
+                    rec, 0, 1, lodDesc(2L, 0, com.marrow.hostcore.LodBridgeCodec.PASS_TRANSLUCENT, 0,
+                        com.marrow.hostcore.LodBridgeCodec.FLAG_DOUBLE_SIDED, -8, -8, -60, 0f, 0f), q64, 0, q64.length);
+                check(tr.applyCommand(rec, nn, null, null) == 64, "i3396: near 2");
+                tr.cullAndBucket(0, 0.0, 0.0, 0.0, revZ, true);
+                check(tr.preparedTranslucentCountForTest() == 2
+                    && tr.sortedRegionIdForTest(0) == 1L && tr.sortedRegionIdForTest(1) == 2L,
+                    "i3396: far-to-near before eviction");
+                check(tr.removeRegion(1, 0L), "i3396: remove hidden 0");
+                tr.cullAndBucket(0, 0.0, 0.0, 0.0, revZ, true);
+                check(tr.preparedTranslucentCountForTest() == 2
+                    && tr.sortedRegionIdForTest(0) == 1L && tr.sortedRegionIdForTest(1) == 2L,
+                    "i3396: far-to-near preserved after eviction");
+                nn = com.marrow.hostcore.LodBridgeCodec.encodeUpsert(
+                    rec, 0, 1, lodDesc(5L, 0, com.marrow.hostcore.LodBridgeCodec.PASS_TRANSLUCENT, 0,
+                        com.marrow.hostcore.LodBridgeCodec.FLAG_DOUBLE_SIDED, -8, -8, -120, 0f, 0f), q64, 0, q64.length);
+                check(tr.applyCommand(rec, nn, null, null) == 64, "i3396: tie 5");
+                tr.cullAndBucket(0, 0.0, 0.0, 0.0, revZ, true);
+                check(tr.sortedRegionIdForTest(0) == 1L && tr.sortedRegionIdForTest(1) == 5L && tr.sortedRegionIdForTest(2) == 2L,
+                    "i3396: deterministic tie-break");
+            }
             System.out.println("[TerrainSwOccluderTest] Mc264LodRenderer + TlsfAllocator lifecycle PASS");
         }
     }
