@@ -563,3 +563,44 @@ test "issue_3872_input_sequence_require_world_ready_gate" {
     step_input_sequence(mut srv, frame)
     assert take_pending_input(mut srv).len() == 1u64
 }
+
+test "issue_3873_input_sequence_expected_bindings_revision_guard" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41281u32)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // Revision 0 rejected with 400; missing catalog rejected with 409.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"expected_bindings_revision\":0,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":87}]}").0 == 400u16
+    let body7: str = "{\"type\":\"sequence\",\"expected_bindings_revision\":7,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":87,\"action\":\"down\"},{\"tick\":2,\"type\":\"key\",\"code\":84},{\"tick\":4,\"type\":\"key\",\"code\":87,\"action\":\"up\"}]}"
+    let (cm, bm) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, body7)
+    assert cm == 409u16 && bm.contains("\"catalog_unavailable\"") && bm.contains("\"expected_bindings_revision\":7") && bm.contains("\"current_bindings_revision\":0")
+
+    // Stale revision rejected with 409.
+    set_bindings_catalog(mut srv, 8u64, 7u32, bt_sample_entries())
+    let (cs, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, body7)
+    assert cs == 409u16 && bs.contains("\"bindings_revision_mismatch\"") && bs.contains("\"current_bindings_revision\":8")
+
+    // Matching revision 7 at admission; changes to 8 mid-hold -> cancels and releases W without pressing T.
+    set_bindings_catalog(mut srv, 7u64, 7u32, bt_sample_entries())
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, body7).0 == 200u16
+    step_input_sequence(mut srv, frame)
+    assert take_pending_input(mut srv)[0u64] == .Key { code: 87u32, action: KEY_ACTION_DOWN, mods: 0u8, hold_ticks: 0u32 }
+    set_bindings_catalog(mut srv, 8u64, 7u32, bt_sample_entries())
+    step_input_sequence(mut srv, frame)
+    assert !has_active_input_sequence(srv)
+    let rel: Vec<PendingInput> = take_pending_input(mut srv)
+    assert rel.len() == 1u64 && rel[0u64] == .Key { code: 87u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+    let (_, st_b) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert st_b.contains("\"cancel_reason\":\"bindings_revision_changed\"")
+    assert st_b.contains("\"expected_bindings_revision\":7") && st_b.contains("\"current_bindings_revision\":8")
+
+    // Matching revision throughout completes cleanly.
+    let body8: str = "{\"type\":\"sequence\",\"expected_bindings_revision\":8,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":87,\"action\":\"down\"},{\"tick\":1,\"type\":\"key\",\"code\":87,\"action\":\"up\"}]}"
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, body8).0 == 200u16
+    step_input_sequence(mut srv, frame)
+    step_input_sequence(mut srv, frame)
+    assert !has_active_input_sequence(srv) && take_pending_input(mut srv).len() == 2u64
+}

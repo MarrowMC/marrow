@@ -90,6 +90,7 @@ priv struct InputSeqExt {
     priv saw_focused: bool
     priv saw_player: bool
     priv require_world_ready: bool
+    priv expected_bindings_revision: u64
 }
 
 priv fn input_seq_ext_new() -> InputSeqExt {
@@ -113,6 +114,7 @@ priv fn input_seq_ext_new() -> InputSeqExt {
         saw_focused: false,
         saw_player: false,
         require_world_ready: false,
+        expected_bindings_revision: 0u64,
     }
 }
 
@@ -383,6 +385,36 @@ priv fn dispatch_sequence_act(
         }
     }
 
+    let expected_bindings_revision: u64 = try {
+        match c.opt_field("expected_bindings_revision")? {
+            .None => 0u64,
+            .Some(bc) => {
+                let rv: u64 = bc.as_u64()?
+                if rv == 0u64 {
+                    return seq_bad_action("sequence 'expected_bindings_revision' must be >= 1")
+                }
+                rv
+            },
+        }
+    } catch {
+        std.json.Bad { .. } => return seq_bad_action("sequence 'expected_bindings_revision' must be an integer >= 1"),
+    }
+    if expected_bindings_revision != 0u64 {
+        let cur_rev: u64 = srv.bindings_revision
+        if cur_rev == 0u64 || cur_rev != expected_bindings_revision {
+            let err_name: str = if cur_rev == 0u64 { "catalog_unavailable" } else { "bindings_revision_mismatch" }
+            let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160u64)
+            eb.push_str("{\"error\":\"")
+            eb.push_str(err_name)
+            eb.push_str("\",\"expected_bindings_revision\":")
+            push_dec_u64(mut eb, expected_bindings_revision)
+            eb.push_str(",\"current_bindings_revision\":")
+            push_dec_u64(mut eb, cur_rev)
+            eb.push_byte('}')
+            return build_json_response(409u16, finish_utf8(eb))
+        }
+    }
+
     if srv.seq_active && !srv.seq_ext.is_empty() {
         let active_id: u64 = srv.seq_ext[0u64].seq_id
         let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
@@ -435,6 +467,7 @@ priv fn dispatch_sequence_act(
     srv.seq_ext[0u64].saw_focused = saw_focused
     srv.seq_ext[0u64].saw_player = saw_player
     srv.seq_ext[0u64].require_world_ready = require_world_ready
+    srv.seq_ext[0u64].expected_bindings_revision = expected_bindings_revision
     srv.seq_active = true
 
     build_json_response(200u16, finish_utf8(out))
@@ -566,6 +599,11 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
     }
     let st: InputSeqExt = std.mem.replace<InputSeqExt>(mut srv.seq_ext[0u64], input_seq_ext_new())
     let t: u32 = st.elapsed_ticks
+    if st.expected_bindings_revision != 0u64 && srv.bindings_revision != st.expected_bindings_revision {
+        srv.seq_ext[0u64] = move st
+        let _ = cancel_input_sequence(mut srv, "bindings_revision_changed", true)
+        return
+    }
     if st.require_world_ready && t == 0u32 {
         if seq_world_ready_block_reason(srv) is .Some(reason) {
             srv.seq_ext[0u64] = move st
@@ -824,6 +862,12 @@ priv fn handle_input_sequence_status(srv: AgentServer) -> std.bytes.Bytes {
     push_dec_u64(mut out, st.late_count.to_u64())
     out.push_str(",\"cancelled\":")
     push_dec_u64(mut out, st.cancelled_count.to_u64())
+    if st.expected_bindings_revision != 0u64 {
+        out.push_str(",\"expected_bindings_revision\":")
+        push_dec_u64(mut out, st.expected_bindings_revision)
+        out.push_str(",\"current_bindings_revision\":")
+        push_dec_u64(mut out, srv.bindings_revision)
+    }
     out.push_byte('}')
     build_json_response(200u16, finish_utf8(out))
 }
