@@ -775,6 +775,31 @@ pub fn WorldPool.drain_dirty(mut pool: WorldPool, mut out: Vec<DimChunk>) -> u32
 /// are permanently retired instead of returned to `free_slots`.
 pub fn WorldPool.clear(mut pool: WorldPool) {
     let n: u64 = pool.dense_to_sparse.len()
+    let mcap: u64 = pool.map_occ.len()
+    if pool.map_count > 0u32 && mcap > 0u64 {
+        if pool.map_count.to_u64() == n && n <= (mcap >> 4u64) {
+            // Sparse clear: zero the contiguous occupied run starting at each live entry's home
+            // bucket. Because pos_map has no tombstones, every occupied slot is reached and
+            // transitions 1 -> 0 at most once, keeping clear O(n) without touching idle capacity.
+            let mask: u64 = mcap - 1u64
+            let k: u64 = 0u64
+            while k < n {
+                let slot: u64 = DimPos.hash_u64(pool.dense_pos[k]) & mask
+                while pool.map_occ[slot] != 0u8 {
+                    pool.map_occ[slot] = 0u8
+                    slot = (slot + 1u64) & mask
+                }
+                k += 1u64
+            }
+        } else {
+            let m: u64 = 0u64
+            while m < mcap {
+                pool.map_occ[m] = 0u8
+                m += 1u64
+            }
+        }
+        pool.map_count = 0u32
+    }
     let i: u64 = 0u64
     while i < n {
         let s: u32 = pool.dense_to_sparse[i]
@@ -786,13 +811,5 @@ pub fn WorldPool.clear(mut pool: WorldPool) {
     pool.dense_kind.clear()
     pool.dense_flags.clear()
     pool.dense_mb_root.clear()
-
-    let mcap: u64 = pool.map_occ.len()
-    let m: u64 = 0u64
-    while m < mcap {
-        pool.map_occ[m] = 0u8
-        m += 1u64
-    }
-    pool.map_count = 0u32
     clear_dirty_set(mut pool)
 }

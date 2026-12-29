@@ -1036,3 +1036,83 @@ test "exhausted slot generation retires instead of wrapping on remove and clear"
     assert p2.free_slots.len() == 2u64
     assert p2.free_slots[0u64] != ha0.slot && p2.free_slots[1u64] != ha0.slot
 }
+
+@budget(max_heap_allocs: 0)
+priv fn wp2899_clear_zero_alloc(mut p: WorldPool) {
+    WorldPool.clear(mut p)
+}
+
+test "issue_2899_clear_sparse_retained_capacity_and_collisions" {
+    let p: WorldPool = WorldPool.new()
+    for i in 0i32..1024i32 {
+        assert WorldPool.insert(mut p, DimPos.new(i % 16i32, i, 64i32, 0i32), 1u16, 0u16).is_some()
+    }
+    let mcap: u64 = p.map_occ.len()
+    assert mcap >= 2048u64
+    let mask: u64 = mcap - 1u64
+
+    // Dense clear resets every map_occ slot and retains capacity.
+    WorldPool.clear(mut p)
+    assert p.map_occ.len() == mcap && p.map_count == 0u32 && WorldPool.count(p) == 0u32
+    for m in 0u64..mcap {
+        assert p.map_occ[m] == 0u8
+    }
+
+    // Empty clear on a warmed pool is zero-alloc and keeps invariants.
+    wp2899_clear_zero_alloc(mut p)
+    assert p.map_count == 0u32 && WorldPool.count(p) == 0u32
+
+    // Find keys colliding at the wrap-around boundary (mcap - 1) and bucket 0 to form a
+    // contiguous probe chain while staying well below the sparse threshold (mcap >> 4).
+    let tail_keys: Vec<DimPos> = Vec.new<DimPos>()
+    let head_keys: Vec<DimPos> = Vec.new<DimPos>()
+    let probe_x: i32 = 0i32
+    while (tail_keys.len() < 3u64 || head_keys.len() < 2u64) && probe_x < 200000i32 {
+        let cand: DimPos = DimPos.new(7i32, probe_x, 12i32, -5i32)
+        let b: u64 = DimPos.hash_u64(cand) & mask
+        if b == mask && tail_keys.len() < 3u64 {
+            tail_keys.push(cand)
+        } else if b == 0u64 && head_keys.len() < 2u64 {
+            head_keys.push(cand)
+        }
+        probe_x += 1i32
+    }
+    assert tail_keys.len() == 3u64 && head_keys.len() == 2u64
+
+    // Insert head_keys first so the middle of the wrap-around run is cleared before its start.
+    let handles: Vec<WorldHandle> = Vec.new<WorldHandle>()
+    for i in 0u64..head_keys.len() {
+        let .Some((h, _)) = WorldPool.insert(mut p, head_keys[i], 2u16, 0u16) else { assert false; return }
+        assert WorldPool.mark_dirty(mut p, h)
+        handles.push(h)
+    }
+    for i in 0u64..tail_keys.len() {
+        let .Some((h, _)) = WorldPool.insert(mut p, tail_keys[i], 3u16, 0u16) else { assert false; return }
+        assert WorldPool.mark_dirty(mut p, h)
+        handles.push(h)
+    }
+    assert p.map_count == 5u32 && 5u64 <= (mcap >> 4u64)
+
+    wp2899_clear_zero_alloc(mut p)
+    assert p.map_count == 0u32 && WorldPool.count(p) == 0u32
+    for m in 0u64..mcap {
+        assert p.map_occ[m] == 0u8
+    }
+    for i in 0u64..handles.len() {
+        assert !WorldPool.is_alive(p, handles[i])
+    }
+    let drained: Vec<DimChunk> = Vec.new<DimChunk>()
+    assert WorldPool.drain_dirty(mut p, mut drained) == 0u32
+
+    // Re-inserting all colliding positions works cleanly and returns fresh live handles.
+    for i in 0u64..tail_keys.len() {
+        assert WorldPool.get_at(p, tail_keys[i]) is .None
+        let .Some((h, _)) = WorldPool.insert(mut p, tail_keys[i], 4u16, 0u16) else { assert false; return }
+        assert WorldPool.get_at(p, tail_keys[i]) == .Some(h)
+    }
+    for i in 0u64..head_keys.len() {
+        assert WorldPool.get_at(p, head_keys[i]) is .None
+        let .Some((h, _)) = WorldPool.insert(mut p, head_keys[i], 5u16, 0u16) else { assert false; return }
+        assert WorldPool.get_at(p, head_keys[i]) == .Some(h)
+    }
+}
