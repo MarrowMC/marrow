@@ -1,0 +1,141 @@
+namespace marrow
+
+@budget(max_heap_allocs: 0)
+priv fn gb_2380_exercise_zero_alloc() {
+    // 1. Live-measured #2380 shared-arena (1 MiB) cases.
+    //    1a. Isolated V32: 9,358 fits exactly (16 + 32 + 88 + 176 + 168 + 9358*112 = 1,048,576); 9,359 drops 1.
+    let b: MrhiFrameBudget = MrhiFrameBudget.new(MrhiFrameLimits.shared())
+    assert MrhiFrameBudget.stream_used_bytes(b) == 0u64
+    assert MrhiFrameBudget.stream_cap_bytes(b) == GPU_MRHI_SHARED_STREAM_BYTES
+    assert MrhiFrameBudget.remaining_v32_instances(b, .Opaque, true) == 9_358u64
+    let f_ok: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut b, .Opaque, 9_358u64, true)
+    assert f_ok.accepted == 9_358u64 && f_ok.dropped == 0u64 && f_ok.remaining_items == 0u64
+    assert f_ok.limit == .None && f_ok.stream_bytes_added == GPU_MRHI_SHARED_STREAM_BYTES
+    assert MrhiFrameBudget.stream_used_bytes(b) == GPU_MRHI_SHARED_STREAM_BYTES
+    assert MrhiFrameBudget.stream_remaining_bytes(b) == 0u64
+
+    MrhiFrameBudget.clear(mut b)
+    let f_over: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut b, .Opaque, 9_359u64, true)
+    assert f_over.accepted == 9_358u64 && f_over.dropped == 1u64 && f_over.limit == .Stream
+    assert MrhiFrameBudget.first_limit(b) == .Stream
+    // Subsequent V32 batch sees PriorOverflow.
+    let f_tail: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut b, .Cutout, 4u64, true)
+    assert f_tail.accepted == 0u64 && f_tail.dropped == 4u64 && f_tail.limit == .PriorOverflow
+
+    //    1b. Isolated particles: 8,700 fits, max is 8,735, 9,000 drops 265.
+    MrhiFrameBudget.clear(mut b)
+    assert MrhiFrameBudget.remaining_particles(b) == 8_735u64
+    let p_8700: MrhiBatchFit = MrhiFrameBudget.add_particles(mut b, 8_700u64)
+    assert p_8700.accepted == 8_700u64 && p_8700.dropped == 0u64 && p_8700.remaining_items == 35u64
+    assert p_8700.limit == .None
+
+    MrhiFrameBudget.clear(mut b)
+    let p_9000: MrhiBatchFit = MrhiFrameBudget.add_particles(mut b, 9_000u64)
+    assert p_9000.accepted == 8_735u64 && p_9000.dropped == 265u64 && p_9000.limit == .Stream
+
+    //    1c. Mixed 8,192 V32 + 8,192 particles: 1,086 particles fit, 7,106 dropped.
+    MrhiFrameBudget.clear(mut b)
+    let mv: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut b, .Opaque, 8_192u64, true)
+    assert mv.accepted == 8_192u64 && mv.dropped == 0u64 && mv.limit == .None
+    let mp: MrhiBatchFit = MrhiFrameBudget.add_particles(mut b, 8_192u64)
+    assert mp.accepted == 1_086u64 && mp.dropped == 7_106u64 && mp.limit == .Stream
+
+    //    1d. 128-bone upload + 9,600 V32 instances: 9,302 fit, 298 dropped.
+    MrhiFrameBudget.clear(mut b)
+    let bn: MrhiBatchFit = MrhiFrameBudget.add_bones(mut b, 128u64)
+    assert bn.accepted == 128u64 && bn.dropped == 0u64 && bn.limit == .None
+    assert bn.stream_bytes_added == 16u64 + 32u64 + 128u64 * 48u64
+    let bv: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut b, .Opaque, 9_600u64, true)
+    assert bv.accepted == 9_302u64 && bv.dropped == 298u64 && bv.limit == .Stream
+
+    //    1e. Full 255-bone mod palette + 256-bone boundary + 257 rejection.
+    MrhiFrameBudget.clear(mut b)
+    let b255: MrhiBatchFit = MrhiFrameBudget.add_bones(mut b, 255u64)
+    assert b255.accepted == 255u64 && b255.dropped == 0u64
+    assert MrhiFrameBudget.stream_used_bytes(b) == 16u64 + 32u64 + 255u64 * 48u64
+    let b257: MrhiBatchFit = MrhiFrameBudget.add_bones(mut b, 257u64)
+    assert b257.accepted == 0u64 && b257.limit == .BoneCap
+    let b0: MrhiBatchFit = MrhiFrameBudget.add_bones(mut b, 0u64)
+    assert b0.limit == .InvalidInput
+
+    // 2. Inline (60 KiB) mode and conservative reserves for other mods.
+    let bi: MrhiFrameBudget = MrhiFrameBudget.new(MrhiFrameLimits.inline())
+    assert MrhiFrameBudget.stream_cap_bytes(bi) == 61_440u64
+    assert MrhiFrameBudget.remaining_v32_instances(bi, .Opaque, true) == (61_440u64 - 480u64) / 112u64
+    assert MrhiFrameBudget.remaining_particles(bi) == (61_440u64 - 352u64) / 120u64
+
+    let rlim: MrhiFrameLimits = MrhiFrameLimits.with_reserve(
+        MrhiFrameLimits.shared(),
+        GPU_MRHI_DEFAULT_RESERVE_BYTES,
+        32u64,
+    )
+    let br: MrhiFrameBudget = MrhiFrameBudget.new(rlim)
+    assert MrhiFrameBudget.stream_cap_bytes(br) == GPU_MRHI_SHARED_STREAM_BYTES - GPU_MRHI_DEFAULT_RESERVE_BYTES
+    assert MrhiFrameBudget.vfx_draws_remaining(br) == GPU_MAX_VFX_DRAWS - 32u64
+
+    // Reserve larger than stream saturates to 0 and rejects cleanly without underflow.
+    let zlim: MrhiFrameLimits = MrhiFrameLimits.with_stream_reserve(MrhiFrameLimits.inline(), std.u64.MAX)
+    let bz: MrhiFrameBudget = MrhiFrameBudget.new(zlim)
+    assert MrhiFrameBudget.stream_cap_bytes(bz) == 0u64
+    assert MrhiFrameBudget.add_bones(mut bz, 1u64).limit == .Stream
+    assert MrhiFrameBudget.add_lights(mut bz, 1u64).limit == .Stream
+    assert MrhiFrameBudget.add_v32_batch(mut bz, .Opaque, 1u64, true).limit == .Stream
+    assert MrhiFrameBudget.add_particles(mut bz, 1u64).limit == .Stream
+    assert MrhiFrameBudget.stream_used_bytes(bz) == 0u64
+
+    // 3. Lights UBO paid once (560 B) regardless of 1..=16 lights; 17th hits LightCap.
+    MrhiFrameBudget.clear(mut b)
+    let l1: MrhiBatchFit = MrhiFrameBudget.add_lights(mut b, 1u64)
+    assert l1.accepted == 1u64 && l1.remaining_items == 15u64 && l1.stream_bytes_added == 16u64 + 32u64 + 528u64
+    let l2: MrhiBatchFit = MrhiFrameBudget.add_lights(mut b, 20u64)
+    assert l2.accepted == 15u64 && l2.dropped == 5u64 && l2.stream_bytes_added == 0u64 && l2.limit == .LightCap
+
+    // 4. V32 coalescing vs new mesh group vs pass switch overhead.
+    MrhiFrameBudget.clear(mut b)
+    let c0: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut b, .Opaque, 1u64, true)
+    assert c0.stream_bytes_added == 16u64 + 32u64 + 88u64 + 176u64 + 168u64 + 112u64
+    let c1: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut b, .Opaque, 1u64, false)
+    assert c1.stream_bytes_added == 112u64
+    let c2: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut b, .Opaque, 1u64, true)
+    assert c2.stream_bytes_added == 168u64 + 112u64
+    let c3: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut b, .TranslucentPremul, 1u64, false)
+    assert c3.stream_bytes_added == 176u64 + 168u64 + 112u64
+
+    // 5. Distinct limiting resources: InstanceBuffer, VertexBuffer, IndexBuffer, VfxDrawQueue, DecalCap, InvalidInput, u64::MAX overflow.
+    let lim_i: MrhiFrameLimits = MrhiFrameLimits.shared()
+    lim_i.inst_vbo_bytes = 224u64
+    let bi_buf: MrhiFrameBudget = MrhiFrameBudget.new(lim_i)
+    let fi: MrhiBatchFit = MrhiFrameBudget.add_v32_batch(mut bi_buf, .Opaque, 5u64, true)
+    assert fi.accepted == 2u64 && fi.dropped == 3u64 && fi.limit == .InstanceBuffer
+
+    let lim_v: MrhiFrameLimits = MrhiFrameLimits.shared()
+    lim_v.dyn_vbo_bytes = 192u64
+    let bv_buf: MrhiFrameBudget = MrhiFrameBudget.new(lim_v)
+    let fv: MrhiBatchFit = MrhiFrameBudget.add_particles(mut bv_buf, 3u64)
+    assert fv.accepted == 2u64 && fv.dropped == 1u64 && fv.limit == .VertexBuffer
+
+    let lim_idx: MrhiFrameLimits = MrhiFrameLimits.shared()
+    lim_idx.dyn_ibo_bytes = 48u64
+    let bidx: MrhiFrameBudget = MrhiFrameBudget.new(lim_idx)
+    let fidx: MrhiBatchFit = MrhiFrameBudget.add_particles(mut bidx, 3u64)
+    assert fidx.accepted == 2u64 && fidx.dropped == 1u64 && fidx.limit == .IndexBuffer
+
+    let lim_q: MrhiFrameLimits = MrhiFrameLimits.shared()
+    lim_q.max_vfx_draws = 1u64
+    let bq: MrhiFrameBudget = MrhiFrameBudget.new(lim_q)
+    assert MrhiFrameBudget.add_vfx_draw(mut bq, 4u64, 6u64).accepted == 1u64
+    assert MrhiFrameBudget.dyn_vbo_used_bytes(bq) == 256u64 // 96 B aligned up to 256 B
+    assert MrhiFrameBudget.add_vfx_draw(mut bq, 4u64, 6u64).limit == .VfxDrawQueue
+
+    MrhiFrameBudget.clear(mut b)
+    assert MrhiFrameBudget.add_vfx_draw(mut b, 4u64, 5u64).limit == .InvalidInput
+    assert MrhiFrameBudget.add_vfx_draw(mut b, std.u64.MAX, std.u64.MAX).limit == .VertexBuffer
+    MrhiFrameBudget.clear(mut b)
+    let fd: MrhiBatchFit = MrhiFrameBudget.add_decals(mut b, 200u64)
+    assert fd.accepted == GPU_MAX_FRAME_DECALS && fd.dropped == 72u64 && fd.limit == .DecalCap
+    assert MrhiFrameBudget.add_v32_batch(mut b, .Opaque, std.u64.MAX, true).limit == .Stream
+}
+
+test "issue_2380_mrhi_frame_budget_zero_alloc_and_live_cases" {
+    gb_2380_exercise_zero_alloc()
+}

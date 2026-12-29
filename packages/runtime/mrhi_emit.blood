@@ -51,16 +51,17 @@ priv const MRHI_ARENA_MIN_SLAB_BYTES: u64 = 262_144u64
 priv const MRHI_ARENA_MAX_TOTAL_BYTES: u64 = 256u64 * 1024u64 * 1024u64
 priv const MRHI_UI_MAX_BATCH_INSTS: u32 = 1000u32 // 1000 * 48 B = 48 KiB inline
 priv const MRHI_ARENA_UI_MAX_BATCH_INSTS: u32 = 16384u32 // 16384 * 48 B = 768 KiB in one draw call
-priv const MRHI_EMIT_BUF_BYTES: u64 = 61440u64
-priv const MRHI_ARENA_EMIT_BUF_BYTES: u64 = 1_048_576u64
-priv const MRHI_DYN_VBO_BYTES: u64 = 1_048_576u64 // Matches RenderpearlWorldBridge.DYN_VBO_BYTES
-priv const MRHI_DYN_IBO_BYTES: u64 = 1_048_576u64 // Matches RenderpearlWorldBridge.DYN_IBO_BYTES
+// Single source of truth shared with `marrow.MrhiFrameBudget` (packages/sdk/gpu_budget.blood).
+priv const MRHI_EMIT_BUF_BYTES: u64 = marrow.GPU_MRHI_INLINE_STREAM_BYTES
+priv const MRHI_ARENA_EMIT_BUF_BYTES: u64 = marrow.GPU_MRHI_SHARED_STREAM_BYTES
+priv const MRHI_DYN_VBO_BYTES: u64 = marrow.GPU_MRHI_DYN_VBO_BYTES // Matches RenderpearlWorldBridge.DYN_VBO_BYTES
+priv const MRHI_DYN_IBO_BYTES: u64 = marrow.GPU_MRHI_DYN_IBO_BYTES // Matches RenderpearlWorldBridge.DYN_IBO_BYTES
 // Exact 8-byte-aligned MRHI v1 record sizes (matches packages/engine/rhi/cmd_buf.blood):
-priv const MRHI_PASS_ENVELOPE_BYTES: u64 = 88u64 // CMD_BEGIN_PASS (1 color: 80 B) + CMD_END_PASS (8 B)
-priv const MRHI_V32_PASS_CMD_BYTES: u64 = 176u64 // set_pipeline (16) + 4 * set_uniform_buffer (40)
-priv const MRHI_V32_BATCH_CMD_BYTES: u64 = 168u64 // set_tex (32) + set_vbo0 (40) + set_ibo (24) + set_vbo1 (40) + draw_indexed (32)
-priv const MRHI_SET_IBO_CMD_BYTES: u64 = 24u64 // set_index_buffer (24)
-priv const MRHI_VFX_DRAW_CMD_BYTES: u64 = 160u64 // set_pipeline (16) + set_ubo (40) + set_tex (32) + set_vbo0 (40) + draw_indexed (32)
+priv const MRHI_PASS_ENVELOPE_BYTES: u64 = marrow.GPU_MRHI_PASS_ENVELOPE_BYTES // CMD_BEGIN_PASS (1 color: 80 B) + CMD_END_PASS (8 B)
+priv const MRHI_V32_PASS_CMD_BYTES: u64 = marrow.GPU_MRHI_V32_PASS_CMD_BYTES // set_pipeline (16) + 4 * set_uniform_buffer (40)
+priv const MRHI_V32_BATCH_CMD_BYTES: u64 = marrow.GPU_MRHI_V32_BATCH_CMD_BYTES // set_tex (32) + set_vbo0 (40) + set_ibo (24) + set_vbo1 (40) + draw_indexed (32)
+priv const MRHI_SET_IBO_CMD_BYTES: u64 = marrow.GPU_MRHI_SET_IBO_CMD_BYTES // set_index_buffer (24)
+priv const MRHI_VFX_DRAW_CMD_BYTES: u64 = marrow.GPU_MRHI_VFX_DRAW_CMD_BYTES // set_pipeline (16) + set_ubo (40) + set_tex (32) + set_vbo0 (40) + draw_indexed (32)
 priv const MRHI_OVERFLOW_WARN_INTERVAL_FRAMES: u64 = 300u64
 
 /// Registers or clears the host-owned 3-frame shared-memory `MRHI` arena (`addr == 0` clears).

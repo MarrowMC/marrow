@@ -5709,3 +5709,110 @@ test "issue_2201_cast_shadow_v32_emits_independent_shadow_stream" {
         assert dual_ring_cmd_pop(cc, mut pkt.view_of_mut()).is_none()
     }
 }
+
+test "issue_2380_sdk_mrhi_frame_budget_matches_runtime_encoder" {
+    // 1. Cross-check every SDK constant against rhi and mrhi_emit.
+    assert marrow.GPU_MRHI_HEADER_BYTES == rhi.MRHI_HEADER_BYTES
+    assert marrow.GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES == rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES
+    assert marrow.GPU_MRHI_V32_INSTANCE_BYTES == rhi.MRHI_V32_INSTANCE_BYTES
+    assert marrow.GPU_MRHI_DYN_INST_VBO_BYTES == rhi.MRHI_DYN_INST_VBO_BYTES
+    assert marrow.GPU_MRHI_LIGHTS_UBO_BYTES == rhi.MRHI_LIGHTS_UBO_BYTES
+    assert marrow.GPU_MRHI_BONE_BYTES * marrow.GPU_BONE_PALETTE_CAP.to_u64() == rhi.MRHI_BONES_UBO_BYTES
+    assert marrow.GPU_MRHI_INLINE_STREAM_BYTES == MRHI_EMIT_BUF_BYTES
+    assert marrow.GPU_MRHI_SHARED_STREAM_BYTES == MRHI_ARENA_EMIT_BUF_BYTES
+    assert marrow.GPU_MRHI_DYN_VBO_BYTES == MRHI_DYN_VBO_BYTES
+    assert marrow.GPU_MRHI_DYN_IBO_BYTES == MRHI_DYN_IBO_BYTES
+
+    let mi: Map<u32, u32> = Map.new<u32, u32>()
+    let _ = mi.insert(1u32, 6u32)
+    let _ = mi.insert(2u32, 6u32)
+    let mf: Map<u32, u32> = Map.new<u32, u32>()
+    let tf: Map<u32, u32> = Map.new<u32, u32>()
+    let ready: Set<u32> = Set.new<u32>()
+    let mbinds: [marrow.MeshTexBind; 0] = []
+    let scratch: MrhiWorldScratch = MrhiWorldScratch.new()
+    let mdrops: [u32; 4] = [0u32; 4]
+    let pdrops: [u32; 4] = [0u32; 4]
+    let out: Vec<u8> = Vec.filled<u8>(MRHI_ARENA_EMIT_BUF_BYTES, 0u8)
+    let id_inst: marrow.MeshInstance = marrow.MeshInstance.identity()
+
+    // 2. Full 255-bone palette + lights + multi-pass/multi-mesh V32 + decals + odd-index VFX + particles
+    //    inside the 60 KiB inline cap (exact byte_len and exact dropped counts).
+    let vfx_mix: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    vfx_mix.lights_32b = Vec.filled<u8>(3u64 * 32u64, 0u8)
+    vfx_mix.decals_64b = Vec.filled<u8>(2u64 * 64u64, 0u8)
+    let tri_v: [u8; 72] = [0u8; 72]
+    assert marrow.SimGpuVfxState.push_vfx(mut vfx_mix, marrow.GPU_MAT_VFX_ALPHA, 0u32, tri_v, [0u32, 1u32, 2u32])
+    let meta_mix: Vec<MrhiVfxParticleMeta> = Vec.new<MrhiVfxParticleMeta>()
+    let fd_mix: Vec<MrhiParticleFoldDrop> = Vec.new<MrhiParticleFoldDrop>()
+    let p_mix: [marrow.ParticleDrawBatch; 1] = [marrow.ParticleDrawBatch {
+        blend: 1u8, tex_id: 0u32, instances_32b: mrhi_t_make_particles_n(500u64, 0xFFFF_FFFFu32),
+    }]
+    mrhi_append_particles(p_mix, [1u32], ready, MRHI_EMIT_BUF_BYTES, mut vfx_mix, mut meta_mix, mut fd_mix)
+    let bones_255: [marrow.BoneUpload; 1] = [marrow.BoneUpload {
+        first_bone: 1u16, mats_3x4: Vec.filled<f32>(255u64 * 12u64, 0.0f32),
+    }]
+    let full_uv: [u16; 4] = [0u16, 0u16, 65535u16, 65535u16]
+    let mdraws_mix: [marrow.MeshDrawCall; 3] = [
+        marrow.MeshDrawCall { mesh_id: 1u32, instances: Vec.filled<marrow.MeshInstance>(10u64, id_inst) },
+        marrow.MeshDrawCall { mesh_id: 2u32, instances: Vec.filled<marrow.MeshInstance>(5u64, id_inst) },
+        marrow.MeshDrawCall { mesh_id: 1u32, instances: [mrhi_t_make_inst(1.0f32, full_uv, 0xFFFF_FFFFu32, marrow.MESH_FLAG_CUTOUT)] },
+    ]
+    let r_mix: MrhiWorldStreamResult = build_mrhi_world_stream_owned_ex(
+        vfx_mix, meta_mix.view_of(), bones_255, mdraws_mix, [1u32, 1u32, 1u32],
+        mi, mf, mbinds, tf, ready, 640u32, 480u32, 0.0f32, 0.0f32,
+        rhi.MRHI_DYN_INST_VBO_BYTES, mut scratch, mut mdrops, mut pdrops,
+        mut out[0u64..MRHI_EMIT_BUF_BYTES],
+    )
+    let est_mix: marrow.MrhiFrameBudget = marrow.MrhiFrameBudget.new(marrow.MrhiFrameLimits.inline())
+    assert marrow.MrhiFrameBudget.add_bones(mut est_mix, 255u64).dropped == 0u64
+    assert marrow.MrhiFrameBudget.add_lights(mut est_mix, 3u64).dropped == 0u64
+    assert marrow.MrhiFrameBudget.add_v32_batch(mut est_mix, .Opaque, 10u64, true).dropped == 0u64
+    assert marrow.MrhiFrameBudget.add_v32_batch(mut est_mix, .Opaque, 5u64, true).dropped == 0u64
+    assert marrow.MrhiFrameBudget.add_v32_batch(mut est_mix, .Cutout, 1u64, true).dropped == 0u64
+    assert marrow.MrhiFrameBudget.add_decals(mut est_mix, 2u64).dropped == 0u64
+    assert marrow.MrhiFrameBudget.add_vfx_draw(mut est_mix, 3u64, 3u64).dropped == 0u64
+    let ep_mix: marrow.MrhiBatchFit = marrow.MrhiFrameBudget.add_particles(mut est_mix, 500u64)
+    assert ep_mix.dropped > 0u64 && ep_mix.dropped == r_mix.dropped_particles
+    assert r_mix.dropped_instances == 0u64 && r_mix.dropped_decals == 0u64 && r_mix.dropped_uploads == 0u64
+    assert marrow.MrhiFrameBudget.stream_used_bytes(est_mix) == r_mix.byte_len
+
+    // 3. Exact prefix boundary on 1 MiB shared arena: 9,359 V32 -> drops 1, byte_len == 1,048,576.
+    let vfx_empty: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    let no_meta: [MrhiVfxParticleMeta; 0] = []
+    let no_bones: [marrow.BoneUpload; 0] = []
+    let m_9359: [marrow.MeshDrawCall; 1] = [marrow.MeshDrawCall {
+        mesh_id: 1u32, instances: Vec.filled<marrow.MeshInstance>(9_359u64, id_inst),
+    }]
+    let r_9359: MrhiWorldStreamResult = build_mrhi_world_stream_owned_ex(
+        vfx_empty, no_meta, no_bones, m_9359, [1u32],
+        mi, mf, mbinds, tf, ready, 640u32, 480u32, 0.0f32, 0.0f32,
+        rhi.MRHI_DYN_INST_VBO_BYTES, mut scratch, mut mdrops, mut pdrops, mut out,
+    )
+    let est_9359: marrow.MrhiFrameBudget = marrow.MrhiFrameBudget.new(marrow.MrhiFrameLimits.shared())
+    let f_9359: marrow.MrhiBatchFit = marrow.MrhiFrameBudget.add_v32_batch(mut est_9359, .Opaque, 9_359u64, true)
+    assert f_9359.accepted == 9_358u64 && f_9359.dropped == r_9359.dropped_instances && r_9359.dropped_instances == 1u64
+    assert marrow.MrhiFrameBudget.stream_used_bytes(est_9359) == r_9359.byte_len
+
+    // 4. Exact mixed 8,192 V32 + 8,192 particles on 1 MiB shared arena -> drops 7,106 particles.
+    let vfx_8k: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    let meta_8k: Vec<MrhiVfxParticleMeta> = Vec.new<MrhiVfxParticleMeta>()
+    let fd_8k: Vec<MrhiParticleFoldDrop> = Vec.new<MrhiParticleFoldDrop>()
+    let p_8k: [marrow.ParticleDrawBatch; 1] = [marrow.ParticleDrawBatch {
+        blend: 1u8, tex_id: 0u32, instances_32b: mrhi_t_make_particles_n(8_192u64, 0xFFFF_FFFFu32),
+    }]
+    mrhi_append_particles(p_8k, [1u32], ready, MRHI_ARENA_EMIT_BUF_BYTES, mut vfx_8k, mut meta_8k, mut fd_8k)
+    let m_8k: [marrow.MeshDrawCall; 1] = [marrow.MeshDrawCall {
+        mesh_id: 1u32, instances: Vec.filled<marrow.MeshInstance>(8_192u64, id_inst),
+    }]
+    let r_8k: MrhiWorldStreamResult = build_mrhi_world_stream_owned_ex(
+        vfx_8k, meta_8k.view_of(), no_bones, m_8k, [1u32],
+        mi, mf, mbinds, tf, ready, 640u32, 480u32, 0.0f32, 0.0f32,
+        rhi.MRHI_DYN_INST_VBO_BYTES, mut scratch, mut mdrops, mut pdrops, mut out,
+    )
+    let est_8k: marrow.MrhiFrameBudget = marrow.MrhiFrameBudget.new(marrow.MrhiFrameLimits.shared())
+    assert marrow.MrhiFrameBudget.add_v32_batch(mut est_8k, .Opaque, 8_192u64, true).dropped == 0u64
+    let fp_8k: marrow.MrhiBatchFit = marrow.MrhiFrameBudget.add_particles(mut est_8k, 8_192u64)
+    assert fp_8k.dropped == 7_106u64 && r_8k.dropped_particles == 7_106u64 && r_8k.dropped_instances == 0u64
+    assert marrow.MrhiFrameBudget.stream_used_bytes(est_8k) == r_8k.byte_len
+}

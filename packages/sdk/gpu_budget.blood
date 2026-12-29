@@ -1,0 +1,786 @@
+namespace marrow
+
+// Pure-Blood, zero-allocation MRHI v1 world-stream frame budget estimator.
+//
+// Models the exact per-frame stream and dynamic-buffer accounting used by the
+// runtime MRHI emitter (`packages/runtime/mrhi_emit.blood`) so mods can size
+// mixed workloads before allocating or submitting batches. Zero new SDK deps,
+// zero opcodes, and no `ABI_SCHEMA_HASH` or `SDK_SCHEMA_HASH` impact.
+//
+// Predictions are planning estimates, not live admission guarantees: other
+// mods share the same frame buffers, unready meshes/textures are skipped at
+// flush, and `MESH_FLAG_PRE_TRANSLUCENT` / `MESH_FLAG_CAST_SHADOW` emit
+// independent MRHI streams (estimate each stream with its own `MrhiFrameBudget`).
+
+/// Per-frame `MRHI` world-stream cap in bytes when using the inline command-ring fallback (`60 KiB`).
+pub const GPU_MRHI_INLINE_STREAM_BYTES: u64 = 61_440u64
+/// Per-frame `MRHI` world-stream cap in bytes when the shared-memory arena is active (`1 MiB`).
+pub const GPU_MRHI_SHARED_STREAM_BYTES: u64 = 1_048_576u64
+/// Per-slot byte capacity of the shared `Vertex32` dynamic instance buffer (`1 MiB`, matches `rhi.MRHI_DYN_INST_VBO_BYTES`).
+pub const GPU_MRHI_DYN_INST_VBO_BYTES: u64 = 1_048_576u64
+/// Per-slot byte capacity of the shared dynamic VFX/decal vertex buffer (`1 MiB`, matches `RenderpearlWorldBridge.DYN_VBO_BYTES`).
+pub const GPU_MRHI_DYN_VBO_BYTES: u64 = 1_048_576u64
+/// Per-slot byte capacity of the shared dynamic VFX/decal index buffer (`1 MiB`, matches `RenderpearlWorldBridge.DYN_IBO_BYTES`).
+pub const GPU_MRHI_DYN_IBO_BYTES: u64 = 1_048_576u64
+/// Byte size of the `MRHI` v1 stream header (matches `rhi.MRHI_HEADER_BYTES`).
+pub const GPU_MRHI_HEADER_BYTES: u64 = 16u64
+/// Byte prefix of each `MRHI` `CMD_WRITE_BUFFER` record before payload bytes (matches `rhi.MRHI_WRITE_BUFFER_PREFIX_BYTES`).
+pub const GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES: u64 = 32u64
+/// Byte size of the single-color-target render-pass envelope (`CMD_BEGIN_PASS` 80 B + `CMD_END_PASS` 8 B).
+pub const GPU_MRHI_PASS_ENVELOPE_BYTES: u64 = 88u64
+/// Byte size of binding a `Vertex32` pipeline and its four uniform buffers (`16 + 4 * 40`).
+pub const GPU_MRHI_V32_PASS_CMD_BYTES: u64 = 176u64
+/// Byte size of one `Vertex32` batch draw command sequence (`set_tex` 32 + `set_vbo0` 40 + `set_ibo` 24 + `set_vbo1` 40 + `draw_indexed` 32).
+pub const GPU_MRHI_V32_BATCH_CMD_BYTES: u64 = 168u64
+/// Byte stride of one packed `Vertex32` GPU instance record (matches `rhi.MRHI_V32_INSTANCE_BYTES`).
+pub const GPU_MRHI_V32_INSTANCE_BYTES: u64 = 112u64
+/// Byte size of `CMD_SET_INDEX_BUFFER` emitted once when any decal or VFX draw uses `DYN_IBO`.
+pub const GPU_MRHI_SET_IBO_CMD_BYTES: u64 = 24u64
+/// Byte size of one decal or VFX draw command sequence (`set_pipeline` 16 + `set_ubo` 40 + `set_tex` 32 + `set_vbo0` 40 + `draw_indexed` 32).
+pub const GPU_MRHI_VFX_DRAW_CMD_BYTES: u64 = 160u64
+/// Byte size of one row-major `mat3x4` bone matrix uploaded via `Gpu.bones_upload`.
+pub const GPU_MRHI_BONE_BYTES: u64 = 48u64
+/// Byte size of the fixed `LIGHTS_UBO` upload when one or more dynamic lights are queued (matches `rhi.MRHI_LIGHTS_UBO_BYTES`).
+pub const GPU_MRHI_LIGHTS_UBO_BYTES: u64 = 528u64
+/// Byte size of 6 `u32` indices for one particle or decal quad.
+pub const GPU_MRHI_QUAD_INDEX_BYTES: u64 = 24u64
+/// Combined stream payload bytes per particle or decal quad (`96` B vertices + `24` B indices).
+pub const GPU_MRHI_QUAD_STREAM_BYTES: u64 = 120u64
+/// Byte alignment applied between consecutive `DYN_VBO` sub-allocations.
+pub const GPU_MRHI_VBO_ALIGN_BYTES: u64 = 256u64
+/// Suggested conservative headroom (`64 KiB`) to leave for other mods on the shared `1 MiB` stream.
+pub const GPU_MRHI_DEFAULT_RESERVE_BYTES: u64 = 65_536u64
+
+/// Selects the `MRHI` world-stream transport limit used by `MrhiFrameLimits`.
+@derive(Copy, Eq)
+pub enum MrhiStreamMode {
+    /// Shared-memory 3-frame arena (`GPU_MRHI_SHARED_STREAM_BYTES`, `1 MiB`).
+    Shared,
+    /// Inline command-ring fallback (`GPU_MRHI_INLINE_STREAM_BYTES`, `60 KiB`).
+    Inline,
+}
+
+/// `Vertex32` pipeline variant affecting `GPU_MRHI_V32_PASS_CMD_BYTES` bind overhead.
+@derive(Copy, Eq)
+pub enum MrhiV32Pass {
+    /// Opaque `Vertex32` pass (emitted first).
+    Opaque,
+    /// Alpha-cutout `Vertex32` pass (`MESH_FLAG_CUTOUT`, emitted second).
+    Cutout,
+    /// Standard alpha-blended translucent `Vertex32` pass (`MESH_FLAG_TRANSLUCENT`, emitted third).
+    Translucent,
+    /// Premultiplied-alpha translucent `Vertex32` pass (`MESH_FLAG_TRANSLUCENT | MESH_FLAG_PREMULTIPLIED`).
+    TranslucentPremul,
+}
+
+/// First resource that prevented a planned `MRHI` batch from fitting completely.
+@derive(Copy, Eq)
+pub enum MrhiLimit {
+    /// Every requested item fit within the configured limits.
+    None,
+    /// `MRHI` command-stream byte capacity (after any caller reserve).
+    Stream,
+    /// Dynamic `Vertex32` instance buffer (`DYN_INST_VBO`) capacity.
+    InstanceBuffer,
+    /// Dynamic VFX/decal vertex buffer (`DYN_VBO`) capacity (including 256-byte draw alignment).
+    VertexBuffer,
+    /// Dynamic VFX/decal index buffer (`DYN_IBO`) capacity.
+    IndexBuffer,
+    /// Per-frame VFX draw queue (`GPU_MAX_VFX_DRAWS`).
+    VfxDrawQueue,
+    /// Per-frame decal record cap (`GPU_MAX_FRAME_DECALS`).
+    DecalCap,
+    /// Per-frame dynamic point-light cap (`GPU_MAX_FRAME_LIGHTS`).
+    LightCap,
+    /// Bone-palette capacity (`GPU_BONE_PALETTE_CAP`).
+    BoneCap,
+    /// An earlier batch in the same ordered stage already overflowed, so the runtime drops the tail.
+    PriorOverflow,
+    /// Invalid request dimensions (for example `0` bones, `0` vertices, or `index_count % 3 != 0`).
+    InvalidInput,
+}
+
+/// Explicit per-frame `MRHI` capacities passed to `MrhiFrameBudget.new`.
+@derive(Copy, Eq)
+pub struct MrhiFrameLimits {
+    /// Maximum `MRHI` command-stream bytes (rounded down to 8 bytes and clamped to `0xFFFF_FFF8`).
+    pub stream_bytes: u64,
+    /// Maximum `DYN_INST_VBO` bytes for `Vertex32` instances.
+    pub inst_vbo_bytes: u64,
+    /// Maximum `DYN_VBO` bytes for decals, particles, and `Gpu.vfx_draw`.
+    pub dyn_vbo_bytes: u64,
+    /// Maximum `DYN_IBO` bytes for decals, particles, and `Gpu.vfx_draw`.
+    pub dyn_ibo_bytes: u64,
+    /// Maximum queued VFX/particle/beam draws (`GPU_MAX_VFX_DRAWS` by default).
+    pub max_vfx_draws: u64,
+    /// Maximum queued decals (`GPU_MAX_FRAME_DECALS` by default).
+    pub max_decals: u64,
+    /// Maximum queued dynamic point lights (`GPU_MAX_FRAME_LIGHTS` by default).
+    pub max_lights: u64,
+}
+
+/// Returns default `MrhiFrameLimits` for `mode` (`Shared` = `1 MiB`, `Inline` = `60 KiB`).
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameLimits.for_mode(mode: MrhiStreamMode) -> MrhiFrameLimits {
+    let stream: u64 = match mode {
+        .Shared => GPU_MRHI_SHARED_STREAM_BYTES,
+        .Inline => GPU_MRHI_INLINE_STREAM_BYTES,
+    }
+    MrhiFrameLimits {
+        stream_bytes: stream,
+        inst_vbo_bytes: GPU_MRHI_DYN_INST_VBO_BYTES,
+        dyn_vbo_bytes: GPU_MRHI_DYN_VBO_BYTES,
+        dyn_ibo_bytes: GPU_MRHI_DYN_IBO_BYTES,
+        max_vfx_draws: GPU_MAX_VFX_DRAWS,
+        max_decals: GPU_MAX_FRAME_DECALS,
+        max_lights: GPU_MAX_FRAME_LIGHTS,
+    }
+}
+
+/// Returns default `MrhiFrameLimits` for the `1 MiB` shared-memory arena stream.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameLimits.shared() -> MrhiFrameLimits {
+    MrhiFrameLimits.for_mode(.Shared)
+}
+
+/// Returns default `MrhiFrameLimits` for the `60 KiB` inline command-ring stream.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameLimits.inline() -> MrhiFrameLimits {
+    MrhiFrameLimits.for_mode(.Inline)
+}
+
+/// Returns a copy of `l` with `reserve_bytes` subtracted (saturating) from `stream_bytes` only.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameLimits.with_stream_reserve(l: MrhiFrameLimits, reserve_bytes: u64) -> MrhiFrameLimits {
+    let out: MrhiFrameLimits = l
+    out.stream_bytes = std.u64.saturating_sub(l.stream_bytes, reserve_bytes)
+    out
+}
+
+/// Returns a copy of `l` holding back conservative headroom for other mods by subtracting
+/// `reserve_bytes` from the stream and all three dynamic buffers, and `reserve_vfx_draws` from
+/// `max_vfx_draws` (all saturating at `0`).
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameLimits.with_reserve(
+    l: MrhiFrameLimits,
+    reserve_bytes: u64,
+    reserve_vfx_draws: u64,
+) -> MrhiFrameLimits {
+    MrhiFrameLimits {
+        stream_bytes: std.u64.saturating_sub(l.stream_bytes, reserve_bytes),
+        inst_vbo_bytes: std.u64.saturating_sub(l.inst_vbo_bytes, reserve_bytes),
+        dyn_vbo_bytes: std.u64.saturating_sub(l.dyn_vbo_bytes, reserve_bytes),
+        dyn_ibo_bytes: std.u64.saturating_sub(l.dyn_ibo_bytes, reserve_bytes),
+        max_vfx_draws: std.u64.saturating_sub(l.max_vfx_draws, reserve_vfx_draws),
+        max_decals: l.max_decals,
+        max_lights: l.max_lights,
+    }
+}
+
+/// Predicted outcome of adding one planned upload or draw batch to `MrhiFrameBudget`.
+@derive(Copy, Eq)
+pub struct MrhiBatchFit {
+    /// Number of items requested (bones, lights, instances, decals, particles, or `1` VFX draw).
+    pub requested: u64,
+    /// Number of complete items predicted to fit and be emitted.
+    pub accepted: u64,
+    /// Number of items predicted to be omitted (`requested - accepted`).
+    pub dropped: u64,
+    /// Additional complete items of the same shape that still fit after `accepted`.
+    pub remaining_items: u64,
+    /// Incremental `MRHI` stream bytes committed by this call (including newly opened headers/commands).
+    pub stream_bytes_added: u64,
+    /// First limiting resource when `dropped > 0`, or `.None` when all requested items fit.
+    pub limit: MrhiLimit,
+}
+
+/// Stateful, zero-allocation estimator for one coalesced `MRHI` v1 world stream.
+///
+/// For exact parity with the runtime encoder, feed planned work in flush order:
+/// `add_bones`, `add_lights`, `add_v32_batch` (`Opaque`, `Cutout`, `Translucent` /
+/// `TranslucentPremul`), `add_decals`, then `add_vfx_draw` and `add_particles`.
+/// This is a pure planning helper, not a live host reservation.
+pub struct MrhiFrameBudget {
+    priv limits: MrhiFrameLimits,
+    priv out_cap: u64,
+    priv cursor: u64,
+    priv pass_cmd_reserve: u64,
+    priv inst_vbo_used: u64,
+    priv vbo_off: u64,
+    priv ibo_bytes: u64,
+    priv vfx_draws: u64,
+    priv decals_used: u64,
+    priv lights_used: u64,
+    priv last_v32_pass: MrhiV32Pass,
+    priv first_limit: MrhiLimit,
+    priv has_cmd: bool,
+    priv has_lights: bool,
+    priv has_any_draw: bool,
+    priv has_v32: bool,
+    priv has_decals: bool,
+    priv has_ibo_cmd: bool,
+    priv bone_overflow: bool,
+    priv v32_overflow: bool,
+    priv vfx_overflow: bool,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_align8(v: u64) -> u64 {
+    if v > std.u64.MAX - 7u64 { std.u64.MAX } else { (v + 7u64) & (~7u64) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_align256(v: u64) -> u64 {
+    if v > std.u64.MAX - 255u64 { std.u64.MAX } else { (v + 255u64) & (~255u64) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_ibo_rec_bytes(ibo_bytes: u64) -> u64 {
+    if ibo_bytes == 0u64 {
+        0u64
+    } else {
+        std.u64.saturating_add(GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES, mb_align8(ibo_bytes))
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_record_limit(mut b: MrhiFrameBudget, lim: MrhiLimit) {
+    if lim != .None && b.first_limit == .None {
+        b.first_limit = lim
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_pick_quad_limit(by_stream: u64, by_vbo: u64, by_ibo: u64) -> MrhiLimit {
+    if by_vbo < by_stream && by_vbo <= by_ibo {
+        .VertexBuffer
+    } else if by_ibo < by_stream {
+        .IndexBuffer
+    } else {
+        .Stream
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_committed_with_header(b: MrhiFrameBudget) -> u64 {
+    std.u64.saturating_add(
+        std.u64.saturating_add(b.cursor, mb_ibo_rec_bytes(b.ibo_bytes)),
+        b.pass_cmd_reserve,
+    )
+}
+
+/// Creates an empty `MrhiFrameBudget` with the given explicit `limits`.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.new(limits: MrhiFrameLimits) -> MrhiFrameBudget {
+    let cap: u64 = std.num.min(limits.stream_bytes, 0xFFFF_FFF8u64) & (~7u64)
+    MrhiFrameBudget {
+        limits: limits,
+        out_cap: cap,
+        cursor: GPU_MRHI_HEADER_BYTES,
+        pass_cmd_reserve: 0u64,
+        inst_vbo_used: 0u64,
+        vbo_off: 0u64,
+        ibo_bytes: 0u64,
+        vfx_draws: 0u64,
+        decals_used: 0u64,
+        lights_used: 0u64,
+        last_v32_pass: .Opaque,
+        first_limit: .None,
+        has_cmd: false,
+        has_lights: false,
+        has_any_draw: false,
+        has_v32: false,
+        has_decals: false,
+        has_ibo_cmd: false,
+        bone_overflow: false,
+        v32_overflow: false,
+        vfx_overflow: false,
+    }
+}
+
+/// Resets all accumulated usage and overflow flags while preserving the configured limits.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.clear(mut b: MrhiFrameBudget) {
+    b.cursor = GPU_MRHI_HEADER_BYTES
+    b.pass_cmd_reserve = 0u64
+    b.inst_vbo_used = 0u64
+    b.vbo_off = 0u64
+    b.ibo_bytes = 0u64
+    b.vfx_draws = 0u64
+    b.decals_used = 0u64
+    b.lights_used = 0u64
+    b.last_v32_pass = .Opaque
+    b.first_limit = .None
+    b.has_cmd = false
+    b.has_lights = false
+    b.has_any_draw = false
+    b.has_v32 = false
+    b.has_decals = false
+    b.has_ibo_cmd = false
+    b.bone_overflow = false
+    b.v32_overflow = false
+    b.vfx_overflow = false
+}
+
+/// Returns the effective 8-byte-aligned `MRHI` stream capacity in bytes.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.stream_cap_bytes(b: MrhiFrameBudget) -> u64 {
+    b.out_cap
+}
+
+/// Returns predicted total `MRHI` stream bytes (including the 16-byte header, staged buffer writes,
+/// shared `DYN_IBO` upload, and render-pass commands), or `0` when nothing has been committed.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.stream_used_bytes(b: MrhiFrameBudget) -> u64 {
+    if !b.has_cmd { 0u64 } else { mb_committed_with_header(b) }
+}
+
+/// Returns remaining `MRHI` stream bytes available after the 16-byte header and all committed work.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.stream_remaining_bytes(b: MrhiFrameBudget) -> u64 {
+    let used: u64 = mb_committed_with_header(b)
+    if used < b.out_cap { b.out_cap - used } else { 0u64 }
+}
+
+/// Returns predicted `DYN_INST_VBO` bytes used by committed `Vertex32` instances.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.inst_vbo_used_bytes(b: MrhiFrameBudget) -> u64 {
+    b.inst_vbo_used
+}
+
+/// Returns the predicted 256-byte-aligned `DYN_VBO` cursor in bytes after committed decals and VFX.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.dyn_vbo_used_bytes(b: MrhiFrameBudget) -> u64 {
+    b.vbo_off
+}
+
+/// Returns predicted `DYN_IBO` bytes used by committed decals, particles, and VFX draws.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.dyn_ibo_used_bytes(b: MrhiFrameBudget) -> u64 {
+    b.ibo_bytes
+}
+
+/// Returns the number of committed VFX/particle draw slots.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.vfx_draws_used(b: MrhiFrameBudget) -> u64 {
+    b.vfx_draws
+}
+
+/// Returns the number of remaining VFX/particle draw slots.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.vfx_draws_remaining(b: MrhiFrameBudget) -> u64 {
+    std.u64.saturating_sub(b.limits.max_vfx_draws, b.vfx_draws)
+}
+
+/// Returns the first non-`.None` `MrhiLimit` encountered since creation or `clear`.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.first_limit(b: MrhiFrameBudget) -> MrhiLimit {
+    b.first_limit
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_v32_caps(b: MrhiFrameBudget, pass: MrhiV32Pass, new_mesh_group: bool) -> (u64, u64, u64, u64) {
+    let prefix_add: u64 = if !b.has_v32 { GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES } else { 0u64 }
+    let need_new_batch: bool = !b.has_v32 || new_mesh_group || pass != b.last_v32_pass
+    let cmd_add: u64 = if need_new_batch {
+        let env_add: u64 = if !b.has_any_draw { GPU_MRHI_PASS_ENVELOPE_BYTES } else { 0u64 }
+        let pass_add: u64 = if !b.has_v32 || pass != b.last_v32_pass { GPU_MRHI_V32_PASS_CMD_BYTES } else { 0u64 }
+        env_add + pass_add + GPU_MRHI_V32_BATCH_CMD_BYTES
+    } else {
+        0u64
+    }
+    let fixed: u64 = prefix_add + cmd_add
+    let avail: u64 = MrhiFrameBudget.stream_remaining_bytes(b)
+    let by_stream: u64 = if avail > fixed { (avail - fixed) / GPU_MRHI_V32_INSTANCE_BYTES } else { 0u64 }
+    let max_by_buf: u64 = std.num.min(b.limits.inst_vbo_bytes / GPU_MRHI_V32_INSTANCE_BYTES, std.u32.MAX.to_u64())
+    let cur_insts: u64 = b.inst_vbo_used / GPU_MRHI_V32_INSTANCE_BYTES
+    let by_inst: u64 = if cur_insts < max_by_buf { max_by_buf - cur_insts } else { 0u64 }
+    (by_stream, by_inst, prefix_add, cmd_add)
+}
+
+/// Returns how many complete `Vertex32` instances still fit for `pass` (set `new_mesh_group = true`
+/// when starting a new `mesh_id` group, or `false` to coalesce into the previous batch of the same pass).
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.remaining_v32_instances(
+    b: MrhiFrameBudget,
+    pass: MrhiV32Pass,
+    new_mesh_group: bool,
+) -> u64 {
+    if b.v32_overflow { return 0u64 }
+    let (by_stream, by_inst, _, _) = mb_v32_caps(b, pass, new_mesh_group)
+    std.num.min(by_stream, by_inst)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_particle_caps(b: MrhiFrameBudget) -> (u64, u64, u64, u64) {
+    let env_add: u64 = if !b.has_any_draw { GPU_MRHI_PASS_ENVELOPE_BYTES } else { 0u64 }
+    let ibo_cmd_add: u64 = if !b.has_ibo_cmd { GPU_MRHI_SET_IBO_CMD_BYTES } else { 0u64 }
+    let cmd_add: u64 = env_add + ibo_cmd_add + GPU_MRHI_VFX_DRAW_CMD_BYTES
+    let fixed: u64 = std.u64.saturating_add(
+        std.u64.saturating_add(2u64 * GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES, mb_align8(b.ibo_bytes)),
+        std.u64.saturating_add(b.pass_cmd_reserve, cmd_add),
+    )
+    let stream_rem: u64 = if b.cursor <= b.out_cap { b.out_cap - b.cursor } else { 0u64 }
+    let by_stream: u64 = if stream_rem > fixed { (stream_rem - fixed) / GPU_MRHI_QUAD_STREAM_BYTES } else { 0u64 }
+    let by_vbo: u64 = if b.vbo_off <= b.limits.dyn_vbo_bytes {
+        (b.limits.dyn_vbo_bytes - b.vbo_off) / GPU_VFX_QUAD_BYTES
+    } else {
+        0u64
+    }
+    let by_ibo: u64 = if b.ibo_bytes <= b.limits.dyn_ibo_bytes {
+        (b.limits.dyn_ibo_bytes - b.ibo_bytes) / GPU_MRHI_QUAD_INDEX_BYTES
+    } else {
+        0u64
+    }
+    (by_stream, by_vbo, by_ibo, cmd_add)
+}
+
+/// Returns how many complete particle quads still fit in one new `Gpu.particles_draw` batch.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.remaining_particles(b: MrhiFrameBudget) -> u64 {
+    if b.vfx_overflow || b.vfx_draws >= b.limits.max_vfx_draws { return 0u64 }
+    let (by_stream, by_vbo, by_ibo, _) = mb_particle_caps(b)
+    std.num.min(by_stream, std.num.min(by_vbo, by_ibo))
+}
+
+/// Accounts for one atomic `Gpu.bones_upload` call of `bone_count` `mat3x4` matrices (`1..=256`;
+/// mod-allocated spans via `bone_palette_alloc` hold up to `255` bones).
+/// `remaining_items` reports how many bones fit in one subsequent `bones_upload` call (capped at `256`).
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.add_bones(mut b: MrhiFrameBudget, bone_count: u64) -> MrhiBatchFit {
+    let cap_bones: u64 = GPU_BONE_PALETTE_CAP.to_u64()
+    if bone_count == 0u64 {
+        mb_record_limit(mut b, .InvalidInput)
+        return MrhiBatchFit { requested: 0u64, accepted: 0u64, dropped: 0u64, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .InvalidInput }
+    }
+    if bone_count > cap_bones {
+        mb_record_limit(mut b, .BoneCap)
+        return MrhiBatchFit { requested: bone_count, accepted: 0u64, dropped: bone_count, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .BoneCap }
+    }
+    if b.bone_overflow {
+        mb_record_limit(mut b, .PriorOverflow)
+        return MrhiBatchFit { requested: bone_count, accepted: 0u64, dropped: bone_count, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .PriorOverflow }
+    }
+    let rec: u64 = GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES + bone_count * GPU_MRHI_BONE_BYTES
+    let avail: u64 = MrhiFrameBudget.stream_remaining_bytes(b)
+    if rec > avail {
+        b.bone_overflow = true
+        mb_record_limit(mut b, .Stream)
+        return MrhiBatchFit { requested: bone_count, accepted: 0u64, dropped: bone_count, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .Stream }
+    }
+    let before: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    b.cursor += rec
+    b.has_cmd = true
+    let after: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    let rem_bytes: u64 = MrhiFrameBudget.stream_remaining_bytes(b)
+    let rem_bones: u64 = if rem_bytes > GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES {
+        std.num.min(cap_bones, (rem_bytes - GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES) / GPU_MRHI_BONE_BYTES)
+    } else {
+        0u64
+    }
+    MrhiBatchFit {
+        requested: bone_count,
+        accepted: bone_count,
+        dropped: 0u64,
+        remaining_items: rem_bones,
+        stream_bytes_added: after - before,
+        limit: .None,
+    }
+}
+
+/// Accounts for `light_count` dynamic point lights (`Gpu.light_emit`).
+/// The runtime emits one fixed `528`-byte `LIGHTS_UBO` write (`560` B with prefix) whenever at
+/// least one light is queued in the frame; additional lights up to `max_lights` add `0` stream bytes.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.add_lights(mut b: MrhiFrameBudget, light_count: u64) -> MrhiBatchFit {
+    let rem_slots: u64 = std.u64.saturating_sub(b.limits.max_lights, b.lights_used)
+    if light_count == 0u64 {
+        return MrhiBatchFit { requested: 0u64, accepted: 0u64, dropped: 0u64, remaining_items: rem_slots, stream_bytes_added: 0u64, limit: .None }
+    }
+    if rem_slots == 0u64 {
+        mb_record_limit(mut b, .LightCap)
+        return MrhiBatchFit { requested: light_count, accepted: 0u64, dropped: light_count, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .LightCap }
+    }
+    let before: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    if !b.has_lights {
+        let rec: u64 = GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES + GPU_MRHI_LIGHTS_UBO_BYTES
+        if rec > MrhiFrameBudget.stream_remaining_bytes(b) {
+            mb_record_limit(mut b, .Stream)
+            return MrhiBatchFit { requested: light_count, accepted: 0u64, dropped: light_count, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .Stream }
+        }
+        b.cursor += rec
+        b.has_lights = true
+        b.has_cmd = true
+    }
+    let accepted: u64 = std.num.min(light_count, rem_slots)
+    let dropped: u64 = light_count - accepted
+    b.lights_used += accepted
+    let lim: MrhiLimit = if dropped > 0u64 { .LightCap } else { .None }
+    mb_record_limit(mut b, lim)
+    let after: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    MrhiBatchFit {
+        requested: light_count,
+        accepted: accepted,
+        dropped: dropped,
+        remaining_items: rem_slots - accepted,
+        stream_bytes_added: after - before,
+        limit: lim,
+    }
+}
+
+/// Accounts for `instances` ready `Vertex32` instances in `pass`.
+/// Pass `new_mesh_group = true` for each distinct `mesh_id` group, or `false` when coalescing
+/// additional instances into the immediately preceding batch of the same `pass`.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.add_v32_batch(
+    mut b: MrhiFrameBudget,
+    pass: MrhiV32Pass,
+    instances: u64,
+    new_mesh_group: bool,
+) -> MrhiBatchFit {
+    if instances == 0u64 {
+        let rem: u64 = MrhiFrameBudget.remaining_v32_instances(b, pass, new_mesh_group)
+        return MrhiBatchFit { requested: 0u64, accepted: 0u64, dropped: 0u64, remaining_items: rem, stream_bytes_added: 0u64, limit: .None }
+    }
+    if b.v32_overflow {
+        mb_record_limit(mut b, .PriorOverflow)
+        return MrhiBatchFit { requested: instances, accepted: 0u64, dropped: instances, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .PriorOverflow }
+    }
+    let (by_stream, by_inst, prefix_add, cmd_add) = mb_v32_caps(b, pass, new_mesh_group)
+    let cap: u64 = std.num.min(by_stream, by_inst)
+    let accepted: u64 = std.num.min(instances, cap)
+    let dropped: u64 = instances - accepted
+    let before: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    if accepted > 0u64 {
+        let data_bytes: u64 = accepted * GPU_MRHI_V32_INSTANCE_BYTES
+        b.cursor += prefix_add + data_bytes
+        b.pass_cmd_reserve += cmd_add
+        b.inst_vbo_used += data_bytes
+        b.has_v32 = true
+        b.has_any_draw = true
+        b.has_cmd = true
+        b.last_v32_pass = pass
+    }
+    let lim: MrhiLimit = if dropped > 0u64 {
+        b.v32_overflow = true
+        if by_inst < by_stream { .InstanceBuffer } else { .Stream }
+    } else {
+        .None
+    }
+    mb_record_limit(mut b, lim)
+    let after: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    MrhiBatchFit {
+        requested: instances,
+        accepted: accepted,
+        dropped: dropped,
+        remaining_items: if dropped > 0u64 { 0u64 } else { cap - accepted },
+        stream_bytes_added: after - before,
+        limit: lim,
+    }
+}
+
+/// Accounts for `decal_count` queued `Gpu.decal_draw` records (coalesced into one `DYN_VBO` draw
+/// before `vfx_draw` and `particles_draw`). Call once per frame with the frame's total decal count
+/// for exact `DYN_VBO` 256-byte alignment parity.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.add_decals(mut b: MrhiFrameBudget, decal_count: u64) -> MrhiBatchFit {
+    let rem_cap: u64 = std.u64.saturating_sub(b.limits.max_decals, b.decals_used)
+    if decal_count == 0u64 {
+        return MrhiBatchFit { requested: 0u64, accepted: 0u64, dropped: 0u64, remaining_items: rem_cap, stream_bytes_added: 0u64, limit: .None }
+    }
+    if b.vfx_overflow {
+        mb_record_limit(mut b, .PriorOverflow)
+        return MrhiBatchFit { requested: decal_count, accepted: 0u64, dropped: decal_count, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .PriorOverflow }
+    }
+    if rem_cap == 0u64 {
+        mb_record_limit(mut b, .DecalCap)
+        return MrhiBatchFit { requested: decal_count, accepted: 0u64, dropped: decal_count, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .DecalCap }
+    }
+    let queued: u64 = std.num.min(decal_count, rem_cap)
+    let env_add: u64 = if !b.has_any_draw { GPU_MRHI_PASS_ENVELOPE_BYTES } else { 0u64 }
+    let ibo_cmd_add: u64 = if !b.has_ibo_cmd { GPU_MRHI_SET_IBO_CMD_BYTES } else { 0u64 }
+    let vbo_prefix_add: u64 = if !b.has_decals { GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES } else { 0u64 }
+    let draw_cmd_add: u64 = if !b.has_decals { GPU_MRHI_VFX_DRAW_CMD_BYTES } else { 0u64 }
+    let cmd_add: u64 = env_add + ibo_cmd_add + draw_cmd_add
+    let fixed: u64 = std.u64.saturating_add(
+        std.u64.saturating_add(vbo_prefix_add + GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES, mb_align8(b.ibo_bytes)),
+        std.u64.saturating_add(b.pass_cmd_reserve, cmd_add),
+    )
+    let stream_rem: u64 = if b.cursor <= b.out_cap { b.out_cap - b.cursor } else { 0u64 }
+    let by_stream: u64 = if stream_rem > fixed { (stream_rem - fixed) / GPU_MRHI_QUAD_STREAM_BYTES } else { 0u64 }
+    let by_vbo: u64 = if b.vbo_off <= b.limits.dyn_vbo_bytes {
+        (b.limits.dyn_vbo_bytes - b.vbo_off) / GPU_VFX_QUAD_BYTES
+    } else {
+        0u64
+    }
+    let by_ibo: u64 = if b.ibo_bytes <= b.limits.dyn_ibo_bytes {
+        (b.limits.dyn_ibo_bytes - b.ibo_bytes) / GPU_MRHI_QUAD_INDEX_BYTES
+    } else {
+        0u64
+    }
+    let gpu_cap: u64 = std.num.min(by_stream, std.num.min(by_vbo, by_ibo))
+    let accepted: u64 = std.num.min(queued, gpu_cap)
+    let dropped: u64 = decal_count - accepted
+    let before: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    if accepted > 0u64 {
+        let vl: u64 = accepted * GPU_VFX_QUAD_BYTES
+        b.cursor += vbo_prefix_add + vl
+        b.vbo_off = mb_align256(std.u64.saturating_add(b.vbo_off, vl))
+        b.ibo_bytes += accepted * GPU_MRHI_QUAD_INDEX_BYTES
+        b.pass_cmd_reserve += cmd_add
+        b.decals_used += accepted
+        b.has_decals = true
+        b.has_any_draw = true
+        b.has_ibo_cmd = true
+        b.has_cmd = true
+    }
+    let lim: MrhiLimit = if accepted < queued {
+        b.vfx_overflow = true
+        mb_pick_quad_limit(by_stream, by_vbo, by_ibo)
+    } else if dropped > 0u64 {
+        .DecalCap
+    } else {
+        .None
+    }
+    mb_record_limit(mut b, lim)
+    let after: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    let total_cap: u64 = std.num.min(rem_cap, gpu_cap)
+    MrhiBatchFit {
+        requested: decal_count,
+        accepted: accepted,
+        dropped: dropped,
+        remaining_items: if dropped > 0u64 { 0u64 } else { total_cap - accepted },
+        stream_bytes_added: after - before,
+        limit: lim,
+    }
+}
+
+/// Accounts for one `Gpu.particles_draw` batch of `particle_count` quads (clamped to the leading
+/// complete quads that fit, consuming one `GPU_MAX_VFX_DRAWS` slot when `accepted > 0`).
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.add_particles(mut b: MrhiFrameBudget, particle_count: u64) -> MrhiBatchFit {
+    if particle_count == 0u64 {
+        let rem: u64 = MrhiFrameBudget.remaining_particles(b)
+        return MrhiBatchFit { requested: 0u64, accepted: 0u64, dropped: 0u64, remaining_items: rem, stream_bytes_added: 0u64, limit: .None }
+    }
+    if b.vfx_draws >= b.limits.max_vfx_draws {
+        mb_record_limit(mut b, .VfxDrawQueue)
+        return MrhiBatchFit { requested: particle_count, accepted: 0u64, dropped: particle_count, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .VfxDrawQueue }
+    }
+    if b.vfx_overflow {
+        mb_record_limit(mut b, .PriorOverflow)
+        return MrhiBatchFit { requested: particle_count, accepted: 0u64, dropped: particle_count, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .PriorOverflow }
+    }
+    let (by_stream, by_vbo, by_ibo, cmd_add) = mb_particle_caps(b)
+    let cap: u64 = std.num.min(by_stream, std.num.min(by_vbo, by_ibo))
+    let accepted: u64 = std.num.min(particle_count, cap)
+    let dropped: u64 = particle_count - accepted
+    let before: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    if accepted > 0u64 {
+        let vl: u64 = accepted * GPU_VFX_QUAD_BYTES
+        b.cursor += GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES + vl
+        b.vbo_off = mb_align256(std.u64.saturating_add(b.vbo_off, vl))
+        b.ibo_bytes += accepted * GPU_MRHI_QUAD_INDEX_BYTES
+        b.pass_cmd_reserve += cmd_add
+        b.vfx_draws += 1u64
+        b.has_any_draw = true
+        b.has_ibo_cmd = true
+        b.has_cmd = true
+    }
+    let lim: MrhiLimit = if dropped > 0u64 {
+        b.vfx_overflow = true
+        mb_pick_quad_limit(by_stream, by_vbo, by_ibo)
+    } else {
+        .None
+    }
+    mb_record_limit(mut b, lim)
+    let after: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    MrhiBatchFit {
+        requested: particle_count,
+        accepted: accepted,
+        dropped: dropped,
+        remaining_items: if dropped > 0u64 { 0u64 } else { cap - accepted },
+        stream_bytes_added: after - before,
+        limit: lim,
+    }
+}
+
+/// Accounts for one atomic `Gpu.vfx_draw` (or folded beam/line draw) with `vertex_count` 24-byte
+/// vertices and `index_count` `u32` triangle indices (must be non-zero and a multiple of `3`).
+/// `requested` is `1` draw; `remaining_items` is a conservative count of additional identical draws
+/// that still fit after this one.
+@budget(max_heap_allocs: 0)
+pub fn MrhiFrameBudget.add_vfx_draw(
+    mut b: MrhiFrameBudget,
+    vertex_count: u64,
+    index_count: u64,
+) -> MrhiBatchFit {
+    if vertex_count == 0u64 || index_count == 0u64 || (index_count % 3u64) != 0u64 {
+        mb_record_limit(mut b, .InvalidInput)
+        return MrhiBatchFit { requested: 1u64, accepted: 0u64, dropped: 1u64, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .InvalidInput }
+    }
+    if b.vfx_draws >= b.limits.max_vfx_draws {
+        mb_record_limit(mut b, .VfxDrawQueue)
+        return MrhiBatchFit { requested: 1u64, accepted: 0u64, dropped: 1u64, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .VfxDrawQueue }
+    }
+    if b.vfx_overflow {
+        mb_record_limit(mut b, .PriorOverflow)
+        return MrhiBatchFit { requested: 1u64, accepted: 0u64, dropped: 1u64, remaining_items: 0u64, stream_bytes_added: 0u64, limit: .PriorOverflow }
+    }
+    let vl: u64 = std.u64.saturating_mul(vertex_count, GPU_VFX_VERTEX_BYTES)
+    let il: u64 = std.u64.saturating_mul(index_count, 4u64)
+    let fits_vbo: bool = b.vbo_off <= b.limits.dyn_vbo_bytes && vl <= b.limits.dyn_vbo_bytes - b.vbo_off
+    let fits_ibo: bool = b.ibo_bytes <= b.limits.dyn_ibo_bytes && il <= b.limits.dyn_ibo_bytes - b.ibo_bytes
+    let env_add: u64 = if !b.has_any_draw { GPU_MRHI_PASS_ENVELOPE_BYTES } else { 0u64 }
+    let ibo_cmd_add: u64 = if !b.has_ibo_cmd { GPU_MRHI_SET_IBO_CMD_BYTES } else { 0u64 }
+    let new_ibo_len: u64 = std.u64.saturating_add(b.ibo_bytes, il)
+    let new_ibo_rec: u64 = mb_ibo_rec_bytes(new_ibo_len)
+    let v_rec: u64 = std.u64.saturating_add(GPU_MRHI_WRITE_BUFFER_PREFIX_BYTES, mb_align8(vl))
+    let cmd_add: u64 = env_add + ibo_cmd_add + GPU_MRHI_VFX_DRAW_CMD_BYTES
+    let need: u64 = std.u64.saturating_add(
+        std.u64.saturating_add(v_rec, new_ibo_rec),
+        std.u64.saturating_add(b.pass_cmd_reserve, cmd_add),
+    )
+    let fits_stream: bool = b.cursor <= b.out_cap && need <= b.out_cap - b.cursor
+    if !fits_vbo || !fits_ibo || !fits_stream {
+        b.vfx_overflow = true
+        let lim: MrhiLimit = if !fits_vbo {
+            .VertexBuffer
+        } else if !fits_ibo {
+            .IndexBuffer
+        } else {
+            .Stream
+        }
+        mb_record_limit(mut b, lim)
+        return MrhiBatchFit { requested: 1u64, accepted: 0u64, dropped: 1u64, remaining_items: 0u64, stream_bytes_added: 0u64, limit: lim }
+    }
+    let before: u64 = MrhiFrameBudget.stream_used_bytes(b)
+    b.cursor += v_rec
+    b.vbo_off = mb_align256(std.u64.saturating_add(b.vbo_off, vl))
+    b.ibo_bytes = new_ibo_len
+    b.pass_cmd_reserve += cmd_add
+    b.vfx_draws += 1u64
+    b.has_any_draw = true
+    b.has_ibo_cmd = true
+    b.has_cmd = true
+    let after: u64 = MrhiFrameBudget.stream_used_bytes(b)
+
+    let rem_slots: u64 = b.limits.max_vfx_draws - b.vfx_draws
+    let vbo_step: u64 = mb_align256(vl)
+    let rem_vbo: u64 = if b.vbo_off < b.limits.dyn_vbo_bytes { (b.limits.dyn_vbo_bytes - b.vbo_off) / vbo_step } else { 0u64 }
+    let rem_ibo: u64 = (b.limits.dyn_ibo_bytes - b.ibo_bytes) / il
+    let stream_step: u64 = std.u64.saturating_add(
+        std.u64.saturating_add(v_rec, mb_align8(il)),
+        GPU_MRHI_VFX_DRAW_CMD_BYTES,
+    )
+    let rem_stream: u64 = MrhiFrameBudget.stream_remaining_bytes(b) / stream_step
+    let rem_draws: u64 = std.num.min(rem_slots, std.num.min(rem_stream, std.num.min(rem_vbo, rem_ibo)))
+    MrhiBatchFit {
+        requested: 1u64,
+        accepted: 1u64,
+        dropped: 0u64,
+        remaining_items: rem_draws,
+        stream_bytes_added: after - before,
+        limit: .None,
+    }
+}
