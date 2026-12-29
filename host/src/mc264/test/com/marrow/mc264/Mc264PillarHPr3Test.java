@@ -190,6 +190,7 @@ public final class Mc264PillarHPr3Test {
             testBlockBasesLightBlocking();
             testIssue1587PathDoorBootstrap();
             EntityInsideRuntime.run();
+            testReadScratchReuseAndBounds();
             testAnimatedGuiSpriteFrameDims();
             testSpriteRequireAndReload();
             check(!net.minecraft.world.entity.LivingEntity.class.isAssignableFrom(MarrowPlainEntity.class),
@@ -1518,6 +1519,70 @@ public final class Mc264PillarHPr3Test {
         } finally {
             Mc264HostAssets.reset();
         }
+    }
+
+    private static void testReadScratchReuseAndBounds() throws Exception {
+        Mc264HostAssets.ReadScratch scratch = new Mc264HostAssets.ReadScratch();
+        // Empty stream.
+        byte[] empty = Mc264HostAssets.readBounded(new java.io.ByteArrayInputStream(new byte[0]), 64, scratch);
+        check(empty != null && empty.length == 0, "3237: empty stream");
+
+        // Partial-read stream (max 3 bytes per read) and independent ownership.
+        byte[] srcA = new byte[81];
+        for (int i = 0; i < srcA.length; i++) srcA[i] = (byte) (i * 7 + 3);
+        java.io.InputStream partialA = new java.io.ByteArrayInputStream(srcA) {
+            @Override
+            public int read(byte[] b, int off, int len) {
+                return super.read(b, off, Math.min(len, 3));
+            }
+        };
+        byte[] gotA = Mc264HostAssets.readBounded(partialA, 81, scratch);
+        check(java.util.Arrays.equals(srcA, gotA), "3237: partial read exact maxBytes");
+        check(Mc264HostAssets.readBounded(new java.io.ByteArrayInputStream(srcA), 80, scratch) == null,
+            "3237: maxBytes + 1 rejected");
+
+        byte[] srcB = new byte[] { 9, 8, 7, 6 };
+        byte[] gotB = Mc264HostAssets.readBounded(new java.io.ByteArrayInputStream(srcB), 64, scratch);
+        check(java.util.Arrays.equals(srcB, gotB) && java.util.Arrays.equals(srcA, gotA), "3237: returned arrays independently owned");
+
+        // Large stream (> 64 KiB) shrinks retained accumulator back to initial 1 KiB.
+        byte[] big = new byte[Mc264HostAssets.READ_SCRATCH_MAX_RETAIN_BYTES + 16384];
+        for (int i = 0; i < big.length; i++) big[i] = (byte) (i & 0xFF);
+        byte[] gotBig = Mc264HostAssets.readBounded(new java.io.ByteArrayInputStream(big), big.length, scratch);
+        check(java.util.Arrays.equals(big, gotBig), "3237: large stream exact");
+        check(scratch.retainedCapacity() == Mc264HostAssets.READ_SCRATCH_INIT_ACC_BYTES,
+            "3237: large stream shrinks retained capacity");
+        // Over-limit stream after growing past 64 KiB also shrinks back.
+        check(Mc264HostAssets.readBounded(new java.io.ByteArrayInputStream(big), big.length - 1, scratch) == null,
+            "3237: large over-limit rejected");
+        check(scratch.retainedCapacity() == Mc264HostAssets.READ_SCRATCH_INIT_ACC_BYTES,
+            "3237: over-limit shrinks retained capacity");
+
+        // readValidatedRequiredPng with 1-byte partial reads and stream-close verification.
+        var loc = new net.minecraft.server.packs.PackLocationInfo(
+            "t3237", net.minecraft.network.chat.Component.literal("t3237"),
+            net.minecraft.server.packs.repository.PackSource.DEFAULT, Optional.empty());
+        var pack = new MarrowPackResources(loc, new com.marrow.hostcore.VirtualPackV2(com.marrow.hostcore.HostAbi.MC_26_4_1));
+        byte[] validHdr = new byte[] {
+            (byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+            0, 0, 0, 13, 'I', 'H', 'D', 'R',
+            0, 0, 0, 16, 0, 0, 0, 16, 1, 2, 3, 4
+        };
+        boolean[] closed = new boolean[2];
+        var okRes = new net.minecraft.server.packs.resources.Resource(pack, () -> new java.io.ByteArrayInputStream(validHdr) {
+            @Override public int read(byte[] b, int off, int len) { return super.read(b, off, 1); }
+            @Override public void close() throws java.io.IOException { closed[0] = true; super.close(); }
+        });
+        check(java.util.Arrays.equals(validHdr, Mc264HostAssets.readValidatedRequiredPng(okRes, scratch)),
+            "3237: validated PNG 1-byte partial read");
+        check(closed[0], "3237: validated PNG closes stream on success");
+
+        byte[] badHdr = new byte[32];
+        var badRes = new net.minecraft.server.packs.resources.Resource(pack, () -> new java.io.ByteArrayInputStream(badHdr) {
+            @Override public void close() throws java.io.IOException { closed[1] = true; super.close(); }
+        });
+        check(Mc264HostAssets.readValidatedRequiredPng(badRes, scratch) == null, "3237: non-PNG rejected");
+        check(closed[1], "3237: validated PNG closes stream on rejection");
     }
 
     private static void testAnimatedGuiSpriteFrameDims() throws Exception {

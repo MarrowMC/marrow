@@ -3,7 +3,6 @@ package com.marrow.mc264;
 import com.marrow.hostcore.HostAssetsCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.McntDefs;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -319,14 +318,19 @@ final class Mc264HostAssets {
 
     /** Reads a required sprite PNG, rejecting non-PNGs, {@code IHDR} axes outside {@code 1..=4096}, and {@code > 4 MiB}. */
     static byte[] readValidatedRequiredPng(Resource res) {
+        return readValidatedRequiredPng(res, new ReadScratch());
+    }
+
+    static byte[] readValidatedRequiredPng(Resource res, ReadScratch scratch) {
         if (res == null) {
             return null;
         }
+        scratch.reset();
         try (InputStream in = res.open()) {
             if (in == null) {
                 return null;
             }
-            byte[] hdr = new byte[24];
+            byte[] hdr = scratch.hdr;
             int got = 0;
             while (got < hdr.length) {
                 int n = in.read(hdr, got, hdr.length - got);
@@ -335,29 +339,36 @@ final class Mc264HostAssets {
                 }
                 got += n;
             }
-            long dims = HostAssetsCodec.peekPngDimensions(hdr);
-            int w = (int) (dims >>> 32);
-            int h = (int) dims;
-            if (dims == 0L || w > HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM
-                || h > HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM) {
+            if (!hasValidRequiredPngDims(hdr)) {
                 return null;
             }
-            ByteArrayOutputStream out = new ByteArrayOutputStream(1024);
-            out.write(hdr, 0, hdr.length);
-            byte[] buf = new byte[8192];
+            scratch.append(hdr, 0, hdr.length, HostAssetsCodec.MSPR_MAX_PNG_BYTES);
+            byte[] buf = scratch.buf;
             int total = hdr.length;
             int n;
             while ((n = in.read(buf)) >= 0) {
                 if (n > HostAssetsCodec.MSPR_MAX_PNG_BYTES - total) {
                     return null;
                 }
-                out.write(buf, 0, n);
-                total += n;
+                if (n > 0) {
+                    scratch.append(buf, 0, n, HostAssetsCodec.MSPR_MAX_PNG_BYTES);
+                    total += n;
+                }
             }
-            return out.toByteArray();
+            return scratch.toByteArray();
         } catch (IOException | RuntimeException ex) {
             return null;
+        } finally {
+            scratch.reset();
         }
+    }
+
+    private static boolean hasValidRequiredPngDims(byte[] png) {
+        long dims = HostAssetsCodec.peekPngDimensions(png);
+        int w = (int) (dims >>> 32);
+        int h = (int) dims;
+        return dims != 0L && w <= HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM
+            && h <= HostAssetsCodec.SPRITE_REQUIRE_MAX_DIM;
     }
 
     /** Marks both locale and sprite bundles dirty after a client resource reload completes. */
@@ -540,26 +551,27 @@ final class Mc264HostAssets {
         HostAssetsCodec.SpriteBundleBuilder builder =
             new HostAssetsCodec.SpriteBundleBuilder(epoch, HostAssetsCodec.MSPR_MAX_BYTES);
         int[] skippedOversize = new int[1];
+        ReadScratch scratch = new ReadScratch();
 
         // Priority 1: GUI atlas sprites across all namespaces (HUD hearts, food, armor, widgets).
-        appendResources(rt, builder, skippedOversize,
+        appendResources(rt, builder, skippedOversize, scratch,
             rm.listResources("textures/gui/sprites", id -> id.getPath().endsWith(".png")));
         // Priority 2: fluid still/flow block textures across all namespaces (first frame).
-        appendResources(rt, builder, skippedOversize,
+        appendResources(rt, builder, skippedOversize, scratch,
             rm.listResources("textures/block", id -> HostAssetsCodec.isAnimatedFluidPath(id.getPath())));
         // Priority 2b: explicit MFLX still_tex/flow_tex sprites with custom names (first frame).
-        appendResources(rt, builder, skippedOversize,
+        appendResources(rt, builder, skippedOversize, scratch,
             collectMflxFluidSprites(fluidDefs, rm), HostAssetsCodec.MSPR_FLAG_FIRST_FRAME);
         // Priority 3: dedicated fluid textures across all namespaces.
-        appendResources(rt, builder, skippedOversize,
+        appendResources(rt, builder, skippedOversize, scratch,
             rm.listResources("textures/fluid", id -> id.getPath().endsWith(".png")));
         // Priority 3b: mob effect icons across all namespaces (aliased as <ns>:mob_effect/<name>).
-        appendResources(rt, builder, skippedOversize,
+        appendResources(rt, builder, skippedOversize, scratch,
             rm.listResources("textures/mob_effect", id -> id.getPath().endsWith(".png")));
         // Priority 3c: textures explicitly requested via Ui.sprite_require (before large GUI sheets).
-        appendRequiredSprites(builder, skippedOversize, rm, requiredSpriteIds(), publishedReqOut);
+        appendRequiredSprites(builder, skippedOversize, scratch, rm, requiredSpriteIds(), publishedReqOut);
         // Priority 4: remaining vanilla GUI sheets (excluding large title panorama backdrops).
-        appendResources(rt, builder, skippedOversize,
+        appendResources(rt, builder, skippedOversize, scratch,
             rm.listResources("textures/gui", id ->
                 "minecraft".equals(id.getNamespace())
                     && id.getPath().endsWith(".png")
@@ -579,6 +591,7 @@ final class Mc264HostAssets {
     private static void appendRequiredSprites(
         HostAssetsCodec.SpriteBundleBuilder builder,
         int[] skippedOversize,
+        ReadScratch scratch,
         ResourceManager rm,
         List<String> required,
         java.util.Set<String> publishedReqOut
@@ -606,7 +619,7 @@ final class Mc264HostAssets {
                 continue;
             }
             Resource res = opt.get();
-            byte[] bytes = readValidatedRequiredPng(res);
+            byte[] bytes = readValidatedRequiredPng(res, scratch);
             if (bytes == null) {
                 skippedOversize[0]++;
                 continue;
@@ -692,15 +705,17 @@ final class Mc264HostAssets {
         HostCoreRuntime rt,
         HostAssetsCodec.SpriteBundleBuilder builder,
         int[] skippedOversize,
+        ReadScratch scratch,
         Map<Identifier, Resource> found
     ) {
-        appendResources(rt, builder, skippedOversize, found, 0);
+        appendResources(rt, builder, skippedOversize, scratch, found, 0);
     }
 
     private static void appendResources(
         HostCoreRuntime rt,
         HostAssetsCodec.SpriteBundleBuilder builder,
         int[] skippedOversize,
+        ReadScratch scratch,
         Map<Identifier, Resource> found,
         int extraFlags
     ) {
@@ -717,7 +732,7 @@ final class Mc264HostAssets {
             }
             byte[] bytes;
             try (InputStream in = res.open()) {
-                bytes = readBounded(in, HostAssetsCodec.MSPR_MAX_PNG_BYTES);
+                bytes = readBounded(in, HostAssetsCodec.MSPR_MAX_PNG_BYTES, scratch);
             } catch (IOException | RuntimeException ex) {
                 if (rt != null) rt.diagnostics().warn(
                     "HOST_SPRITE_READ",
@@ -789,18 +804,73 @@ final class Mc264HostAssets {
         return HostAssetsCodec.packFrameDims(fw, fh);
     }
 
-    private static byte[] readBounded(InputStream in, int maxBytes) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(1024);
-        byte[] buf = new byte[8192];
-        int total = 0;
-        int n;
-        while ((n = in.read(buf)) != -1) {
-            if (n > maxBytes - total) {
-                return null;
+    static final int READ_SCRATCH_BUF_BYTES = 8192;
+    static final int READ_SCRATCH_INIT_ACC_BYTES = 1024;
+    static final int READ_SCRATCH_MAX_RETAIN_BYTES = 64 * 1024;
+
+    /**
+     * Per-bundle-build transfer buffer and bounded accumulator for reading sprite PNG streams.
+     * Resets between resources and shrinks the accumulator back to
+     * {@link #READ_SCRATCH_INIT_ACC_BYTES} after any resource larger than
+     * {@link #READ_SCRATCH_MAX_RETAIN_BYTES}. Returned {@code byte[]} arrays are freshly sized and
+     * owned by the caller.
+     */
+    static final class ReadScratch {
+        final byte[] hdr = new byte[24];
+        final byte[] buf = new byte[READ_SCRATCH_BUF_BYTES];
+        private byte[] acc = new byte[READ_SCRATCH_INIT_ACC_BYTES];
+        private int len;
+
+        void reset() {
+            len = 0;
+            if (acc.length > READ_SCRATCH_MAX_RETAIN_BYTES) {
+                acc = new byte[READ_SCRATCH_INIT_ACC_BYTES];
             }
-            out.write(buf, 0, n);
-            total += n;
         }
-        return out.toByteArray();
+
+        int retainedCapacity() {
+            return acc.length;
+        }
+
+        void append(byte[] src, int off, int count, int maxBytes) {
+            int need = len + count;
+            if (need > acc.length) {
+                int grown = acc.length << 1;
+                if (grown < need || grown < 0) {
+                    grown = need;
+                }
+                if (grown > maxBytes) {
+                    grown = maxBytes;
+                }
+                acc = java.util.Arrays.copyOf(acc, grown);
+            }
+            System.arraycopy(src, off, acc, len, count);
+            len = need;
+        }
+
+        byte[] toByteArray() {
+            return java.util.Arrays.copyOf(acc, len);
+        }
+    }
+
+    static byte[] readBounded(InputStream in, int maxBytes, ReadScratch scratch) throws IOException {
+        scratch.reset();
+        try {
+            byte[] buf = scratch.buf;
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (n > maxBytes - total) {
+                    return null;
+                }
+                if (n > 0) {
+                    scratch.append(buf, 0, n, maxBytes);
+                    total += n;
+                }
+            }
+            return scratch.toByteArray();
+        } finally {
+            scratch.reset();
+        }
     }
 }
