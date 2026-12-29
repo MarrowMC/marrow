@@ -1868,6 +1868,56 @@ public final class LightAccelParityTest {
                 check(got.size() == 4096 * 2, "scanBlockEmitBits all-zero emissive palette 0 width=" + width);
             }
 
+            // #3261: Wide flushes (65..256 chunks) keep active[] and byChunk warm for
+            // ACTIVE_GRACE_FLUSHES quiet flushes, shrink once cold, and shrink immediately above 256.
+            {
+                final class StubTlle extends net.minecraft.server.level.ThreadedLevelLightEngine implements LightStateHolder {
+                    Object s;
+                    int tasks;
+                    StubTlle() {
+                        super(new net.minecraft.world.level.chunk.LightChunkGetter() {
+                            @Override public net.minecraft.world.level.chunk.LightChunk getChunkForLighting(int x, int z) { return null; }
+                            @Override public net.minecraft.world.level.BlockGetter getLevel() { return net.minecraft.world.level.EmptyBlockGetter.INSTANCE; }
+                        }, null, false, null, null);
+                    }
+                    @Override public Object marrow$getLightState() { return s; }
+                    @Override public void marrow$setLightState(Object v) { s = v; }
+                    @Override public Object marrow$lightTasks() { throw new AssertionError(); }
+                    @Override public void marrow$addPreUpdateTask(int x, int z, Runnable r) { tasks++; r.run(); }
+                    @Override public int marrow$superRunLightUpdates() { throw new AssertionError(); }
+                    @Override public void marrow$superCheckBlock(Object p) {}
+                }
+                boolean prevLa = LightAccelState.lightAccel;
+                LightAccelState.lightAccel = true;
+                try {
+                    StubTlle eng = new StubTlle();
+                    for (int i = 0; i < 65; i++) {
+                        check(LightAccelRuntime.onThreadedCheckBlock(eng, new BlockPos(i * 16, 64, 0)), "wide check " + i);
+                    }
+                    LightAccelRuntime.onThreadedFlush(eng);
+                    check(eng.tasks == 65, "wide flush submits 65 tasks");
+                    LightAccelRuntime.ThreadedState ts = (LightAccelRuntime.ThreadedState) eng.s;
+                    Object warmArr = ts.active;
+                    check(ts.active.length == 128, "65-chunk flush retains 128-slot active array");
+                    for (int q = 1; q < LightAccelRuntime.ACTIVE_GRACE_FLUSHES; q++) {
+                        LightAccelRuntime.onThreadedCheckBlock(eng, new BlockPos(0, 64, 0));
+                        LightAccelRuntime.onThreadedFlush(eng);
+                        check(ts.active == warmArr, "active array stays warm on quiet flush " + q);
+                    }
+                    LightAccelRuntime.onThreadedCheckBlock(eng, new BlockPos(0, 64, 0));
+                    LightAccelRuntime.onThreadedFlush(eng);
+                    check(ts.active.length == 16, "active array shrinks back to 16 after grace window");
+                    for (int i = 0; i < LightAccelRuntime.ACTIVE_MAX_WARM_CAP + 1; i++) {
+                        LightAccelRuntime.onThreadedCheckBlock(eng, new BlockPos(i * 16, 64, 0));
+                    }
+                    LightAccelRuntime.onThreadedFlush(eng);
+                    check(ts.active.length == 16, "active array shrinks immediately above ACTIVE_MAX_WARM_CAP");
+                    LightAccelRuntime.onThreadedClose(eng);
+                } finally {
+                    LightAccelState.lightAccel = prevLa;
+                }
+            }
+
             boolean threaded = BootstrapRunner.run();
             System.out.println("[LightAccelParityTest] PASS (" + checks
                 + " checks, bootstrap=true, agentThreaded=" + threaded + ")");

@@ -553,6 +553,11 @@ public final class LightAccelRuntime {
     static final int MAX_RETAINED_BUCKET_KEYS = 4096;
     /** Maximum {@code extraSecBits} entry count retained (cleared) on a pooled {@link ChunkBucket}. */
     static final int MAX_RETAINED_EXTRA_SECS = 16;
+    static final int ACTIVE_BASE_CAP = 64;
+    /** Upper bound on {@code ThreadedState.active} slots kept warm across consecutive wide flushes. */
+    static final int ACTIVE_MAX_WARM_CAP = 256;
+    /** Consecutive quiet flushes ({@code <= 64} chunks) before shrinking {@code active} and {@code byChunk}. */
+    static final int ACTIVE_GRACE_FLUSHES = 4;
     private static final int[] EMPTY_KEYS = new int[0];
 
     static final class FlushedChunk {
@@ -756,6 +761,7 @@ public final class LightAccelRuntime {
     static final class ThreadedState {
         ChunkBucket[] active = new ChunkBucket[16];
         int activeCount;
+        int wideFlushGrace;
         Long2ObjectOpenHashMap<ChunkBucket> byChunk;
         long lastChunkKey = Long.MIN_VALUE;
         ChunkBucket lastBucket;
@@ -948,7 +954,19 @@ public final class LightAccelRuntime {
                     st.returnBucket(b);
                 }
             }
-            if (st.active.length > 64 && count > 64) {
+            boolean shrinkWide = false;
+            if (count > ACTIVE_MAX_WARM_CAP || st.active.length > ACTIVE_MAX_WARM_CAP) {
+                shrinkWide = true;
+                st.wideFlushGrace = 0;
+            } else if (count > ACTIVE_BASE_CAP) {
+                st.wideFlushGrace = ACTIVE_GRACE_FLUSHES;
+            } else if (st.wideFlushGrace > 1) {
+                st.wideFlushGrace--;
+            } else if (st.active.length > ACTIVE_BASE_CAP) {
+                shrinkWide = true;
+                st.wideFlushGrace = 0;
+            }
+            if (shrinkWide) {
                 st.active = new ChunkBucket[16];
             }
             st.activeCount = 0;
@@ -957,7 +975,7 @@ public final class LightAccelRuntime {
             st.lastChunkKey = Long.MIN_VALUE;
             if (st.byChunk != null) {
                 st.byChunk.clear();
-                if (count > 64) {
+                if (shrinkWide) {
                     st.byChunk.trim(32);
                 }
             }
@@ -990,6 +1008,7 @@ public final class LightAccelRuntime {
                 st.active = new ChunkBucket[16];
             }
             st.activeCount = 0;
+            st.wideFlushGrace = 0;
             st.totalPending = 0;
             st.lastBucket = null;
             st.lastChunkKey = Long.MIN_VALUE;
