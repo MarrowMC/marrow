@@ -1560,6 +1560,112 @@ public final class TerrainSwOccluderTest {
         }
     }
 
+    private static void testIssue3918AirborneEmptySectionCull() {
+        // #3918: Bytecode zero-alloc check + null-cache fail-open run on both 18-JAR slim and full CP.
+        check(!EntityCullBridge.areAllSectionsLoadedAndNonEmpty(null, -4, 24, 0, -3, 1, 0, -3, 1),
+            "i3918: null chunk cache does not section-cull");
+        try (var is = TerrainSwOccluderTest.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/EntityCullBridge.class")) {
+            var cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean found = false;
+            for (var mm : cm.methods()) {
+                if (!"areAllSectionsLoadedAndNonEmpty".equals(mm.methodName().stringValue())
+                    || mm.code().isEmpty()) {
+                    continue;
+                }
+                found = true;
+                for (var ce : mm.code().get()) {
+                    boolean alloc = ce instanceof java.lang.classfile.instruction.NewObjectInstruction
+                        || ce instanceof java.lang.classfile.instruction.NewPrimitiveArrayInstruction
+                        || ce instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction
+                        || ce instanceof java.lang.classfile.instruction.NewMultiArrayInstruction;
+                    check(!alloc, "i3918: zero allocation in areAllSectionsLoadedAndNonEmpty");
+                }
+            }
+            check(found, "i3918: audited areAllSectionsLoadedAndNonEmpty bytecode");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("i3918: failed reading EntityCullBridge.class", ex);
+        }
+
+        // Full-runtime CP checks with stubbed ClientChunkCache / LevelChunk / LevelChunkSection.
+        try {
+            Class.forName("org.slf4j.LoggerFactory");
+            Class.forName("io.netty.handler.codec.DecoderException");
+        } catch (ClassNotFoundException e) {
+            return;
+        }
+        try {
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            var uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            var alloc = uc.getMethod("allocateInstance", Class.class);
+
+            final class Sec extends net.minecraft.world.level.chunk.LevelChunkSection {
+                boolean air;
+                Sec() { super((net.minecraft.world.level.chunk.PalettedContainerFactory) null); }
+                @Override public boolean hasOnlyAir() { return air; }
+            }
+            final class Chk extends net.minecraft.world.level.chunk.LevelChunk {
+                net.minecraft.world.level.chunk.LevelChunkSection[] secs;
+                boolean empty;
+                Chk() { super(null, null); }
+                @Override public boolean isEmpty() { return empty; }
+                @Override public net.minecraft.world.level.chunk.LevelChunkSection[] getSections() { return secs; }
+            }
+            final class Cache extends net.minecraft.client.multiplayer.ClientChunkCache {
+                int lookups;
+                Chk[] grid;
+                Cache() { super(null, 1); }
+                @Override public net.minecraft.world.level.chunk.LevelChunk getChunk(
+                    int x, int z, net.minecraft.world.level.chunk.status.ChunkStatus s, boolean load
+                ) {
+                    if (load) throw new AssertionError("must not trigger chunk load");
+                    lookups++;
+                    return (x >= 0 && x <= 1 && z >= 0 && z <= 1) ? grid[x | (z << 1)] : null;
+                }
+            }
+            Sec airSec = (Sec) alloc.invoke(unsafe, Sec.class); airSec.air = true;
+            Sec solidSec = (Sec) alloc.invoke(unsafe, Sec.class); solidSec.air = false;
+            Chk c00 = (Chk) alloc.invoke(unsafe, Chk.class);
+            // minSectionY = -4: index 0 -> sy=-4 (ground, non-empty), index 1 -> sy=-3 (open sky, air), index 2 -> sy=-2 (non-empty).
+            c00.secs = new net.minecraft.world.level.chunk.LevelChunkSection[] { solidSec, airSec, solidSec };
+            Chk cEmpty = (Chk) alloc.invoke(unsafe, Chk.class);
+            cEmpty.empty = true;
+            Cache cache = (Cache) alloc.invoke(unsafe, Cache.class);
+            cache.grid = new Chk[] { c00, cEmpty, null, null };
+
+            // Open-sky all-air section (sy=-3): must NOT be culled by absence from visibleSectionSet.
+            check(!EntityCullBridge.areAllSectionsLoadedAndNonEmpty(cache, -4, 3, 0, -3, 0, 0, -3, 0),
+                "i3918: all-air section passes through to downstream checks");
+            // Loaded non-empty section (sy=-4): eligible for section culling when absent from visibleSectionSet.
+            check(EntityCullBridge.areAllSectionsLoadedAndNonEmpty(cache, -4, 3, 0, -4, 0, 0, -4, 0),
+                "i3918: loaded non-empty section remains eligible for section culling");
+            // Entity straddling non-empty ground (sy=-4) and all-air sky (sy=-3): must NOT section-cull; 1 chunk lookup.
+            cache.lookups = 0;
+            check(!EntityCullBridge.areAllSectionsLoadedAndNonEmpty(cache, -4, 3, 0, -4, 0, 0, -3, 0)
+                && cache.lookups == 1,
+                "i3918: straddling ground+air passes through with 1 chunk lookup");
+            // Unloaded (null) chunk and empty chunk: must NOT section-cull.
+            check(!EntityCullBridge.areAllSectionsLoadedAndNonEmpty(cache, -4, 3, 5, -4, 5, 5, -4, 5),
+                "i3918: unloaded chunk passes through");
+            check(!EntityCullBridge.areAllSectionsLoadedAndNonEmpty(cache, -4, 3, 1, -4, 0, 1, -4, 0),
+                "i3918: empty chunk passes through");
+            // Out-of-range section Y: must NOT section-cull.
+            check(!EntityCullBridge.areAllSectionsLoadedAndNonEmpty(cache, -4, 3, 0, -5, 0, 0, -4, 0),
+                "i3918: out-of-range section Y passes through");
+            // After placing a block in sy=-3 (air -> non-empty), then removing it (non-empty -> air).
+            airSec.air = false;
+            check(EntityCullBridge.areAllSectionsLoadedAndNonEmpty(cache, -4, 3, 0, -3, 0, 0, -3, 0),
+                "i3918: newly non-empty section eligible for section culling");
+            airSec.air = true;
+            check(!EntityCullBridge.areAllSectionsLoadedAndNonEmpty(cache, -4, 3, 0, -3, 0, 0, -3, 0),
+                "i3918: emptied section passes through again after block removal");
+        } catch (ReflectiveOperationException ex) {
+            throw new AssertionError("i3918: stub setup failed", ex);
+        }
+    }
+
     public static void main(String[] args) {
         testInvalidMatricesAndEdgeCases();
         testRandomBoxFuzz();
@@ -1567,6 +1673,7 @@ public final class TerrainSwOccluderTest {
         testLodRendererMathAndShaders();
         testIssue360AtmosphereAndSeamMask();
         testIssue2059EntityDdaContract();
+        testIssue3918AirborneEmptySectionCull();
         for (String a : args) {
             if ("--bench".equals(a)) {
                 runMicrobench();

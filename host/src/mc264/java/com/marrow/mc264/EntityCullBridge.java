@@ -962,7 +962,9 @@ public final class EntityCullBridge {
                     }
                 }
             }
-            if (!anyVisible) {
+            if (!anyVisible && areAllSectionsLoadedAndNonEmpty(
+                    level.getChunkSource(), cachedMinSectionY, cachedSectionsCount,
+                    sx0, sy0, sz0, sx1, sy1, sz1)) {
                 entitiesCulledSection++;
                 return false;
             }
@@ -989,6 +991,49 @@ public final class EntityCullBridge {
         }
 
         entitiesVisible++;
+        return true;
+    }
+
+    /**
+     * Returns {@code true} when every section in {@code [sx0..sx1] x [sy0..sy1] x [sz0..sz1]}
+     * belongs to a loaded {@link ChunkStatus#FULL} chunk and contains at least one non-air block.
+     *
+     * <p>In Minecraft {@code 26.4.1}, {@code SectionOcclusionGraph.runUpdates} skips inserting
+     * {@code emptySections} (all-air sections) into its {@code Octree}, so
+     * {@code LevelRenderer.visibleSections()} omits open-sky sections even when completely
+     * unoccluded. Returning {@code false} for empty or unloaded sections lets entities overlapping
+     * them proceed to the downstream batch-cull and 3D voxel-DDA checks instead of being falsely
+     * culled (and never forces them visible).
+     */
+    static boolean areAllSectionsLoadedAndNonEmpty(
+        ClientChunkCache chunks,
+        int minSectionY,
+        int sectionsCount,
+        int sx0, int sy0, int sz0,
+        int sx1, int sy1, int sz1
+    ) {
+        if (chunks == null) {
+            return false;
+        }
+        for (int sz = sz0; sz <= sz1; sz++) {
+            for (int sx = sx0; sx <= sx1; sx++) {
+                LevelChunk chunk = chunks.getChunk(sx, sz, ChunkStatus.FULL, false);
+                if (chunk == null || chunk.isEmpty()) {
+                    return false;
+                }
+                LevelChunkSection[] sections = chunk.getSections();
+                for (int sy = sy0; sy <= sy1; sy++) {
+                    int sIdx = sy - minSectionY;
+                    if (sIdx < 0 || sIdx >= sectionsCount || sIdx >= sections.length) {
+                        return false;
+                    }
+                    LevelChunkSection sec = sections[sIdx];
+                    if (sec == null || sec.hasOnlyAir()) {
+                        return false;
+                    }
+                }
+            }
+        }
         return true;
     }
 
