@@ -95,7 +95,7 @@ public final class NetSyncAccelState {
 
     public static boolean isForwardPresendEnabled() {
         return forwardPresend && !FORWARD_PRESEND_EXPLICIT_OFF && !EXPLICIT_OFF && !DISABLE_FORWARD_PRESEND
-            && !PerfAccelConfig.isVesselMasterOrParityDisabled() && !PerfAccelConfig.isVesselNetSyncAccelDisabled();
+            && !PerfAccelConfig.isVesselNetSyncAccelDisabled();
     }
 
     public static String statsSummary() {

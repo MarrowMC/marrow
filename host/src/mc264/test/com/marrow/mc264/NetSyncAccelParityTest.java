@@ -615,9 +615,209 @@ public final class NetSyncAccelParityTest {
             check(added.isEmpty() && !removed.isEmpty(), "downgrade removes only lead overhang");
             check(!NetSyncAccelRuntime.onTrackingViewDifference(back, ChunkTrackingView.of(new ChunkPos(1, 0), 8),
                 p -> { }, p -> { }), "positioned still respects gate");
+
+            // Standalone opt-in stays independent of netSyncAccel, while Vessel disable keys turn it off.
+            NetSyncAccelState.forwardPresend = true;
+            check(NetSyncAccelState.isForwardPresendEnabled(), "standalone forwardPresend opt-in");
+            for (String[] kv : new String[][] {
+                { "vessel.net_sync_accel", "false" },
+                { "net_sync_accel.enabled", "false" },
+                { "vessel.enabled", "false" },
+                { "vessel.profile", "off" },
+                { "vessel.profile", "vanilla_parity" },
+            }) {
+                PerfAccelConfig.resetFromSystemProperties();
+                PerfAccelConfig.applyConfig(kv[0], kv[1]);
+                check(!NetSyncAccelState.isForwardPresendEnabled(), "forwardPresend blocked by " + kv[0] + "=" + kv[1]);
+            }
+        } finally {
+            PerfAccelConfig.resetFromSystemProperties();
+            NetSyncAccelState.forwardPresend = false;
+            NetSyncAccelState.netSyncAccel = true;
+        }
+
+        // Extreme coordinate delta must not overflow int in MoveState.update.
+        var overflow = new NetSyncAccelRuntime.MoveState();
+        check(!overflow.update(new ChunkPos(Integer.MIN_VALUE, 0), 0L), "overflow init");
+        check(!overflow.update(new ChunkPos(Integer.MAX_VALUE, 0), 100_000_000L)
+            && overflow.leadX == 0 && overflow.vx == 0, "overflow teleport resets safely");
+
+        // ClientChunkCache.Storage-equivalent model verifying zero ghost/leaked chunks and zero
+        // duplicate forgets or drop-and-re-add churn on ForwardPresendView center shifts.
+        forwardPresendDropOrder();
+    }
+
+    /** Mirrors 26.4.1 ClientChunkCache.Storage + ChunkMap.applyChunkTrackingView + PlayerChunkSender. */
+    private static final class CacheModel {
+        final int chunkRadius;
+        final int viewRange;
+        final ChunkPos[] slots;
+        int centerX, centerZ, loadedCount;
+        int ignoredDrops, ignoredAdds, duplicateForgets, dropAndReadd, centerPackets;
+        ChunkTrackingView serverView = ChunkTrackingView.EMPTY;
+        final Set<ChunkPos> pending = new HashSet<>();
+        final Set<ChunkPos> forgottenThisStep = new HashSet<>();
+
+        CacheModel(int serverRd, ChunkPos initialCenter) {
+            this.chunkRadius = Math.max(2, serverRd) + 3;
+            this.viewRange = chunkRadius * 2 + 1;
+            this.slots = new ChunkPos[viewRange * viewRange];
+            this.centerX = initialCenter.x();
+            this.centerZ = initialCenter.z();
+        }
+
+        boolean inRange(int x, int z) {
+            return Math.abs(x - centerX) <= chunkRadius && Math.abs(z - centerZ) <= chunkRadius;
+        }
+
+        int index(int x, int z) {
+            return Math.floorMod(z, viewRange) * viewRange + Math.floorMod(x, viewRange);
+        }
+
+        void sendCenter(ChunkPos pos) {
+            centerX = pos.x();
+            centerZ = pos.z();
+            centerPackets++;
+        }
+
+        void clientDrop(ChunkPos pos) {
+            if (!forgottenThisStep.add(pos)) duplicateForgets++;
+            if (!inRange(pos.x(), pos.z())) {
+                ignoredDrops++;
+                return;
+            }
+            int idx = index(pos.x(), pos.z());
+            if (pos.equals(slots[idx])) {
+                slots[idx] = null;
+                loadedCount--;
+            }
+        }
+
+        void clientReceive(ChunkPos pos) {
+            if (!inRange(pos.x(), pos.z())) {
+                ignoredAdds++;
+                return;
+            }
+            int idx = index(pos.x(), pos.z());
+            if (slots[idx] == null) loadedCount++;
+            slots[idx] = pos;
+        }
+
+        void applyView(ChunkTrackingView next) {
+            ChunkTrackingView old = serverView;
+            if (next instanceof ChunkTrackingView.Positioned np
+                && (!(old instanceof ChunkTrackingView.Positioned op) || !op.center().equals(np.center()))) {
+                sendCenter(np.center());
+            }
+            Set<ChunkPos> dropped = new HashSet<>();
+            Set<ChunkPos> added = new HashSet<>();
+            ChunkTrackingView.difference(old, next,
+                pos -> { added.add(pos); pending.add(pos); },
+                pos -> {
+                    dropped.add(pos);
+                    if (!pending.remove(pos)) clientDrop(pos);
+                });
+            for (ChunkPos p : dropped) {
+                if (added.contains(p)) dropAndReadd++;
+            }
+            serverView = next;
+        }
+
+        void transition(ChunkTrackingView next, ChunkPos newCenter, boolean flushPending) {
+            forgottenThisStep.clear();
+            NetSyncAccelRuntime.applyTrackingTransition(
+                serverView, next, newCenter, this::applyView, v -> serverView = v, this::sendCenter);
+            if (flushPending) flush();
+        }
+
+        void flush() {
+            for (ChunkPos p : pending) clientReceive(p);
+            pending.clear();
+        }
+
+        Set<ChunkPos> resident() {
+            Set<ChunkPos> out = new HashSet<>();
+            for (ChunkPos p : slots) if (p != null) out.add(p);
+            return out;
+        }
+
+        void assertMatchesServer(String label) {
+            Set<ChunkPos> expected = new HashSet<>();
+            serverView.forEach(expected::add);
+            Set<ChunkPos> actual = resident();
+            check(actual.equals(expected) && loadedCount == expected.size(),
+                label + ": resident=" + actual.size() + " expected=" + expected.size());
+            check(ignoredDrops == 0 && ignoredAdds == 0 && duplicateForgets == 0 && dropAndReadd == 0,
+                label + ": ignoredDrops=" + ignoredDrops + " ignoredAdds=" + ignoredAdds
+                    + " dupForgets=" + duplicateForgets + " dropReadd=" + dropAndReadd);
+        }
+    }
+
+    private static void forwardPresendDropOrder() {
+        final int rd = 8;
+        ChunkPos c10 = new ChunkPos(10, 0), c9 = new ChunkPos(9, 0), c11 = new ChunkPos(11, 0);
+        ChunkPos edge = new ChunkPos(10 + rd + 3, 0);
+
+        // 1. 1-chunk reversal at lead=2: (10,0) -> (9,0) -> decay to Positioned(9,0) -> back to (10,0).
+        CacheModel m1 = new CacheModel(rd, c10);
+        m1.transition(new NetSyncAccelRuntime.ForwardPresendView(c10, rd, 2, 0), c10, true);
+        check(m1.resident().contains(edge), "edge chunk 10+rd+3 loaded");
+        m1.assertMatchesServer("m1 initial");
+        m1.transition(new NetSyncAccelRuntime.ForwardPresendView(c9, rd, 2, 0), c9, true);
+        check(!m1.resident().contains(edge), "edge chunk dropped before center shift to 9");
+        m1.assertMatchesServer("m1 reverse to 9");
+        int centersBeforeDecay = m1.centerPackets;
+        m1.transition(ChunkTrackingView.of(c9, rd), c9, true);
+        check(m1.serverView instanceof ChunkTrackingView.Positioned, "m1 unwrapped Positioned");
+        check(m1.centerPackets == centersBeforeDecay, "m1 no redundant center packet on same-center decay");
+        m1.assertMatchesServer("m1 decay at 9");
+        m1.transition(ChunkTrackingView.of(c10, rd), c10, true);
+        check(!m1.resident().contains(edge), "m1 no stale ghost chunk on return to 10");
+        m1.assertMatchesServer("m1 return to 10");
+
+        // 2. Simultaneous reversal + ForwardPresendView -> Positioned downgrade (e.g. gate toggled off).
+        CacheModel m2 = new CacheModel(rd, c10);
+        m2.transition(new NetSyncAccelRuntime.ForwardPresendView(c10, rd, 2, 0), c10, true);
+        NetSyncAccelState.netSyncAccel = false;
+        try {
+            m2.transition(ChunkTrackingView.of(c9, rd), c9, true);
         } finally {
             NetSyncAccelState.netSyncAccel = true;
         }
+        check(m2.serverView instanceof ChunkTrackingView.Positioned, "m2 unwrapped Positioned");
+        check(!m2.resident().contains(edge), "m2 edge dropped on downgrade reversal");
+        m2.assertMatchesServer("m2 downgrade reverse");
+        m2.transition(ChunkTrackingView.of(c10, rd), c10, true);
+        check(!m2.resident().contains(edge), "m2 no ghost chunk on return");
+        m2.assertMatchesServer("m2 return");
+
+        // 3. Same-direction step + downgrade keeps shared leading chunk (10+rd+2) without drop-and-re-add.
+        CacheModel m3 = new CacheModel(rd, c10);
+        m3.transition(new NetSyncAccelRuntime.ForwardPresendView(c10, rd, 2, 0), c10, true);
+        ChunkPos kept = new ChunkPos(10 + rd + 2, 0);
+        m3.transition(ChunkTrackingView.of(c11, rd), c11, true);
+        check(!m3.forgottenThisStep.contains(kept), "m3 kept leading chunk not forgotten");
+        m3.assertMatchesServer("m3 forward downgrade");
+
+        // 4. Teleport and rd shrink from ForwardPresendView -> Positioned.
+        CacheModel m4 = new CacheModel(rd, c10);
+        m4.transition(new NetSyncAccelRuntime.ForwardPresendView(c10, rd, 2, 0), c10, true);
+        ChunkPos far = new ChunkPos(500, -300);
+        m4.transition(ChunkTrackingView.of(far, rd), far, true);
+        m4.assertMatchesServer("m4 teleport");
+
+        CacheModel m5 = new CacheModel(rd, c10);
+        m5.transition(new NetSyncAccelRuntime.ForwardPresendView(c10, rd, 2, 0), c10, true);
+        m5.transition(ChunkTrackingView.of(c9, 2), c9, true);
+        m5.assertMatchesServer("m5 rd shrink");
+
+        // 5. Unsent pending overhang chunk is removed from pending without emitting ForgetLevelChunk.
+        CacheModel m6 = new CacheModel(rd, c10);
+        m6.transition(new NetSyncAccelRuntime.ForwardPresendView(c10, rd, 2, 0), c10, false);
+        check(m6.pending.contains(edge), "m6 edge pending");
+        m6.transition(ChunkTrackingView.of(c9, rd), c9, true);
+        check(!m6.forgottenThisStep.contains(edge), "m6 unsent pending edge not forgotten over wire");
+        m6.assertMatchesServer("m6 pending drop");
     }
 
     private static void tracking() {

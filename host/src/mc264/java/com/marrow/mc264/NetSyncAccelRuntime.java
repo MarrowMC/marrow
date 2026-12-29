@@ -224,10 +224,10 @@ public final class NetSyncAccelRuntime {
         boolean initialized;
 
         boolean update(ChunkPos center, long now) {
-            int dx = center.x() - lastChunkX, dz = center.z() - lastChunkZ;
+            long dx = (long) center.x() - lastChunkX, dz = (long) center.z() - lastChunkZ;
             double dt = (now - lastNanos) * 1e-9;
-            boolean reset = !initialized || Math.abs(dx) > 4 || Math.abs(dz) > 4 || dt <= 0 || dt > 3;
-            if (!reset && dx == 0 && dz == 0) {
+            boolean reset = !initialized || Math.abs(dx) > 4L || Math.abs(dz) > 4L || dt <= 0 || dt > 3;
+            if (!reset && dx == 0L && dz == 0L) {
                 // Measure velocity and idle time from the last horizontal step.
                 if (dt > 2) leadX = leadZ = 0;
                 return true;
@@ -266,39 +266,109 @@ public final class NetSyncAccelRuntime {
         static final WeakHashMap<ServerPlayer, MoveState> players = new WeakHashMap<>();
     }
 
+    /**
+     * Transient non-{@code Positioned} wrapper so {@code ChunkMap.applyChunkTrackingView} executes
+     * synchronous {@code ForgetLevelChunk} drops before {@code ClientboundSetChunkCacheCenterPacket}
+     * shifts the client's {@code ClientChunkCache.Storage.inRange} window. Never escapes
+     * {@link #applyTrackingTransition}.
+     */
+    private record UncenteredView(ChunkTrackingView.Positioned target) implements ChunkTrackingView {
+        @Override public boolean contains(int x, int z, boolean outer) {
+            return target.contains(x, z, outer);
+        }
+
+        @Override public void forEach(Consumer<ChunkPos> consumer) {
+            target.forEach(consumer);
+        }
+    }
+
+    /**
+     * Applies a tracking-view transition while ordering synchronous {@code ForgetLevelChunk} drops
+     * ahead of {@code ClientboundSetChunkCacheCenterPacket}. In Minecraft 26.4.1,
+     * {@code ChunkMap.applyChunkTrackingView} sends forgets immediately (via
+     * {@code PlayerChunkSender.dropChunk}) and only queues additions into
+     * {@code PlayerChunkSender.pendingChunks}, while {@code ClientChunkCache.drop} silently ignores
+     * any chunk outside {@code |d| <= Math.max(2, rd) + 3} around the current {@code viewCenter}.
+     */
+    static void applyTrackingTransition(
+        ChunkTrackingView old,
+        ChunkTrackingView next,
+        ChunkPos newCenter,
+        Consumer<ChunkTrackingView> applyView,
+        Consumer<ChunkTrackingView> setView,
+        Consumer<ChunkPos> sendCenter
+    ) {
+        boolean centerChanged = !newCenter.equals(centerOf(old));
+        if (next instanceof ChunkTrackingView.Positioned p) {
+            if (old instanceof ForwardPresendView) {
+                applyView.accept(new UncenteredView(p));
+                setView.accept(p);
+                if (centerChanged) {
+                    sendCenter.accept(newCenter);
+                }
+            } else {
+                applyView.accept(p);
+            }
+            return;
+        }
+        applyView.accept(next);
+        if (centerChanged) {
+            sendCenter.accept(newCenter);
+        }
+    }
+
     public static boolean onUpdateChunkTracking(ChunkMap map, ServerPlayer player) {
-        if (!NetSyncAccelState.isForwardPresendEnabled() || player == null || player.connection == null
-            || !(map instanceof ChunkMapTrackingBridge bridge)) return false;
+        if (player == null || player.connection == null || !(map instanceof ChunkMapTrackingBridge bridge)) {
+            return false;
+        }
+        boolean enabled = NetSyncAccelState.isForwardPresendEnabled();
+        ChunkTrackingView old = player.getChunkTrackingView();
+        // Fast exit when disabled unless downgrading an already-installed ForwardPresendView so its
+        // lead overhang is dropped before any ClientboundSetChunkCacheCenterPacket shifts viewCenter.
+        if (!enabled && !(old instanceof ForwardPresendView)) {
+            return false;
+        }
         if (player.level() != bridge.marrow$level()) {
             Movement.players.remove(player);
             return false;
         }
-        ChunkTrackingView old = player.getChunkTrackingView();
         if (!(old instanceof ChunkTrackingView.Positioned) && !(old instanceof ForwardPresendView)) {
             Movement.players.remove(player);
             return false;
         }
         ChunkPos center = player.chunkPosition();
+        if (center == null) {
+            Movement.players.remove(player);
+            return false;
+        }
         int rd = bridge.marrow$getPlayerViewDistance(player);
-        if (rd < 4 || rd > 32) return false;
-        MoveState move = Movement.players.computeIfAbsent(player, ignored -> new MoveState());
-        if (!move.update(center, System.nanoTime())) return false;
         ChunkTrackingView next;
-        if (move.leadX == 0 && move.leadZ == 0) {
-            if (old instanceof ChunkTrackingView.Positioned p && rd == p.viewDistance() && center.equals(p.center())) {
-                return true;
-            }
+        if (!enabled || rd < 4 || rd > 32 || !supported(center, rd)) {
+            Movement.players.remove(player);
+            if (!(old instanceof ForwardPresendView)) return false;
             next = ChunkTrackingView.of(center, rd);
         } else {
-            if (old instanceof ForwardPresendView f && rd == f.viewDistance && center.equals(f.center)
-                && move.leadX == f.leadX && move.leadZ == f.leadZ) return true;
-            next = new ForwardPresendView(center, rd, move.leadX, move.leadZ);
+            MoveState move = Movement.players.computeIfAbsent(player, ignored -> new MoveState());
+            if (!move.update(center, System.nanoTime())) {
+                if (!(old instanceof ForwardPresendView)) return false;
+                next = ChunkTrackingView.of(center, rd);
+            } else if (move.leadX == 0 && move.leadZ == 0) {
+                if (old instanceof ChunkTrackingView.Positioned p && rd == p.viewDistance() && center.equals(p.center())) {
+                    return true;
+                }
+                next = ChunkTrackingView.of(center, rd);
+            } else {
+                if (old instanceof ForwardPresendView f && rd == f.viewDistance && center.equals(f.center)
+                    && move.leadX == f.leadX && move.leadZ == f.leadZ) return true;
+                next = new ForwardPresendView(center, rd, move.leadX, move.leadZ);
+            }
         }
-        // Vanilla only sends a center packet for Positioned. Center the cache before any additions.
-        if (next instanceof ForwardPresendView && !center.equals(centerOf(old))) {
-            player.connection.send(new ClientboundSetChunkCacheCenterPacket(center.x(), center.z()));
-        }
-        bridge.marrow$applyChunkTrackingView(player, next);
+        applyTrackingTransition(
+            old, next, center,
+            view -> bridge.marrow$applyChunkTrackingView(player, view),
+            player::setChunkTrackingView,
+            pos -> player.connection.send(new ClientboundSetChunkCacheCenterPacket(pos.x(), pos.z()))
+        );
         if (next instanceof ForwardPresendView && NetSyncAccelState.STATS) {
             NetSyncAccelState.forwardPresendViews.increment();
         }
@@ -374,6 +444,7 @@ public final class NetSyncAccelRuntime {
 
     public static boolean onTrackingViewDifference(ChunkTrackingView oldView, ChunkTrackingView newView,
                                                    Consumer<ChunkPos> onAdd, Consumer<ChunkPos> onRemove) {
+        if (newView instanceof UncenteredView u) newView = u.target();
         ForwardPresendView a = oldView instanceof ForwardPresendView f ? f : null;
         ForwardPresendView b = newView instanceof ForwardPresendView f ? f : null;
         if (a == null && b == null && !NetSyncAccelState.isTrackingViewEnabled()) return false;
