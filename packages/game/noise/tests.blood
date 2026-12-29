@@ -1594,3 +1594,38 @@ test "issue_2996_density_eval_point_skips_nodes_after_root" {
     assert !g.validate()
     assert g.eval_point(12.5f64, 24.0f64, -7.25f64, mut scratch) == 0.0f64
 }
+
+test "issue_3002_checked_jigsaw_alignment_rejects_incompatible_faces" {
+    let parent: (i32, i32, i32) = (-128i32, 73i32, 0i32)
+    let child: (i16, i16, i16) = (1i16, 2i16, 6i16)
+    let accepted: u32 = 0u32
+    let rejected: u32 = 0u32
+    for a in 0u8..6u8 {
+        for b in 0u8..6u8 {
+            let possible: bool = (a >= FACE_NORTH && b >= FACE_NORTH) || face_opposite(a) == b
+            let r_opt: Option<u8> = jigsaw_rotation_checked(a, b)
+            let p_opt: Option<(i32, i32, i32, u8)> = align_jigsaw_checked(parent, a, child, b)
+            let b_opt: Option<(i32, i32, i32, u8)> = align_jigsaw_in_box_checked(parent, a, child, b, 3i16, 11i16)
+            if possible {
+                let .Some(rot) = r_opt else { assert false; return }
+                let .Some(plain) = p_opt else { assert false; return }
+                let .Some(boxed) = b_opt else { assert false; return }
+                assert rot < 4u8 && plain.3 == rot && boxed.3 == rot
+                assert plain == align_jigsaw(parent, a, child, b)
+                assert boxed == align_jigsaw_in_box(parent, a, child, b, 3i16, 11i16)
+                assert transform_face(b, rot, false) == face_opposite(a)
+                accepted += 1u32
+            } else {
+                assert r_opt is .None && p_opt is .None && b_opt is .None
+                rejected += 1u32
+            }
+        }
+    }
+    assert accepted == 18u32 && rejected == 18u32
+    // Out-of-range face indices are also rejected.
+    assert jigsaw_rotation_checked(6u8, FACE_NORTH) is .None
+    assert jigsaw_rotation_checked(FACE_NORTH, 6u8) is .None
+    assert jigsaw_rotation_checked(255u8, 255u8) is .None
+    assert align_jigsaw_checked(parent, 6u8, child, FACE_UP) is .None
+    assert align_jigsaw_in_box_checked(parent, FACE_DOWN, child, 7u8, 3i16, 11i16) is .None
+}

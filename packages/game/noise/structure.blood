@@ -174,27 +174,43 @@ pub fn rotate_pos_origin(x: i16, y: i16, z: i16, rot_90: u8) -> (i32, i32, i32) 
     }
 }
 
-priv fn jigsaw_rotation(parent_face: u8, child_face: u8) -> u8 {
+/// Solves the clockwise `+Y` quarter-turn rotation (`0..=3`) that aligns `child_face` to face
+/// opposite `parent_face`, or returns `.None` when no yaw rotation can join the two faces.
+///
+/// Accepts all 16 horizontal pairs (`FACE_NORTH..=FACE_EAST`) and the 2 opposite vertical pairs
+/// (`(FACE_DOWN, FACE_UP)` and `(FACE_UP, FACE_DOWN)`, returning `.Some(0)`). Returns `.None` for
+/// same-direction vertical pairs, mixed vertical/horizontal pairs, and any face `> FACE_EAST`.
+@budget(max_heap_allocs: 0)
+pub fn jigsaw_rotation_checked(parent_face: u8, child_face: u8) -> Option<u8> {
+    if parent_face > FACE_EAST || child_face > FACE_EAST {
+        return .None
+    }
     let want: u8 = face_opposite(parent_face)
     if horiz_cw_index(want) is .Some(wi) {
         if horiz_cw_index(child_face) is .Some(ci) {
-            return (wi + 4u8 - ci) & 3u8
+            return .Some((wi + 4u8 - ci) & 3u8)
         }
+        return .None
     }
-    0u8
+    if child_face == want {
+        .Some(0u8)
+    } else {
+        .None
+    }
 }
 
-/// Computes `(origin_x, origin_y, origin_z, rot_90)` placing a child structure (rotated around
-/// its local origin via `rotate_pos_origin`) so that `child_jigsaw_local` lands on the block
-/// immediately adjacent to `parent_world_pos` along `parent_face`, with `child_face` rotated
-/// to face opposite `parent_face`.
-pub fn align_jigsaw(
+@budget(max_heap_allocs: 0)
+priv fn jigsaw_rotation(parent_face: u8, child_face: u8) -> u8 {
+    jigsaw_rotation_checked(parent_face, child_face) ?? 0u8
+}
+
+@budget(max_heap_allocs: 0)
+priv fn align_jigsaw_with_rot(
     parent_world_pos: (i32, i32, i32),
     parent_face: u8,
     child_jigsaw_local: (i16, i16, i16),
-    child_face: u8,
+    rot_90: u8,
 ) -> (i32, i32, i32, u8) {
-    let rot_90: u8 = jigsaw_rotation(parent_face, child_face)
     let (nx, ny, nz): (i32, i32, i32) = face_normal(parent_face)
     let (rx, ry, rz): (i32, i32, i32) = rotate_pos_origin(
         child_jigsaw_local.0,
@@ -210,18 +226,15 @@ pub fn align_jigsaw(
     )
 }
 
-/// Variant of `align_jigsaw` for box-bounded placement via `transform_pos(..., child_sx, child_sz, rot_90, false)`.
-/// Ensures `origin + transform_pos(child_jigsaw_local, child_sx, child_sz, rot_90, false)` equals
-/// `parent_world_pos + face_normal(parent_face)`.
-pub fn align_jigsaw_in_box(
+@budget(max_heap_allocs: 0)
+priv fn align_jigsaw_in_box_with_rot(
     parent_world_pos: (i32, i32, i32),
     parent_face: u8,
     child_jigsaw_local: (i16, i16, i16),
-    child_face: u8,
     child_sx: i16,
     child_sz: i16,
+    rot_90: u8,
 ) -> (i32, i32, i32, u8) {
-    let rot_90: u8 = jigsaw_rotation(parent_face, child_face)
     let (nx, ny, nz): (i32, i32, i32) = face_normal(parent_face)
     let (rx, ry, rz): (i16, i16, i16) = transform_pos(
         child_jigsaw_local.0,
@@ -237,6 +250,76 @@ pub fn align_jigsaw_in_box(
         clamp_i32_from_i64(parent_world_pos.1.to_i64() + ny.to_i64() - ry.to_i64()),
         clamp_i32_from_i64(parent_world_pos.2.to_i64() + nz.to_i64() - rz.to_i64()),
         rot_90,
+    )
+}
+
+/// Checked variant of `align_jigsaw` returning `.None` when no `+Y` yaw rotation can orient
+/// `child_face` opposite `parent_face` (or when either face index is `> FACE_EAST`).
+@budget(max_heap_allocs: 0)
+pub fn align_jigsaw_checked(
+    parent_world_pos: (i32, i32, i32),
+    parent_face: u8,
+    child_jigsaw_local: (i16, i16, i16),
+    child_face: u8,
+) -> Option<(i32, i32, i32, u8)> {
+    let .Some(rot_90) = jigsaw_rotation_checked(parent_face, child_face) else {
+        return .None
+    }
+    .Some(align_jigsaw_with_rot(parent_world_pos, parent_face, child_jigsaw_local, rot_90))
+}
+
+/// Checked variant of `align_jigsaw_in_box` returning `.None` when no `+Y` yaw rotation can orient
+/// `child_face` opposite `parent_face` (or when either face index is `> FACE_EAST`).
+@budget(max_heap_allocs: 0)
+pub fn align_jigsaw_in_box_checked(
+    parent_world_pos: (i32, i32, i32),
+    parent_face: u8,
+    child_jigsaw_local: (i16, i16, i16),
+    child_face: u8,
+    child_sx: i16,
+    child_sz: i16,
+) -> Option<(i32, i32, i32, u8)> {
+    let .Some(rot_90) = jigsaw_rotation_checked(parent_face, child_face) else {
+        return .None
+    }
+    .Some(align_jigsaw_in_box_with_rot(parent_world_pos, parent_face, child_jigsaw_local, child_sx, child_sz, rot_90))
+}
+
+/// Computes `(origin_x, origin_y, origin_z, rot_90)` placing a child structure (rotated around
+/// its local origin via `rotate_pos_origin`) so that `child_jigsaw_local` lands on the block
+/// immediately adjacent to `parent_world_pos` along `parent_face`, with `child_face` rotated
+/// to face opposite `parent_face`.
+///
+/// Precondition: `parent_face` and `child_face` must be yaw-compatible (both horizontal, or
+/// opposite vertical faces). Incompatible or out-of-range faces fall back to `rot_90 = 0`; call
+/// `align_jigsaw_checked` to reject them with `.None`.
+pub fn align_jigsaw(
+    parent_world_pos: (i32, i32, i32),
+    parent_face: u8,
+    child_jigsaw_local: (i16, i16, i16),
+    child_face: u8,
+) -> (i32, i32, i32, u8) {
+    align_jigsaw_with_rot(parent_world_pos, parent_face, child_jigsaw_local, jigsaw_rotation(parent_face, child_face))
+}
+
+/// Variant of `align_jigsaw` for box-bounded placement via `transform_pos(..., child_sx, child_sz, rot_90, false)`.
+/// Ensures `origin + transform_pos(child_jigsaw_local, child_sx, child_sz, rot_90, false)` equals
+/// `parent_world_pos + face_normal(parent_face)`.
+///
+/// Precondition: `parent_face` and `child_face` must be yaw-compatible (both horizontal, or
+/// opposite vertical faces). Incompatible or out-of-range faces fall back to `rot_90 = 0`; call
+/// `align_jigsaw_in_box_checked` to reject them with `.None`.
+pub fn align_jigsaw_in_box(
+    parent_world_pos: (i32, i32, i32),
+    parent_face: u8,
+    child_jigsaw_local: (i16, i16, i16),
+    child_face: u8,
+    child_sx: i16,
+    child_sz: i16,
+) -> (i32, i32, i32, u8) {
+    align_jigsaw_in_box_with_rot(
+        parent_world_pos, parent_face, child_jigsaw_local, child_sx, child_sz,
+        jigsaw_rotation(parent_face, child_face),
     )
 }
 
