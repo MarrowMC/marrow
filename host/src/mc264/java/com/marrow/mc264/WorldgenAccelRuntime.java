@@ -1411,6 +1411,13 @@ public final class WorldgenAccelRuntime {
             }
         }
 
+        // Under SAFE_LIMIT (1,000,000), 7 * (2,000,001)^2 = 28,000,028,000,007 < 2^45, so any
+        // valid squared distance fits in 45 bits and packs with an 18-bit leaf index (<= 262,143)
+        // in one non-negative signed long without allocating or touching a ThreadLocal.
+        private static final int PACKED_LEAF_BITS = 18;
+        private static final int PACKED_LEAF_MASK = (1 << PACKED_LEAF_BITS) - 1;
+        private static final long PACKED_DIST_MAX = (1L << 45) - 1L;
+
         int search(long t, long h, long c, long e, long d, long w, int hint) {
             long best = hint < 0 ? Long.MAX_VALUE : distanceFull(leafNodeIds[hint], t, h, c, e, d, w);
             // No leaf can strictly beat the global minimum leaf offset squared (1L for vanilla singleton offsets).
@@ -1420,10 +1427,18 @@ public final class WorldgenAccelRuntime {
                 }
                 return hint;
             }
-            return childStart[0] < 0 ? ~childStart[0] : walk(0, hint, best, t, h, c, e, d, w);
+            if (childStart[0] < 0) {
+                return ~childStart[0];
+            }
+            if (leafNodes.length <= PACKED_LEAF_MASK) {
+                long initBest = hint < 0 ? PACKED_DIST_MAX : best;
+                return (int) (walkPacked(0, hint, initBest, t, h, c, e, d, w) & PACKED_LEAF_MASK);
+            }
+            long[] bestOut = { best };
+            return walkLarge(0, hint, bestOut, t, h, c, e, d, w);
         }
 
-        private int walk(int id, int winner, long best, long t, long h, long c, long e, long d, long w) {
+        private long walkPacked(int id, int winner, long best, long t, long h, long c, long e, long d, long w) {
             long[] b = this.bounds;
             int[] cs = this.childStart;
             int end = this.childEnd[id];
@@ -1445,12 +1460,44 @@ public final class WorldgenAccelRuntime {
                     winner = ~start;
                     best = dist;
                 } else {
-                    int candidate = walk(i, winner, best, t, h, c, e, d, w);
-                    // Recursion only replaces the incumbent on strict improvement.
-                    if (candidate != winner) {
-                        winner = candidate;
-                        best = distanceFull(leafNodeIds[winner], t, h, c, e, d, w);
-                    }
+                    // Recursion only replaces the incumbent on strict improvement and returns both.
+                    long packed = walkPacked(i, winner, best, t, h, c, e, d, w);
+                    best = packed >>> PACKED_LEAF_BITS;
+                    winner = (int) (packed & PACKED_LEAF_MASK);
+                }
+                if (best <= minLeafOffsetSq) {
+                    break;
+                }
+            }
+            return (best << PACKED_LEAF_BITS) | (winner & PACKED_LEAF_MASK);
+        }
+
+        private int walkLarge(int id, int winner, long[] bestOut, long t, long h, long c, long e, long d, long w) {
+            long[] b = this.bounds;
+            int[] cs = this.childStart;
+            int end = this.childEnd[id];
+            long best = bestOut[0];
+            for (int i = cs[id]; i < end; i++) {
+                int off = i * 13;
+                long dist = b[off + 12];
+                if (dist >= best) continue;
+                dist += square(b, off, t);
+                dist += square(b, off + 2, h);
+                if (dist >= best) continue;
+                dist += square(b, off + 4, c);
+                dist += square(b, off + 6, e);
+                if (dist >= best) continue;
+                dist += square(b, off + 8, d);
+                dist += square(b, off + 10, w);
+                if (dist >= best) continue;
+                int start = cs[i];
+                if (start < 0) {
+                    winner = ~start;
+                    best = dist;
+                    bestOut[0] = dist;
+                } else {
+                    winner = walkLarge(i, winner, bestOut, t, h, c, e, d, w);
+                    best = bestOut[0];
                 }
                 if (best <= minLeafOffsetSq) {
                     break;
