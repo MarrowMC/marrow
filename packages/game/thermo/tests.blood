@@ -1580,3 +1580,136 @@ test "issue_2874_remove_link_preserves_order_and_node_state" {
     assert g.degree[0u64] == 2u32 && g.degree[1u64] == 0u32
     assert HeatGrid.total_energy_j(g) == e_before && g.delta_j[0u64] == 5i64
 }
+
+@budget(max_heap_allocs: 0)
+priv fn t_rad_rem_steady_no_alloc(mut f: RadiationField, eid: u64) -> (i64, i64) {
+    let d: i64 = RadiationField.expose_entity(mut f, eid, 0i32, 0i32, 0i32, 1u32)
+    let r: i64 = RadiationField.entity_dose_rem(f, eid)
+    let _ra: i64 = RadiationField.entity_dose_rem_at(f, 0u64)
+    RadiationField.decay_entities(mut f, 999_999i64, 1u32)
+    (d, r)
+}
+
+test "radiation_field_dose_rem_reload_alignment_and_round_trip" {
+    assert RAD_DOSE_DENOM == 72i64
+
+    // 1. Direct-push reload (short internal remainder vector) continues accumulating sub-nSv doses.
+    let f1: RadiationField = RadiationField.new()
+    RadiationField.emit(mut f1, 0i32, 0i32, 0i32, 36i64) // 36/72 = 0.5 nSv/tick
+    f1.entity_id.push(10u64)
+    f1.entity_dose_nsv.push(100i64)
+    assert RadiationField.entity_dose_rem(f1, 10u64) == 0i64
+    assert RadiationField.entity_dose_rem_at(f1, 0u64) == 0i64
+    assert RadiationField.entity_dose_rem_at(f1, 1u64) == 0i64
+    assert RadiationField.expose_entity(mut f1, 10u64, 0i32, 0i32, 0i32, 1u32) == 100i64
+    assert RadiationField.entity_dose_rem(f1, 10u64) == 36i64
+    assert RadiationField.expose_entity(mut f1, 10u64, 0i32, 0i32, 0i32, 1u32) == 101i64
+    assert RadiationField.entity_dose_rem(f1, 10u64) == 0i64
+
+    // 2. Exposing a brand-new entity after direct-push reload must NOT misalign remainders.
+    let f2: RadiationField = RadiationField.new()
+    RadiationField.emit(mut f2, 0i32, 0i32, 0i32, 50i64) // 50/72 nSv/tick
+    f2.entity_id.push(1u64)
+    f2.entity_dose_nsv.push(10i64)
+    f2.entity_id.push(2u64)
+    f2.entity_dose_nsv.push(20i64)
+    // Entity 3 is pushed at slot 2; slots 0 and 1 must be zero-padded, not given entity 3's 50/72.
+    assert RadiationField.expose_entity(mut f2, 3u64, 0i32, 0i32, 0i32, 1u32) == 0i64
+    assert f2.dose_rem.len() == 3u64
+    assert RadiationField.entity_dose_rem(f2, 1u64) == 0i64
+    assert RadiationField.entity_dose_rem(f2, 2u64) == 0i64
+    assert RadiationField.entity_dose_rem(f2, 3u64) == 50i64
+    assert RadiationField.expose_entity(mut f2, 1u64, 0i32, 0i32, 0i32, 1u32) == 10i64
+    assert RadiationField.entity_dose_rem(f2, 1u64) == 50i64
+    assert RadiationField.expose_entity(mut f2, 3u64, 0i32, 0i32, 0i32, 1u32) == 1i64
+    assert RadiationField.entity_dose_rem(f2, 3u64) == 28i64
+
+    // 3. decay_entities swap-remove with short remainder vector clears slot i (no stale remainder).
+    let f3: RadiationField = RadiationField.new()
+    RadiationField.emit(mut f3, 0i32, 0i32, 0i32, 36i64)
+    assert RadiationField.expose_entity(mut f3, 100u64, 0i32, 0i32, 0i32, 1u32) == 0i64 // slot 0: dose 0, rem 36
+    f3.entity_id.push(200u64)
+    f3.entity_dose_nsv.push(1_000_000i64) // slot 1: no dose_rem entry yet
+    assert f3.dose_rem.len() == 1u64
+    // keep_ppm = 10_000 (1%): slot 0 rem 36 -> 0 (pruned); slot 1 dose 1_000_000 -> 10_000 (survives, swapped to 0).
+    RadiationField.decay_entities(mut f3, 10_000i64, 1u32)
+    assert f3.entity_id.len() == 1u64 && f3.entity_id[0u64] == 200u64
+    assert f3.entity_dose_nsv[0u64] == 10_000i64
+    assert RadiationField.entity_dose_rem(f3, 200u64) == 0i64
+    assert RadiationField.entity_dose_rem_at(f3, 0u64) == 0i64
+
+    // 4. Direct clear/shrink of entity_id and entity_dose_nsv truncates stale remainder tail safely.
+    let f4: RadiationField = RadiationField.new()
+    assert RadiationField.restore_entity_dose(mut f4, 1u64, 5i64, 60i64)
+    assert RadiationField.restore_entity_dose(mut f4, 2u64, 7i64, 40i64)
+    f4.entity_id.clear()
+    f4.entity_dose_nsv.clear()
+    assert RadiationField.entity_dose_rem_at(f4, 0u64) == 0i64
+    RadiationField.decay_entities(mut f4, 500_000i64, 0u32)
+    assert f4.dose_rem.is_empty()
+
+    // Also verify expose_entity truncates a stale tail after direct pop/clear.
+    let f4b: RadiationField = RadiationField.new()
+    RadiationField.emit(mut f4b, 0i32, 0i32, 0i32, 10i64)
+    assert RadiationField.restore_entity_dose(mut f4b, 1u64, 5i64, 60i64)
+    assert RadiationField.restore_entity_dose(mut f4b, 2u64, 7i64, 40i64)
+    pop_u64(mut f4b.entity_id)
+    pop_i64(mut f4b.entity_dose_nsv)
+    assert RadiationField.expose_entity(mut f4b, 9u64, 0i32, 0i32, 0i32, 1u32) == 0i64
+    assert f4b.dose_rem.len() == 2u64
+    assert RadiationField.entity_dose_rem(f4b, 1u64) == 60i64
+    assert RadiationField.entity_dose_rem(f4b, 9u64) == 10i64
+
+    // 5. restore_entity_dose validation, I64_MAX normalization, in-place update, and exact round-trip.
+    let src: RadiationField = RadiationField.new()
+    assert !RadiationField.restore_entity_dose(mut src, 1u64, -1i64, 0i64)
+    assert !RadiationField.restore_entity_dose(mut src, 1u64, 0i64, -1i64)
+    assert !RadiationField.restore_entity_dose(mut src, 1u64, 0i64, RAD_DOSE_DENOM)
+    assert !RadiationField.restore_entity_dose(mut src, 1u64, 0i64, I64_MAX)
+    assert src.entity_id.is_empty() && src.dose_rem.is_empty()
+
+    assert RadiationField.restore_entity_dose(mut src, 50u64, I64_MAX, 71i64)
+    assert RadiationField.entity_dose(src, 50u64) == I64_MAX
+    assert RadiationField.entity_dose_rem(src, 50u64) == 0i64
+    assert RadiationField.restore_entity_dose(mut src, 50u64, 12i64, 71i64)
+    assert src.entity_id.len() == 1u64
+    assert RadiationField.entity_dose(src, 50u64) == 12i64
+    assert RadiationField.entity_dose_rem(src, 50u64) == 71i64
+
+    // Compare a continuous run (20-tick and 5-tick exposures) with one reloaded via restore_entity_dose.
+    let straight: RadiationField = RadiationField.new()
+    RadiationField.emit(mut straight, 0i32, 0i32, 0i32, 50_000i64)
+    let _ = RadiationField.expose_entity(mut straight, 101u64, 0i32, 0i32, 0i32, 20u32)
+    let _ = RadiationField.expose_entity(mut straight, 102u64, 0i32, 0i32, 0i32, 5u32)
+
+    let reloaded: RadiationField = RadiationField.new()
+    RadiationField.emit(mut reloaded, 0i32, 0i32, 0i32, 50_000i64)
+    let ri: u64 = 0u64
+    while ri < straight.entity_id.len() {
+        let ok: bool = RadiationField.restore_entity_dose(
+            mut reloaded,
+            straight.entity_id[ri],
+            straight.entity_dose_nsv[ri],
+            RadiationField.entity_dose_rem_at(straight, ri),
+        )
+        assert ok
+        ri += 1u64
+    }
+    let step: u32 = 0u32
+    while step < 25u32 {
+        let ds1: i64 = RadiationField.expose_entity(mut straight, 101u64, 0i32, 0i32, 0i32, 5u32)
+        let dr1: i64 = RadiationField.expose_entity(mut reloaded, 101u64, 0i32, 0i32, 0i32, 5u32)
+        let ds2: i64 = RadiationField.expose_entity(mut straight, 102u64, 0i32, 0i32, 0i32, 1u32)
+        let dr2: i64 = RadiationField.expose_entity(mut reloaded, 102u64, 0i32, 0i32, 0i32, 1u32)
+        assert ds1 == dr1 && ds2 == dr2
+        assert RadiationField.entity_dose_rem(straight, 101u64) == RadiationField.entity_dose_rem(reloaded, 101u64)
+        assert RadiationField.entity_dose_rem(straight, 102u64) == RadiationField.entity_dose_rem(reloaded, 102u64)
+        RadiationField.decay_entities(mut straight, 999_500i64, 1u32)
+        RadiationField.decay_entities(mut reloaded, 999_500i64, 1u32)
+        step += 1u32
+    }
+
+    // 6. Steady-state aligned path stays strictly zero-allocation.
+    let (sd, sr) = t_rad_rem_steady_no_alloc(mut reloaded, 101u64)
+    assert sd >= 0i64 && sr >= 0i64 && sr < RAD_DOSE_DENOM
+}
