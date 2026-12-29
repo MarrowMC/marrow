@@ -2177,9 +2177,8 @@ pub fn format_manifest(m: ModManifest) -> str {
         b.push_str(format_caps(m.allow_caps))
     }
     if m.sdk.len() > 0u64 {
-        b.push_str("\n    sdk: \"")
-        b.push_str(m.sdk)
-        b.push_byte('"')
+        b.push_str("\n    sdk: ")
+        push_quoted_str(mut b, m.sdk)
     }
     if m.keeps_state {
         b.push_str("\n    keeps_state: true")

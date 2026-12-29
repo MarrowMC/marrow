@@ -1928,3 +1928,25 @@ test "issue_3052_mc_build_metadata_and_prerelease_x_not_treated_as_wildcard" {
         assert solve_pack_v2(mods, "26.4.1", 0u64).is_ok()
     }
 }
+
+test "issue_3059_format_manifest_escapes_sdk_string" {
+    let cases: [str; 4] = [
+        "^0.3.1",
+        ">=0.3.1, <0.4.0",
+        ">=0.3.1,\\n<0.4.0",
+        "^0.2.0 ||\\n^0.3.1",
+    ]
+    for raw in cases {
+        let src: str = "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] sdk: \"${raw}\" }\n"
+        let m: ModManifest = parse_manifest(src)?
+        assert check_sdk_compat([clone_manifest(m)], "0.3.23").is_ok()
+        let printed: str = format_manifest(m)
+        let again: ModManifest = parse_manifest(printed)?
+        assert again.sdk == m.sdk
+    }
+
+    // Quotes, backslashes, and tabs also round-trip cleanly via push_quoted_str.
+    let m_esc: ModManifest = parse_manifest("Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] sdk: \">=0.3.1,\\t<0.4.0\" }\n")?
+    let again_esc: ModManifest = parse_manifest(format_manifest(m_esc))?
+    assert again_esc.sdk == m_esc.sdk
+}
