@@ -591,6 +591,9 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
                     seq_track_key_up(mut st.held_keys, code)
                 } else {
                     seq_emit_key(mut srv, code, act_code, mods)
+                    if act_code == KEY_ACTION_REPEAT {
+                        seq_track_key_down(mut st.held_keys, code, mods)
+                    }
                 }
             },
             .ClickPos(x, y, button, act_code, flags, hold) => {

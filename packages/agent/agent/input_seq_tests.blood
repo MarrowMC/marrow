@@ -376,3 +376,35 @@ test "issue_3366_input_sequence_full_bot_queue_cancels_look_without_observed" {
     }
     assert bot.is_idle(srv.bot_ctrl)
 }
+
+test "issue_3403_input_sequence_cancel_releases_standalone_repeat_key" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41239u32)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    let body: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"w\",\"action\":\"repeat\"},{\"tick\":0,\"type\":\"key\",\"key\":\"d\",\"action\":\"down\"},{\"tick\":5,\"type\":\"key\",\"key\":\"w\",\"action\":\"up\"}]}"
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, body).0 == 200u16
+    step_input_sequence(mut srv, frame)
+    let ev: Vec<PendingInput> = take_pending_input(mut srv)
+    assert ev.len() == 2u64
+    assert ev[0u64] == .Key { code: 87u32, action: KEY_ACTION_REPEAT, mods: 0u8, hold_ticks: 0u32 }
+    assert ev[1u64] == .Key { code: 68u32, action: KEY_ACTION_DOWN, mods: 0u8, hold_ticks: 0u32 }
+
+    assert cancel_input_sequence(mut srv, "stop", true)
+    let up: Vec<PendingInput> = take_pending_input(mut srv)
+    assert up.len() == 2u64
+    assert up[0u64] == .Key { code: 87u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+    assert up[1u64] == .Key { code: 68u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+
+    // Fallback (non-host_synth_input) path converts repeat to down and also releases on cancel.
+    srv.host_synth_input = false
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"w\",\"action\":\"repeat\"},{\"tick\":3,\"type\":\"key\",\"key\":\"w\",\"action\":\"up\"}]}").0 == 200u16
+    step_input_sequence(mut srv, frame)
+    assert srv.pending_keys.len() == 1u64 && srv.pending_keys[0u64] == (87u32, KEY_ACTION_DOWN)
+    srv.pending_keys.clear()
+    assert cancel_input_sequence(mut srv, "stop", true)
+    assert srv.pending_keys.len() == 1u64 && srv.pending_keys[0u64] == (87u32, KEY_ACTION_UP)
+}
