@@ -1248,18 +1248,9 @@ pub fn rt_mesh_unregister(mut b: HostBridge, mesh_id: u32) -> bool {
         }
         ui += 1u64
     }
-    let di: u64 = 0u64
-    let already: bool = false
-    while di < b.pending_mesh_unregisters.len() {
-        if b.pending_mesh_unregisters[di] == mesh_id {
-            already = true
-            break
-        }
-        di += 1u64
-    }
-    if !already {
-        b.pending_mesh_unregisters.push(mesh_id)
-    }
+    // mesh_hashes is strictly append-only and cleared only alongside pending_mesh_unregisters,
+    // so the nonzero -> 0 transition above happens at most once per mesh_id.
+    b.pending_mesh_unregisters.push(mesh_id)
     true
 }
 
@@ -1377,4 +1368,53 @@ test "runtime_gpu_set_fov_signals_camera_override_and_reset_to_unit" {
         assert (b5_sl47[0u64].out_flags & wire.OUT_CAMERA_OVERRIDE) == 0u32
         rt_box_put<HostBridge>(h, move b5_bx47)
     }
+}
+
+test "issue_3790_rt_mesh_unregister_batch_order_and_no_duplicates" {
+    let b: HostBridge = HostBridge.new()
+    let n: u64 = 4096u64
+    let i: u64 = 0u64
+    while i < n {
+        let v: Vec<u8> = Vec.filled<u8>(96u64, 0u8)
+        let ix: Vec<u32> = [0u32, 1u32, 2u32]
+        let mid: u32 = rt_mesh_upload_v32(mut b, 0x10_000u64 + i, move v, move ix, 0u32)
+        assert mid == (i + 1u64).to_u32()
+        let _ = b.sim.mesh_owners.insert(mid, 1u32)
+        i += 1u64
+    }
+    // Simulate all 4,096 meshes already resident (no pending uploads).
+    b.pending_mesh_uploads.clear()
+
+    // Retire all 4,096 handles in order; each is queued once and owners/hashes/index are cleared.
+    let r: u64 = 0u64
+    while r < n {
+        let mid: u32 = (r + 1u64).to_u32()
+        assert rt_mesh_unregister(mut b, mid)
+        assert b.sim.mesh_hashes[r] == 0u64
+        assert b.sim.mesh_owners.lookup(mid) is .None
+        assert b.sim.mesh_hash_index.lookup(0x10_000u64 + r) is .None
+        r += 1u64
+    }
+    assert b.pending_mesh_unregisters.len() == n
+    let c: u64 = 0u64
+    while c < n {
+        let mid: u32 = (c + 1u64).to_u32()
+        assert b.pending_mesh_unregisters[c] == mid
+        // Repeated removal is rejected by the zeroed mesh_hashes slot without duplicating in the queue.
+        assert !rt_mesh_unregister(mut b, mid)
+        c += 1u64
+    }
+    assert !rt_mesh_unregister(mut b, 0u32)
+    assert !rt_mesh_unregister(mut b, 4097u32)
+    assert b.pending_mesh_unregisters.len() == n
+
+    // Re-registering an old asset_hash allocates a fresh monotonic ID (4097), never reusing a queued ID.
+    let v2: Vec<u8> = Vec.filled<u8>(96u64, 1u8)
+    let ix2: Vec<u32> = [0u32, 1u32, 2u32]
+    let fresh: u32 = rt_mesh_upload_v32(mut b, 0x10_000u64, move v2, move ix2, 0u32)
+    assert fresh == 4097u32
+    assert rt_mesh_unregister(mut b, fresh)
+    assert b.pending_mesh_uploads.is_empty()
+    assert b.pending_mesh_unregisters.len() == n + 1u64
+    assert b.pending_mesh_unregisters[n] == 4097u32
 }
