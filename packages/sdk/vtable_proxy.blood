@@ -14846,6 +14846,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     // --- 13: Audio ---
     fn stream_open() -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return 0u32
+            }
             let owner: u32 = st.active_mod_slot.to_u32()
             if st.audio.streams.len() >= AUDIO_MAX_STREAMS.to_u64() {
                 return 0u32
@@ -14887,6 +14890,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return 0u32
         }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return 0u32
+            }
             let owner: u32 = st.active_mod_slot.to_u32()
             let .Some(idx) = sim_audio_find_stream(st.audio, stream) else {
                 return 0u32
@@ -14911,6 +14917,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn stream_place(stream: u32, pos: Vec3d, gain: f32, relative: bool) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return false
+            }
             if !std.f64.is_finite(pos.x) || !std.f64.is_finite(pos.y) || !std.f64.is_finite(pos.z)
                 || !std.f32.is_finite(gain)
             {
@@ -14933,6 +14942,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn stream_queued(stream: u32) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return 0u32
+            }
             let owner: u32 = st.active_mod_slot.to_u32()
             let .Some(idx) = sim_audio_find_stream(st.audio, stream) else {
                 return 0u32
@@ -14945,6 +14957,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn stream_close(stream: u32) {
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return
+            }
             let owner: u32 = st.active_mod_slot.to_u32()
             let .Some(idx) = sim_audio_find_stream(st.audio, stream) else {
                 return
@@ -14960,6 +14975,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn stream_spread(stream: u32, degrees: f32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_AUDIO) == 0u64 {
+                return false
+            }
             if !std.f32.is_finite(degrees) {
                 st.audio.last_error = abi_vtable.SVC_ERR_BAD_ARG
                 return false

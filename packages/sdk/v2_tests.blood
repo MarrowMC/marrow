@@ -6696,3 +6696,55 @@ test "issue_2040_sim_host_gpu_dropped_beam_calls" {
         assert v2t_read_dropped_beam_calls_zero_alloc() == 0u32
     }
 }
+
+test "issue_2452_sim_audio_streams_require_svc_bit_audio" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let p0: Vec3d = Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 }
+    let p1: Vec3d = Vec3d { x: 9.0f64, y: 70.0f64, z: -3.0f64 }
+    let id: u32 = provide { SimHost(s) } {
+        let h: u32 = Audio.stream_open()
+        assert h != 0u32
+        assert Audio.stream_write(h, [10i16, -10i16, 20i16]) == 3u32
+        assert Audio.stream_place(h, p0, 0.75f32, false)
+        assert Audio.stream_spread(h, 45.0f32)
+        h
+    }
+
+    let (saved_caps, err_before): (u64, i32) = std.sync.Shared.with_mutex<SimState, (u64, i32)>(s, |mut st: SimState| -> (u64, i32) {
+        let prev: u64 = st.host_caps_mask
+        st.host_caps_mask = prev & (~abi_vtable.SVC_BIT_AUDIO)
+        (prev, st.audio.last_error)
+    })
+
+    provide { SimHost(s) } {
+        assert (Core.host_caps_mask() & abi_vtable.SVC_BIT_AUDIO) == 0u64
+        assert Audio.stream_open() == 0u32
+        assert Audio.stream_write(id, [1i16, 2i16]) == 0u32
+        assert !Audio.stream_place(id, p1, 0.25f32, true)
+        assert !Audio.stream_place(id, p1, std.f32.NAN, true)
+        assert !Audio.stream_spread(id, 120.0f32)
+        assert !Audio.stream_spread(id, std.f32.NAN)
+        assert !Audio.stream_category(id, AUDIO_CAT_AMBIENT)
+        assert Audio.stream_queued(id) == 0u32
+        Audio.stream_close(id)
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.audio.streams.len() == 1u64
+        assert st.audio.last_error == err_before
+        assert st.audio.streams[0u64].pos.x == 1.0f64
+        assert st.audio.streams[0u64].gain == 0.75f32
+        assert !st.audio.streams[0u64].relative
+        assert st.audio.streams[0u64].spread == 45.0f32
+        assert st.audio.streams[0u64].category == AUDIO_CAT_VOICE
+        assert st.audio.streams[0u64].queued.len() == 3u64
+        st.host_caps_mask = saved_caps
+    })
+
+    provide { SimHost(s) } {
+        assert Audio.stream_queued(id) == 3u32
+        Audio.stream_close(id)
+        assert Audio.stream_queued(id) == 0u32
+    }
+}
