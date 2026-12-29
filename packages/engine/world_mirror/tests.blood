@@ -7215,3 +7215,38 @@ test "i2300_entity_mirror_single_probe_insert_update_remove_and_rehash" {
     assert upsert_entity(mut em, max_e)
     assert entity_count(em) == 1u64
 }
+
+test "issue_2909_entity_grid_threshold_scales_with_live_count_without_256_cliff" {
+    // 8*4*8 = 256 and 9*4*8 = 288 both stay on the grid when em.count is large (65,537).
+    assert entity_should_use_grid(8i64, 4i64, 8i64, 65537u64, 0u64)
+    assert entity_should_use_grid(9i64, 4i64, 8i64, 65537u64, 0u64)
+    // Falls back to dense scan once cells + oversized >= count, and never overflows i64/u64.
+    assert !entity_should_use_grid(9i64, 4i64, 8i64, 288u64, 0u64)
+    assert !entity_should_use_grid(9i64, 4i64, 8i64, 289u64, 1u64)
+    assert entity_should_use_grid(9i64, 4i64, 8i64, 290u64, 1u64)
+    assert !entity_should_use_grid(1_000_000_000i64, 1_000_000_000i64, 1_000_000_000i64, 65537u64, 0u64)
+    assert !entity_should_use_grid(0i64, 1i64, 1i64, 65537u64, 0u64)
+    assert !entity_should_use_grid(1i64, 1i64, 1i64, 4u64, 4u64)
+
+    // Verify exact one-hit query result across the old 127 -> 128 boundary with 1,024 distant entities.
+    let em: EntityMirror = EntityMirror.with_capacity(1025u64)
+    let hit: MirroredEntity = mirrored_entity_empty()
+    hit.entity_id = 1u64
+    hit.x = 10.0f64; hit.y = 10.0f64; hit.z = 10.0f64
+    hit.bb_min_x = 9.5f64; hit.bb_min_y = 10.0f64; hit.bb_min_z = 9.5f64
+    hit.bb_max_x = 10.5f64; hit.bb_max_y = 12.0f64; hit.bb_max_z = 10.5f64
+    assert upsert_entity(mut em, hit)
+    let i: u64 = 0u64
+    while i < 1024u64 {
+        let e: MirroredEntity = mirrored_entity_empty()
+        e.entity_id = 100u64 + i
+        let z: f64 = 4096.0f64 + i.to_f64()
+        e.z = z; e.bb_min_z = z; e.bb_max_z = z + 0.5f64
+        e.bb_max_x = 0.5f64; e.bb_max_y = 1.0f64
+        assert upsert_entity(mut em, e)
+        i += 1u64
+    }
+    let out: [u64; 8] = [0u64; 8]
+    assert entity_query_box(em, 0i32, 0.0f64, 0.0f64, 0.0f64, 127.0f64, 63.0f64, 127.0f64, mut out) == 1u32 && out[0u64] == 1u64
+    assert entity_query_box(em, 0i32, 0.0f64, 0.0f64, 0.0f64, 128.0f64, 63.0f64, 127.0f64, mut out) == 1u32 && out[0u64] == 1u64
+}

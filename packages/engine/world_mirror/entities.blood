@@ -18,9 +18,28 @@ pub const MAX_ENTITIES: u64 = 131072u64
 /// tracked in the auxiliary `oversized` list (`64` cells).
 priv const ENTITY_MAX_SPAN_CELLS: i64 = 64i64
 
-/// Maximum query cell volume that uses the spatial hash before falling back to
-/// a linear scan over the dense entity array (`256` cells).
-priv const ENTITY_SPATIAL_SCAN_LIMIT: i64 = 256i64
+/// Returns `true` when a `dx * dy * dz` spatial-hash cell sweep (plus `oversized_len`)
+/// visits strictly fewer entries than scanning all `count` dense entities, without overflow.
+@inline(always)
+@budget(max_heap_allocs: 0)
+priv fn entity_should_use_grid(dx: i64, dy: i64, dz: i64, count: u64, oversized_len: u64) -> bool {
+    if dx <= 0i64 || dy <= 0i64 || dz <= 0i64 || count <= oversized_len {
+        return false
+    }
+    let limit: u64 = count - oversized_len
+    let ux: u64 = dx.to_u64()
+    let uy: u64 = dy.to_u64()
+    let uz: u64 = dz.to_u64()
+    if ux >= limit || uy >= limit || uz >= limit {
+        return false
+    }
+    let max_prod: u64 = limit - 1u64
+    if ux > max_prod / uy {
+        return false
+    }
+    let xy: u64 = ux * uy
+    xy <= max_prod / uz
+}
 
 /// Coordinate clamp applied before converting entity AABB bounds to `i32` cells.
 priv const ENTITY_CELL_COORD_LIMIT: f64 = 1.0e9f64
@@ -1131,12 +1150,7 @@ pub fn entity_query_box(
         let dx: i64 = qcx1.to_i64() - qcx0.to_i64() + 1i64
         let dy: i64 = qcy1.to_i64() - qcy0.to_i64() + 1i64
         let dz: i64 = qcz1.to_i64() - qcz0.to_i64() + 1i64
-        let use_grid: bool = dx <= ENTITY_SPATIAL_SCAN_LIMIT
-            && dy <= ENTITY_SPATIAL_SCAN_LIMIT
-            && dz <= ENTITY_SPATIAL_SCAN_LIMIT
-            && dx * dy <= ENTITY_SPATIAL_SCAN_LIMIT
-            && dx * dy * dz <= ENTITY_SPATIAL_SCAN_LIMIT
-            && (dx * dy * dz).to_u64() < em.count
+        let use_grid: bool = entity_should_use_grid(dx, dy, dz, em.count, em.oversized_len)
 
         if use_grid {
             let written: u64 = 0u64
@@ -1255,12 +1269,7 @@ pub fn entity_query_infos(
         let dx: i64 = qcx1.to_i64() - qcx0.to_i64() + 1i64
         let dy: i64 = qcy1.to_i64() - qcy0.to_i64() + 1i64
         let dz: i64 = qcz1.to_i64() - qcz0.to_i64() + 1i64
-        let use_grid: bool = dx <= ENTITY_SPATIAL_SCAN_LIMIT
-            && dy <= ENTITY_SPATIAL_SCAN_LIMIT
-            && dz <= ENTITY_SPATIAL_SCAN_LIMIT
-            && dx * dy <= ENTITY_SPATIAL_SCAN_LIMIT
-            && dx * dy * dz <= ENTITY_SPATIAL_SCAN_LIMIT
-            && (dx * dy * dz).to_u64() < em.count
+        let use_grid: bool = entity_should_use_grid(dx, dy, dz, em.count, em.oversized_len)
 
         if use_grid {
             let mask: u64 = em.bucket_mask
@@ -1382,11 +1391,11 @@ pub fn entity_raycast(
     let best_face: u8 = FACE_NONE
 
     // Use the 16-block spatial hash grid when the ray's conservatively padded segment AABB
-    // fits within `ENTITY_SPATIAL_SCAN_LIMIT` cells and touches fewer cells than `em.count`.
+    // touches strictly fewer cells (plus `oversized_len`) than `em.count`.
     // The 1e-4 pad covers f64 rounding between `o + nd * max_dist` and `(plane - o) / nd`
     // up to `ENTITY_CELL_COORD_LIMIT` (1e9, where 1 ULP is ~2.2e-7) so exact cell-boundary
     // hits are never skipped; `intersect_ray_aabb` still tests the unpadded ray and AABB.
-    let max_grid_dist: f64 = (ENTITY_SPATIAL_SCAN_LIMIT * ENTITY_CELL_SIZE.to_i64()).to_f64()
+    let max_grid_dist: f64 = (em.count * ENTITY_CELL_SIZE.to_u64()).to_f64()
     if max_dist <= max_grid_dist {
         let pad: f64 = 1.0e-4f64
         let ex: f64 = ox + ndx * max_dist
@@ -1414,12 +1423,7 @@ pub fn entity_raycast(
             let cdx: i64 = qcx1.to_i64() - qcx0.to_i64() + 1i64
             let cdy: i64 = qcy1.to_i64() - qcy0.to_i64() + 1i64
             let cdz: i64 = qcz1.to_i64() - qcz0.to_i64() + 1i64
-            let use_grid: bool = cdx <= ENTITY_SPATIAL_SCAN_LIMIT
-                && cdy <= ENTITY_SPATIAL_SCAN_LIMIT
-                && cdz <= ENTITY_SPATIAL_SCAN_LIMIT
-                && cdx * cdy <= ENTITY_SPATIAL_SCAN_LIMIT
-                && cdx * cdy * cdz <= ENTITY_SPATIAL_SCAN_LIMIT
-                && (cdx * cdy * cdz).to_u64() + em.oversized_len < em.count
+            let use_grid: bool = entity_should_use_grid(cdx, cdy, cdz, em.count, em.oversized_len)
             if use_grid {
                 let mask: u64 = em.bucket_mask
                 let cy: i32 = qcy0
