@@ -1255,7 +1255,8 @@ public final class LightAccelRuntime {
         Long2IntOpenHashMap topSecs = (Long2IntOpenHashMap) bridge.marrow$topSections();
         int lowestY = bridge.marrow$currentLowestY();
         Long2IntOpenHashMap snapTop;
-        if (cb.topSectionsDirty || cb.lastSnapTopSections == null || cb.lastSnapLowestY != lowestY) {
+        if (cb.topSectionsDirty || cb.lastSnapTopSections == null || cb.lastSnapLowestY != lowestY
+            || cb.lastSnapTopSections.defaultReturnValue() != topSecs.defaultReturnValue()) {
             snapTop = topSecs.clone();
             cb.lastSnapTopSections = snapTop;
             cb.lastSnapLowestY = lowestY;

@@ -301,6 +301,34 @@ public final class Mc264LightAccelHooksTest {
                             check(hasInterface(pm, Mc264LightAccelHooks.BLOCK_MAP_BRIDGE_INTERNAL), "BlockMap implements bridge");
                         case Mc264LightAccelHooks.CLS_SKY_STORAGE_MAP ->
                             check(hasInterface(pm, Mc264LightAccelHooks.SKY_MAP_BRIDGE_INTERNAL), "SkyMap implements bridge");
+                        case Mc264LightAccelHooks.CLS_SKY_SECTION_STORAGE -> {
+                            // #3044: markSkyTopSectionsDirty runs only after actual topSections mutations
+                            // (defaultReturnValue/put in onNodeAdded, put/remove in onNodeRemoved), never at entry.
+                            for (String mn : List.of("onNodeAdded", "onNodeRemoved")) {
+                                List<java.lang.classfile.instruction.InvokeInstruction> invs = pm.methods().stream()
+                                    .filter(m -> m.methodName().equalsString(mn) && m.methodType().equalsString("(J)V"))
+                                    .flatMap(m -> m.code().orElseThrow().elementStream())
+                                    .filter(e -> e instanceof java.lang.classfile.instruction.InvokeInstruction)
+                                    .map(e -> (java.lang.classfile.instruction.InvokeInstruction) e)
+                                    .toList();
+                                check(!invs.isEmpty() && !invs.get(0).name().equalsString("markSkyTopSectionsDirty"),
+                                    mn + " does not mark topSections dirty unconditionally at entry");
+                                int dirtyCalls = 0;
+                                for (int ii = 0; ii < invs.size(); ii++) {
+                                    var inv = invs.get(ii);
+                                    if (inv.owner().asInternalName().equals(Mc264LightAccelHooks.RUNTIME)
+                                        && inv.name().equalsString("markSkyTopSectionsDirty")) {
+                                        dirtyCalls++;
+                                        var prev = invs.get(ii - 1);
+                                        String pn = prev.name().stringValue();
+                                        check(prev.owner().asInternalName().equals("it/unimi/dsi/fastutil/longs/Long2IntOpenHashMap")
+                                            && ("put".equals(pn) || "remove".equals(pn) || "defaultReturnValue".equals(pn)),
+                                            mn + " dirty hook immediately follows topSections mutation, got " + pn);
+                                    }
+                                }
+                                check(dirtyCalls == 2, mn + " hooks both topSections mutation sites (got " + dirtyCalls + ")");
+                            }
+                        }
                         case Mc264LightAccelHooks.CLS_LAYER_SECTION_STORAGE ->
                             check(hasInterface(pm, Mc264LightAccelHooks.STORAGE_BRIDGE_INTERNAL), "LLSS implements bridge");
                         case Mc264LightAccelHooks.CLS_LIGHT_ENGINE -> {

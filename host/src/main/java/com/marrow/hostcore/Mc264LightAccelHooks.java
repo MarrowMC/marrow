@@ -997,23 +997,34 @@ public final class Mc264LightAccelHooks {
             return null;
         }
         MethodTypeDesc dirtyDesc = MethodTypeDesc.ofDescriptor("(" + D_SKY_STORAGE + ")V");
-        boolean[] matched = new boolean[2];
-        byte[] out = cf.transformClass(model, ClassTransform.transformingMethods(
-            mm -> {
-                String n = mm.methodName().stringValue();
-                return ("onNodeAdded".equals(n) || "onNodeRemoved".equals(n))
-                    && "(J)V".equals(mm.methodType().stringValue());
-            },
-            MethodTransform.transformingCode(new CodeTransform() {
-                @Override public void atStart(CodeBuilder code) {
-                    if (!matched[0]) matched[0] = true; else matched[1] = true;
-                    code.aload(0);
-                    code.invokestatic(CD_RUNTIME, "markSkyTopSectionsDirty", dirtyDesc);
+        String long2IntInternal = "it/unimi/dsi/fastutil/longs/Long2IntOpenHashMap";
+        int[] addMuts = { 0 };
+        int[] remMuts = { 0 };
+        byte[] out = cf.transformClass(model, (cb, ce) -> {
+            if (ce instanceof MethodModel mm && "(J)V".equals(mm.methodType().stringValue())) {
+                String mn = mm.methodName().stringValue();
+                boolean isAdd = "onNodeAdded".equals(mn);
+                if (isAdd || "onNodeRemoved".equals(mn)) {
+                    cb.transformMethod(mm, MethodTransform.transformingCode((code, el) -> {
+                        code.with(el);
+                        if (el instanceof InvokeInstruction inv
+                            && long2IntInternal.equals(inv.owner().asInternalName())) {
+                            String in = inv.name().stringValue();
+                            if ("put".equals(in) || "remove".equals(in) || "defaultReturnValue".equals(in)) {
+                                // Only dirty topSections when vanilla actually mutates it or its default return value.
+                                code.aload(0);
+                                code.invokestatic(CD_RUNTIME, "markSkyTopSectionsDirty", dirtyDesc);
+                                if (isAdd) addMuts[0]++; else remMuts[0]++;
+                            }
+                        }
+                    }));
+                    return;
                 }
-                @Override public void accept(CodeBuilder code, CodeElement el) { code.with(el); }
-            })
-        ));
-        require(matched[0] && matched[1], CLS_SKY_SECTION_STORAGE, "onNodeAdded/onNodeRemoved");
+            }
+            cb.with(ce);
+        });
+        require(addMuts[0] >= 2 && remMuts[0] >= 2, CLS_SKY_SECTION_STORAGE,
+            "onNodeAdded/onNodeRemoved topSections mutations (add=" + addMuts[0] + ", rem=" + remMuts[0] + ")");
         return out;
     }
 
