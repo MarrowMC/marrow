@@ -653,46 +653,163 @@ priv fn sample_clip_impl(
         min_u64(out_pose.rot.len(), out_pose.scale.len()),
     )
     let t_count: u64 = clip.tracks.len()
-    let ti: u64 = 0u64
-    while ti < t_count {
-        let tr: Track = clip.tracks[ti]
-        let off: u64 = tr.kf_off.to_u64()
-        let klen: u64 = tr.kf_len.to_u64()
-        if klen > 0u64 && off < total_kfs && klen <= total_kfs - off {
-            let found: Option<u32> = skeleton_find_bone(skel, tr.bone_hash)
-            match found {
-                .Some(bi_u32) => {
-                    let bi: u64 = bi_u32.to_u64()
-                    if bi < max_pose {
-                        let fallback: f32 = if tr.kind is .Scale { 1.0f32 } else { 0.0f32 }
-                        let val_opt: Option<(f32, f32, f32)> = if validated {
-                            if all_sorted || (ti < track_sorted.len() && track_sorted[ti]) {
-                                eval_track_sorted(kfs, off, klen, eff_t, fallback)
-                            } else {
-                                eval_track_unsorted(kfs, off, klen, eff_t, fallback)
-                            }
-                        } else {
-                            eval_track(kfs, off, klen, eff_t, fallback)
-                        }
-                        if val_opt is .Some(val) {
-                            match tr.kind {
-                                .Position => {
-                                    out_pose.pos[bi] = [val.0, val.1, val.2]
-                                },
-                                .Rotation => {
-                                    out_pose.rot[bi] = quat_from_euler_zyx(val.0, val.1, val.2)
-                                },
-                                .Scale => {
-                                    out_pose.scale[bi] = [val.0, val.1, val.2]
-                                },
-                            }
-                        }
-                    }
-                },
-                .None => {},
+    let n_bones: u64 = skel.bones.len()
+    if t_count == 0u64 || n_bones == 0u64 || max_pose == 0u64 {
+        return
+    }
+    let use_index: bool = n_bones <= MAX_BONES
+        && t_count >= (BONE_INDEX_MIN_WORK + n_bones - 1u64) / n_bones
+    if use_index {
+        let slots: [u16; 512] = [BONE_INDEX_EMPTY; 512]
+        bone_index_build(skel, mut slots)
+        let has_last: bool = false
+        let last_hash: u64 = 0u64
+        let last_found: Option<u32> = .None
+        let ti: u64 = 0u64
+        while ti < t_count {
+            let tr: Track = clip.tracks[ti]
+            let off: u64 = tr.kf_off.to_u64()
+            let klen: u64 = tr.kf_len.to_u64()
+            if klen > 0u64 && off < total_kfs && klen <= total_kfs - off {
+                let found: Option<u32> = if has_last && tr.bone_hash == last_hash {
+                    last_found
+                } else {
+                    let f: Option<u32> = bone_index_find(skel, slots, tr.bone_hash)
+                    has_last = true
+                    last_hash = tr.bone_hash
+                    last_found = f
+                    f
+                }
+                if found is .Some(bi_u32) {
+                    apply_sampled_track(tr, ti, kfs, off, klen, eff_t, validated, all_sorted, track_sorted, bi_u32.to_u64(), max_pose, mut out_pose)
+                }
             }
+            ti += 1u64
         }
-        ti += 1u64
+    } else {
+        let has_last: bool = false
+        let last_hash: u64 = 0u64
+        let last_found: Option<u32> = .None
+        let ti: u64 = 0u64
+        while ti < t_count {
+            let tr: Track = clip.tracks[ti]
+            let off: u64 = tr.kf_off.to_u64()
+            let klen: u64 = tr.kf_len.to_u64()
+            if klen > 0u64 && off < total_kfs && klen <= total_kfs - off {
+                let found: Option<u32> = if has_last && tr.bone_hash == last_hash {
+                    last_found
+                } else {
+                    let f: Option<u32> = skeleton_find_bone(skel, tr.bone_hash)
+                    has_last = true
+                    last_hash = tr.bone_hash
+                    last_found = f
+                    f
+                }
+                if found is .Some(bi_u32) {
+                    apply_sampled_track(tr, ti, kfs, off, klen, eff_t, validated, all_sorted, track_sorted, bi_u32.to_u64(), max_pose, mut out_pose)
+                }
+            }
+            ti += 1u64
+        }
+    }
+}
+
+priv const BONE_INDEX_SLOTS: u64 = 512u64
+priv const BONE_INDEX_MASK: u64 = 511u64
+priv const BONE_INDEX_EMPTY: u16 = 0xFFFFu16
+/// Minimum `tracks * bones` work before building the 1 KiB stack-allocated bone lookup table.
+priv const BONE_INDEX_MIN_WORK: u64 = 512u64
+
+@budget(max_heap_allocs: 0)
+priv fn bone_hash_slot(h: u64) -> u64 {
+    // Fold to 32 bits before multiplying by a 32-bit golden-ratio prime so u64 never overflows.
+    let lo: u64 = (h ^ (h >> 32u64)) & 0xFFFF_FFFFu64
+    ((lo * 0x9E37_79B1u64) >> 23u64) & BONE_INDEX_MASK
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bone_index_build(skel: Skeleton, mut slots: [u16]) {
+    let n: u64 = skel.bones.len()
+    let i: u64 = 0u64
+    while i < n {
+        let h: u64 = skel.bones[i].name_hash
+        let s: u64 = bone_hash_slot(h)
+        let p: u64 = 0u64
+        while p < BONE_INDEX_SLOTS {
+            let cur: u16 = slots[s]
+            if cur == BONE_INDEX_EMPTY {
+                slots[s] = i.to_u16()
+                break
+            }
+            // Preserve first-match semantics for duplicate bone name hashes.
+            if skel.bones[cur.to_u64()].name_hash == h {
+                break
+            }
+            s = (s + 1u64) & BONE_INDEX_MASK
+            p += 1u64
+        }
+        i += 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bone_index_find(skel: Skeleton, slots: [u16], h: u64) -> Option<u32> {
+    let s: u64 = bone_hash_slot(h)
+    let p: u64 = 0u64
+    while p < BONE_INDEX_SLOTS {
+        let cur: u16 = slots[s]
+        if cur == BONE_INDEX_EMPTY {
+            return .None
+        }
+        if skel.bones[cur.to_u64()].name_hash == h {
+            return .Some(cur.to_u32())
+        }
+        s = (s + 1u64) & BONE_INDEX_MASK
+        p += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn apply_sampled_track(
+    tr: Track,
+    ti: u64,
+    kfs: [Keyframe],
+    off: u64,
+    klen: u64,
+    eff_t: f32,
+    validated: bool,
+    all_sorted: bool,
+    track_sorted: [bool],
+    bi: u64,
+    max_pose: u64,
+    mut out_pose: Pose,
+) {
+    if bi >= max_pose {
+        return
+    }
+    let fallback: f32 = if tr.kind is .Scale { 1.0f32 } else { 0.0f32 }
+    let val_opt: Option<(f32, f32, f32)> = if validated {
+        if all_sorted || (ti < track_sorted.len() && track_sorted[ti]) {
+            eval_track_sorted(kfs, off, klen, eff_t, fallback)
+        } else {
+            eval_track_unsorted(kfs, off, klen, eff_t, fallback)
+        }
+    } else {
+        eval_track(kfs, off, klen, eff_t, fallback)
+    }
+    if val_opt is .Some(val) {
+        match tr.kind {
+            .Position => {
+                out_pose.pos[bi] = [val.0, val.1, val.2]
+            },
+            .Rotation => {
+                out_pose.rot[bi] = quat_from_euler_zyx(val.0, val.1, val.2)
+            },
+            .Scale => {
+                out_pose.scale[bi] = [val.0, val.1, val.2]
+            },
+        }
     }
 }
 

@@ -1799,3 +1799,81 @@ test "issue_2463_catmull_rom_does_not_leak_across_pre_post_cut" {
     i2463_sample_no_alloc(s, smooth_clip, 1.5f32, mut p)
     assert approx(p.scale[0u64][0u64], 1.125f32, 1.0e-6f32)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i2445_sample_validated_no_alloc(s: Skeleton, vc: ValidatedClip, t: f32, mut out: Pose) {
+    sample_validated_clip(s, vc, t, mut out)
+}
+
+test "issue_2445_indexed_bone_lookup_preserves_first_match_absent_and_oversized_zero_alloc" {
+    // 256-bone skeleton with a duplicate name_hash (bone 10 and bone 200 share 0xDEAD) and
+    // tracks targeting bones 128..255, the duplicate, and absent hashes (exercises 512-slot table).
+    let bones: Vec<BoneDef> = Vec.with_capacity<BoneDef>(256u64)
+    let i: u64 = 0u64
+    while i < 256u64 {
+        let h: u64 = if i == 10u64 || i == 200u64 { 0xDEADu64 } else { i }
+        bones.push(BoneDef {
+            name_hash: h, parent: -1i16,
+            pivot_x: 0.0f32, pivot_y: 0.0f32, pivot_z: 0.0f32,
+            bind_rot: quat_identity(), bind_scale: (1.0f32, 1.0f32, 1.0f32),
+        })
+        i += 1u64
+    }
+    let s: Skeleton = Skeleton { bones: move bones }
+    let tracks: Vec<Track> = Vec.new<Track>()
+    let keys: Vec<Keyframe> = Vec.new<Keyframe>()
+    let b: u64 = 128u64
+    while b < 256u64 {
+        let h: u64 = if b == 200u64 { 0xDEADu64 } else { b }
+        tracks.push(Track { bone_hash: h, kind: .Position, kf_off: keys.len().to_u32(), kf_len: 2u32 })
+        keys.push(Keyframe { time_s: 0.0f32, x: 0.0f32, y: 0.0f32, z: 0.0f32, interp: .Linear })
+        keys.push(Keyframe { time_s: 1.0f32, x: b.to_f32(), y: 0.0f32, z: 0.0f32, interp: .Linear })
+        tracks.push(Track { bone_hash: h, kind: .Scale, kf_off: keys.len().to_u32(), kf_len: 2u32 })
+        keys.push(Keyframe { time_s: 0.0f32, x: 1.0f32, y: 1.0f32, z: 1.0f32, interp: .Linear })
+        keys.push(Keyframe { time_s: 1.0f32, x: 3.0f32, y: 1.0f32, z: 1.0f32, interp: .Linear })
+        b += 1u64
+    }
+    // Absent bone hashes (repeated to also exercise the 1-entry miss cache).
+    tracks.push(Track { bone_hash: 999999u64, kind: .Position, kf_off: 0u32, kf_len: 2u32 })
+    tracks.push(Track { bone_hash: 999999u64, kind: .Scale, kf_off: 2u32, kf_len: 2u32 })
+    tracks.push(Track { bone_hash: 0xFFFF_FFFF_FFFF_FFFFu64, kind: .Position, kf_off: 0u32, kf_len: 2u32 })
+    tracks.push(Track { bone_hash: 0xFFFF_FFFF_0000_0000u64, kind: .Position, kf_off: 0u32, kf_len: 2u32 })
+
+    let vc: ValidatedClip = ValidatedClip.new(AnimClip {
+        name_hash: 42u64, length_s: 1.0f32, loop_mode: .Hold,
+        tracks: move tracks, keyframes: move keys,
+    })
+    let pose: Pose = pose_bind(s)
+    i2445_sample_validated_no_alloc(s, vc, 0.5f32, mut pose)
+
+    // First-match wins: bone 10 gets 0xDEAD's track, bone 200 stays at bind pose.
+    assert approx(pose.pos[10u64][0u64], 100.0f32, 1.0e-5f32)
+    assert approx(pose.scale[10u64][0u64], 2.0f32, 1.0e-5f32)
+    assert pose.pos[200u64][0u64] == 0.0f32 && pose.scale[200u64][0u64] == 1.0f32
+    // All other bones in 128..255 are sampled; 0..127 (except 10) stay at bind pose.
+    let k: u64 = 128u64
+    while k < 256u64 {
+        if k != 200u64 {
+            assert approx(pose.pos[k][0u64], k.to_f32() * 0.5f32, 1.0e-5f32)
+            assert approx(pose.scale[k][0u64], 2.0f32, 1.0e-5f32)
+        }
+        k += 1u64
+    }
+    assert pose.pos[0u64][0u64] == 0.0f32 && pose.pos[127u64][0u64] == 0.0f32
+
+    // Over-MAX_BONES skeleton cleanly falls back to linear lookup without allocating or panicking.
+    let big_bones: Vec<BoneDef> = Vec.with_capacity<BoneDef>(MAX_BONES + 4u64)
+    let bi: u64 = 0u64
+    while bi < MAX_BONES + 4u64 {
+        big_bones.push(BoneDef {
+            name_hash: bi, parent: -1i16,
+            pivot_x: 0.0f32, pivot_y: 0.0f32, pivot_z: 0.0f32,
+            bind_rot: quat_identity(), bind_scale: (1.0f32, 1.0f32, 1.0f32),
+        })
+        bi += 1u64
+    }
+    let big_s: Skeleton = Skeleton { bones: move big_bones }
+    let big_pose: Pose = pose_bind(big_s)
+    i2445_sample_validated_no_alloc(big_s, vc, 0.5f32, mut big_pose)
+    assert approx(big_pose.pos[255u64][0u64], 127.5f32, 1.0e-5f32)
+}
