@@ -907,10 +907,23 @@ public final class WorldgenAccelRuntime {
                 palette,
                 storage,
                 strategy.entryCount(),
-                size -> bridge.marrow$bitsInStorage(strategy, size));
+                null,
+                bridge,
+                strategy);
         } finally {
             container.release();
         }
+    }
+
+    private static int resolveBitsInStorage(
+        IntUnaryOperator bitsInStorageFn,
+        PackBridge bridge,
+        Object strategy,
+        int paletteSize
+    ) {
+        return bridge != null
+            ? bridge.marrow$bitsInStorage(strategy, paletteSize)
+            : bitsInStorageFn.applyAsInt(paletteSize);
     }
 
     /**
@@ -923,9 +936,21 @@ public final class WorldgenAccelRuntime {
         int entryCount,
         IntUnaryOperator bitsInStorageFn
     ) {
+        return tryPackSnapshot(palette, storage, entryCount, bitsInStorageFn, null, null);
+    }
+
+    static <T> PalettedContainerRO.PackedData<T> tryPackSnapshot(
+        Palette<T> palette,
+        BitStorage storage,
+        int entryCount,
+        IntUnaryOperator bitsInStorageFn,
+        PackBridge bridge,
+        Strategy<T> strategy
+    ) {
         if (!WorldgenAccelState.isPalettePackEnabled()
             || palette == null
             || storage == null
+            || (bridge == null && bitsInStorageFn == null)
             || entryCount <= 0
             || storage.getSize() != entryCount) {
             return null;
@@ -939,7 +964,7 @@ public final class WorldgenAccelRuntime {
 
         if (storage.getClass() == ZeroBitStorage.class) {
             T v0 = palette.valueFor(0);
-            if (v0 == null || bitsInStorageFn.applyAsInt(1) != 0) {
+            if (v0 == null || resolveBitsInStorage(bitsInStorageFn, bridge, strategy, 1) != 0) {
                 return recordPackFallback();
             }
             if (WorldgenAccelState.STATS) {
@@ -1086,7 +1111,7 @@ public final class WorldgenAccelRuntime {
             entries = new ArrayList<>(1);
             entries.add(firstVal);
         }
-        int outBits = bitsInStorageFn.applyAsInt(entries.size());
+        int outBits = resolveBitsInStorage(bitsInStorageFn, bridge, strategy, entries.size());
         if (outBits == 0) {
             if (WorldgenAccelState.STATS) {
                 WorldgenAccelState.packZeroBitHits.increment();

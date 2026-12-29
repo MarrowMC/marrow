@@ -2321,6 +2321,39 @@ public final class Mc264WorldgenAdditionsTest {
                     lb.clear();
                     check(lb.isEmpty(), "i3795: direct clear on unexpanded list");
                 }
+                // #3796: direct PackBridge + Strategy dispatch without a capturing lambda.
+                {
+                    int[] bridgeCalls = new int[1];
+                    int[] lastSize = new int[1];
+                    Object[] lastStrat = new Object[1];
+                    com.marrow.hostcore.Mc264WorldgenAccelHooks.PackBridge fakeBridge =
+                        new com.marrow.hostcore.Mc264WorldgenAccelHooks.PackBridge() {
+                            @Override public void marrow$readPackData(Object[] out) {}
+                            @Override public int marrow$bitsInStorage(Object strat, int sz) {
+                                bridgeCalls[0]++;
+                                lastStrat[0] = strat;
+                                lastSize[0] = sz;
+                                return blockBits.applyAsInt(sz);
+                            }
+                        };
+                    var zDirect = WorldgenAccelRuntime.tryPackSnapshot(zPal, zSto, 4096, null, fakeBridge, blockStrat);
+                    check(zDirect != null && zDirect.bitsPerEntry() == 0 && bridgeCalls[0] == 1
+                        && lastStrat[0] == blockStrat && lastSize[0] == 1,
+                        "i3796: 0-bit direct bridge");
+                    var p2 = net.minecraft.world.level.chunk.LinearPalette.create(4, List.of(vals.get(0), vals.get(1)));
+                    var s2 = new net.minecraft.util.SimpleBitStorage(4, 64);
+                    s2.set(0, 0);
+                    s2.set(1, 1);
+                    var mDirect = WorldgenAccelRuntime.tryPackSnapshot(p2, s2, 64, null, fakeBridge, blockStrat);
+                    check(mDirect != null && mDirect.bitsPerEntry() == 4 && bridgeCalls[0] == 2 && lastSize[0] == 2,
+                        "i3796: 4-bit direct bridge");
+                    var s9 = new net.minecraft.util.SimpleBitStorage(9, 64);
+                    check(WorldgenAccelRuntime.tryPackSnapshot(p2, s9, 64, null, fakeBridge, blockStrat) == null
+                        && bridgeCalls[0] == 2,
+                        "i3796: 9-bit rejects before calling bridge");
+                    check(WorldgenAccelRuntime.tryPackSnapshot(zPal, zSto, 4096, null, null, blockStrat) == null,
+                        "i3796: null fn and null bridge returns null");
+                }
 
                 // 2. 4-bit identity (including all 16 entries for early-exit).
                 var pcId = new net.minecraft.world.level.chunk.PalettedContainer<>(vals.get(0), blockStrat);
