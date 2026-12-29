@@ -471,6 +471,36 @@ priv fn seq_track_btn_up(mut held: Vec<SeqHeldButton>, button: u8) {
     }
 }
 
+priv fn seq_cancel_key_auto_release(mut rels: Vec<SeqAutoRelease>, code: u32) {
+    let i: u64 = 0u64
+    while i < rels.len() {
+        let matched: bool = match rels[i].kind {
+            .Key(c, _) => c == code,
+            _ => false,
+        }
+        if matched {
+            try { let _ = rels.swap_remove(i)? } catch { std.NotFound { .. } => () }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+priv fn seq_cancel_btn_auto_release(mut rels: Vec<SeqAutoRelease>, button: u8) {
+    let i: u64 = 0u64
+    while i < rels.len() {
+        let matched: bool = match rels[i].kind {
+            .Button(b, _, _, _) => b == button,
+            _ => false,
+        }
+        if matched {
+            try { let _ = rels.swap_remove(i)? } catch { std.NotFound { .. } => () }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
 priv fn seq_emit_look(mut srv: AgentServer, frame: wire.HostFrame, target: SeqLookTarget) -> u32 {
     match target {
         .Point(tx, ty, tz, max_deg, timeout) => bot.enqueue_look(mut srv.bot_ctrl, tx, ty, tz, max_deg, timeout),
@@ -547,13 +577,16 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
         match step.kind {
             .Key(code, act_code, mods, hold) => {
                 if act_code == INPUT_ACTION_TAP {
+                    seq_cancel_key_auto_release(mut st.auto_releases, code)
                     seq_emit_key(mut srv, code, KEY_ACTION_DOWN, mods)
                     seq_track_key_down(mut st.held_keys, code, mods)
                     st.auto_releases.push(SeqAutoRelease { tick: std.u32.saturating_add(t, hold), kind: .Key(code, mods) })
                 } else if act_code == KEY_ACTION_DOWN {
+                    seq_cancel_key_auto_release(mut st.auto_releases, code)
                     seq_emit_key(mut srv, code, KEY_ACTION_DOWN, mods)
                     seq_track_key_down(mut st.held_keys, code, mods)
                 } else if act_code == KEY_ACTION_UP {
+                    seq_cancel_key_auto_release(mut st.auto_releases, code)
                     seq_emit_key(mut srv, code, KEY_ACTION_UP, mods)
                     seq_track_key_up(mut st.held_keys, code)
                 } else {
@@ -562,13 +595,16 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
             },
             .ClickPos(x, y, button, act_code, flags, hold) => {
                 if act_code == INPUT_ACTION_TAP {
+                    seq_cancel_btn_auto_release(mut st.auto_releases, button)
                     seq_emit_mouse(mut srv, x, y, button, MOUSE_ACTION_DOWN, flags)
                     seq_track_btn_down(mut st.held_buttons, button, x, y, flags)
                     st.auto_releases.push(SeqAutoRelease { tick: std.u32.saturating_add(t, hold), kind: .Button(button, x, y, flags) })
                 } else if act_code == KEY_ACTION_DOWN {
+                    seq_cancel_btn_auto_release(mut st.auto_releases, button)
                     seq_emit_mouse(mut srv, x, y, button, MOUSE_ACTION_DOWN, flags)
                     seq_track_btn_down(mut st.held_buttons, button, x, y, flags)
                 } else {
+                    seq_cancel_btn_auto_release(mut st.auto_releases, button)
                     seq_emit_mouse(mut srv, x, y, button, MOUSE_ACTION_UP, flags)
                     seq_track_btn_up(mut st.held_buttons, button)
                 }
