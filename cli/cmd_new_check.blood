@@ -3590,7 +3590,25 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     while i < args.len() {
         let a: str = args[i].clone()
         if a == "-h" || a == "--help" {
-            out_line("usage: marrow test [mod-dir] [--sdk <dir>] [--db <dir>] [--clean] [blood-test-args...]")
+            out_line("usage: marrow test [mod-dir] [--sdk <dir>] [--db <dir> | --slot <name>] [--clean] [--json] [-h|--help] [blood-test-args...]")
+            out_line("")
+            out_line("Marrow options:")
+            out_line("  --sdk <dir>    Marrow SDK root to stage (or set MARROW_SDK)")
+            out_line("  --db <dir>     Use an explicit Blood store directory (cannot combine with --slot or --clean)")
+            out_line("  --slot <name>  Use a named Blood store slot (cannot combine with --db or --clean)")
+            out_line("  --clean        Reset the cached per-mod Blood store (refused with --db, --slot, BLOOD_DB, BLOOD_SLOT, or while locked)")
+            out_line("  --json         Emit JSON wrapper errors and forward --json to blood test")
+            out_line("  -h, --help     Show this help (use --help --json for the JSON catalog entry)")
+            out_line("")
+            out_line("Store:")
+            out_line("  Without --db, --slot, BLOOD_DB, or BLOOD_SLOT, Marrow uses a locked per-mod cached store")
+            out_line("  and falls back to a temporary store if another run holds the lock.")
+            out_line("")
+            out_line("Example:")
+            out_line("  marrow test ./example --all-reaching -k furnace -k storage")
+            out_line("")
+            out_line("Each -k is a literal text filter; repeat -k to select multiple groups in one pass.")
+            out_line("Remaining arguments are forwarded to `blood test` (run `blood test --help` for the full list).")
             return 0u8
         } else if a == "--sdk" {
             if i + 1u64 >= args.len() {

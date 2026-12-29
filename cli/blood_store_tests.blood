@@ -772,3 +772,51 @@ test "issue_1943_real_blood_fixed_stage_and_poisoned_db_guard" {
         }
     }
 }
+
+test "issue_3817_marrow_test_help_matches_catalog_and_shows_example" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        assert cmd_test(["test", "--help"]) == 0u8
+        let help: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+
+        // Every wrapper-owned flag in the `test` catalog entry must appear in plain-text help.
+        let cmds: Vec<CatCmd> = cli_build_command_catalog()
+        let .Some(idx) = cat_find_cmd(cmds, "test") else { assert false; return }
+        let tc: view CatCmd = cmds[idx]
+        let fi: u64 = 0u64
+        while fi < tc.flags.len() {
+            assert help.contains(tc.flags[fi].name)
+            if tc.flags[fi].short.len() > 0u64 {
+                assert help.contains(tc.flags[fi].short)
+            }
+            fi += 1u64
+        }
+
+        // Store options, restrictions, repeated literal -k example, and forwarded help pointer.
+        assert help.contains("BLOOD_DB") && help.contains("BLOOD_SLOT")
+        assert help.contains("cannot combine with --slot or --clean")
+        assert help.contains("cannot combine with --db or --clean")
+        assert help.contains("marrow test ./example --all-reaching -k furnace -k storage")
+        assert help.contains("literal text filter")
+        assert help.contains("blood test --help")
+
+        // JSON catalog entry stays valid and encodes the --db / --slot / --clean conflicts.
+        let js: str = cli_format_single_cmd_json(cmds[idx])
+        assert_valid_json_str(js)
+        assert js.contains("\"--slot\"") && js.contains("\"--clean\"") && js.contains("\"--db\"")
+    }
+}

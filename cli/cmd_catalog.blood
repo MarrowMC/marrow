@@ -145,7 +145,7 @@ priv fn cli_build_command_catalog() -> Vec<CatCmd> {
         forwards_args: "blood test",
         positionals: [cp("mod-dir", false, false), cp("blood-test-args", false, true)],
         subcommands: [],
-        flags: [cfv("--sdk", "path"), cfv("--db", "path"), cfv("--slot", "string"), cfb("--clean"), cf_json(), cf_help()],
+        flags: [cfv("--sdk", "path"), cfx("--db", "", [], true, "path", [], false, [], ["--slot", "--clean"]), cfx("--slot", "", [], true, "string", [], false, [], ["--db", "--clean"]), cfx("--clean", "", [], false, "bool", [], false, [], ["--db", "--slot"]), cf_json(), cf_help()],
         source_files: ["cli/cmd_new_check.blood"],
     })
     out.push(CatCmd {
