@@ -1728,7 +1728,35 @@ pub fn sim_set_spawner_entity_locked(
     true
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_world_spawn_y_bounds_locked(st: SimState, dim: i32) -> Option<(i32, i32)> {
+    let default_bounds: (i32, i32) = if dim == -1i32 || dim == 1i32 {
+        (0i32, 255i32)
+    } else {
+        (SIM_BUILD_MIN_Y.to_i32(), SIM_BUILD_MAX_Y.to_i32())
+    }
+    if sim_world_info_locked(st, dim) is .Some(wi) {
+        if wi.height > 0i32 {
+            return .Some(sim_dim_y_bounds_locked(st, dim))
+        }
+        return .Some(default_bounds)
+    }
+    if dim == 0i32 || dim == -1i32 || dim == 1i32 {
+        return .Some(default_bounds)
+    }
+    if find_dim_idx(st, dim) is .Some(_) || sim_dim_worldgen_info_locked(st, dim) is .Some(_) {
+        return .Some(default_bounds)
+    }
+    .None
+}
+
 /// Locked `SimState` implementation of `WorldWrite.set_world_spawn`.
+///
+/// Rejects non-finite `yaw`/`pitch`, `x`/`z` outside `[-30_000_000, 30_000_000)` (matching
+/// `26.4.1` `Level.isInWorldBoundsHorizontal`), unmapped custom dimensions (neither `0`/`-1`/`1`
+/// nor present in `world_info`, `dim_infos`, or `dims`), and `y` outside the dimension's inclusive
+/// build height (`WorldInfo.min_y..min_y + height` when `height > 0`, else `-64..=319` for
+/// Overworld/custom and `0..=255` for Nether/End) without overwriting prior spawn state.
 pub fn sim_set_world_spawn_locked(
     mut st: SimState,
     dim: i32,
@@ -1739,6 +1767,9 @@ pub fn sim_set_world_spawn_locked(
     pitch: f32,
 ) -> bool {
     if !std.f32.is_finite(yaw) || !std.f32.is_finite(pitch) { return false }
+    if !is_valid_set_biome_xz(x, z) { return false }
+    let .Some((min_y, max_y)) = sim_world_spawn_y_bounds_locked(st, dim) else { return false }
+    if y < min_y || y > max_y { return false }
     let sp: SimWorldSpawn = SimWorldSpawn {
         dim, x, y, z,
         yaw: ws_fold_neg_zero_f32(yaw),

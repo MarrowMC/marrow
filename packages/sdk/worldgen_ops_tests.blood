@@ -1587,3 +1587,58 @@ test "issue_2337_sim_noise_biomes_staging_commit_and_discard" {
         }
     }
 }
+test "issue_2338_sim_set_world_spawn_bounds_and_unmapped_dim" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_world_info(s, 0i32, WorldInfo { min_y: -64i32, height: 384i32, ..world_info_empty() })
+    sim_set_world_info(s, 7i32, WorldInfo { min_y: 0i32, height: 128i32, ..world_info_empty() })
+
+    provide { SimHost(s) } {
+        assert WorldWrite.set_world_spawn(0i32, 0i32, 95i32, 0i32, 0.0f32, 0.0f32)
+
+        // Vertical and horizontal out-of-bounds positions + unmapped dim 99 fail without overwriting spawn.
+        assert !WorldWrite.set_world_spawn(0i32, 0i32, -65i32, 0i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(0i32, 0i32, 320i32, 0i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(0i32, -30_000_001i32, 95i32, 0i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(0i32, 30_000_000i32, 95i32, 0i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(0i32, 0i32, 95i32, -30_000_001i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(0i32, 0i32, 95i32, 30_000_000i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(99i32, 0i32, 95i32, 0i32, 0.0f32, 0.0f32)
+        let .Some(sp0) = WorldRead.world_spawn() else { assert false; return }
+        assert sp0.dim == 0i32 && sp0.x == 0i32 && sp0.y == 95i32 && sp0.z == 0i32
+
+        // Exact accepted edges on [-30_000_000, 30_000_000) and [-64, 319].
+        assert WorldWrite.set_world_spawn(0i32, -30_000_000i32, -64i32, 29_999_999i32, 0.0f32, 0.0f32)
+        assert WorldWrite.set_world_spawn(0i32, 29_999_999i32, 319i32, -30_000_000i32, 0.0f32, 0.0f32)
+        let .Some(sp1) = WorldRead.world_spawn() else { assert false; return }
+        assert sp1.x == 29_999_999i32 && sp1.y == 319i32 && sp1.z == -30_000_000i32
+
+        // Explicit custom dimension bounds (0..=127) and default vanilla Nether bounds (0..=255).
+        assert !WorldWrite.set_world_spawn(7i32, 0i32, -1i32, 0i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(7i32, 0i32, 128i32, 0i32, 0.0f32, 0.0f32)
+        assert WorldWrite.set_world_spawn(7i32, 1i32, 127i32, 2i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(-1i32, 0i32, -1i32, 0i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(-1i32, 0i32, 256i32, 0i32, 0.0f32, 0.0f32)
+        assert WorldWrite.set_world_spawn(-1i32, 0i32, 255i32, 0i32, 0.0f32, 0.0f32)
+    }
+
+    // Inside WORLD_SPAWN_FIND, out-of-bounds positions do not overwrite find_spawn_override or world_spawn.
+    let ev: WorldSpawnEvent = WorldSpawnEvent {
+        kind: WORLD_SPAWN_FIND, flags: 0u8, dim: 0i32, x: 0i32, y: 64i32, z: 0i32, seed: 1u64,
+    }
+    sim_set_event_context(s, world_spawn_event_context(ev))
+    provide { SimHost(s) } {
+        assert WorldWrite.set_world_spawn(0i32, 10i32, 64i32, 20i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(0i32, 10i32, 320i32, 20i32, 0.0f32, 0.0f32)
+        assert !WorldWrite.set_world_spawn(0i32, 30_000_000i32, 64i32, 20i32, 0.0f32, 0.0f32)
+        let .Some(sp_after) = WorldRead.world_spawn() else { assert false; return }
+        assert sp_after.dim == -1i32 && sp_after.y == 255i32
+    }
+    let ov_ok: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        match st.worldgen.find_spawn_override {
+            .Some(ov) => ov.dim == 0i32 && ov.x == 10i32 && ov.y == 64i32 && ov.z == 20i32,
+            .None => false,
+        }
+    })
+    assert ov_ok
+}
