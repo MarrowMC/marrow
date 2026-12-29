@@ -1557,3 +1557,40 @@ test "issue_1539_fill_row3_matches_sample3_and_zero_alloc" {
     n8.fill_row3(0.0f64, 0.0f64, 0.0f64, nan, mut acc)
     assert acc[0u64] == 0.0f64
 }
+
+test "issue_2996_density_eval_point_skips_nodes_after_root" {
+    let g: DensityGraph = DensityGraph.new()
+    let id: u32 = g.add_noise(NormalNoise.from_seed(2701u64, -5i32, [1.0f64, 0.5f64, 0.25f64]))
+    let d: u32 = g.op_y_grad(-64.0f64, 320.0f64, 2.0f64, -2.0f64)
+    let hills: u32 = g.op_noise2d(id, 1.0f64)
+    let broad: u32 = g.op_add(d, hills)
+    let base_scratch: [f64; 3] = [0.0f64; 3]
+    let expected: f64 = g.eval_point(12.5f64, 24.0f64, -7.25f64, mut base_scratch)
+
+    // Append trailing 3D detail nodes and keep root pinned to `broad`.
+    let detail: u32 = broad
+    for i in 0u32..4u32 {
+        let sc: f64 = (i + 1u32).to_f64() * 0.25f64
+        let nxt: u32 = g.op_noise3d(id, sc, sc * 0.75f64)
+        detail = g.op_add(detail, nxt)
+    }
+    g.set_root(broad)
+    assert g.validate()
+    let sentinel: f64 = 123456.75f64
+    let scratch: [f64; 11] = [sentinel; 11]
+    let got: f64 = g.eval_point(12.5f64, 24.0f64, -7.25f64, mut scratch)
+    assert got == expected
+    // Trailing scratch slots past `broad` (index 2) remain untouched.
+    for k in 3u64..11u64 {
+        assert scratch[k] == sentinel
+    }
+    // Switching root to `detail` evaluates the full chain and differs from `broad`.
+    g.set_root(detail)
+    let full: f64 = g.eval_point(12.5f64, 24.0f64, -7.25f64, mut scratch)
+    assert full != expected
+    // A forward edge in a trailing node still fails closed to 0.0 when root is earlier.
+    g.set_root(broad)
+    g.nodes[5u64].a = 6u32
+    assert !g.validate()
+    assert g.eval_point(12.5f64, 24.0f64, -7.25f64, mut scratch) == 0.0f64
+}

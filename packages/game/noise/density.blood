@@ -447,7 +447,13 @@ priv fn read_scratch(scratch: [f64], idx: u32, limit: u64) -> f64 {
 
 /// Evaluates `graph` iteratively at `(x, y, z)` using caller-provided `scratch` buffer
 /// (`scratch.len() >= graph.node_count()`). Performs zero recursion, zero heap allocations,
-/// and zero virtual dispatch. Returns `0.0` if the graph is empty or `scratch` is too small.
+/// and zero virtual dispatch. Returns `0.0` if the graph is empty, `scratch` is too small,
+/// `graph.root` is out of range, or any node in `graph` contains a forward/self edge.
+///
+/// Only nodes in `0..=graph.root` are evaluated and written into `scratch`; trailing nodes
+/// after `graph.root` are still checked for forward/self edges without sampling their ops,
+/// and `scratch[(graph.root + 1)..]` is left untouched.
+@budget(max_heap_allocs: 0)
 pub fn DensityGraph.eval_point(
     graph: DensityGraph,
     x: f64,
@@ -463,7 +469,7 @@ pub fn DensityGraph.eval_point(
     let nn: u64 = graph.noises.len()
     let ns: u64 = graph.splines.len()
     let i: u64 = 0u64
-    while i < n {
+    while i <= root_u {
         let nd: DensityNode = graph.nodes[i]
         if (nd.a != NO_NODE && nd.a.to_u64() >= i)
             || (nd.b != NO_NODE && nd.b.to_u64() >= i)
@@ -595,6 +601,17 @@ pub fn DensityGraph.eval_point(
             },
         }
         scratch[i] = sanitize_density(out)
+        i += 1u64
+    }
+    // Preserve fail-closed rejection of forward/self edges in trailing nodes without evaluating them.
+    while i < n {
+        let nd: DensityNode = graph.nodes[i]
+        if (nd.a != NO_NODE && nd.a.to_u64() >= i)
+            || (nd.b != NO_NODE && nd.b.to_u64() >= i)
+            || (nd.c != NO_NODE && nd.c.to_u64() >= i)
+        {
+            return 0.0f64
+        }
         i += 1u64
     }
     scratch[root_u]
