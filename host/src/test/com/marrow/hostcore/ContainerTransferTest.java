@@ -78,6 +78,7 @@ public final class ContainerTransferTest {
         testPublishedSlotSparseIsEmptyTracking();
         testPublishedSlotLazyFaceLayout();
         testPublishedSlotSharedFaceLayoutAndIsolation();
+        testPublishedSlotDeltaRingWrapGrowthAndRetention();
         testPublishedSlotRandomizedConservation();
 
         System.out.println("[ContainerTransferTest] PASS (" + checks + " checks)");
@@ -173,6 +174,87 @@ public final class ContainerTransferTest {
         long out2 = ContainerTransfer.applyDelta(ext, all, -99L, false);
         check(out2 == -10L && ext.counts[3] == 0 && ext.totalOfTemplate() == 16 && ext.changedCalls == 4, "partial extract");
     }
+    private static void testPublishedSlotDeltaRingWrapGrowthAndRetention() {
+        PublishedSlotTable t = new PublishedSlotTable(16, 64, 64, 32);
+        long ownerA = 1001L;
+        long ownerB = 1002L;
+        PublishedSlotTable.PublishResult rA = t.publishSlot(ownerA, 0, 0, 64, 0, 1,
+            new PublishedSlotTable.SlotSpec(0, 0x3F, 0x3F, 0, 0, 64, 0L, 0, 0L, 0, 0L));
+        PublishedSlotTable.PublishResult rB = t.publishSlot(ownerB, 0, 1, 64, 0, 1,
+            new PublishedSlotTable.SlotSpec(0, 0x3F, 0x3F, 0, 0, 64, 0L, 0, 0L, 0, 0L));
+        check(rA.ok() && rB.ok(), "publish A and B");
+
+        // Force wrap-around + growth: push 12, drain 8, push 20 (total 24 > initial 16, wraps head).
+        for (int i = 0; i < 6; i++) {
+            check(t.applyHostInsert(0, 0, 64, 0, 0, 0, 0x111L, 0, 1, 64) == 1, "ins batch1");
+            check(t.applyHostExtract(0, 0, 64, 0, 0, 0, 1).count() == 1, "ext batch1");
+        }
+        byte[] buf = new byte[4096];
+        check(t.drainDeltasEncoded(ownerA, 8, buf, buf.length) == 8 + 8 * 56, "partial drain 8");
+        long lastSeq = PublishedSlotTable.getLe64(buf, 8 + 7 * 56);
+        check(PublishedSlotTable.getLe32(buf, 4) == 4, "4 remaining after partial drain");
+
+        for (int i = 0; i < 10; i++) {
+            check(t.applyHostInsert(0, 0, 64, 0, 0, 0, 0x111L, 0, 1, 64) == 1, "ins batch2");
+            check(t.applyHostExtract(0, 0, 64, 0, 0, 0, 1).count() == 1, "ext batch2");
+        }
+        // Owner B stays isolated.
+        check(t.applyHostInsert(0, 1, 64, 0, 0, 0, 0x222L, 0, 1, 64) == 1, "ins B");
+        check(t.pendingDeltasForOwner(ownerA) == 24 && t.pendingDeltasForOwner(ownerB) == 1, "owner isolation");
+
+        // Verify peekPendingDeltasForTest matches strict monotonic FIFO order.
+        List<PublishedSlotTable.Delta> peeked = t.peekPendingDeltasForTest(ownerA);
+        check(peeked.size() == 24, "peek size 24");
+        for (PublishedSlotTable.Delta d : peeked) {
+            check(d.seq() > lastSeq, "monotonic seq across wrap+grow");
+            lastSeq = d.seq();
+        }
+        long expectedLastSeq = lastSeq;
+
+        // Unpublish A while 24 deltas are pending: republish must fail with STATUS_PENDING_DELTAS and lastSeq.
+        check(t.unpublish(ownerA, 0, 0, 64, 0, 0), "unpublish A with pending deltas");
+        PublishedSlotTable.PublishResult blocked = t.publishSlot(ownerA, 0, 0, 64, 0, 1,
+            new PublishedSlotTable.SlotSpec(0, 0x3F, 0x3F, 0, 0, 64, 0L, 0, 0L, 0, 0L));
+        check(blocked.status() == PublishedSlotTable.STATUS_PENDING_DELTAS
+            && blocked.pendingDeltas() == 24 && blocked.seq() == expectedLastSeq,
+            "pending deltas preserved across unpublish with exact lastSeq");
+
+        // Drain A completely; because A has no active positions, its empty ring is NOT retained.
+        java.util.ArrayList<PublishedSlotTable.Delta> drained = new java.util.ArrayList<>();
+        check(t.drainDeltas(ownerA, 64, drained) == 0 && drained.equals(peeked), "drainDeltas matches peek");
+        check(t.retainedEmptyRingSlotsForTest() == 0, "inactive owner empty ring dropped");
+
+        // Rebind A now succeeds, and draining an active owner retains its bounded ring once.
+        rA = t.publishSlot(ownerA, 0, 0, 64, 0, 1,
+            new PublishedSlotTable.SlotSpec(0, 0x3F, 0x3F, 0, 0, 64, 0L, 0, 0L, 0, 0L));
+        check(rA.ok(), "rebind A after drain");
+        check(t.applyHostInsert(0, 0, 64, 0, 0, 0, 0x111L, 0, 1, 64) == 1, "ins A after rebind");
+        check(t.drainDeltasEncoded(ownerA, 64, buf, buf.length) == 8 + 56, "drain A 1");
+        check(t.retainedEmptyRingSlotsForTest() == 16, "active owner empty ring retained (cap 16)");
+        // Draining an already-empty retained ring must not double-count retainedEmptyRingSlots.
+        check(t.drainDeltasEncoded(ownerA, 64, buf, buf.length) == 8, "drain empty A");
+        check(t.retainedEmptyRingSlotsForTest() == 16, "empty drain does not double-count");
+
+        // Reconcile past maxPendingPerOwner (32) never drops, and oversized ring (>32) is dropped when drained.
+        for (int i = 0; i < 40; i++) {
+            int cnt = (i & 1) == 0 ? 2 : 1;
+            check(t.reconcileHostSlot(0, 0, 64, 0, 0, rA.epoch(), 0x111L, 0, cnt) != null, "reconcile " + i);
+        }
+        check(t.pendingDeltasForOwner(ownerA) == 40, "reconcile keeps all 40 past soft cap");
+        check(t.retainedEmptyRingSlotsForTest() == 0, "re-activated ring removed from retained count");
+        check(t.drainDeltasEncoded(ownerA, 64, buf, buf.length) == 8 + 40 * 56, "drain 40");
+        check(t.retainedEmptyRingSlotsForTest() == 0, "oversized ring (> maxPendingPerOwner) dropped on empty");
+
+        // unloadOwner drops empty retained ring while keeping B's pending delta intact.
+        check(t.applyHostInsert(0, 0, 64, 0, 0, 0, 0x111L, 0, 1, 64) == 1, "ins A again");
+        check(t.drainDeltasEncoded(ownerA, 64, buf, buf.length) == 8 + 56, "drain A again");
+        check(t.retainedEmptyRingSlotsForTest() == 16, "retained 16");
+        check(t.unloadOwner(ownerA) == 1 && t.retainedEmptyRingSlotsForTest() == 0, "unloadOwner drops empty ring");
+        check(t.pendingDeltasForOwner(ownerB) == 1, "B delta still pending");
+        t.clearAll();
+        check(t.totalPendingDeltas() == 0 && t.retainedEmptyRingSlotsForTest() == 0, "clearAll resets all");
+    }
+
     private static void testPublishedSlotSharedFaceLayoutAndIsolation() {
         PublishedSlotTable t = new PublishedSlotTable();
         long owner = 0x99L;

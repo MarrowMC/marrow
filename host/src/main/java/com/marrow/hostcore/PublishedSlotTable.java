@@ -1,6 +1,5 @@
 package com.marrow.hostcore;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -129,6 +128,107 @@ public final class PublishedSlotTable {
 
     private record OwnerSlotKey(long ownerKey, int dim, int x, int y, int z, int slot) {}
 
+    private static final class PendingSlotState {
+        final OwnerSlotKey key;
+        int count;
+        long lastSeq;
+
+        PendingSlotState(OwnerSlotKey key) {
+            this.key = key;
+        }
+    }
+
+    /**
+     * Growable FIFO ring storing pre-encoded 56-byte delta wire records alongside their
+     * {@link PendingSlotState} reference so enqueue and {@link #drainDeltasEncoded} allocate zero
+     * per-delta objects and reconstruct zero {@link OwnerSlotKey} instances.
+     */
+    private static final class DeltaRing {
+        private static final int INITIAL_CAP = 16;
+        private static final int MAX_CAP = Integer.highestOneBit(Integer.MAX_VALUE / DELTA_WIRE_BYTES);
+
+        byte[] buf;
+        PendingSlotState[] states;
+        int cap;
+        int head;
+        int size;
+
+        DeltaRing() {
+            this.cap = INITIAL_CAP;
+            this.buf = new byte[INITIAL_CAP * DELTA_WIRE_BYTES];
+            this.states = new PendingSlotState[INITIAL_CAP];
+        }
+
+        boolean isEmpty() {
+            return size == 0;
+        }
+
+        int size() {
+            return size;
+        }
+
+        void addLast(
+            PendingSlotState ps, long seq, long epoch, long itemHash,
+            int dim, int x, int y, int z, int metaId, int delta, int newCount, int slot, int kind
+        ) {
+            if (size == cap) {
+                grow();
+            }
+            int idx = (head + size) & (cap - 1);
+            encodeDeltaFields(
+                buf, idx * DELTA_WIRE_BYTES,
+                seq, epoch, itemHash, dim, x, y, z, metaId, delta, newCount, slot, kind, 0
+            );
+            states[idx] = ps;
+            size++;
+        }
+
+        PendingSlotState pollEncoded(byte[] dst, int dstOff) {
+            int idx = head;
+            System.arraycopy(buf, idx * DELTA_WIRE_BYTES, dst, dstOff, DELTA_WIRE_BYTES);
+            PendingSlotState ps = states[idx];
+            states[idx] = null;
+            head = (idx + 1) & (cap - 1);
+            size--;
+            return ps;
+        }
+
+        Delta peekAt(int offset) {
+            int idx = (head + offset) & (cap - 1);
+            return decodeDelta(buf, idx * DELTA_WIRE_BYTES);
+        }
+
+        PendingSlotState pollState() {
+            int idx = head;
+            PendingSlotState ps = states[idx];
+            states[idx] = null;
+            head = (idx + 1) & (cap - 1);
+            size--;
+            return ps;
+        }
+
+        private void grow() {
+            if (cap >= MAX_CAP) {
+                throw new OutOfMemoryError("PublishedSlotTable delta ring capacity exceeded");
+            }
+            int nextCap = cap << 1;
+            byte[] nextBuf = new byte[nextCap * DELTA_WIRE_BYTES];
+            PendingSlotState[] nextStates = new PendingSlotState[nextCap];
+            int first = Math.min(size, cap - head);
+            System.arraycopy(buf, head * DELTA_WIRE_BYTES, nextBuf, 0, first * DELTA_WIRE_BYTES);
+            System.arraycopy(states, head, nextStates, 0, first);
+            int second = size - first;
+            if (second > 0) {
+                System.arraycopy(buf, 0, nextBuf, first * DELTA_WIRE_BYTES, second * DELTA_WIRE_BYTES);
+                System.arraycopy(states, 0, nextStates, first, second);
+            }
+            buf = nextBuf;
+            states = nextStates;
+            cap = nextCap;
+            head = 0;
+        }
+    }
+
     /** Mod-supplied specification for publishing or CAS-updating one exposed slot. */
     public record SlotSpec(
         int slot,
@@ -218,6 +318,7 @@ public final class PublishedSlotTable {
         int flags;
         long filterItemHash;
         int filterMetaId;
+        PendingSlotState pending;
 
         SlotEntry(int slot, long seq, long epoch) {
             this.slot = slot;
@@ -314,16 +415,18 @@ public final class PublishedSlotTable {
     private final HashMap<PosKey, PosEntry> positions = new HashMap<>();
     private final HashMap<ChunkKey, HashSet<PosKey>> chunkIndex = new HashMap<>();
     private final HashMap<Long, HashSet<PosKey>> ownerIndex = new HashMap<>();
-    private final HashMap<Long, ArrayDeque<Delta>> ownerDeltas = new HashMap<>();
-    private final HashMap<OwnerSlotKey, Integer> pendingByOwnerSlot = new HashMap<>();
-    private final HashMap<OwnerSlotKey, Long> lastPendingSeqByOwnerSlot = new HashMap<>();
+    private final HashMap<Long, DeltaRing> ownerDeltas = new HashMap<>();
+    private final HashMap<OwnerSlotKey, PendingSlotState> pendingByOwnerSlot = new HashMap<>();
 
     private int totalSlots;
     private int totalPendingDeltas;
+    private int retainedEmptyRingSlots;
     private long nextSeq;
     private long nextEpoch;
     private PosKey lastPosKey;
     private PosEntry lastPosEntry;
+    private long lastOwnerKey;
+    private DeltaRing lastOwnerRing;
     private volatile boolean anyActive;
 
     /** Creates a table with the canonical production bounds. */
@@ -422,7 +525,7 @@ public final class PublishedSlotTable {
 
     /** Returns the number of queued undrained deltas for {@code ownerKey}. */
     public synchronized int pendingDeltasForOwner(long ownerKey) {
-        ArrayDeque<Delta> q = ownerDeltas.get(Long.valueOf(ownerKey));
+        DeltaRing q = ownerKey == 0L ? null : findOwnerRingLocked(ownerKey);
         return q != null ? q.size() : 0;
     }
 
@@ -442,22 +545,21 @@ public final class PublishedSlotTable {
             return PublishResult.ofStatus(STATUS_NOT_OWNER);
         }
         SlotEntry cur = entry != null ? entry.get(spec.slot) : null;
-        OwnerSlotKey osk = null;
-        int pending = 0;
-        if (!pendingByOwnerSlot.isEmpty()) {
-            osk = new OwnerSlotKey(ownerKey, dim, x, y, z, spec.slot);
-            Integer pendObj = pendingByOwnerSlot.get(osk);
-            pending = pendObj != null ? pendObj.intValue() : 0;
+        PendingSlotState pendState = null;
+        if (cur != null) {
+            pendState = cur.pending;
+        } else if (!pendingByOwnerSlot.isEmpty()) {
+            pendState = pendingByOwnerSlot.get(new OwnerSlotKey(ownerKey, dim, x, y, z, spec.slot));
         }
+        int pending = pendState != null ? pendState.count : 0;
         if (pending > 0) {
             if (cur != null) {
                 return new PublishResult(
                     STATUS_PENDING_DELTAS, cur.seq, cur.epoch, cur.itemHash, cur.metaId, cur.count, pending
                 );
             }
-            Long lastSeq = lastPendingSeqByOwnerSlot.get(osk);
             return new PublishResult(
-                STATUS_PENDING_DELTAS, lastSeq != null ? lastSeq.longValue() : 0L, 0L, 0L, 0, 0, pending
+                STATUS_PENDING_DELTAS, pendState.lastSeq, 0L, 0L, 0, 0, pending
             );
         }
         if (cur != null) {
@@ -614,7 +716,9 @@ public final class PublishedSlotTable {
         if (!anyActive || ownerKey == 0L) {
             return 0;
         }
-        HashSet<PosKey> set = ownerIndex.remove(Long.valueOf(ownerKey));
+        Long ok = Long.valueOf(ownerKey);
+        HashSet<PosKey> set = ownerIndex.remove(ok);
+        dropEmptyOwnerRingLocked(ok);
         if (set == null || set.isEmpty()) {
             return 0;
         }
@@ -644,6 +748,10 @@ public final class PublishedSlotTable {
         positions.clear();
         chunkIndex.clear();
         ownerIndex.clear();
+        ownerDeltas.entrySet().removeIf(entry -> entry.getValue().isEmpty());
+        retainedEmptyRingSlots = 0;
+        lastOwnerKey = 0L;
+        lastOwnerRing = null;
         lastPosKey = null;
         lastPosEntry = null;
         totalSlots = 0;
@@ -660,7 +768,9 @@ public final class PublishedSlotTable {
         lastPosEntry = null;
         ownerDeltas.clear();
         pendingByOwnerSlot.clear();
-        lastPendingSeqByOwnerSlot.clear();
+        retainedEmptyRingSlots = 0;
+        lastOwnerKey = 0L;
+        lastOwnerRing = null;
         totalSlots = 0;
         totalPendingDeltas = 0;
         anyActive = false;
@@ -825,7 +935,7 @@ public final class PublishedSlotTable {
         if (itemHash == 0L || metaId == META_ID_INVALID || amount <= 0 || itemMaxStack <= 0) {
             return 0;
         }
-        PosEntry e = positions.get(new PosKey(dim, x, y, z));
+        PosEntry e = findPosLocked(dim, x, y, z);
         if (e == null) {
             return 0;
         }
@@ -852,7 +962,7 @@ public final class PublishedSlotTable {
         s.metaId = metaId;
         s.count += move;
         s.seq = ++nextSeq;
-        enqueueDeltaLocked(e.ownerKey, dim, x, y, z, s.slot, s.seq, s.epoch, itemHash, metaId, move, s.count, DELTA_INSERT);
+        enqueueDeltaLocked(e, s, dim, x, y, z, s.seq, s.epoch, itemHash, metaId, move, s.count, DELTA_INSERT);
         return move;
     }
 
@@ -866,7 +976,7 @@ public final class PublishedSlotTable {
         if (maxAmount <= 0) {
             return Extracted.EMPTY;
         }
-        PosEntry e = positions.get(new PosKey(dim, x, y, z));
+        PosEntry e = findPosLocked(dim, x, y, z);
         if (e == null) {
             return Extracted.EMPTY;
         }
@@ -887,7 +997,7 @@ public final class PublishedSlotTable {
             e.occupiedCount--;
         }
         s.seq = ++nextSeq;
-        enqueueDeltaLocked(e.ownerKey, dim, x, y, z, s.slot, s.seq, s.epoch, itemHash, metaId, -take, s.count, DELTA_EXTRACT);
+        enqueueDeltaLocked(e, s, dim, x, y, z, s.seq, s.epoch, itemHash, metaId, -take, s.count, DELTA_EXTRACT);
         return new Extracted(itemHash, metaId, take, s.seq, s.epoch);
     }
 
@@ -903,7 +1013,7 @@ public final class PublishedSlotTable {
         int dim, int x, int y, int z, int slot, long expectedEpoch,
         long newItemHash, int newMetaId, int newCount
     ) {
-        PosEntry e = positions.get(new PosKey(dim, x, y, z));
+        PosEntry e = findPosLocked(dim, x, y, z);
         if (e == null) {
             return null;
         }
@@ -927,7 +1037,7 @@ public final class PublishedSlotTable {
             e.occupiedCount++;
             s.seq = ++nextSeq;
             enqueueDeltaLocked(
-                e.ownerKey, dim, x, y, z, s.slot, s.seq, s.epoch,
+                e, s, dim, x, y, z, s.seq, s.epoch,
                 normItem, normMeta, normCount, normCount, DELTA_INSERT
             );
         } else if (normCount == 0) {
@@ -940,7 +1050,7 @@ public final class PublishedSlotTable {
             e.occupiedCount--;
             s.seq = ++nextSeq;
             enqueueDeltaLocked(
-                e.ownerKey, dim, x, y, z, s.slot, s.seq, s.epoch,
+                e, s, dim, x, y, z, s.seq, s.epoch,
                 oldItem, oldMeta, -oldCount, 0, DELTA_EXTRACT
             );
         } else if (s.itemHash == normItem && s.metaId == normMeta) {
@@ -948,7 +1058,7 @@ public final class PublishedSlotTable {
             s.count = normCount;
             s.seq = ++nextSeq;
             enqueueDeltaLocked(
-                e.ownerKey, dim, x, y, z, s.slot, s.seq, s.epoch,
+                e, s, dim, x, y, z, s.seq, s.epoch,
                 normItem, normMeta, diff, normCount, diff > 0 ? DELTA_INSERT : DELTA_EXTRACT
             );
         } else {
@@ -957,7 +1067,7 @@ public final class PublishedSlotTable {
             int oldCount = s.count;
             long seq1 = ++nextSeq;
             enqueueDeltaLocked(
-                e.ownerKey, dim, x, y, z, s.slot, seq1, s.epoch,
+                e, s, dim, x, y, z, seq1, s.epoch,
                 oldItem, oldMeta, -oldCount, 0, DELTA_EXTRACT
             );
             s.itemHash = normItem;
@@ -965,7 +1075,7 @@ public final class PublishedSlotTable {
             s.count = normCount;
             s.seq = ++nextSeq;
             enqueueDeltaLocked(
-                e.ownerKey, dim, x, y, z, s.slot, s.seq, s.epoch,
+                e, s, dim, x, y, z, s.seq, s.epoch,
                 normItem, normMeta, normCount, normCount, DELTA_INSERT
             );
         }
@@ -981,23 +1091,23 @@ public final class PublishedSlotTable {
         if (ownerKey == 0L) {
             return 0;
         }
-        Long ok = Long.valueOf(ownerKey);
-        ArrayDeque<Delta> q = ownerDeltas.get(ok);
+        DeltaRing q = findOwnerRingLocked(ownerKey);
         if (q == null || q.isEmpty()) {
             return 0;
         }
         int limit = Math.max(0, maxCount);
         int taken = 0;
         while (taken < limit && !q.isEmpty()) {
-            Delta d = q.pollFirst();
+            Delta d = q.peekAt(0);
+            PendingSlotState ps = q.pollState();
             totalPendingDeltas--;
-            decrementPendingSlotLocked(ownerKey, d);
+            decrementPendingSlotLocked(ps);
             out.add(d);
             taken++;
         }
         int rem = q.size();
-        if (rem == 0) {
-            ownerDeltas.remove(ok);
+        if (taken > 0 && rem == 0) {
+            onOwnerRingEmptiedLocked(ownerKey, q);
         }
         return rem;
     }
@@ -1013,21 +1123,19 @@ public final class PublishedSlotTable {
         }
         int maxByBuf = (outCap - DRAIN_RESP_HEADER_BYTES) / DELTA_WIRE_BYTES;
         int want = Math.min(Math.max(0, maxCount), Math.min(MAX_DRAIN_PER_CALL, maxByBuf));
-        Long ok = Long.valueOf(ownerKey);
-        ArrayDeque<Delta> q = ownerKey == 0L ? null : ownerDeltas.get(ok);
+        DeltaRing q = ownerKey == 0L ? null : findOwnerRingLocked(ownerKey);
         int written = 0;
         if (q != null && !q.isEmpty()) {
             while (written < want && !q.isEmpty()) {
-                Delta d = q.pollFirst();
+                PendingSlotState ps = q.pollEncoded(out, DRAIN_RESP_HEADER_BYTES + written * DELTA_WIRE_BYTES);
                 totalPendingDeltas--;
-                decrementPendingSlotLocked(ownerKey, d);
-                encodeDelta(out, DRAIN_RESP_HEADER_BYTES + written * DELTA_WIRE_BYTES, d);
+                decrementPendingSlotLocked(ps);
                 written++;
             }
         }
         int rem = q != null ? q.size() : 0;
-        if (q != null && rem == 0) {
-            ownerDeltas.remove(ok);
+        if (written > 0 && rem == 0) {
+            onOwnerRingEmptiedLocked(ownerKey, q);
         }
         putLe32(out, 0, written);
         putLe32(out, 4, rem);
@@ -1036,8 +1144,20 @@ public final class PublishedSlotTable {
 
     /** Returns a non-destructive copy of {@code ownerKey}'s pending deltas for conservation tests. */
     synchronized List<Delta> peekPendingDeltasForTest(long ownerKey) {
-        ArrayDeque<Delta> q = ownerDeltas.get(Long.valueOf(ownerKey));
-        return q == null ? List.of() : new ArrayList<>(q);
+        DeltaRing q = ownerKey == 0L ? null : findOwnerRingLocked(ownerKey);
+        if (q == null || q.isEmpty()) {
+            return List.of();
+        }
+        ArrayList<Delta> copy = new ArrayList<>(q.size());
+        for (int i = 0; i < q.size(); i++) {
+            copy.add(q.peekAt(i));
+        }
+        return copy;
+    }
+
+    /** Returns the number of retained empty delta-ring slots across active owners (for tests). */
+    synchronized int retainedEmptyRingSlotsForTest() {
+        return retainedEmptyRingSlots;
     }
 
     private static boolean faceAllowed(int mask, int face) {
@@ -1065,36 +1185,87 @@ public final class PublishedSlotTable {
         return true;
     }
 
+    private DeltaRing findOwnerRingLocked(long ownerKey) {
+        if (lastOwnerRing != null && lastOwnerKey == ownerKey) {
+            return lastOwnerRing;
+        }
+        DeltaRing q = ownerDeltas.get(Long.valueOf(ownerKey));
+        if (q != null) {
+            lastOwnerKey = ownerKey;
+            lastOwnerRing = q;
+        }
+        return q;
+    }
+
+    private void onOwnerRingEmptiedLocked(long ownerKey, DeltaRing q) {
+        Long ok = Long.valueOf(ownerKey);
+        if (q.cap <= maxPendingPerOwner
+                && retainedEmptyRingSlots <= maxPendingSoft - q.cap
+                && ownerIndex.containsKey(ok)) {
+            q.head = 0;
+            retainedEmptyRingSlots += q.cap;
+            return;
+        }
+        ownerDeltas.remove(ok);
+        if (lastOwnerRing == q) {
+            lastOwnerKey = 0L;
+            lastOwnerRing = null;
+        }
+    }
+
+    private void dropEmptyOwnerRingLocked(Long ok) {
+        DeltaRing q = ownerDeltas.get(ok);
+        if (q != null && q.isEmpty()) {
+            ownerDeltas.remove(ok);
+            retainedEmptyRingSlots -= q.cap;
+            if (lastOwnerRing == q) {
+                lastOwnerKey = 0L;
+                lastOwnerRing = null;
+            }
+        }
+    }
+
     private boolean canAcceptDeltaLocked(long ownerKey, int needed) {
         if (totalPendingDeltas + needed > maxPendingSoft) {
             return false;
         }
-        ArrayDeque<Delta> q = ownerDeltas.get(Long.valueOf(ownerKey));
+        DeltaRing q = findOwnerRingLocked(ownerKey);
         int cur = q != null ? q.size() : 0;
         return cur + needed <= maxPendingPerOwner;
     }
 
     private void enqueueDeltaLocked(
-        long ownerKey, int dim, int x, int y, int z, int slot,
+        PosEntry e, SlotEntry s, int dim, int x, int y, int z,
         long seq, long epoch, long itemHash, int metaId, int delta, int newCount, int kind
     ) {
-        Delta d = new Delta(seq, epoch, itemHash, dim, x, y, z, metaId, delta, newCount, slot, kind, 0);
-        ownerDeltas.computeIfAbsent(Long.valueOf(ownerKey), _ -> new ArrayDeque<>()).addLast(d);
+        long ownerKey = e.ownerKey;
+        DeltaRing q = findOwnerRingLocked(ownerKey);
+        if (q == null) {
+            q = new DeltaRing();
+            ownerDeltas.put(Long.valueOf(ownerKey), q);
+            lastOwnerKey = ownerKey;
+            lastOwnerRing = q;
+        } else if (q.isEmpty()) {
+            retainedEmptyRingSlots -= q.cap;
+        }
+        PendingSlotState ps = s.pending;
+        if (ps == null) {
+            ps = new PendingSlotState(new OwnerSlotKey(ownerKey, dim, x, y, z, s.slot));
+            s.pending = ps;
+        }
+        if (ps.count == 0) {
+            pendingByOwnerSlot.put(ps.key, ps);
+        }
+        ps.count++;
+        ps.lastSeq = seq;
+        q.addLast(ps, seq, epoch, itemHash, dim, x, y, z, metaId, delta, newCount, s.slot, kind);
         totalPendingDeltas++;
-        OwnerSlotKey osk = new OwnerSlotKey(ownerKey, dim, x, y, z, slot);
-        Integer prev = pendingByOwnerSlot.get(osk);
-        pendingByOwnerSlot.put(osk, Integer.valueOf(prev != null ? prev.intValue() + 1 : 1));
-        lastPendingSeqByOwnerSlot.put(osk, Long.valueOf(seq));
     }
 
-    private void decrementPendingSlotLocked(long ownerKey, Delta d) {
-        OwnerSlotKey osk = new OwnerSlotKey(ownerKey, d.dim, d.x, d.y, d.z, d.slot);
-        Integer prev = pendingByOwnerSlot.get(osk);
-        if (prev == null || prev.intValue() <= 1) {
-            pendingByOwnerSlot.remove(osk);
-            lastPendingSeqByOwnerSlot.remove(osk);
-        } else {
-            pendingByOwnerSlot.put(osk, Integer.valueOf(prev.intValue() - 1));
+    private void decrementPendingSlotLocked(PendingSlotState ps) {
+        if (ps != null && --ps.count <= 0) {
+            ps.count = 0;
+            pendingByOwnerSlot.remove(ps.key);
         }
     }
 
@@ -1142,6 +1313,7 @@ public final class PublishedSlotTable {
             set.remove(pk);
             if (set.isEmpty()) {
                 ownerIndex.remove(ok);
+                dropEmptyOwnerRingLocked(ok);
             }
         }
     }
@@ -1220,19 +1392,29 @@ public final class PublishedSlotTable {
 
     /** Encodes a 56-byte {@link Delta} into {@code dst} at {@code off}. */
     public static int encodeDelta(byte[] dst, int off, Delta d) {
-        putLe64(dst, off, d.seq);
-        putLe64(dst, off + 8, d.epoch);
-        putLe64(dst, off + 16, d.itemHash);
-        putLe32(dst, off + 24, d.dim);
-        putLe32(dst, off + 28, d.x);
-        putLe32(dst, off + 32, d.y);
-        putLe32(dst, off + 36, d.z);
-        putLe32(dst, off + 40, d.metaId);
-        putLe32(dst, off + 44, d.delta);
-        putLe32(dst, off + 48, d.newCount);
-        putLe16(dst, off + 52, d.slot);
-        dst[off + 54] = (byte) d.kind;
-        dst[off + 55] = (byte) d.flags;
+        return encodeDeltaFields(
+            dst, off, d.seq, d.epoch, d.itemHash,
+            d.dim, d.x, d.y, d.z, d.metaId, d.delta, d.newCount, d.slot, d.kind, d.flags
+        );
+    }
+
+    private static int encodeDeltaFields(
+        byte[] dst, int off, long seq, long epoch, long itemHash,
+        int dim, int x, int y, int z, int metaId, int delta, int newCount, int slot, int kind, int flags
+    ) {
+        putLe64(dst, off, seq);
+        putLe64(dst, off + 8, epoch);
+        putLe64(dst, off + 16, itemHash);
+        putLe32(dst, off + 24, dim);
+        putLe32(dst, off + 28, x);
+        putLe32(dst, off + 32, y);
+        putLe32(dst, off + 36, z);
+        putLe32(dst, off + 40, metaId);
+        putLe32(dst, off + 44, delta);
+        putLe32(dst, off + 48, newCount);
+        putLe16(dst, off + 52, slot);
+        dst[off + 54] = (byte) kind;
+        dst[off + 55] = (byte) flags;
         return DELTA_WIRE_BYTES;
     }
 
