@@ -2095,13 +2095,18 @@ priv fn check_load_from_workspace(
             cli_err_out(as_json, "workspace member '${m}' missing package.blood (${pf})")
             return -1i32
         }
-        let mod_flag: bool = m.starts_with("mods/") || m.starts_with("examples/")
-        let exp_tier: Option<u32> = if m.starts_with("kits/") {
-            .Some(5u32)
-        } else if mod_flag {
-            .Some(6u32)
-        } else {
-            .None
+        let is_first_party_path: bool = m.starts_with("packages/") || m == "cli" || m.starts_with("cli/")
+        let mod_flag: bool = false
+        let exp_tier: Option<u32> = .None
+        if m.starts_with("kits/") {
+            exp_tier = .Some(5u32)
+        } else if m.starts_with("mods/") || m.starts_with("examples/") {
+            mod_flag = true
+            exp_tier = .Some(6u32)
+        } else if !is_first_party_path && fs_exists(pjoin(mdir, "marrow.blood")) && !fs_is_dir(pjoin(mdir, "marrow.blood")) {
+            let mk: (bool, Option<u32>) = check_root_pkg_kind(mdir)
+            mod_flag = mk.0
+            exp_tier = mk.1
         }
         if !check_add_pkg_dir(mdir, pbase(m), mod_flag, exp_tier, as_json, mut names, mut tiers, mut is_mod, mut raw_deps, mut pkg_dirs) {
             return -1i32
@@ -4889,5 +4894,50 @@ test "check_workspace_multimod_resolves_sdk_deps_and_rejects_unknown" {
         assert cmd_check(["check", base.clone(), "--strict-wiring", "--json"]) == 1u8
         let j4: str = install_capture_take(out_cap)
         assert is_valid_json_text(j4.trim()) && j4.contains("unknown package 'no_such_pkg_2451'")
+    }
+}
+
+test "check_workspace_custom_member_dir_uses_manifest_tier" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2880-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let r0: str = pjoin(base, "sources/reef_0")
+        let r1: str = pjoin(base, "sources/reef_1")
+        assert fs_mkdir_all(r0) && fs_mkdir_all(r1)
+        assert fs_write_text(pjoin(base, "workspace.blood"), "Workspace {\n    members: [\"sources/reef_0\", \"sources/reef_1\"]\n}\n")
+        assert fs_write_text(pjoin(r0, "marrow.blood"), "Mod {\n    id: \"reef-0\"\n    name: \"Reef 0\"\n    version: \"0.1.0\"\n    sdk: \"^0.3.23\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(r0, "package.blood"), "Package {\n    name: \"reef_0\"\n    caps: []\n    unloaded: [\"sources/reef_0/marrow.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(r0, "lib.blood"), "namespace reef_0\npub fn zone() -> u32 { 0u32 }\n")
+        assert fs_write_text(pjoin(r1, "marrow.blood"), "Mod {\n    id: \"reef-1\"\n    name: \"Reef 1\"\n    version: \"0.1.0\"\n    sdk: \"^0.3.23\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(r1, "package.blood"), "Package {\n    name: \"reef_1\"\n    caps: []\n    unloaded: [\"sources/reef_1/marrow.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(r1, "lib.blood"), "namespace reef_1\npub fn zone() -> u32 { 1u32 }\n")
+
+        assert cmd_check(["check", base.clone(), "--strict-wiring", "--json"]) == 0u8
+        let j_ok: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j_ok.trim()) && j_ok.contains("\"ok\":true") && j_ok.contains("\"packages\":2") && j_ok.contains("\"edges\":0")
+
+        // A custom-path member WITHOUT marrow.blood and outside known first-party packages is still rejected.
+        let r2: str = pjoin(base, "sources/plain_lib")
+        assert fs_mkdir_all(r2)
+        assert fs_write_text(pjoin(r2, "package.blood"), "Package { name: \"plain_lib\", caps: [], deps: [] }\n")
+        assert fs_write_text(pjoin(base, "workspace.blood"), "Workspace {\n    members: [\"sources/reef_0\", \"sources/plain_lib\"]\n}\n")
+        assert cmd_check(["check", base.clone(), "--strict-wiring", "--json"]) == 1u8
+        let j_bad: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j_bad.trim()) && j_bad.contains("unknown Marrow package tier for 'plain_lib'")
+        assert install_capture_take(err_cap).len() == 0u64
     }
 }
