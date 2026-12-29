@@ -192,6 +192,14 @@ public final class HostQueryCodec {
     public static final int SCOREBOARD_PAGE_STATUS_TOO_SMALL = 2;
     /** {@link #OP_SCOREBOARD_PAGE} status: {@code first_entry} exceeds total entry count. */
     public static final int SCOREBOARD_PAGE_STATUS_OUT_OF_RANGE = 3;
+    /** Internal: lazily allocate a sideband ring (or pair) on first use without re-entrant {@code setConfig}. */
+    public static final int OP_ENSURE_SIDEBAND_RING = 60;
+    /** Request byte size for {@link #OP_ENSURE_SIDEBAND_RING}: {@code kind: u32}. */
+    public static final int ENSURE_SIDEBAND_REQ_BYTES = 4;
+    /** Reply byte size for {@link #OP_ENSURE_SIDEBAND_RING}: {@code addr0, len0, addr1, len1} (all {@code u64} LE). */
+    public static final int ENSURE_SIDEBAND_REPLY_BYTES = 32;
+    /** {@link #OP_ENSURE_SIDEBAND_RING} kind: {@code MWQ1} async world-query req/resp rings. */
+    public static final int SIDEBAND_KIND_WORLD_QUERY = 1;
 
     /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
     public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;

@@ -413,9 +413,43 @@ priv fn wq_drop_pending_reqs_for_slot(mut st: WorldQueryState, mod_slot: u32) {
     }
 }
 
+/// `HostQueryCodec.OP_ENSURE_SIDEBAND_RING = 60`.
+pub const HQ_ENSURE_SIDEBAND_RING: u32 = 60u32
+/// `HostQueryCodec.SIDEBAND_KIND_WORLD_QUERY = 1`.
+pub const SIDEBAND_KIND_WORLD_QUERY: u32 = 1u32
+
+/// Synchronously asks the host to lazily allocate a sideband ring (or pair) on first use,
+/// returning `(addr0, len0, addr1, len1)` or all zeros when no host query handler is bound.
+priv fn rt_ensure_sideband_ring(kind: u32) -> (u64, u64, u64, u64) needs { sys.SysC } {
+    let req: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut req, 0u64, kind)
+    let resp: [u8; 32] = [0u8; 32]
+    let rc: i64 = sys.SysC.msys_host_query_call(HQ_ENSURE_SIDEBAND_RING, req, mut resp)
+    if rc != 32i64 {
+        return (0u64, 0u64, 0u64, 0u64)
+    }
+    (
+        wire.get_u64_le(resp, 0u64),
+        wire.get_u64_le(resp, 8u64),
+        wire.get_u64_le(resp, 16u64),
+        wire.get_u64_le(resp, 24u64),
+    )
+}
+
 priv fn wq_flush_in(mut st: WorldQueryState) -> u64 needs { sys.SysC } {
     if st.pending_ctrl.is_empty() && st.pending_reqs.is_empty() {
         return 0u64
+    }
+    if st.req_ring_addr == 0u64 && !st.pending_reqs.is_empty() {
+        let (qa, ql, ra, rl) = rt_ensure_sideband_ring(SIDEBAND_KIND_WORLD_QUERY)
+        if qa != 0u64 && ql != 0u64 {
+            st.req_ring_addr = qa
+            st.req_ring_len = ql
+        }
+        if ra != 0u64 && rl != 0u64 && st.resp_ring_addr == 0u64 {
+            st.resp_ring_addr = ra
+            st.resp_ring_len = rl
+        }
     }
     let addr: u64 = st.req_ring_addr
     let rlen: u64 = st.req_ring_len

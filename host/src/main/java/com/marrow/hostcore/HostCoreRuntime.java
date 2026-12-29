@@ -14358,6 +14358,41 @@ public final class HostCoreRuntime {
         }
     }
 
+    /**
+     * Handles {@link HostQueryCodec#OP_ENSURE_SIDEBAND_RING} ({@code 4 B} LE {@code kind: u32} ->
+     * {@code 32 B} LE {@code addr0, len0, addr1, len1}). Allocates the requested lazy sideband
+     * ring(s) on first use without calling {@code backend.setConfig} re-entrantly during a native
+     * dispatch; {@code publishPending} stays set so the next pre-dispatch pass also publishes the
+     * config key.
+     */
+    long handleEnsureSidebandRingQuery(byte[] in, byte[] out) {
+        if (shutdownDone || in == null || out == null
+            || in.length != HostQueryCodec.ENSURE_SIDEBAND_REQ_BYTES
+            || out.length < HostQueryCodec.ENSURE_SIDEBAND_REPLY_BYTES) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        int kind = PlayerOpsCodec.le32(in, 0);
+        DualSpscRing r0;
+        DualSpscRing r1 = null;
+        switch (kind) {
+            case HostQueryCodec.SIDEBAND_KIND_WORLD_QUERY -> {
+                r0 = worldQueryReq.ensure();
+                r1 = worldQueryResp.ensure();
+                if (r0 == null || r1 == null) {
+                    return HostQueryCodec.ERR_NOT_FOUND;
+                }
+            }
+            default -> {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+        }
+        ComponentInternBridge.putI64Le(out, 0, r0.address());
+        ComponentInternBridge.putI64Le(out, 8, r0.region().byteSize());
+        ComponentInternBridge.putI64Le(out, 16, r1 != null ? r1.address() : 0L);
+        ComponentInternBridge.putI64Le(out, 24, r1 != null ? r1.region().byteSize() : 0L);
+        return HostQueryCodec.ENSURE_SIDEBAND_REPLY_BYTES;
+    }
+
     /** Installs or clears the synchronous host-query handler for native item/tooltip queries. */
     public void setHostQueryHandler(HostQueryCodec.Handler handler) {
         this.hostQueryHandler = handler;
@@ -14386,6 +14421,9 @@ public final class HostCoreRuntime {
             }
             if (op == HostQueryCodec.OP_FILES_WRITE_CONFIG) {
                 return ModExportWriter.handleConfigHostQuery(gameDir(), in, out);
+            }
+            if (op == HostQueryCodec.OP_ENSURE_SIDEBAND_RING) {
+                return handleEnsureSidebandRingQuery(in, out);
             }
             HostQueryCodec.Handler cur = this.hostQueryHandler;
             return cur != null ? cur.handle(op, in, out) : HostQueryCodec.ERR_NOT_FOUND;

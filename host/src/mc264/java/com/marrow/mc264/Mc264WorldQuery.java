@@ -785,9 +785,6 @@ public final class Mc264WorldQuery {
             return;
         }
         syncPolicyAndEpoch();
-        if (runtime.isWorldReadActive()) {
-            runtime.ensureWorldQueryRings();
-        }
     }
 
     /** Called on the server thread immediately before dispatching {@code HOOK_SERVER_TICK}. */
@@ -801,9 +798,6 @@ public final class Mc264WorldQuery {
         }
         syncPolicyAndEpoch();
         updateMspt(srv);
-        if (wrActive) {
-            runtime.ensureWorldQueryRings();
-        }
         if (runtime.isWorldQueryAllocated()) {
             flushResponses();
             processDeferredLoaded(srv);

@@ -3381,6 +3381,37 @@ public final class HostCoreRuntimeTest {
             check(rt.init(0L), "i476: dedicated init");
             check(!rt.hasActiveExtHooks(), "i476: no ext hooks initially");
             check(!rt.beginEntityEventHit(), "i476: beginEntityEventHit false when unsubscribed");
+            // #3325: OP_ENSURE_SIDEBAND_RING lazily allocates MWQ1 rings on first demand, stays idempotent,
+            // and rejects malformed requests/unknown kinds without allocating.
+            {
+                HostCoreRuntime qrt = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3325-wq"), HostAbi.MC_26_4_1, true, false, true);
+                try {
+                    byte[] req = new byte[4];
+                    byte[] out = new byte[32];
+                    checkEq(HostQueryCodec.ERR_NOT_FOUND, qrt.handleEnsureSidebandRingQuery(null, out), "i3325: null in");
+                    checkEq(HostQueryCodec.ERR_NOT_FOUND, qrt.handleEnsureSidebandRingQuery(new byte[3], out), "i3325: short in");
+                    checkEq(HostQueryCodec.ERR_NOT_FOUND, qrt.handleEnsureSidebandRingQuery(req, new byte[31]), "i3325: short out");
+                    checkEq(HostQueryCodec.ERR_NOT_FOUND, qrt.handleEnsureSidebandRingQuery(req, out), "i3325: kind 0 rejected");
+                    check(!qrt.isWorldQueryAllocated(), "i3325: still unallocated after bad calls");
+                    PlayerOpsCodec.putLe32(req, 0, HostQueryCodec.SIDEBAND_KIND_WORLD_QUERY);
+                    checkEq(32L, qrt.handleEnsureSidebandRingQuery(req, out), "i3325: ensure returns 32 B");
+                    check(qrt.isWorldQueryAllocated(), "i3325: allocated on demand");
+                    long a0 = java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(0);
+                    long l0 = java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(8);
+                    long a1 = java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(16);
+                    long l1 = java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(24);
+                    checkEq(qrt.worldQueryReqRingAddress(), a0, "i3325: req addr matches");
+                    checkEq(qrt.worldQueryRespRingAddress(), a1, "i3325: resp addr matches");
+                    checkEq(1_048_768L, l0, "i3325: req region 1 MiB + hdr");
+                    checkEq(16_777_408L, l1, "i3325: resp region 16 MiB + hdr");
+                    byte[] out2 = new byte[32];
+                    checkEq(32L, qrt.handleEnsureSidebandRingQuery(req, out2), "i3325: second ensure ok");
+                    check(Arrays.equals(out, out2), "i3325: idempotent addresses");
+                } finally {
+                    qrt.shutdown();
+                }
+            }
             // #3329: client runtime starts with 64 KiB bootstrap serverCmd ring and promotes to 8 MiB
             // on local server start (preserving FIFO records and updating HF_SERVER_CMD_RING_ADDR);
             // dedicated server starts at full 8 MiB immediately.
