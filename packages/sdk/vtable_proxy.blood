@@ -14586,13 +14586,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if mod_mask != 0u16 && !supports_mods {
                 return false
             }
+            let old_kt: u8 = st.keybinds.entries[idx].info.key_type
+            let old_kc: i32 = st.keybinds.entries[idx].info.key_code
+            let old_mm: u16 = st.keybinds.entries[idx].info.mod_mask
             let (kn, kl): (str, str) = sim_keybind_lookup_key_labels(st.keybinds.known_keys.view_of(), key_type, key_code)
             st.keybinds.entries[idx].info.key_type = key_type
             st.keybinds.entries[idx].info.key_code = key_code
             st.keybinds.entries[idx].info.mod_mask = mod_mask
             st.keybinds.entries[idx].key_name = move kn
             st.keybinds.entries[idx].key_label = move kl
-            sim_recompute_keybind_flags(mut st.keybinds.entries)
+            sim_recompute_keybind_flags_for_edit(mut st.keybinds.entries, idx, old_kt, old_kc, old_mm)
             st.keybinds.revision = if st.keybinds.revision == 0u64 { 1u64 } else { st.keybinds.revision + 1u64 }
             true
         })
@@ -14606,6 +14609,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let .Some(idx) = sim_keybind_find_index(st.keybinds.entries.view_of(), id_hash) else {
                 return false
             }
+            let old_kt: u8 = st.keybinds.entries[idx].info.key_type
+            let old_kc: i32 = st.keybinds.entries[idx].info.key_code
+            let old_mm: u16 = st.keybinds.entries[idx].info.mod_mask
             let dkt: u8 = st.keybinds.entries[idx].info.default_key_type
             let dkc: i32 = st.keybinds.entries[idx].info.default_key_code
             let dmm: u16 = st.keybinds.entries[idx].info.default_mod_mask
@@ -14616,7 +14622,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.keybinds.entries[idx].info.mod_mask = dmm
             st.keybinds.entries[idx].key_name = move dkn
             st.keybinds.entries[idx].key_label = move dkl
-            sim_recompute_keybind_flags(mut st.keybinds.entries)
+            sim_recompute_keybind_flags_for_edit(mut st.keybinds.entries, idx, old_kt, old_kc, old_mm)
             st.keybinds.revision = if st.keybinds.revision == 0u64 { 1u64 } else { st.keybinds.revision + 1u64 }
             true
         })

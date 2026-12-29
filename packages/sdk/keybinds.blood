@@ -535,40 +535,146 @@ pub fn SimKeybindsState.new() -> SimKeybindsState {
     }
 }
 
-/// Recomputes `KEYBIND_FLAG_DEFAULT`, `KEYBIND_FLAG_UNBOUND`, and `KEYBIND_FLAG_CONFLICT` across `entries`.
+@derive(Copy, Eq)
+priv struct SimChordCtxCounts {
+    priv ingame: u32
+    priv gui: u32
+    priv other: u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_keybind_chord_key(key_type: u8, key_code: i32, mod_mask: u16) -> u64 {
+    let kt: u64 = key_type.to_u64() << 48u64
+    let mm: u64 = mod_mask.to_u64() << 32u64
+    let kc: u64 = key_code.to_i64().to_u64() & 0xFFFF_FFFFu64
+    kt | mm | kc
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_keybind_is_unbound(key_type: u8, key_code: i32) -> bool {
+    key_type == KEY_TYPE_KEYBOARD && key_code == 0i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_chord_counts_add(c: SimChordCtxCounts, ctx: u8) -> SimChordCtxCounts {
+    if ctx == KEYBIND_CTX_INGAME {
+        SimChordCtxCounts { ingame: c.ingame + 1u32, gui: c.gui, other: c.other }
+    } else if ctx == KEYBIND_CTX_GUI {
+        SimChordCtxCounts { ingame: c.ingame, gui: c.gui + 1u32, other: c.other }
+    } else {
+        SimChordCtxCounts { ingame: c.ingame, gui: c.gui, other: c.other + 1u32 }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_chord_counts_conflicts(c: SimChordCtxCounts, ctx: u8) -> bool {
+    // Matches keybind_contexts_overlap: only INGAME vs GUI is disjoint; all other pairs overlap.
+    if ctx == KEYBIND_CTX_INGAME {
+        c.ingame + c.other >= 2u32
+    } else if ctx == KEYBIND_CTX_GUI {
+        c.gui + c.other >= 2u32
+    } else {
+        c.ingame + c.gui + c.other >= 2u32
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_keybind_base_flags(info: KeybindInfo) -> u32 {
+    let base: u32 = info.flags & (~(KEYBIND_FLAG_DEFAULT | KEYBIND_FLAG_UNBOUND | KEYBIND_FLAG_CONFLICT))
+    let unbound: bool = sim_keybind_is_unbound(info.key_type, info.key_code)
+    let is_def: bool = info.key_type == info.default_key_type
+        && info.key_code == info.default_key_code
+        && info.mod_mask == info.default_mod_mask
+    let fl: u32 = base
+    if unbound { fl = fl | KEYBIND_FLAG_UNBOUND }
+    if is_def { fl = fl | KEYBIND_FLAG_DEFAULT }
+    fl
+}
+
+/// Recomputes `KEYBIND_FLAG_DEFAULT`, `KEYBIND_FLAG_UNBOUND`, and `KEYBIND_FLAG_CONFLICT` across `entries` in `O(N)`.
 pub fn sim_recompute_keybind_flags(mut entries: Vec<SimKeybindEntry>) {
     let n: u64 = entries.len()
+    let counts: Map<u64, SimChordCtxCounts> = Map.new<u64, SimChordCtxCounts>()
+    let zero: SimChordCtxCounts = SimChordCtxCounts { ingame: 0u32, gui: 0u32, other: 0u32 }
     let i: u64 = 0u64
     while i < n {
         let info: KeybindInfo = entries[i].info
-        let base: u32 = info.flags & (~(KEYBIND_FLAG_DEFAULT | KEYBIND_FLAG_UNBOUND | KEYBIND_FLAG_CONFLICT))
-        let unbound: bool = info.key_type == KEY_TYPE_KEYBOARD && info.key_code == 0i32
-        let is_def: bool = info.key_type == info.default_key_type
-            && info.key_code == info.default_key_code
-            && info.mod_mask == info.default_mod_mask
-        let fl: u32 = base
-        if unbound { fl = fl | KEYBIND_FLAG_UNBOUND }
-        if is_def { fl = fl | KEYBIND_FLAG_DEFAULT }
+        let fl: u32 = sim_keybind_base_flags(info)
         entries[i].info.flags = fl
+        if (fl & KEYBIND_FLAG_UNBOUND) == 0u32 {
+            let key: u64 = sim_keybind_chord_key(info.key_type, info.key_code, info.mod_mask)
+            let prev: SimChordCtxCounts = counts.get(key) ?? zero
+            let _ = counts.insert(key, sim_chord_counts_add(prev, info.context))
+        }
         i += 1u64
     }
     i = 0u64
     while i < n {
-        let a: KeybindInfo = entries[i].info
-        if (a.flags & KEYBIND_FLAG_UNBOUND) == 0u32 {
-            let j: u64 = i + 1u64
-            while j < n {
-                let b: KeybindInfo = entries[j].info
-                if (b.flags & KEYBIND_FLAG_UNBOUND) == 0u32
-                    && a.key_type == b.key_type
-                    && a.key_code == b.key_code
-                    && a.mod_mask == b.mod_mask
-                    && keybind_contexts_overlap(a.context, b.context)
-                {
-                    entries[i].info.flags = entries[i].info.flags | KEYBIND_FLAG_CONFLICT
-                    entries[j].info.flags = entries[j].info.flags | KEYBIND_FLAG_CONFLICT
-                }
-                j += 1u64
+        let info: KeybindInfo = entries[i].info
+        if (info.flags & KEYBIND_FLAG_UNBOUND) == 0u32 {
+            let key: u64 = sim_keybind_chord_key(info.key_type, info.key_code, info.mod_mask)
+            let c: SimChordCtxCounts = counts.get(key) ?? zero
+            if sim_chord_counts_conflicts(c, info.context) {
+                entries[i].info.flags = info.flags | KEYBIND_FLAG_CONFLICT
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Updates `KEYBIND_FLAG_DEFAULT`, `KEYBIND_FLAG_UNBOUND`, and `KEYBIND_FLAG_CONFLICT` after editing
+/// only `entries[idx]` from `(old_kt, old_kc, old_mm)` to its current chord, in `O(N)` with zero
+/// heap allocations (and `O(1)` when the chord is unchanged).
+@budget(max_heap_allocs: 0)
+priv fn sim_recompute_keybind_flags_for_edit(
+    mut entries: Vec<SimKeybindEntry>,
+    idx: u64,
+    old_kt: u8,
+    old_kc: i32,
+    old_mm: u16,
+) {
+    let n: u64 = entries.len()
+    if idx >= n {
+        return
+    }
+    let cur: KeybindInfo = entries[idx].info
+    let prev_conflict: u32 = cur.flags & KEYBIND_FLAG_CONFLICT
+    let base_fl: u32 = sim_keybind_base_flags(cur)
+    let old_bound: bool = !sim_keybind_is_unbound(old_kt, old_kc)
+    let new_bound: bool = (base_fl & KEYBIND_FLAG_UNBOUND) == 0u32
+    let old_key: u64 = sim_keybind_chord_key(old_kt, old_kc, old_mm)
+    let new_key: u64 = sim_keybind_chord_key(cur.key_type, cur.key_code, cur.mod_mask)
+    if old_bound == new_bound && (!new_bound || old_key == new_key) {
+        entries[idx].info.flags = if new_bound { base_fl | prev_conflict } else { base_fl }
+        return
+    }
+    entries[idx].info.flags = base_fl
+    let old_c: SimChordCtxCounts = SimChordCtxCounts { ingame: 0u32, gui: 0u32, other: 0u32 }
+    let new_c: SimChordCtxCounts = SimChordCtxCounts { ingame: 0u32, gui: 0u32, other: 0u32 }
+    let i: u64 = 0u64
+    while i < n {
+        let info: KeybindInfo = entries[i].info
+        if (info.flags & KEYBIND_FLAG_UNBOUND) == 0u32 {
+            let k: u64 = sim_keybind_chord_key(info.key_type, info.key_code, info.mod_mask)
+            if old_bound && k == old_key {
+                old_c = sim_chord_counts_add(old_c, info.context)
+            } else if new_bound && k == new_key {
+                new_c = sim_chord_counts_add(new_c, info.context)
+            }
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < n {
+        let info: KeybindInfo = entries[i].info
+        if (info.flags & KEYBIND_FLAG_UNBOUND) == 0u32 {
+            let k: u64 = sim_keybind_chord_key(info.key_type, info.key_code, info.mod_mask)
+            if old_bound && k == old_key {
+                let fl: u32 = info.flags & (~KEYBIND_FLAG_CONFLICT)
+                entries[i].info.flags = if sim_chord_counts_conflicts(old_c, info.context) { fl | KEYBIND_FLAG_CONFLICT } else { fl }
+            } else if new_bound && k == new_key {
+                let fl: u32 = info.flags & (~KEYBIND_FLAG_CONFLICT)
+                entries[i].info.flags = if sim_chord_counts_conflicts(new_c, info.context) { fl | KEYBIND_FLAG_CONFLICT } else { fl }
             }
         }
         i += 1u64

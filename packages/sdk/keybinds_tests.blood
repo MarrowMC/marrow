@@ -711,3 +711,145 @@ test "issue_2826_sim_host_keybind_and_known_key_text_cap_1024" {
         assert kbuf[2048u64] == 0xDDu8
     }
 }
+
+priv fn i2831_mk(id_h: u64, kt: u8, kc: i32, mm: u16, ctx: u8) -> SimKeybindEntry {
+    let info: KeybindInfo = keybind_info_empty()
+    info.id_hash = id_h
+    info.category_hash = 0x3000u64
+    info.flags = KEYBIND_FLAG_MOD | KEYBIND_FLAG_SUPPORTS_MODS
+    info.key_type = kt
+    info.default_key_type = kt
+    info.key_code = kc
+    info.default_key_code = kc
+    info.mod_mask = mm
+    info.default_mod_mask = mm
+    info.context = ctx
+    SimKeybindEntry {
+        info: info,
+        def_id_hash: 0u64,
+        name_key: "key.test.k",
+        display_name: "K",
+        category_key: "key.category.test",
+        category_label: "Test",
+        key_name: "key.keyboard.k",
+        key_label: "K",
+        default_key_name: "key.keyboard.k",
+        default_key_label: "K",
+    }
+}
+
+priv fn i2831_assert_matches_oracle(entries: [SimKeybindEntry]) {
+    let n: u64 = entries.len()
+    let i: u64 = 0u64
+    while i < n {
+        let a: KeybindInfo = entries[i].info
+        let want_unbound: bool = a.key_type == KEY_TYPE_KEYBOARD && a.key_code == 0i32
+        let want_def: bool = a.key_type == a.default_key_type
+            && a.key_code == a.default_key_code
+            && a.mod_mask == a.default_mod_mask
+        let want_conflict: bool = false
+        if !want_unbound {
+            let j: u64 = 0u64
+            while j < n {
+                if j != i {
+                    let b: KeybindInfo = entries[j].info
+                    let b_unbound: bool = b.key_type == KEY_TYPE_KEYBOARD && b.key_code == 0i32
+                    if !b_unbound
+                        && a.key_type == b.key_type
+                        && a.key_code == b.key_code
+                        && a.mod_mask == b.mod_mask
+                        && keybind_contexts_overlap(a.context, b.context)
+                    {
+                        want_conflict = true
+                    }
+                }
+                j += 1u64
+            }
+        }
+        assert ((a.flags & KEYBIND_FLAG_UNBOUND) != 0u32) == want_unbound
+        assert ((a.flags & KEYBIND_FLAG_DEFAULT) != 0u32) == want_def
+        assert ((a.flags & KEYBIND_FLAG_CONFLICT) != 0u32) == want_conflict
+        i += 1u64
+    }
+}
+
+test "issue_2831_sim_host_keybind_conflict_flags_parity_and_4096" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    // Mixed contexts (INGAME/GUI/UNIVERSAL/ANY), modifiers, mouse buttons, and unbound entries.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let rows: Vec<SimKeybindEntry> = [
+            i2831_mk(1u64, KEY_TYPE_KEYBOARD, 6i32, 0u16, KEYBIND_CTX_INGAME),
+            i2831_mk(2u64, KEY_TYPE_KEYBOARD, 6i32, 0u16, KEYBIND_CTX_GUI),
+            i2831_mk(3u64, KEY_TYPE_KEYBOARD, 7i32, 0u16, KEYBIND_CTX_UNIVERSAL),
+            i2831_mk(4u64, KEY_TYPE_KEYBOARD, 7i32, 0u16, KEYBIND_CTX_ANY),
+            i2831_mk(5u64, KEY_TYPE_KEYBOARD, 6i32, 1u16, KEYBIND_CTX_INGAME),
+            i2831_mk(6u64, KEY_TYPE_MOUSE, 6i32, 0u16, KEYBIND_CTX_INGAME),
+            i2831_mk(7u64, KEY_TYPE_KEYBOARD, 0i32, 0u16, KEYBIND_CTX_UNIVERSAL),
+            i2831_mk(8u64, KEY_TYPE_KEYBOARD, 0i32, 0u16, KEYBIND_CTX_INGAME),
+        ]
+        sim_set_keybinds(mut st, move rows)
+        i2831_assert_matches_oracle(st.keybinds.entries.view_of())
+    })
+
+    provide { SimHost(s) } {
+        // Move UNIVERSAL onto key 6: now conflicts with both INGAME (1) and GUI (2), while ANY (4) clears.
+        assert InputWrite.keybind_set(3u64, KEY_TYPE_KEYBOARD, 6i32, 0u16)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            i2831_assert_matches_oracle(st.keybinds.entries.view_of())
+        })
+        // No-op rebind preserves conflict and default flags.
+        assert InputWrite.keybind_set(3u64, KEY_TYPE_KEYBOARD, 6i32, 0u16)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            i2831_assert_matches_oracle(st.keybinds.entries.view_of())
+        })
+        // Unbind entry 3: INGAME (1) and GUI (2) become conflict-free again.
+        assert InputWrite.keybind_set(3u64, KEY_TYPE_KEYBOARD, 0i32, 0u16)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            i2831_assert_matches_oracle(st.keybinds.entries.view_of())
+        })
+        // Bind previously unbound entry 7 onto mouse button 6, and entry 8 onto modified key 6.
+        assert InputWrite.keybind_set(7u64, KEY_TYPE_MOUSE, 6i32, 0u16)
+        assert InputWrite.keybind_set(8u64, KEY_TYPE_KEYBOARD, 6i32, 1u16)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            i2831_assert_matches_oracle(st.keybinds.entries.view_of())
+        })
+        // Single-entry reset and full reset_all both match the pairwise oracle.
+        assert InputWrite.keybind_reset(7u64)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            i2831_assert_matches_oracle(st.keybinds.entries.view_of())
+        })
+        assert InputWrite.keybind_reset_all()
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            i2831_assert_matches_oracle(st.keybinds.entries.view_of())
+        })
+    }
+
+    // 4,096-entry all-conflicting catalog: toggling entry 0 updates its conflict bit accurately.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let big: Vec<SimKeybindEntry> = Vec.with_capacity<SimKeybindEntry>(4096u64)
+        let i: u64 = 0u64
+        while i < 4096u64 {
+            big.push(i2831_mk(0x5000u64 + i, KEY_TYPE_KEYBOARD, 6i32, 0u16, KEYBIND_CTX_INGAME))
+            i += 1u64
+        }
+        sim_set_keybinds(mut st, move big)
+    })
+    provide { SimHost(s) } {
+        let row: [KeybindInfo; 2] = [keybind_info_empty(); 2]
+        assert Input.keybinds(0u32, mut row) == 2u32
+        assert (row[0u64].flags & KEYBIND_FLAG_CONFLICT) != 0u32
+        assert (row[1u64].flags & KEYBIND_FLAG_CONFLICT) != 0u32
+
+        assert InputWrite.keybind_set(0x5000u64, KEY_TYPE_KEYBOARD, 7i32, 0u16)
+        assert Input.keybinds(0u32, mut row) == 2u32
+        assert (row[0u64].flags & KEYBIND_FLAG_CONFLICT) == 0u32
+        assert (row[1u64].flags & KEYBIND_FLAG_CONFLICT) != 0u32
+
+        assert InputWrite.keybind_reset(0x5000u64)
+        assert Input.keybinds(0u32, mut row) == 2u32
+        assert (row[0u64].flags & KEYBIND_FLAG_CONFLICT) != 0u32
+        assert (row[0u64].flags & KEYBIND_FLAG_DEFAULT) != 0u32
+    }
+}
