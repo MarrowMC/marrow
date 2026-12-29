@@ -5716,7 +5716,7 @@ public final class RenderpearlTerrainAccel {
         int[] physStart = new int[BUCKET_COUNT];
         int[] physCount = new int[BUCKET_COUNT];
         boolean useSlabs = !DISABLE_BUCKET_SLABS && faceCount <= 0xFFFF && counts[BUCKET_UNASSIGNED] < faceCount;
-        char[] slabs = useSlabs ? new char[SUB_BUCKET_UNASSIGNED] : null;
+        boolean anyMultiSlab = false;
         int offset = 0;
         int nonEmptySubs = 0;
         for (int p = 0; p < BUCKET_COUNT; p++) {
@@ -5732,15 +5732,30 @@ public final class RenderpearlTerrainAccel {
             }
             int bStart = offset;
             int sb = b << 4;
+            int dirSubs = 0;
             for (int s = 0; s < SLABS_PER_BUCKET; s++) {
                 int sub = sb | s;
-                if (slabs != null) slabs[sub] = (char) offset;
                 cursor[sub] = offset;
                 int c = subCounts[sub];
-                if (c > 0) nonEmptySubs++;
+                if (c > 0) {
+                    nonEmptySubs++;
+                    dirSubs++;
+                }
                 offset += c;
             }
+            if (dirSubs > 1) {
+                anyMultiSlab = true;
+            }
             physCount[p] = offset - bStart;
+        }
+        // Only allocate the 96-entry slab table when at least one directional bucket spans
+        // multiple slabs; single-slab directions are already decided by computeBucketVisMask.
+        char[] slabs = null;
+        if (useSlabs && anyMultiSlab) {
+            slabs = new char[SUB_BUCKET_UNASSIGNED];
+            for (int i = 0; i < SUB_BUCKET_UNASSIGNED; i++) {
+                slabs[i] = (char) cursor[i];
+            }
         }
         if (nonEmptySubs > 1 && !isAlreadyPartitioned(ctx.fBucket, cursor, faceCount)) {
             scatterFaces(ctx, base, faceCount);

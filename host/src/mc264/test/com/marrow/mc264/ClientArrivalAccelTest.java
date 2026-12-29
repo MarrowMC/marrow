@@ -1013,5 +1013,39 @@ public final class ClientArrivalAccelTest {
         check(!RenderpearlTerrainAccel.isAlreadyPartitioned(new byte[] { nz, pz, nz, pz }, cur, 4),
             "interleaved -Z/+Z needs scatter");
         check(Arrays.equals(cur, curSnap), "isAlreadyPartitioned leaves cursor unmodified");
+
+        // #3730: Omit the 96-entry slabStarts table whenever every occupied directional bucket
+        // fits in a single slab; retain it when any direction spans two or more slabs.
+        check(bd7.slabStarts == null, "7-bucket single-slab-per-direction omits slabStarts");
+        for (int b = 0; b < 6; b++) {
+            for (int p = 0; p <= 16; p++) {
+                for (float d : new float[] { 0.0f, 0.5f }) {
+                    ctx.resetBucketScan();
+                    int sub = RenderpearlTerrainAccel.updateBucketPlane(ctx.planeExt, b, 0f, 0f, 0f, p + d);
+                    ctx.fBucket[0] = (byte) sub;
+                    ctx.subCounts[sub]++;
+                    ctx.counts[b]++;
+                    var bd1 = RenderpearlTerrainAccel.partitionFacesIntoBuckets(ctx, 0L, 1);
+                    check(bd1.slabStarts == null, "single-plane b=" + b + " p=" + (p + d) + " omits slabStarts");
+                }
+            }
+        }
+        // Two heights (4 and 12) in POS_Y (bucket 3) must keep the 96-entry slabStarts table.
+        ctx.ensureFaceCapacity(256);
+        ctx.resetBucketScan();
+        for (int i = 0; i < 256; i++) {
+            float pl = i < 128 ? 4.0f : 12.0f;
+            int sub = RenderpearlTerrainAccel.updateBucketPlane(ctx.planeExt, RenderpearlTerrainAccel.BUCKET_POS_Y, 0f, 0f, 0f, pl);
+            ctx.fBucket[i] = (byte) sub;
+            ctx.subCounts[sub]++;
+            ctx.counts[RenderpearlTerrainAccel.BUCKET_POS_Y]++;
+        }
+        var bd2 = RenderpearlTerrainAccel.partitionFacesIntoBuckets(ctx, 0L, 256);
+        if (!RenderpearlTerrainAccel.DISABLE_BUCKET_SLABS) {
+            check(bd2.slabStarts != null && bd2.slabStarts.length == 96
+                && bd2.slabStarts[(RenderpearlTerrainAccel.BUCKET_POS_Y << 4) | 4] == 0
+                && bd2.slabStarts[(RenderpearlTerrainAccel.BUCKET_POS_Y << 4) | 12] == 128,
+                "two-height POS_Y retains exact 96-entry slabStarts");
+        }
     }
 }
