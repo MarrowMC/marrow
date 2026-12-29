@@ -1950,3 +1950,31 @@ test "issue_3059_format_manifest_escapes_sdk_string" {
     let again_esc: ModManifest = parse_manifest(format_manifest(m_esc))?
     assert again_esc.sdk == m_esc.sdk
 }
+
+test "issue_3053_dropped_alias_reports_original_alias_and_req" {
+    let mods: Vec<ModManifest> = [
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("ui_api", "^2")]),
+        mk_v2("lib", "2.0.0", ["26.4.1"], 0u64, 0u64, []),
+        mk_v2_ext("lib", "1.0.0", PkgKind.Mod, ["26.4.1"], 0u64, 0u64, [], ["ui_api"], [], []),
+    ]
+    match solve_pack_v2(mods, "26.4.1", 0u64) {
+        .Ok { .. } => assert false,
+        .Err { error } => {
+            assert error is SolveError.VersionConflict { .. }
+            let msg: str = format_solve_error(error)
+            assert !msg.contains("<0.0.0, >0.0.0")
+            assert msg.contains("app 1.0.0 requires ui_api ^2")
+            assert msg.contains("only lib 1.0.0 provides 'ui_api'")
+        },
+    }
+
+    // Adding the alias to 2.0.0 resolves cleanly to lib 2.0.0 and app 1.0.0.
+    let ok_mods: Vec<ModManifest> = [
+        mk_v2("app", "1.0.0", ["26.4.1"], 0u64, 0u64, [dep("ui_api", "^2")]),
+        mk_v2_ext("lib", "2.0.0", PkgKind.Mod, ["26.4.1"], 0u64, 0u64, [], ["ui_api"], [], []),
+        mk_v2_ext("lib", "1.0.0", PkgKind.Mod, ["26.4.1"], 0u64, 0u64, [], ["ui_api"], [], []),
+    ]
+    let .Ok { value } = solve_pack_v2(ok_mods, "26.4.1", 0u64) else { assert false; return }
+    assert value.entries.len() == 2u64
+    assert value.entries[0u64].id == "lib" && value.entries[0u64].version == "2.0.0"
+}

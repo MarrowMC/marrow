@@ -892,6 +892,103 @@ priv fn widen_root_req_for_prerelease(
     .Some(move widened)
 }
 
+priv struct EmptyAliasNote {
+    pub caller_label: str
+    pub provider_id: str
+    pub alias: str
+    pub raw_req: str
+    pub providing_versions: str
+}
+
+priv fn format_providing_versions(
+    cand_indices: [u32],
+    mods: Vec<ModManifest>,
+    versions: Vec<semver.Version>,
+    alias: str,
+) -> str {
+    let prov: Vec<u32> = []
+    for mi_u32 in cand_indices {
+        if mod_provides_alias(mods[mi_u32.to_u64()], alias) {
+            prov.push(mi_u32)
+        }
+    }
+    let si: u64 = 1u64
+    while si < prov.len() {
+        let sj: u64 = si
+        while sj > 0u64 {
+            let cur: u64 = prov[sj].to_u64()
+            let prev: u64 = prov[sj - 1u64].to_u64()
+            if semver.compare(versions[cur], versions[prev]) > 0i32 {
+                let tmp: u32 = prov[sj]
+                prov[sj] = prov[sj - 1u64]
+                prov[sj - 1u64] = tmp
+                sj -= 1u64
+            } else {
+                break
+            }
+        }
+        si += 1u64
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < prov.len() {
+        if i > 0u64 {
+            b.push_str(", ")
+        }
+        b.push_str(semver.format_version(versions[prov[i].to_u64()]))
+        i += 1u64
+    }
+    finish_utf8(b)
+}
+
+priv fn replace_all_sub(hay: str, needle: str, rep: str) -> str {
+    if needle.len() == 0u64 || !hay.contains(needle) {
+        return hay.clone()
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(hay.len() + rep.len())
+    let pos: u64 = 0u64
+    let n: u64 = hay.len()
+    while pos <= n {
+        let rest: str = hay[pos..n]
+        let hit: Option<u64> = try { .Some(rest.find(needle)?) } catch { std.NotFound { .. } => .None }
+        match hit {
+            .Some(off) => {
+                b.push_str(hay[pos..(pos + off)])
+                b.push_str(rep)
+                pos = pos + off + needle.len()
+            },
+            .None => {
+                b.push_str(rest)
+                break
+            },
+        }
+    }
+    finish_utf8(b)
+}
+
+// Rewrites internal `<0.0.0, >0.0.0` sentinel ranges produced by `narrow_alias_req` back into
+// the caller's original virtual alias and requirement, naming which releases provide the alias.
+priv fn rewrite_empty_alias_notes(explanation: str, notes: [EmptyAliasNote]) -> str {
+    if notes.len() == 0u64 || !explanation.contains("<0.0.0, >0.0.0") {
+        return explanation.clone()
+    }
+    let out: str = explanation.clone()
+    let i: u64 = 0u64
+    while i < notes.len() {
+        let nt: EmptyAliasNote = notes[i]
+        let needle: str = "${nt.caller_label} requires ${nt.provider_id} <0.0.0, >0.0.0"
+        let reason: str = if nt.providing_versions.len() > 0u64 {
+            "only ${nt.provider_id} ${nt.providing_versions} provides '${nt.alias}'"
+        } else {
+            "no compatible release of ${nt.provider_id} provides '${nt.alias}'"
+        }
+        let rep: str = "${nt.caller_label} requires ${nt.alias} ${nt.raw_req} (${reason})"
+        out = replace_all_sub(out, needle, rep)
+        i += 1u64
+    }
+    out
+}
+
 priv fn format_missing_alias_provider(dep_id: str, alias: str) -> str {
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     b.push_str("selected release of '")
@@ -1283,6 +1380,7 @@ pub fn solve_pack_v2_with_external_deps(
     let catalog: Vec<semver.PkgRelease> = Vec.with_capacity<semver.PkgRelease>(compat_indices.len())
     let ambig_releases: Vec<semver.PkgRelease> = []
     let ambig_infos: Vec<AmbigReleaseInfo> = []
+    let empty_alias_notes: Vec<EmptyAliasNote> = []
     let bi: u64 = 0u64
     while bi < compat_indices.len() {
         let mi: u64 = compat_indices[bi].to_u64()
@@ -1320,13 +1418,23 @@ pub fn solve_pack_v2_with_external_deps(
                     if is_alias {
                         match pkg_to_slot.lookup(resolved_id) {
                             .Some(pslot) => {
+                                let cands_v: [u32] = pkg_cands[pslot.to_u64()].view_of()
                                 let narrowed: NarrowedAliasReq = narrow_alias_req(
-                                    pkg_cands[pslot.to_u64()].view_of(),
+                                    cands_v,
                                     mods,
                                     versions,
                                     raw_target,
                                     dep_req,
                                 )
+                                if narrowed.empty_after_filter {
+                                    empty_alias_notes.push(EmptyAliasNote {
+                                        caller_label: "${m.id} ${semver.format_version(versions[mi])}"
+                                        provider_id: resolved_id.clone()
+                                        alias: raw_target.clone()
+                                        raw_req: m.deps[di].req.clone()
+                                        providing_versions: format_providing_versions(cands_v, mods, versions, raw_target)
+                                    })
+                                }
                                 dep_req = move narrowed.req
                             },
                             .None => {},
@@ -1617,10 +1725,10 @@ pub fn solve_pack_v2_with_external_deps(
                     })
                 }
             } else {
-                return .Err(classify_resolve_error(best_res.explanation))
+                return .Err(classify_resolve_error(rewrite_empty_alias_notes(best_res.explanation, empty_alias_notes.view_of())))
             }
         }
-        return .Err(classify_resolve_error(res.explanation))
+        return .Err(classify_resolve_error(rewrite_empty_alias_notes(res.explanation, empty_alias_notes.view_of())))
     }
 
     // Map selected releases back to input indices, check Cap Gate, and emit lockfile v2.
