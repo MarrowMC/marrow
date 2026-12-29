@@ -352,7 +352,19 @@ pub struct GridManager {
     pub dirty: bool
     /// Monotonically incremented each time `rebuild_if_dirty` actually rebuilds `csr`.
     pub generation: u64
+    /// Intrusive per-node edge-bucket heads (each edge is stored in the smaller-bucket endpoint).
+    priv edge_head: Vec<u32>
+    /// Number of edges currently linked into each node's bucket.
+    priv edge_len: Vec<u32>
+    /// Owning node slot of each edge's intrusive bucket entry (parallel to `edge_a`).
+    priv edge_owner: Vec<u32>
+    /// Previous edge index in the owning node's bucket (`EDGE_NONE` at head).
+    priv edge_prev: Vec<u32>
+    /// Next edge index in the owning node's bucket (`EDGE_NONE` at tail).
+    priv edge_next: Vec<u32>
 }
+
+priv const EDGE_NONE: u32 = 0xFFFF_FFFFu32
 
 priv fn unloaded_rehash(mut gm: GridManager, new_cap: u64) {
     let cap: u64 = if new_cap < 8u64 { 8u64 } else { new_cap }
@@ -450,8 +462,58 @@ priv fn unloaded_remove(mut gm: GridManager, dim: i32, ck: u64) -> bool {
     false
 }
 
+@budget(max_heap_allocs: 0)
+priv fn gm_edge_index_synced(gm: GridManager) -> bool {
+    let ns: u64 = gm.node_alive.len()
+    let es: u64 = gm.edge_a.len()
+    gm.edge_head.len() == ns
+        && gm.edge_len.len() == ns
+        && gm.edge_owner.len() == es
+        && gm.edge_prev.len() == es
+        && gm.edge_next.len() == es
+        && es < EDGE_NONE.to_u64()
+}
+
+@budget(max_heap_allocs: 0)
 priv fn swap_remove_edge(mut gm: GridManager, idx: u64) {
     let last: u64 = gm.edge_a.len() - 1u64
+    if gm_edge_index_synced(gm) {
+        // Unlink `idx` from its owning node bucket.
+        let u: u64 = gm.edge_owner[idx].to_u64()
+        let p: u32 = gm.edge_prev[idx]
+        let nx: u32 = gm.edge_next[idx]
+        if p != EDGE_NONE {
+            gm.edge_next[p.to_u64()] = nx
+        } else {
+            gm.edge_head[u] = nx
+        }
+        if nx != EDGE_NONE {
+            gm.edge_prev[nx.to_u64()] = p
+        }
+        gm.edge_len[u] -= 1u32
+
+        // Relink `last` into slot `idx` before popping the tail.
+        if idx < last {
+            let lu: u32 = gm.edge_owner[last]
+            let lp: u32 = gm.edge_prev[last]
+            let lnx: u32 = gm.edge_next[last]
+            let idx32: u32 = idx.to_u32()
+            if lp != EDGE_NONE {
+                gm.edge_next[lp.to_u64()] = idx32
+            } else {
+                gm.edge_head[lu.to_u64()] = idx32
+            }
+            if lnx != EDGE_NONE {
+                gm.edge_prev[lnx.to_u64()] = idx32
+            }
+            gm.edge_owner[idx] = lu
+            gm.edge_prev[idx] = lp
+            gm.edge_next[idx] = lnx
+        }
+        let _: u32 = pop_u32(mut gm.edge_owner)
+        let _: u32 = pop_u32(mut gm.edge_prev)
+        let _: u32 = pop_u32(mut gm.edge_next)
+    }
     let la: u32 = pop_u32(mut gm.edge_a)
     let lb: u32 = pop_u32(mut gm.edge_b)
     let lga: u32 = pop_u32(mut gm.edge_ga)
@@ -499,6 +561,11 @@ pub fn GridManager.new(initial_cap: u64) -> GridManager {
         scratch_slots: Vec.with_capacity<u32>(64u64)
         dirty: false
         generation: 0u64
+        edge_head: Vec.with_capacity<u32>(initial_cap)
+        edge_len: Vec.with_capacity<u32>(initial_cap)
+        edge_owner: Vec.with_capacity<u32>(initial_cap * 2u64)
+        edge_prev: Vec.with_capacity<u32>(initial_cap * 2u64)
+        edge_next: Vec.with_capacity<u32>(initial_cap * 2u64)
     }
 }
 
@@ -537,6 +604,8 @@ pub fn GridManager.add_node(mut gm: GridManager, dim: i32, pos: u64, data: u32) 
         gm.node_pos.push(pos)
         gm.node_loaded.push(is_loaded)
         gm.node_data.push(data)
+        gm.edge_head.push(EDGE_NONE)
+        gm.edge_len.push(0u32)
         slot
     }
     let _: Option<u32> = ChunkSpatialIndex.insert(mut gm.spatial, dim, pos, id)
@@ -616,20 +685,81 @@ pub fn GridManager.add_edge(mut gm: GridManager, a: u32, b: u32, w: u32, flags: 
     if a == b || !GridManager.is_node_alive(gm, a) || !GridManager.is_node_alive(gm, b) {
         return false
     }
+    let synced: bool = gm_edge_index_synced(gm) && gm.edge_a.len() + 1u64 < EDGE_NONE.to_u64()
+    let idx: u32 = gm.edge_a.len().to_u32()
+    let au: u64 = a.to_u64()
+    let bu: u64 = b.to_u64()
     gm.edge_a.push(a)
     gm.edge_b.push(b)
-    gm.edge_ga.push(gm.node_gen[a.to_u64()])
-    gm.edge_gb.push(gm.node_gen[b.to_u64()])
+    gm.edge_ga.push(gm.node_gen[au])
+    gm.edge_gb.push(gm.node_gen[bu])
     gm.edge_w.push(w)
     gm.edge_flags.push(flags)
+    if synced {
+        // Store in the smaller bucket so chains, grids, and high-degree stars all stay O(1) to probe.
+        let owner: u32 = if gm.edge_len[au] <= gm.edge_len[bu] { a } else { b }
+        let ou: u64 = owner.to_u64()
+        let old_head: u32 = gm.edge_head[ou]
+        gm.edge_owner.push(owner)
+        gm.edge_prev.push(EDGE_NONE)
+        gm.edge_next.push(old_head)
+        if old_head != EDGE_NONE {
+            gm.edge_prev[old_head.to_u64()] = idx
+        }
+        gm.edge_head[ou] = idx
+        gm.edge_len[ou] += 1u32
+    }
     gm.dirty = true
     true
 }
 
+@budget(max_heap_allocs: 0)
+priv fn gm_remove_edge_in_bucket(mut gm: GridManager, bucket: u64, a: u32, b: u32, slots: u64) -> bool {
+    let removed: bool = false
+    let cur: u32 = gm.edge_head[bucket]
+    while cur != EDGE_NONE {
+        let ci: u64 = cur.to_u64()
+        let next_raw: u32 = gm.edge_next[ci]
+        let ea: u32 = gm.edge_a[ci]
+        let eb: u32 = gm.edge_b[ci]
+        if (ea == a && eb == b) || (ea == b && eb == a) {
+            let eau: u64 = ea.to_u64()
+            let ebu: u64 = eb.to_u64()
+            let live_a: bool = eau < slots && gm.node_alive[eau] != 0u8 && gm.edge_ga[ci] == gm.node_gen[eau]
+            let live_b: bool = ebu < slots && gm.node_alive[ebu] != 0u8 && gm.edge_gb[ci] == gm.node_gen[ebu]
+            let last: u32 = (gm.edge_a.len() - 1u64).to_u32()
+            swap_remove_edge(mut gm, ci)
+            if live_a && live_b {
+                removed = true
+            }
+            // If the next list entry lived at `last`, swap_remove_edge moved it into `cur`.
+            cur = if next_raw == last { cur } else { next_raw }
+        } else {
+            cur = next_raw
+        }
+    }
+    removed
+}
+
 /// Removes all undirected edges connecting `a` and `b`. Returns `true` if at least one was removed.
+@budget(max_heap_allocs: 0)
 pub fn GridManager.remove_edge(mut gm: GridManager, a: u32, b: u32) -> bool {
     let slots: u64 = gm.node_alive.len()
     let removed: bool = false
+    if gm_edge_index_synced(gm) {
+        let au: u64 = a.to_u64()
+        let bu: u64 = b.to_u64()
+        if au < slots && gm_remove_edge_in_bucket(mut gm, au, a, b, slots) {
+            removed = true
+        }
+        if b != a && bu < slots && gm_remove_edge_in_bucket(mut gm, bu, a, b, slots) {
+            removed = true
+        }
+        if removed {
+            gm.dirty = true
+        }
+        return removed
+    }
     let i: u64 = 0u64
     while i < gm.edge_a.len() {
         let ea: u32 = gm.edge_a[i]

@@ -2305,3 +2305,51 @@ test "issue_2873_channel_router_fast_path_matches_exact_with_self_feed_and_set_e
     assert g2873_plan_no_alloc(mut r, e_fast, mut all) == 2u32
     assert all[0u64] != t2 && all[1u64] != t2
 }
+
+@budget(max_heap_allocs: 0)
+priv fn g2952_remove_no_alloc(mut gm: GridManager, a: u32, b: u32) -> bool {
+    GridManager.remove_edge(mut gm, a, b)
+}
+
+test "issue_2952_grid_manager_indexed_remove_edge_parallel_stale_and_star" {
+    let gm: GridManager = GridManager.new(32u64)
+    let n0: u32 = GridManager.add_node(mut gm, 0i32, pack_pos(0i32, 0i32, 0i32), 0u32)
+    let n1: u32 = GridManager.add_node(mut gm, 0i32, pack_pos(1i32, 0i32, 0i32), 1u32)
+    let n2: u32 = GridManager.add_node(mut gm, 0i32, pack_pos(2i32, 0i32, 0i32), 2u32)
+    // Parallel edges in both directions (exercises swap-remove moving `last` into `cur`).
+    assert GridManager.add_edge(mut gm, n0, n1, 1u32, 0u16)
+    assert GridManager.add_edge(mut gm, n1, n0, 2u32, 0u16)
+    assert GridManager.add_edge(mut gm, n0, n2, 3u32, 0u16)
+    assert GridManager.add_edge(mut gm, n0, n1, 4u32, 0u16)
+    assert GridManager.add_edge(mut gm, n1, n0, 5u32, 0u16)
+    assert GridManager.rebuild_if_dirty(mut gm)
+    assert g2952_remove_no_alloc(mut gm, n1, n0)
+    assert !g2952_remove_no_alloc(mut gm, n0, n1)
+    assert gm.edge_a.len() == 1u64
+    assert GridManager.rebuild_if_dirty(mut gm)
+    assert !GridManager.same_component(gm, n0, n1)
+    assert GridManager.same_component(gm, n0, n2)
+
+    // Stale edge after node remove + slot recycle returns false and does not mark dirty.
+    assert GridManager.remove_node(mut gm, n2) == .Some(2u32)
+    let n2b: u32 = GridManager.add_node(mut gm, 0i32, pack_pos(9i32, 0i32, 0i32), 22u32)
+    assert n2b == n2
+    gm.dirty = false
+    assert !g2952_remove_no_alloc(mut gm, n0, n2b)
+    assert !gm.dirty && gm.edge_a.is_empty()
+
+    // High-degree star keeps hub bucket bounded (len <= 1) and cuts cleanly.
+    let star: GridManager = GridManager.new(65u64)
+    let hub: u32 = GridManager.add_node(mut star, 0i32, pack_pos(0i32, 1i32, 0i32), 0u32)
+    for i in 1u32..65u32 {
+        let leaf: u32 = GridManager.add_node(mut star, 0i32, pack_pos(i.to_i32(), 1i32, 0i32), i)
+        assert GridManager.add_edge(mut star, hub, leaf, 1u32, 0u16)
+    }
+    assert star.edge_len[hub.to_u64()] == 1u32
+    for i in 1u32..65u32 {
+        assert g2952_remove_no_alloc(mut star, hub, i)
+    }
+    assert star.edge_a.is_empty()
+    assert GridManager.rebuild_if_dirty(mut star)
+    assert star.csr.comp_count == 65u32
+}
