@@ -1994,3 +1994,59 @@ test "issue_3000_mixed_tree_rules_do_not_root_on_other_species_canopy" {
     }
     assert placed_other > 0u32
 }
+
+test "issue_3001_stage_carve_with_neighbors_guards_all_four_seams" {
+    let cfg: GenConfig = preset_overworld_demo(271828u64)
+    cfg.min_y = -16i16
+    cfg.height = 32u16
+    cfg.cave_thresh = -1000.0f64
+    let w: ChunkWork = ChunkWork.new(cfg.min_y, cfg.height)
+    let other: ChunkWork = ChunkWork.new(cfg.min_y, cfg.height)
+    let empty: [u8; 0] = []
+    let strip: [u8; 512] = [0u8; 512]
+    let short_strip: [u8; 10] = [0u8; 10]
+    assert !extract_fluid_edge_strip(other, CARVE_EDGE_WEST, cfg.water_state, mut short_strip)
+    assert !extract_fluid_edge_strip(other, 4u8, cfg.water_state, mut strip)
+
+    for side in 0u8..4u8 {
+        let dx: i32 = if side == 0u8 { -1i32 } else if side == 1u8 { 1i32 } else { 0i32 }
+        let dz: i32 = if side == 2u8 { -1i32 } else if side == 3u8 { 1i32 } else { 0i32 }
+        let x: i32 = if dx < 0i32 { 0i32 } else if dx > 0i32 { 15i32 } else { 8i32 }
+        let z: i32 = if dz < 0i32 { 0i32 } else if dz > 0i32 { 15i32 } else { 8i32 }
+        let dry_x: i32 = if dx == 0i32 { 10i32 } else { x }
+        let dry_z: i32 = if dz == 0i32 { 10i32 } else { z }
+        w.reset(-1i32, 0i32, 271828u64)
+        other.reset(-1i32 + dx, dz, 271828u64)
+        w.set(x, -5i32, z, cfg.stone_state)
+        w.set(dry_x, -5i32, dry_z, cfg.stone_state)
+        w.set(5i32, -5i32, 5i32, cfg.stone_state)
+        other.set(x - 15i32 * dx, -5i32, z - 15i32 * dz, cfg.water_state)
+
+        let opp_edge: u8 = if side == 0u8 { CARVE_EDGE_EAST }
+            else if side == 1u8 { CARVE_EDGE_WEST }
+            else if side == 2u8 { CARVE_EDGE_SOUTH }
+            else { CARVE_EDGE_NORTH }
+        assert extract_fluid_edge_strip(other, opp_edge, cfg.water_state, mut strip)
+        if side == 0u8 {
+            stage_carve_with_neighbors(mut w, cfg, strip, empty, empty, empty, .AssumeDry)
+        } else if side == 1u8 {
+            stage_carve_with_neighbors(mut w, cfg, empty, strip, empty, empty, .AssumeDry)
+        } else if side == 2u8 {
+            stage_carve_with_neighbors(mut w, cfg, empty, empty, strip, empty, .AssumeDry)
+        } else {
+            stage_carve_with_neighbors(mut w, cfg, empty, empty, empty, strip, .AssumeDry)
+        }
+        // Wet seam stone is preserved; dry seam stone and interior stone still carve.
+        assert w.get(x, -5i32, z) == cfg.stone_state
+        assert w.get(dry_x, -5i32, dry_z) == cfg.air_state
+        assert w.get(5i32, -5i32, 5i32) == cfg.air_state
+    }
+
+    // MissingNeighborPolicy.AssumeFluid preserves seam stone when strips are absent; AssumeDry carves it.
+    w.reset(-1i32, 0i32, 271828u64)
+    w.set(0i32, -5i32, 8i32, cfg.stone_state)
+    w.set(5i32, -5i32, 5i32, cfg.stone_state)
+    stage_carve_with_neighbors(mut w, cfg, empty, empty, empty, empty, .AssumeFluid)
+    assert w.get(0i32, -5i32, 8i32) == cfg.stone_state
+    assert w.get(5i32, -5i32, 5i32) == cfg.air_state
+}

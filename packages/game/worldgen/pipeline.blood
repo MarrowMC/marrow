@@ -842,23 +842,144 @@ priv fn eval_cave_slab(cfg: GenConfig, wx0: i64, wz0: i64, wy: f64, mut slab: [f
     }
 }
 
-priv fn touches_fluid(work: ChunkWork, lx: i32, ry: i32, h: i32, lz: i32, water: u32) -> bool {
+/// Horizontal chunk-seam selector for `extract_fluid_edge_strip`: west face (`lx == 0`).
+pub const CARVE_EDGE_WEST: u8 = 0u8
+/// Horizontal chunk-seam selector for `extract_fluid_edge_strip`: east face (`lx == 15`).
+pub const CARVE_EDGE_EAST: u8 = 1u8
+/// Horizontal chunk-seam selector for `extract_fluid_edge_strip`: north face (`lz == 0`).
+pub const CARVE_EDGE_NORTH: u8 = 2u8
+/// Horizontal chunk-seam selector for `extract_fluid_edge_strip`: south face (`lz == 15`).
+pub const CARVE_EDGE_SOUTH: u8 = 3u8
+
+/// Policy applied by `stage_carve_with_neighbors` when a horizontal neighbor strip is empty
+/// or shorter than `work.height * 16`.
+@derive(Copy, Eq)
+pub enum MissingNeighborPolicy {
+    /// Treat missing neighbor boundary cells as dry (matches `stage_carve`).
+    AssumeDry,
+    /// Treat missing neighbor boundary cells as fluid, preserving adjacent carvable seam blocks.
+    AssumeFluid,
+}
+
+/// Copies a 1-block-thick fluid-presence snapshot (`1` when equal to `water_state`, `0` otherwise)
+/// for `edge` (`CARVE_EDGE_*`) of `work` into `out`, indexed by `(y - work.min_y) * 16 + coord`
+/// (`lz` for `WEST`/`EAST`, `lx` for `NORTH`/`SOUTH`).
+///
+/// Returns `false` without writing when `edge > CARVE_EDGE_SOUTH` or `out.len() < work.height * 16`.
+/// Snapshot neighbors before carving so `stage_carve_with_neighbors` stays order-independent.
+@budget(max_heap_allocs: 0)
+pub fn extract_fluid_edge_strip(work: ChunkWork, edge: u8, water_state: u32, mut out: [u8]) -> bool {
+    if edge > CARVE_EDGE_SOUTH {
+        return false
+    }
+    let h: u64 = work.height.to_u64()
+    if out.len() < h * 16u64 {
+        return false
+    }
+    let vlen: u64 = work.voxels.len()
+    let ry: u64 = 0u64
+    while ry < h {
+        let y_base: u64 = ry * CHUNK_COLUMNS
+        let c: u64 = 0u64
+        while c < 16u64 {
+            let idx: u64 = if edge == CARVE_EDGE_WEST {
+                y_base + c * CHUNK_SIZE_X
+            } else if edge == CARVE_EDGE_EAST {
+                y_base + c * CHUNK_SIZE_X + 15u64
+            } else if edge == CARVE_EDGE_NORTH {
+                y_base + c
+            } else {
+                y_base + 15u64 * CHUNK_SIZE_X + c
+            }
+            out[ry * 16u64 + c] = if idx < vlen && work.voxels[idx] == water_state { 1u8 } else { 0u8 }
+            c += 1u64
+        }
+        ry += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn strip_has_fluid(strip: [u8], ry: i32, coord: i32, missing: MissingNeighborPolicy) -> bool {
+    let idx: u64 = ry.to_u64() * 16u64 + coord.to_u64()
+    if idx < strip.len() {
+        strip[idx] != 0u8
+    } else {
+        missing == .AssumeFluid
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn touches_fluid_with_neighbors(
+    work: ChunkWork,
+    lx: i32,
+    ry: i32,
+    h: i32,
+    lz: i32,
+    water: u32,
+    west: [u8],
+    east: [u8],
+    north: [u8],
+    south: [u8],
+    missing: MissingNeighborPolicy,
+) -> bool {
     let vlen: u64 = work.voxels.len()
     if ry + 1i32 < h {
         let up: u64 = (ry + 1i32).to_u64() * CHUNK_COLUMNS + lz.to_u64() * CHUNK_SIZE_X + lx.to_u64()
         if up < vlen && work.voxels[up] == water { return true }
     }
     let base: u64 = ry.to_u64() * CHUNK_COLUMNS + lz.to_u64() * CHUNK_SIZE_X + lx.to_u64()
-    if lx > 0i32 && base - 1u64 < vlen && work.voxels[base - 1u64] == water { return true }
-    if lx < 15i32 && base + 1u64 < vlen && work.voxels[base + 1u64] == water { return true }
-    if lz > 0i32 && base - CHUNK_SIZE_X < vlen && work.voxels[base - CHUNK_SIZE_X] == water { return true }
-    if lz < 15i32 && base + CHUNK_SIZE_X < vlen && work.voxels[base + CHUNK_SIZE_X] == water { return true }
+    if lx > 0i32 {
+        if base - 1u64 < vlen && work.voxels[base - 1u64] == water { return true }
+    } else if strip_has_fluid(west, ry, lz, missing) {
+        return true
+    }
+    if lx < 15i32 {
+        if base + 1u64 < vlen && work.voxels[base + 1u64] == water { return true }
+    } else if strip_has_fluid(east, ry, lz, missing) {
+        return true
+    }
+    if lz > 0i32 {
+        if base - CHUNK_SIZE_X < vlen && work.voxels[base - CHUNK_SIZE_X] == water { return true }
+    } else if strip_has_fluid(north, ry, lx, missing) {
+        return true
+    }
+    if lz < 15i32 {
+        if base + CHUNK_SIZE_X < vlen && work.voxels[base + CHUNK_SIZE_X] == water { return true }
+    } else if strip_has_fluid(south, ry, lx, missing) {
+        return true
+    }
     false
 }
 
 /// Stage 3 (`CARVE`): carves 3D caves where `cfg.cave_noise > cfg.cave_thresh`,
-/// preserving bedrock and guarding against raw fluid walls. Performs zero heap allocations.
+/// preserving bedrock and guarding against raw fluid walls inside `work`.
+///
+/// Equivalent to `stage_carve_with_neighbors` with empty neighbor strips and
+/// `MissingNeighborPolicy.AssumeDry`. Performs zero heap allocations.
 pub fn stage_carve(mut work: ChunkWork, cfg: GenConfig) {
+    let empty: [u8; 0] = []
+    stage_carve_with_neighbors(mut work, cfg, empty, empty, empty, empty, .AssumeDry)
+}
+
+/// Stage 3 (`CARVE`) consulting optional read-only 1-block-thick horizontal neighbor
+/// fluid-presence strips along the four chunk seams (`west` at `lx = -1`, `east` at `lx = 16`,
+/// `north` at `lz = -1`, `south` at `lz = 16`).
+///
+/// Each strip shares `work`'s vertical span `[work.min_y, work.min_y + work.height)` and is
+/// indexed by `(y - work.min_y) * 16 + coord` (`lz` for `west`/`east`, `lx` for `north`/`south`),
+/// matching `extract_fluid_edge_strip` (pass the west neighbor's `CARVE_EDGE_EAST` as `west`,
+/// etc.). Any non-zero byte marks fluid; empty or short strips fall back to `missing`. Performs
+/// zero heap allocations.
+pub fn stage_carve_with_neighbors(
+    mut work: ChunkWork,
+    cfg: GenConfig,
+    west: [u8],
+    east: [u8],
+    north: [u8],
+    south: [u8],
+    missing: MissingNeighborPolicy,
+) {
     let h: i32 = work.height.to_i32()
     if h <= 0i32 || work.voxels.len() == 0u64 || cfg.cave_noise.value_factor == 0.0f64 {
         return
@@ -913,7 +1034,7 @@ pub fn stage_carve(mut work: ChunkWork, cfg: GenConfig) {
                                         let carvable: bool = cur != cfg.air_state
                                             && (cur == cfg.stone_state || (has_deepslate && cur == cfg.deepslate_state))
                                         if carvable && cur != cfg.bedrock_state {
-                                            if !has_water || !touches_fluid(work, lx, ry, h, lz, cfg.water_state) {
+                                            if !has_water || !touches_fluid_with_neighbors(work, lx, ry, h, lz, cfg.water_state, west, east, north, south, missing) {
                                                 work.voxels[idx] = cfg.air_state
                                             }
                                         }
