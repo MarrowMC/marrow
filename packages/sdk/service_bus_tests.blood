@@ -214,3 +214,44 @@ test "service_bus_issue_2739_emit_skips_publishing_slot" {
         assert one[8u64] == 'A'
     }
 }
+
+test "service_bus_issue_2740_list_data_resources_enforces_4mib_limit" {
+    let s = sim_new()
+    defer sim_close(move s)
+    // Build a 490-byte ASCII filler so "fx:anim/<5 digits>/<490>.json" is 509 bytes,
+    // and each "<id>\t1\n" line is exactly 512 bytes (8192 * 512 == 4,194,304 == 4 MiB).
+    let fb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(490u64)
+    let fi: u64 = 0u64
+    while fi < 490u64 {
+        fb.push_byte('a')
+        fi += 1u64
+    }
+    let filler: str = std.text.from_utf8_lossy(fb.view_of())
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.service_bus.data_revision = 1u64
+        let i: u32 = 10000u32
+        while i < 18192u32 {
+            let id: str = "fx:anim/${i}/${filler}.json"
+            assert id.len() == 509u64 && data_read_args_valid(DATA_DOMAIN_CLIENT, id)
+            let layer: Vec<u8> = ['{', '}']
+            st.service_bus.resources.push(SimDataResource {
+                domain: DATA_DOMAIN_CLIENT
+                id: move id
+                layers: [move layer]
+            })
+            i += 1u32
+        }
+    })
+    provide { SimHost(s) } {
+        let probe: [u8; 0] = []
+        assert Data.list_data_resources(DATA_DOMAIN_CLIENT, "anim", ".json", mut probe) == DATA_RESOURCE_MAX_LISTING_BYTES.to_i64()
+
+        // One additional record pushes the listing past 4 MiB -> DATA_RES_ERR_OVERSIZED (-3),
+        // for both an empty size probe and a non-empty buffer (which stays untouched).
+        sim_push_data_resource(s, DATA_DOMAIN_CLIENT, "fx:anim/z.json", "{}")
+        assert Data.list_data_resources(DATA_DOMAIN_CLIENT, "anim", ".json", mut probe) == DATA_RES_ERR_OVERSIZED
+        let out: [u8; 8] = [0x5Au8; 8]
+        assert Data.list_data_resources(DATA_DOMAIN_CLIENT, "anim", ".json", mut out) == DATA_RES_ERR_OVERSIZED
+        assert out[0u64] == 0x5Au8 && out[7u64] == 0x5Au8
+    }
+}

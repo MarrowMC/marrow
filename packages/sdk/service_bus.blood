@@ -196,6 +196,9 @@ pub const DATA_DOMAIN_CLIENT: u8 = 1u8
 /// Maximum byte length of a single file returned by `Data.read_data_resource` (`1 MiB`).
 pub const DATA_RESOURCE_MAX_BYTES: u64 = 1_048_576u64
 
+/// Maximum total byte length of a `Data.list_data_resources` listing (`4 MiB`, matches host `MAX_LISTING_BYTES`).
+pub const DATA_RESOURCE_MAX_LISTING_BYTES: u64 = 4_194_304u64
+
 /// Maximum UTF-8 byte length of `dir_prefix` in `Data.list_data_resources` (`256`).
 pub const DATA_RESOURCE_MAX_PREFIX_BYTES: u64 = 256u64
 
@@ -932,9 +935,14 @@ pub fn sim_list_data_resources_locked(st: SimState, domain: u8, dir_prefix: str,
     let buf: std.bytes.Bytes = std.bytes.Bytes.new()
     let k: u64 = 0u64
     while k < matched.len() {
+        let d_str: str = "${depths[k]}"
+        let line_len: u64 = matched[k].len() + 1u64 + d_str.len() + 1u64
+        if line_len > DATA_RESOURCE_MAX_LISTING_BYTES || buf.len() > DATA_RESOURCE_MAX_LISTING_BYTES - line_len {
+            return DATA_RES_ERR_OVERSIZED
+        }
         buf.push_str(matched[k])
         buf.push_byte('\t')
-        buf.push_u64(depths[k])
+        buf.push_str(d_str)
         buf.push_byte('\n')
         k += 1u64
     }
