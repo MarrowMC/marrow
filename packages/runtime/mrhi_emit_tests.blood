@@ -6343,3 +6343,45 @@ test "issue_3736_v32_pass_groups_indexed_tex_binds_order_and_fallbacks" {
     mrhi_v32_build_pass_groups(2u32, draws.view_of(), ids, mflags, rev.view_of(), tflags, ready, mut scratch)
     assert scratch.groups.len() == 48u64 && scratch.tex_bind_slots.len() == slots_cap && scratch.tex_bind_touched.is_empty()
 }
+
+test "issue_3749_slot_atlas_cache_allocates_only_mounted_sparse_slots" {
+    provide { sys.SysC, RtC } {
+        let empty_addrs: Vec<u64> = Vec.filled<u64>(MAX_MMAP_SLOTS.to_u64(), 0u64)
+        let empty_lens: Vec<u64> = Vec.filled<u64>(MAX_MMAP_SLOTS.to_u64(), 0u64)
+
+        // Zero mounted slots -> zero SlotAtlas records constructed.
+        let c0: SlotAtlasCache = slot_atlas_cache_new()
+        assert atlas_cache_read_sprite(mut c0, empty_addrs.view_of(), empty_lens.view_of(), "assets/x/textures/gui/a.png") is .None
+        assert atlas_cache_read_sprite_by_key(mut c0, empty_addrs.view_of(), empty_lens.view_of(), 123u64) is .None
+        assert clot_peek_sprite_dims(empty_addrs.view_of(), empty_lens.view_of(), mut c0, "assets/x/textures/gui/a.png") is .None
+        assert c0.slots.len() == 0u64 && c0.slot_index.len() == 0u64
+
+        // Sparse slot 1023 alone -> exactly 1 SlotAtlas record (not 1,024).
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        let clot_bytes: Vec<u8> = cb.finish()
+        let addr: u64 = test_alloc_copy(clot_bytes.view_of())
+        defer RtC.mrt_free(addr)
+        empty_addrs[1023u64] = addr
+        empty_lens[1023u64] = clot_bytes.len()
+
+        let c1: SlotAtlasCache = slot_atlas_cache_new()
+        let ctx: ui.UiContext = ui.UiContext.new()
+        let sc: u32 = 0u32
+        preload_clot_gui_sprites(mut ctx, empty_addrs.view_of(), empty_lens.view_of(), mut c1, mut sc)
+        assert sc == 0u32
+        assert c1.slots.len() == 1u64 && c1.slot_index.len() == 1u64
+        assert atlas_cache_slot_idx(mut c1, 1023u64) == 0u64
+        assert c1.slots[0u64].manifest_loaded
+
+        // Adding slot 0 and slot 512 keeps dense count == 3 and preserves slot 1023's entry.
+        empty_addrs[0u64] = addr
+        empty_lens[0u64] = clot_bytes.len()
+        empty_addrs[512u64] = addr
+        empty_lens[512u64] = clot_bytes.len()
+        assert atlas_cache_read_sprite(mut c1, empty_addrs.view_of(), empty_lens.view_of(), "assets/x/textures/gui/a.png") is .None
+        assert c1.slots.len() == 3u64 && c1.slot_index.len() == 3u64
+        assert atlas_cache_slot_idx(mut c1, 1023u64) == 0u64
+        assert atlas_cache_slot_idx(mut c1, 0u64) == 1u64
+        assert atlas_cache_slot_idx(mut c1, 512u64) == 2u64
+    }
+}

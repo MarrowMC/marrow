@@ -10019,6 +10019,7 @@ priv fn slot_atlas_new() -> SlotAtlas {
 
 priv struct SlotAtlasCache {
     priv slots: Vec<SlotAtlas>
+    priv slot_index: Map<u32, u64>
     priv decode_count: u32
     priv alias_ready: bool
     priv alias_to_vfs: Map<u64, u64>
@@ -10028,6 +10029,7 @@ priv struct SlotAtlasCache {
 priv fn slot_atlas_cache_new() -> SlotAtlasCache {
     SlotAtlasCache {
         slots: Vec.new<SlotAtlas>()
+        slot_index: Map.new<u32, u64>()
         decode_count: 0u32
         alias_ready: false
         alias_to_vfs: Map.new<u64, u64>()
@@ -10207,10 +10209,18 @@ priv fn atlas_cache_is_first_frame_vfs(
     cache.first_frame_vfs.contains(vfs_key)
 }
 
-priv fn atlas_cache_ensure_slots(mut cache: SlotAtlasCache) {
-    while cache.slots.len() < MAX_MMAP_SLOTS.to_u64() {
-        cache.slots.push(slot_atlas_new())
+// Returns the dense index inside `cache.slots` for mounted `.clot` slot `slot`, allocating a
+// `SlotAtlas` record lazily only for slots that are actually accessed (so sparse high slots
+// such as 1023 alone still construct a single record instead of all 1,024).
+priv fn atlas_cache_slot_idx(mut cache: SlotAtlasCache, slot: u64) -> u64 {
+    let key: u32 = slot.to_u32()
+    if cache.slot_index.lookup(key) is .Some(idx) {
+        return idx
     }
+    let idx: u64 = cache.slots.len()
+    cache.slots.push(slot_atlas_new())
+    let _ = cache.slot_index.insert(key, idx)
+    idx
 }
 
 priv fn empty_rgba_image() -> image.RgbaImage {
@@ -10532,19 +10542,19 @@ priv fn atlas_cache_read_sprite(
     lens: [u64],
     vfs_path: str,
 ) -> Option<image.RgbaImage> needs { sys.SysC } {
-    atlas_cache_ensure_slots(mut cache)
     let slot_n: u64 = rt_clot_slice_len2(addrs, lens)
     let s: u64 = 0u64
     while s < slot_n {
         let addr: u64 = addrs[s]
         let len: u64 = lens[s]
         if addr != 0u64 && len != 0u64 {
-            atlas_load_manifest(mut cache.slots[s], addr, len)
-            if cache.slots[s].sprite_index.lookup_str(vfs_path) is .Some(ridx) {
-                let rect: AtlasSpriteRect = cache.slots[s].sprite_rects[ridx]
+            let ci: u64 = atlas_cache_slot_idx(mut cache, s)
+            atlas_load_manifest(mut cache.slots[ci], addr, len)
+            if cache.slots[ci].sprite_index.lookup_str(vfs_path) is .Some(ridx) {
+                let rect: AtlasSpriteRect = cache.slots[ci].sprite_rects[ridx]
                 let pidx: u64 = rect.page.to_u64()
-                if atlas_ensure_slot_page(mut cache.slots[s], mut cache.decode_count, addr, len, pidx) {
-                    if atlas_slice_rgba8(cache.slots[s].page_images[pidx], rect.x, rect.y, rect.w, rect.h) is .Some(img) {
+                if atlas_ensure_slot_page(mut cache.slots[ci], mut cache.decode_count, addr, len, pidx) {
+                    if atlas_slice_rgba8(cache.slots[ci].page_images[pidx], rect.x, rect.y, rect.w, rect.h) is .Some(img) {
                         return .Some(move img)
                     }
                 }
@@ -10564,19 +10574,19 @@ priv fn atlas_cache_read_sprite_by_key(
     if sprite_key == 0u64 {
         return .None
     }
-    atlas_cache_ensure_slots(mut cache)
     let slot_n: u64 = rt_clot_slice_len2(addrs, lens)
     let s: u64 = 0u64
     while s < slot_n {
         let addr: u64 = addrs[s]
         let len: u64 = lens[s]
         if addr != 0u64 && len != 0u64 {
-            atlas_load_manifest(mut cache.slots[s], addr, len)
-            if cache.slots[s].sprite_key_index.lookup(sprite_key) is .Some(ridx) {
-                let rect: AtlasSpriteRect = cache.slots[s].sprite_rects[ridx]
+            let ci: u64 = atlas_cache_slot_idx(mut cache, s)
+            atlas_load_manifest(mut cache.slots[ci], addr, len)
+            if cache.slots[ci].sprite_key_index.lookup(sprite_key) is .Some(ridx) {
+                let rect: AtlasSpriteRect = cache.slots[ci].sprite_rects[ridx]
                 let pidx: u64 = rect.page.to_u64()
-                if atlas_ensure_slot_page(mut cache.slots[s], mut cache.decode_count, addr, len, pidx) {
-                    if atlas_slice_rgba8(cache.slots[s].page_images[pidx], rect.x, rect.y, rect.w, rect.h) is .Some(img) {
+                if atlas_ensure_slot_page(mut cache.slots[ci], mut cache.decode_count, addr, len, pidx) {
+                    if atlas_slice_rgba8(cache.slots[ci].page_images[pidx], rect.x, rect.y, rect.w, rect.h) is .Some(img) {
                         return .Some(move img)
                     }
                 }
@@ -10921,16 +10931,16 @@ priv fn clot_peek_sprite_dims(
         sys.SysC.msys_mem_copy(addr, mut hdr)
         return png_peek_ihdr_dims(hdr)
     }
-    atlas_cache_ensure_slots(mut cache)
     let slot_n: u64 = rt_clot_slice_len2(addrs, lens)
     let s: u64 = 0u64
     while s < slot_n {
         let addr: u64 = addrs[s]
         let len: u64 = lens[s]
         if addr != 0u64 && len != 0u64 {
-            atlas_load_manifest(mut cache.slots[s], addr, len)
-            if cache.slots[s].sprite_index.lookup_str(vfs_path) is .Some(ridx) {
-                let rect: AtlasSpriteRect = cache.slots[s].sprite_rects[ridx]
+            let ci: u64 = atlas_cache_slot_idx(mut cache, s)
+            atlas_load_manifest(mut cache.slots[ci], addr, len)
+            if cache.slots[ci].sprite_index.lookup_str(vfs_path) is .Some(ridx) {
+                let rect: AtlasSpriteRect = cache.slots[ci].sprite_rects[ridx]
                 if rect.w > 0u32 && rect.h > 0u32 {
                     return .Some((rect.w, rect.h))
                 }
@@ -11007,18 +11017,18 @@ priv fn preload_clot_gui_sprites(
             i += 1u64
         }
     }
-    atlas_cache_ensure_slots(mut cache)
     let slot_n: u64 = rt_clot_slice_len2(addrs, lens)
     let slot_i: u64 = 0u64
     while slot_i < slot_n {
         let addr: u64 = addrs[slot_i]
         let len: u64 = lens[slot_i]
         if addr != 0u64 && len != 0u64 {
-            atlas_load_manifest(mut cache.slots[slot_i], addr, len)
-            let pn: u64 = cache.slots[slot_i].sprite_paths.len()
+            let ci: u64 = atlas_cache_slot_idx(mut cache, slot_i)
+            atlas_load_manifest(mut cache.slots[ci], addr, len)
+            let pn: u64 = cache.slots[ci].sprite_paths.len()
             let pi: u64 = 0u64
             while pi < pn {
-                let p: str = cache.slots[slot_i].sprite_paths[pi].clone()
+                let p: str = cache.slots[ci].sprite_paths[pi].clone()
                 collect_clot_gui_sprite(addrs, lens, mut cache, move p, mut seen_paths, mut entries)
                 pi += 1u64
             }
