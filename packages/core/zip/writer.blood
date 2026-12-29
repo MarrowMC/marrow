@@ -44,6 +44,40 @@ pub fn ZipWriter.new() -> ZipWriter {
 /// already added; `TooManyEntries` past `65534` entries; or `Zip64Unsupported` if sizes
 /// or offsets would reach `0xFFFFFFFF`. Leaves `w` unchanged on error.
 pub fn ZipWriter.add_file(mut w: ZipWriter, name: str, data: [u8], compress: bool) fails { ZipError } {
+    zip_writer_check_header(w, name, data.len())?
+    let ulen: u64 = data.len()
+    let crc: u32 = std.hash.crc32(data)
+    let use_deflate: bool = compress && ulen > 0u64
+    let method: u16 = if use_deflate { METHOD_DEFLATE } else { METHOD_STORED }
+    let comp_data: Vec<u8> = if use_deflate {
+        std.compress.deflate.deflate(data)
+    } else {
+        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(ulen)
+        if ulen > 0u64 {
+            buf.push_bytes(data)
+        }
+        buf.into_vec()
+    }
+    zip_writer_push_entry(mut w, name, ulen, crc, method, move comp_data)?
+}
+
+/// Stages a single file entry using a precomputed raw DEFLATE (`method = 8`) stream
+/// produced by `std.compress.deflate.deflate(data)`, avoiding a second compression pass
+/// when the caller has already measured the compressed size. Empty `data` is stored with
+/// `method = 0` (`Stored`). Enforces the same name, duplicate, entry-count, and ZIP32
+/// bounds checks as `ZipWriter.add_file`, and leaves `w` unchanged on error.
+pub fn ZipWriter.add_file_deflated(mut w: ZipWriter, name: str, data: [u8], move deflated: Vec<u8>) fails { ZipError } {
+    zip_writer_check_header(w, name, data.len())?
+    let ulen: u64 = data.len()
+    let crc: u32 = std.hash.crc32(data)
+    if ulen == 0u64 {
+        zip_writer_push_entry(mut w, name, 0u64, crc, METHOD_STORED, Vec.new<u8>())?
+    } else {
+        zip_writer_push_entry(mut w, name, ulen, crc, METHOD_DEFLATE, move deflated)?
+    }
+}
+
+priv fn zip_writer_check_header(w: ZipWriter, name: str, ulen: u64) fails { ZipError } {
     let name_bytes: [u8] = name
     let nlen: u64 = name_bytes.len()
     if nlen == 0u64 || nlen > MAX_NAME_LEN {
@@ -61,24 +95,20 @@ pub fn ZipWriter.add_file(mut w: ZipWriter, name: str, data: [u8], compress: boo
     if w.entries.len() >= MAX_ZIP32_ENTRIES {
         fail .TooManyEntries
     }
-    let ulen: u64 = data.len()
     if ulen >= ZIP64_SENTINEL_U64 {
         fail .Zip64Unsupported
     }
+}
 
-    let crc: u32 = std.hash.crc32(data)
-    let use_deflate: bool = compress && ulen > 0u64
-    let method: u16 = if use_deflate { METHOD_DEFLATE } else { METHOD_STORED }
-    let comp_data: Vec<u8> = if use_deflate {
-        std.compress.deflate.deflate(data)
-    } else {
-        let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(ulen)
-        if ulen > 0u64 {
-            buf.push_bytes(data)
-        }
-        buf.into_vec()
-    }
-
+priv fn zip_writer_push_entry(
+    mut w: ZipWriter,
+    name: str,
+    ulen: u64,
+    crc: u32,
+    method: u16,
+    move comp_data: Vec<u8>,
+) fails { ZipError } {
+    let nlen: u64 = name.len()
     let clen: u64 = comp_data.len()
     if clen >= ZIP64_SENTINEL_U64 {
         fail .Zip64Unsupported
@@ -88,7 +118,6 @@ pub fn ZipWriter.add_file(mut w: ZipWriter, name: str, data: [u8], compress: boo
     if w.body_bytes + add_body >= ZIP64_SENTINEL_U64 || w.cd_bytes + add_cd >= ZIP64_SENTINEL_U64 {
         fail .Zip64Unsupported
     }
-
     let _inserted: bool = w.seen.insert(name.clone())
     w.body_bytes += add_body
     w.cd_bytes += add_cd

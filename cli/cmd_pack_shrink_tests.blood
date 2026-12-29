@@ -367,3 +367,114 @@ test "marrow pack shrinks assets losslessly, respects --no-shrink, caches by BLA
         assert fs_exists(pjoin_os(shard, "keep.txt"))
     }
 }
+
+test "issue_2755_pack_chooses_png_encoding_by_final_zip_entry_cost" {
+    // 0. General ZipWriter.add_file(..., true) still honors DEFLATE even when it expands,
+    //    and add_file_deflated produces byte-identical output.
+    let tiny: [u8] = "x"
+    let w_a: zip.ZipWriter = zip.ZipWriter.new()
+    w_a.add_file("a.bin", tiny, true)?
+    let za: Vec<u8> = w_a.finish()
+    let w_b: zip.ZipWriter = zip.ZipWriter.new()
+    w_b.add_file_deflated("a.bin", tiny, std.compress.deflate.deflate(tiny))?
+    let zb: Vec<u8> = w_b.finish()
+    assert std.bytes.eq(za.view_of(), zb.view_of())
+    let arch_a: zip.ZipArchive = zip.open_zip(za.view_of(), 8u32, 4096u64)?
+    assert arch_a.entries.len() == 1u64 && arch_a.entries[0u64].method == 8u16
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-pack-2755") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        // 1. Exact #2755 coral/key.png fixture: 16x16 stored-PNG where (source, DEFLATE) beats
+        //    both (optimized, Stored) and (optimized, DEFLATE).
+        let key_opts: image.LogoOverrides = image.LogoOverrides {
+            name: .Some("key"),
+            symbol: .Some("key"),
+            palette: .Some("verdigris"),
+            shape: .Some("none"),
+            bg: .None,
+        }
+        let key_rgba: Vec<u8> = image.logo_render_rgba(image.logo_resolve("key", key_opts), 16u32)
+        let key_png: Vec<u8> = image.encode_png_rgba8(16u32, 16u32, key_rgba.view_of(), false)
+
+        let coral: str = pjoin_os(root, "coral")
+        assert fs_write_text(pjoin_os(coral, "marrow.blood"), "Mod { id: \"coral\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin_os(coral, "package.blood"), "Package { name: \"coral\", caps: [] }\n")
+        assert fs_write_text(pjoin_os(coral, "lib.blood"), "namespace coral\n")
+        let key_rel: str = "assets/coral/textures/item/key.png"
+        assert fs_write_bytes(pjoin_os(coral, key_rel), key_png.view_of())
+
+        let st_no: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l_no) = pack_mod_layers_inner(coral, pjoin_os(root, "orig"), PackOptions { shrink: false, cache_home: "" }, mut st_no) else {
+            assert false; return
+        }
+        let home: str = pjoin_os(root, "home")
+        let st_opt: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l_opt) = pack_mod_layers_inner(coral, pjoin_os(root, "opt1"), PackOptions { shrink: true, cache_home: home.clone() }, mut st_opt) else {
+            assert false; return
+        }
+        let st_warm: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l_warm) = pack_mod_layers_inner(coral, pjoin_os(root, "opt2"), PackOptions { shrink: true, cache_home: home }, mut st_warm) else {
+            assert false; return
+        }
+        let z_no: Vec<u8> = fs_read_bytes(l_no[1u64].path) ?? Vec.new<u8>()
+        let z_opt: Vec<u8> = fs_read_bytes(l_opt[1u64].path) ?? Vec.new<u8>()
+        let z_warm: Vec<u8> = fs_read_bytes(l_warm[1u64].path) ?? Vec.new<u8>()
+        assert z_opt.len() <= z_no.len()
+        assert std.bytes.eq(z_opt.view_of(), z_warm.view_of())
+        assert manifest.validate_assets_archive_detailed(z_opt.view_of()) is .Ok { .. }
+        let packed_key: Vec<u8> = pst_read_zip_entry(z_opt.view_of(), key_rel)
+        let dec_key: image.RgbaImage = image.decode_png_rgba8(packed_key.view_of())?
+        assert dec_key.width == 16u32 && dec_key.height == 16u32
+        assert std.bytes.eq(dec_key.pixels.view_of(), key_rgba.view_of())
+
+        // 2. Already-optimized PNG where DEFLATE expands: selector chooses Stored (method 0).
+        let .Some(key_small) = image.optimize_png_lossless(key_png.view_of()) else { assert false; return }
+        let key_small_def: Vec<u8> = std.compress.deflate.deflate(key_small.view_of())
+        assert key_small_def.len() >= key_small.len()
+        let stored_mod: str = pjoin_os(root, "stored_mod")
+        assert fs_write_text(pjoin_os(stored_mod, "marrow.blood"), "Mod { id: \"coral\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin_os(stored_mod, "package.blood"), "Package { name: \"coral\", caps: [] }\n")
+        assert fs_write_text(pjoin_os(stored_mod, "lib.blood"), "namespace coral\n")
+        assert fs_write_bytes(pjoin_os(stored_mod, key_rel), key_small.view_of())
+        let st_s: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l_s) = pack_mod_layers_inner(stored_mod, pjoin_os(root, "out_s"), PackOptions { shrink: true, cache_home: "" }, mut st_s) else {
+            assert false; return
+        }
+        let z_s: Vec<u8> = fs_read_bytes(l_s[1u64].path) ?? Vec.new<u8>()
+        assert manifest.validate_assets_archive_detailed(z_s.view_of()) is .Ok { .. }
+        let arch_s: zip.ZipArchive = zip.open_zip(z_s.view_of(), manifest.MAX_ASSETS_ARCHIVE_ENTRIES, manifest.MAX_ASSETS_ARCHIVE_BYTES)?
+        assert arch_s.entries.len() == 1u64
+        assert arch_s.entries[0u64].method == 0u16
+        assert arch_s.entries[0u64].comp_size == key_small.len()
+
+        // 3. Flat 64x64 uncompressed PNG (> 4 KiB, raw DEFLATE ratio > 25:1): ratio guard avoids
+        //    picking an archive-invalid (source, DEFLATE) candidate, so validation passes.
+        let flat_rgba: Vec<u8> = Vec.filled<u8>(64u64 * 64u64 * 4u64, 0x7Fu8)
+        let flat_png: Vec<u8> = image.encode_png_rgba8(64u32, 64u32, flat_rgba.view_of(), false)
+        assert flat_png.len() > manifest.ARCHIVE_RATIO_FLOOR_BYTES
+        let flat_mod: str = pjoin_os(root, "flat_mod")
+        assert fs_write_text(pjoin_os(flat_mod, "marrow.blood"), "Mod { id: \"coral\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin_os(flat_mod, "package.blood"), "Package { name: \"coral\", caps: [] }\n")
+        assert fs_write_text(pjoin_os(flat_mod, "lib.blood"), "namespace coral\n")
+        assert fs_write_bytes(pjoin_os(flat_mod, "assets/coral/textures/item/flat.png"), flat_png.view_of())
+        let st_f: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l_f) = pack_mod_layers_inner(flat_mod, pjoin_os(root, "out_f"), PackOptions { shrink: true, cache_home: "" }, mut st_f) else {
+            assert false; return
+        }
+        let z_f: Vec<u8> = fs_read_bytes(l_f[1u64].path) ?? Vec.new<u8>()
+        assert manifest.validate_assets_archive_detailed(z_f.view_of()) is .Ok { .. }
+        let dec_flat: image.RgbaImage = image.decode_png_rgba8(pst_read_zip_entry(z_f.view_of(), "assets/coral/textures/item/flat.png").view_of())?
+        assert std.bytes.eq(dec_flat.pixels.view_of(), flat_rgba.view_of())
+    }
+}

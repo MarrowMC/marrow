@@ -567,3 +567,121 @@ priv fn pack_shrink_asset_bytes(mut ctx: PackShrinkCtx, rel: str, raw: [u8]) -> 
         },
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn pack_png_deflate_ratio_ok(comp_len: u64, uncomp_len: u64) -> bool {
+    if uncomp_len <= manifest.ARCHIVE_RATIO_FLOOR_BYTES {
+        return true
+    }
+    if comp_len == 0u64 {
+        return false
+    }
+    // Enforce the stricter whole-archive 25:1 cap so a selected DEFLATE PNG candidate
+    // can never trip either the per-entry or whole-archive expansion-ratio check.
+    let ratio: u64 = manifest.MAX_ARCHIVE_RATIO.to_u64()
+    !(comp_len <= std.u64.MAX / ratio && uncomp_len > comp_len * ratio)
+}
+
+/// Adds one asset or code-layer entry to `w`.
+///
+/// When `allow_shrink && ctx.enabled` and `rel` is a `.png` asset file (with `compress`),
+/// selects the deterministic minimum final ZIP entry payload size across eligible
+/// `(optimized, Stored)`, `(source, Stored)`, `(optimized, DEFLATE)`, and `(source, DEFLATE)`
+/// candidates, breaking ties in favor of Stored over DEFLATE and smaller uncompressed
+/// bytes (`optimized` over `source`), and reusing the winning DEFLATE buffer without
+/// compressing twice.
+priv fn pack_add_zip_asset_entry(
+    mut w: zip.ZipWriter,
+    mut ctx: PackShrinkCtx,
+    rel: str,
+    raw: [u8],
+    compress: bool,
+    allow_shrink: bool,
+) -> Result<(), str> needs { std.sys.Fs } {
+    if allow_shrink && ctx.enabled && compress && is_pack_asset_file(rel) && prim.has_ext_ci(rel, ".png") {
+        ctx.stats.files_checked += 1u64
+        ctx.stats.bytes_before += raw.len()
+        let opt_res: Option<Vec<u8>> = pack_shrink_png_cached(mut ctx, raw)
+        let has_opt: bool = false
+        let opt_bytes: Vec<u8> = Vec.new<u8>()
+        if opt_res is .Some(smaller) {
+            if smaller.len() < raw.len() {
+                has_opt = true
+                opt_bytes = move smaller
+            }
+        }
+
+        // Fixed tie-break order (strict `<` to replace):
+        //   0 = (optimized, Stored)
+        //   1 = (source, Stored)
+        //   2 = (optimized, DEFLATE)
+        //   3 = (source, DEFLATE)
+        let best_kind: u8 = if has_opt { 0u8 } else { 1u8 }
+        let best_cost: u64 = if has_opt { opt_bytes.len() } else { raw.len() }
+        let best_deflated: Vec<u8> = Vec.new<u8>()
+
+        if has_opt && opt_bytes.len() > 0u64 {
+            let od: Vec<u8> = std.compress.deflate.deflate(opt_bytes.view_of())
+            if od.len() < best_cost && pack_png_deflate_ratio_ok(od.len(), opt_bytes.len()) {
+                best_kind = 2u8
+                best_cost = od.len()
+                best_deflated = move od
+            }
+        }
+        if raw.len() > 0u64 {
+            let sd: Vec<u8> = std.compress.deflate.deflate(raw)
+            if sd.len() < best_cost && pack_png_deflate_ratio_ok(sd.len(), raw.len()) {
+                best_kind = 3u8
+                best_cost = sd.len()
+                best_deflated = move sd
+            }
+        }
+
+        let used_opt: bool = best_kind == 0u8 || best_kind == 2u8
+        if used_opt {
+            ctx.stats.files_shrunk += 1u64
+            ctx.stats.bytes_after += opt_bytes.len()
+        } else {
+            ctx.stats.bytes_after += raw.len()
+        }
+
+        let write_ok: bool = try {
+            if best_kind == 0u8 {
+                w.add_file(rel, opt_bytes.view_of(), false)?
+            } else if best_kind == 1u8 {
+                w.add_file(rel, raw, false)?
+            } else if best_kind == 2u8 {
+                w.add_file_deflated(rel, opt_bytes.view_of(), move best_deflated)?
+            } else {
+                w.add_file_deflated(rel, raw, move best_deflated)?
+            }
+            true
+        } catch {
+            _ => false,
+        }
+        if !write_ok {
+            return .Err("failed to add '${rel}' to archive")
+        }
+        return .Ok(())
+    }
+
+    let small: Option<Vec<u8>> = if allow_shrink {
+        pack_shrink_asset_bytes(mut ctx, rel, raw)
+    } else {
+        .None
+    }
+    let ok: bool = try {
+        if small is .Some(bytes) {
+            w.add_file(rel, bytes.view_of(), compress)?
+        } else {
+            w.add_file(rel, raw, compress)?
+        }
+        true
+    } catch {
+        _ => false,
+    }
+    if !ok {
+        return .Err("failed to add '${rel}' to archive")
+    }
+    .Ok(())
+}

@@ -4125,19 +4125,9 @@ priv fn write_zip_layer_impl(
         if generated.get_view(rel) is .Some(gen) {
             // Fuse stacks `data/` files whose bytes differ, and an official build runs the builder on
             // top of this layer. Packed byte for byte, both copies count as one file.
-            let small: Option<Vec<u8>> = if fuse_is_stackable_data_path(rel) {
-                .None
-            } else {
-                pack_shrink_asset_bytes(mut shrink_ctx, rel, gen.view_of())
-            }
-            try {
-                if small is .Some(bytes) {
-                    w.add_file(rel, bytes.view_of(), compress)?
-                } else {
-                    w.add_file(rel, gen.view_of(), compress)?
-                }
-            } catch {
-                _ => return .Err("failed to add '${rel}' to archive"),
+            let allow_shrink: bool = !fuse_is_stackable_data_path(rel)
+            if pack_add_zip_asset_entry(mut w, mut shrink_ctx, rel, gen.view_of(), compress, allow_shrink) is .Err { error } {
+                return .Err(move error)
             }
             i += 1u64
             continue
@@ -4157,14 +4147,8 @@ priv fn write_zip_layer_impl(
         let .Some(data) = fs_read_bytes(full) else {
             return .Err("could not read '${full}'")
         }
-        let payload: Vec<u8> = match pack_shrink_asset_bytes(mut shrink_ctx, rel, data.view_of()) {
-            .Some(smaller) => move smaller,
-            .None => move data,
-        }
-        try {
-            w.add_file(rel, payload.view_of(), compress)?
-        } catch {
-            _ => return .Err("failed to add '${rel}' to archive"),
+        if pack_add_zip_asset_entry(mut w, mut shrink_ctx, rel, data.view_of(), compress, true) is .Err { error } {
+            return .Err(move error)
         }
         i += 1u64
     }
