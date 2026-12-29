@@ -14400,6 +14400,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return
         }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 {
+                return
+            }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_mod_held_action_locked(mut st, slot, action, held)
         })
@@ -14410,6 +14413,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         }
         let bit: u32 = 1u32 << action
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 {
+                return
+            }
             if !sim_screen_open(st) {
                 st.action_clicks = (st.action_clicks | bit) & ACTION_VALID_MASK
             }
@@ -14420,7 +14426,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return
         }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-            if sim_screen_open(st) {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 || sim_screen_open(st) {
                 return
             }
             let next_dy: f32 = st.pending_turn_yaw + delta_yaw

@@ -1084,3 +1084,62 @@ test "issue_2813_sim_host_key_edges_latch_within_frame" {
         assert !Input.key_down(512u32) && !Input.key_just_pressed(512u32) && !Input.key_just_released(512u32)
     }
 }
+
+test "issue_2815_sim_host_input_write_gates_hold_click_and_turn" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_view_angles(s, 10.0f32, -5.0f32)
+
+    // Establish one existing hold while InputWrite is available.
+    provide { SimHost(s) } {
+        InputWrite.action_set_held(ACTION_SNEAK, true)
+    }
+    assert sim_mod_held_actions(s) == (1u32 << ACTION_SNEAK)
+
+    // Clear only SVC_BIT_INPUT_WRITE: holds (set and release), clicks, and turns are ignored.
+    let orig_caps: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        let prev: u64 = st.host_caps_mask
+        st.host_caps_mask = prev & (~abi_vtable.SVC_BIT_INPUT_WRITE)
+        prev
+    })
+    provide { SimHost(s) } {
+        InputWrite.action_set_held(ACTION_FORWARD, true)
+        InputWrite.action_set_held(ACTION_SNEAK, false)
+        InputWrite.action_click(ACTION_ATTACK)
+        InputWrite.turn_view(12.0f32, 4.0f32)
+        assert Input.view_angles() == (10.0f32, -5.0f32)
+    }
+    assert sim_mod_held_actions(s) == (1u32 << ACTION_SNEAK)
+    assert sim_action_clicks(s) == 0u32
+    assert sim_pending_turn(s) == (0.0f32, 0.0f32)
+
+    // Zero host_caps_mask also blocks all three methods.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = 0u64
+    })
+    provide { SimHost(s) } {
+        assert Core.host_caps_mask() == 0u64
+        InputWrite.action_set_held(ACTION_JUMP, true)
+        InputWrite.action_click(ACTION_USE)
+        InputWrite.turn_view(-3.0f32, 7.0f32)
+        assert Input.view_angles() == (10.0f32, -5.0f32)
+    }
+    assert sim_mod_held_actions(s) == (1u32 << ACTION_SNEAK)
+    assert sim_action_clicks(s) == 0u32
+    assert sim_pending_turn(s) == (0.0f32, 0.0f32)
+
+    // Restoring SVC_BIT_INPUT_WRITE re-enables all three methods.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = orig_caps
+    })
+    provide { SimHost(s) } {
+        InputWrite.action_set_held(ACTION_SNEAK, false)
+        InputWrite.action_set_held(ACTION_FORWARD, true)
+        InputWrite.action_click(ACTION_ATTACK)
+        InputWrite.turn_view(12.0f32, 4.0f32)
+        assert Input.view_angles() == (22.0f32, -1.0f32)
+    }
+    assert sim_mod_held_actions(s) == (1u32 << ACTION_FORWARD)
+    assert sim_action_clicks(s) == (1u32 << ACTION_ATTACK)
+    assert sim_pending_turn(s) == (12.0f32, 4.0f32)
+}
