@@ -753,3 +753,46 @@ test "issue_2420_item_set_default_components_max_stack_honored" {
         assert WorldWrite.player_inventory_transfer(7u32, 2u16, pearl_h, 0u32, 40i64, 0u16, true).moved == 16i64
     }
 }
+
+test "issue_2507_sim_fluid_pickup_uses_updated_bucket_mapping" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let oil: u64 = std.hash.xxh64("mill:oil", 0u64)
+    let old_bucket: u64 = std.hash.xxh64("mill:old_bucket", 0u64)
+    let new_bucket: u64 = std.hash.xxh64("mill:oil_bucket", 0u64)
+
+    sim_set_fluid_block(s, oil, 100u32, old_bucket)
+    sim_set_fluid_block(s, oil, 200u32, new_bucket)
+
+    provide { SimHost(s) } {
+        assert WorldRead.fluid_to_block(oil) == .Some(200u32)
+        assert WorldWrite.fluid_place_block(0i32, 1i32, 64i32, 1i32, oil, 0u32) == FLUID_PLACE_PLACED
+        let expected: FluidPickupResult = FluidPickupResult {
+            fluid_hash: oil,
+            bucket_item_hash: new_bucket,
+            amount_mb: 1000u32,
+        }
+        assert WorldWrite.fluid_pickup_block(0i32, 1i32, 64i32, 1i32, true) == .Some(expected)
+        assert WorldWrite.fluid_pickup_block(0i32, 1i32, 64i32, 1i32, false) == .Some(expected)
+        assert WorldWrite.fluid_pickup_block(0i32, 1i32, 64i32, 1i32, false) is .None
+
+        // Old replaced state is no longer mapped to oil.
+        WorldWrite.set_block(0i32, 2i32, 64i32, 1i32, 100u32)
+        assert WorldWrite.fluid_pickup_block(0i32, 2i32, 64i32, 1i32, true) is .None
+    }
+
+    // Direct appends to the public Vecs also resolve newest-first.
+    let latest_bucket: u64 = std.hash.xxh64("mill:latest_bucket", 0u64)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.automation.fluid_buckets.push((oil, latest_bucket))
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.fluid_place_block(0i32, 3i32, 64i32, 1i32, oil, 0u32) == FLUID_PLACE_PLACED
+        assert WorldWrite.fluid_pickup_block(0i32, 3i32, 64i32, 1i32, true) == .Some(FluidPickupResult {
+            fluid_hash: oil,
+            bucket_item_hash: latest_bucket,
+            amount_mb: 1000u32,
+        })
+    }
+}

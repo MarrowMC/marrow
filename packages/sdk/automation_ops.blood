@@ -790,8 +790,34 @@ pub fn sim_set_fluid_block(
     bucket_item_hash: u64,
 ) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-        st.automation.fluid_blocks.push((fluid_hash, state_id))
-        st.automation.fluid_buckets.push((fluid_hash, bucket_item_hash))
+        let updated_block: bool = false
+        let i: u64 = 0u64
+        while i < st.automation.fluid_blocks.len() {
+            let (fh, _sid): (u64, u32) = st.automation.fluid_blocks[i]
+            if fh == fluid_hash {
+                st.automation.fluid_blocks[i] = (fluid_hash, state_id)
+                updated_block = true
+                break
+            }
+            i += 1u64
+        }
+        if !updated_block {
+            st.automation.fluid_blocks.push((fluid_hash, state_id))
+        }
+        let updated_bucket: bool = false
+        let j: u64 = 0u64
+        while j < st.automation.fluid_buckets.len() {
+            let (fh, _bh): (u64, u64) = st.automation.fluid_buckets[j]
+            if fh == fluid_hash {
+                st.automation.fluid_buckets[j] = (fluid_hash, bucket_item_hash)
+                updated_bucket = true
+                break
+            }
+            j += 1u64
+        }
+        if !updated_bucket {
+            st.automation.fluid_buckets.push((fluid_hash, bucket_item_hash))
+        }
     })
 }
 

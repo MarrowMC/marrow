@@ -13515,21 +13515,21 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return .None }
             let cur: u32 = get_block_locked(st, dim, x, y, z)
             if cur == 0u32 { return .None }
-            let i: u64 = 0u64
-            while i < st.automation.fluid_blocks.len() {
+            let i: u64 = st.automation.fluid_blocks.len()
+            while i > 0u64 {
+                i -= 1u64
                 let (fh, sid): (u64, u32) = st.automation.fluid_blocks[i]
                 if sid == cur {
                     let bh: u64 = 0u64
-                    let j: u64 = 0u64
-                    while j < st.automation.fluid_buckets.len() {
+                    let j: u64 = st.automation.fluid_buckets.len()
+                    while j > 0u64 {
+                        j -= 1u64
                         let (bfh, bbh): (u64, u64) = st.automation.fluid_buckets[j]
                         if bfh == fh { bh = bbh; break }
-                        j += 1u64
                     }
                     if !simulate { set_block_locked(mut st, dim, x, y, z, 0u32) }
                     return .Some(FluidPickupResult { fluid_hash: fh, bucket_item_hash: bh, amount_mb: 1000u32 })
                 }
-                i += 1u64
             }
             .None
         })
