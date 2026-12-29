@@ -1816,3 +1816,29 @@ test "solve_pack_v2_with_external_deps allows missing external deps and fails cl
     let fs_ext: ModManifest = mk_v2("artifacts", "0.0.2", ["26.4.1"], CAP_FS, 0u64, [DepSpec { id: "accessories", req: "^0.0.1" }])
     assert solve_pack_v2_with_external_deps([fs_ext], "26.4.1", 0u64, true) is .Err(SolveError.HostCapDenied { .. })
 }
+
+test "issue_3019_validate_dep_reqs_and_archive_reject_malformed_sdk_range" {
+    let bad_src: str = "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] sdk: \"not-semver\" }\n"
+    let bad_m: ModManifest = parse_manifest(bad_src)?
+    assert (try validate_dep_reqs(bad_m)) is .Err(ManifestError.Syntax { .. })
+
+    let bad_op: ModManifest = parse_manifest("Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] sdk: \">>0.3\" }\n")?
+    assert (try validate_dep_reqs(bad_op)) is .Err(ManifestError.Syntax { .. })
+
+    // Empty, whitespace-only, and valid (including future) SemVer ranges pass syntax validation.
+    let empty_m: ModManifest = parse_manifest("Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] }\n")?
+    assert (try validate_dep_reqs(empty_m)).is_ok()
+    let ws_m: ModManifest = parse_manifest("Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] sdk: \"   \" }\n")?
+    assert (try validate_dep_reqs(ws_m)).is_ok()
+    let future_src: str = "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] sdk: \"^9.0.0\" }\n"
+    let future_m: ModManifest = parse_manifest(future_src)?
+    assert (try validate_dep_reqs(future_m)).is_ok()
+
+    // Archive validation (used by both marrow pack and marrow inspect) rejects malformed sdk.
+    let bad_zip: Vec<u8> = build_zip_with_extra(bad_src, "lib.blood", "namespace app\n", false)?
+    assert validate_marrow_archive_detailed(bad_zip.view_of()) is .Err { .. }
+    assert (try validate_marrow_archive(bad_zip.view_of())).is_err()
+
+    let ok_zip: Vec<u8> = build_zip_with_extra(future_src, "lib.blood", "namespace app\n", false)?
+    assert validate_marrow_archive_detailed(ok_zip.view_of()) is .Ok { .. }
+}

@@ -96,9 +96,10 @@ priv fn validate_dep_list(deps: Vec<DepSpec>) fails { ManifestError } {
 }
 
 /// Validates that `m.id` is a safe package identifier, `m.version` is a strict
-/// SemVer 2.0.0 version, and every requirement in `m.deps`, `m.optional_deps`,
-/// and `m.breaks` carries a unique, safe identifier and parses with
-/// `semver.parse_req` (with no overlap between `m.deps` and `m.optional_deps`).
+/// SemVer 2.0.0 version, any non-empty `m.sdk` parses with `semver.parse_req`,
+/// and every requirement in `m.deps`, `m.optional_deps`, and `m.breaks` carries
+/// a unique, safe identifier and parses with `semver.parse_req` (with no overlap
+/// between `m.deps` and `m.optional_deps`).
 ///
 /// Reports `line: 0` because `ModManifest` does not retain source line numbers.
 pub fn validate_dep_reqs(m: ModManifest) fails { ManifestError } {
@@ -115,6 +116,14 @@ pub fn validate_dep_reqs(m: ModManifest) fails { ManifestError } {
         let _ver: semver.Version = semver.parse_version(m.version)?
     } catch {
         _ => fail ManifestError.Syntax { line: 0u32 },
+    }
+    let sdk_req: str = m.sdk.trim()
+    if sdk_req.len() > 0u64 {
+        try {
+            let _sdk: semver.VersionReq = semver.parse_req(sdk_req)?
+        } catch {
+            _ => fail ManifestError.Syntax { line: 0u32 },
+        }
     }
     validate_dep_list(m.deps)?
     validate_dep_list(m.optional_deps)?
