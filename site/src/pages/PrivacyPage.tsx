@@ -4,7 +4,7 @@ export function PrivacyPage() {
       <article className="cat-page dl-page privacy-page">
         <header className="dl-head">
           <h1 className="cat-title">Privacy</h1>
-          <p className="cat-sub">Last updated December 28, 2026</p>
+          <p className="cat-sub">Last updated December 29, 2026</p>
         </header>
 
         <div className="privacy-body">
@@ -65,11 +65,12 @@ export function PrivacyPage() {
               <code>MARROW_DISABLE_UPDATES=1</code>). No account details or device IDs are sent.
             </p>
             <p>
-              To count aggregate daily active checks and downloads without tracking individuals, the
-              update server hashes the request IP address (IPv6 shortened to <code>/64</code>) with
-              your OS, architecture, and a random salt that rotates and is deleted every UTC day,
-              alongside the launcher version and channel. Raw IP addresses are never stored, and
-              hashes cannot be linked across days.
+              To count aggregate daily and monthly active checks and downloads without tracking
+              individuals, the update server hashes the request IP address (IPv6 shortened to{" "}
+              <code>/64</code>) with your OS, architecture, and separate random salts that rotate
+              and are deleted every UTC day and every UTC month, alongside the launcher version and
+              channel. Raw IP addresses are never stored, and hashes cannot be linked past their
+              UTC day or month.
             </p>
           </section>
 
