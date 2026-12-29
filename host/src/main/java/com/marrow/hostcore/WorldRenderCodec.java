@@ -102,6 +102,10 @@ public final class WorldRenderCodec {
             | TEXT_FLAG_SEE_THROUGH | TEXT_FLAG_BILLBOARD | TEXT_FLAG_VCENTER
             | TEXT_FLAG_AUTO_LIGHT | TEXT_FLAG_MIN_LIGHT;
 
+    /** Bounded per-thread scratch slice for decoding UTF-8 labels from non-array-backed buffers. */
+    private static final ThreadLocal<byte[]> TEXT_SCRATCH =
+        ThreadLocal.withInitial(() -> new byte[MAX_WORLD_TEXT_LEN]);
+
     private WorldRenderCodec() {}
 
     /** Decoded {@code WorldItemInstance}. */
@@ -257,7 +261,9 @@ public final class WorldRenderCodec {
      */
     public static int decodeWorldTexts(ByteBuffer src, List<WorldText> out) {
         if (src == null) return -1;
-        ByteBuffer bb = src.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer bb = src.order() == ByteOrder.LITTLE_ENDIAN
+            ? src
+            : src.duplicate().order(ByteOrder.LITTLE_ENDIAN);
         int base = bb.position();
         int rem = bb.remaining();
         if (rem < HEADER_BYTES || bb.getInt(base) != MRHI_RES_WORLD_TEXT) return -1;
@@ -277,9 +283,9 @@ public final class WorldRenderCodec {
 
         int poolBase = base + HEADER_BYTES + count * WORLD_TEXT_BYTES;
         int outlinesBase = poolBase + poolLen;
-        byte[] pool = new byte[poolLen];
-        bb.position(poolBase);
-        bb.get(pool, 0, poolLen);
+        byte[] heapArr = bb.hasArray() ? bb.array() : null;
+        int heapPoolBase = heapArr != null ? bb.arrayOffset() + poolBase : 0;
+        byte[] scratch = null;
 
         int added = 0;
         for (int i = 0; i < count && out.size() < MAX_WORLD_TEXTS_PER_FRAME; i++) {
@@ -313,7 +319,16 @@ public final class WorldRenderCodec {
                     outlineArgb = rawOutlineArgb;
                 }
             }
-            String text = new String(pool, textOff, textLen, StandardCharsets.UTF_8);
+            String text;
+            if (heapArr != null) {
+                text = new String(heapArr, heapPoolBase + textOff, textLen, StandardCharsets.UTF_8);
+            } else {
+                if (scratch == null) {
+                    scratch = TEXT_SCRATCH.get();
+                }
+                bb.get(poolBase + textOff, scratch, 0, textLen);
+                text = new String(scratch, 0, textLen, StandardCharsets.UTF_8);
+            }
             out.add(new WorldText(x, y, z, qx, qy, qz, qw, scale, argb, rgbaToArgb(bgRgba), outlineArgb, bl, sl, flags, text));
             added++;
         }

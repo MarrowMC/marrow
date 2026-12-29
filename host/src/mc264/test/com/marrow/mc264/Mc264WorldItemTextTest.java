@@ -234,6 +234,71 @@ public final class Mc264WorldItemTextTest {
         check(WorldRenderCodec.decodeWorldTexts(otb, otexts) == -1, "reject truncated trailing outlines");
         otb.limit(lead + oPktLen);
 
+        // #3025: direct, read-only, and big-endian ByteBuffers with non-zero position,
+        // long pool followed by short pool (no stale bytes), strict slice bounds, and outlines.
+        {
+            byte[] longBytes = new byte[WorldRenderCodec.MAX_WORLD_TEXT_LEN];
+            java.util.Arrays.fill(longBytes, (byte) 'Z');
+            longBytes[0] = 'L';
+            longBytes[longBytes.length - 1] = 'E';
+            int dLead = 5;
+            int dLen = 16 + 2 * 64 + longBytes.length + 2 * 4;
+            ByteBuffer dLong = ByteBuffer.allocateDirect(dLead + dLen).order(ByteOrder.LITTLE_ENDIAN);
+            dLong.putInt(dLead, WorldRenderCodec.MRHI_RES_WORLD_TEXT);
+            dLong.putInt(dLead + 4, 2);
+            dLong.putInt(dLead + 8, longBytes.length);
+            dLong.putInt(dLead + 12, WorldRenderCodec.TEXT_HDR_FLAG_OUTLINES);
+            // Cmd 0: valid full 512-byte label; cmd 1: out-of-bounds textOff (skipped).
+            for (int i = 0; i < 2; i++) {
+                int o = dLead + 16 + i * 64;
+                dLong.putFloat(o + 36, 1.0f);
+                dLong.putFloat(o + 40, 1.0f);
+                dLong.putInt(o + 44, 0xFFFFFFFF);
+                dLong.putInt(o + 52, i == 0 ? 0 : 1);
+                dLong.putShort(o + 56, (short) longBytes.length);
+            }
+            int dPool = dLead + 16 + 2 * 64;
+            dLong.put(dPool, longBytes);
+            dLong.putInt(dPool + longBytes.length, 0x123456FF);
+            dLong.putInt(dPool + longBytes.length + 4, 0xABCDEF80);
+            dLong.position(dLead).limit(dLead + dLen);
+
+            ArrayList<WorldText> dOut = new ArrayList<>();
+            check(WorldRenderCodec.decodeWorldTexts(dLong, dOut) == 1, "direct long pool skips OOB slice");
+            check(dLong.position() == dLead && dLong.limit() == dLead + dLen, "direct position/limit preserved");
+            check(dOut.get(0).text().length() == 512
+                && dOut.get(0).text().charAt(0) == 'L'
+                && dOut.get(0).text().charAt(511) == 'E', "direct long label exact");
+            check(dOut.get(0).outlineArgb() == 0xFF123456, "direct long outline preserved");
+
+            // Read-only big-endian view of a short direct packet immediately after the long one.
+            byte[] shortBytes = "ok".getBytes(StandardCharsets.UTF_8);
+            int sLen = 16 + 64 + shortBytes.length;
+            ByteBuffer dShort = ByteBuffer.allocateDirect(sLen).order(ByteOrder.LITTLE_ENDIAN);
+            dShort.putInt(0, WorldRenderCodec.MRHI_RES_WORLD_TEXT);
+            dShort.putInt(4, 1);
+            dShort.putInt(8, shortBytes.length);
+            dShort.putFloat(16 + 36, 1.0f);
+            dShort.putFloat(16 + 40, 1.0f);
+            dShort.putInt(16 + 44, 0xFFFFFFFF);
+            dShort.putInt(16 + 52, 0);
+            dShort.putShort(16 + 56, (short) shortBytes.length);
+            dShort.put(16 + 64, shortBytes);
+            ByteBuffer roBe = dShort.asReadOnlyBuffer().order(ByteOrder.BIG_ENDIAN);
+            dOut.clear();
+            check(WorldRenderCodec.decodeWorldTexts(roBe, dOut) == 1, "read-only BE short direct decode");
+            check("ok".equals(dOut.get(0).text()), "short label has no stale bytes from long pool");
+            check(roBe.position() == 0 && roBe.order() == ByteOrder.BIG_ENDIAN, "roBe position/order preserved");
+
+            // Read-only heap buffer (hasArray() == false).
+            ByteBuffer roHeap = ByteBuffer.wrap(new byte[sLen]).order(ByteOrder.LITTLE_ENDIAN);
+            roHeap.put(0, dShort, 0, sLen);
+            ByteBuffer roHeapView = roHeap.asReadOnlyBuffer().order(ByteOrder.LITTLE_ENDIAN);
+            dOut.clear();
+            check(WorldRenderCodec.decodeWorldTexts(roHeapView, dOut) == 1 && "ok".equals(dOut.get(0).text()),
+                "read-only heap buffer decodes via scratch");
+        }
+
         // UiEntity decode + cap of 16 via Mc264WorldItemText + RenderpearlWorldBridge sink.
         ByteBuffer eb = ByteBuffer.allocate(72).order(ByteOrder.LITTLE_ENDIAN);
         eb.putInt(0, WorldRenderCodec.MRHI_RES_UI_ENTITY);
