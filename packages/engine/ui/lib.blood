@@ -5859,6 +5859,24 @@ priv fn push_dec_i32(mut b: std.bytes.Bytes, val: i32) {
     }
 }
 
+/// Writes a finite `f32` as a round-trip JSON number (stripping a redundant trailing `.0`
+/// for exact integers), or `0` for non-finite values and signed zero.
+priv fn push_exact_f32(mut b: std.bytes.Bytes, val: f32) {
+    if !std.f32.is_finite(val) || val == 0.0f32 {
+        b.push_byte('0')
+        return
+    }
+    let s: str = ""
+    std.text.push_f32_shortest(mut s, val)
+    let raw: [u8] = s
+    let n: u64 = raw.len()
+    if n >= 3u64 && raw[n - 2u64] == '.' && raw[n - 1u64] == '0' {
+        b.push_bytes(raw[0u64..n - 2u64])
+    } else {
+        b.push_bytes(raw)
+    }
+}
+
 priv fn push_fixed_f32(mut b: std.bytes.Bytes, val: f32, trim_zeros: bool) {
     if !std.f32.is_finite(val) || val == 0.0f32 {
         if trim_zeros {
@@ -6865,7 +6883,7 @@ pub fn encode_tree_json(ctx: UiContext) -> str {
         out.push_str(",\"label\":")
         push_json_str(mut out, node.label)
         out.push_str(",\"value\":")
-        push_fixed_f32(mut out, node.value, true)
+        push_exact_f32(mut out, node.value)
         out.push_str(",\"checked\":")
         out.push_str(if node.checked { "true" } else { "false" })
         out.push_str(",\"enabled\":")

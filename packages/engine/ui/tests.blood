@@ -2440,6 +2440,48 @@ test "issue_3549_encode_tree_json_emits_visible_bounds_when_clipped" {
     assert !encode_tree_json(u).contains("visible_bounds")
 }
 
+test "issue_3722_encode_tree_json_slider_value_round_trips_f32" {
+    let vals: [f32; 8] = [
+        0.125f32,
+        0.000030517578125f32,
+        -0.000030517578125f32,
+        1099511627776.0f32,
+        1152921504606846976.0f32,
+        -1152921504606846976.0f32,
+        1.0e-30f32,
+        0.1f32,
+    ]
+    for target in vals {
+        let ctx: UiContext = UiContext.new()
+        begin_frame(mut ctx, 800i32, 450i32, 2.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+        set_owner_mod(mut ctx, "ship")
+        inject_slider(mut ctx, "mod:ship/warp", target)
+        let actual: f32 = slider(mut ctx, "warp", "Warp", 0.0f32, -2.0e19f32, 2.0e19f32, marrow.rect(10.0f32, 48.0f32, 140.0f32, 28.0f32))
+        assert actual == target && ctx.nodes[0u64].value == target
+        let js: str = encode_tree_json(ctx)
+        let c: std.json.Cursor = std.json.Cursor.new(js)
+        let parsed: f64 = try {
+            c.field("nodes")?.index(0u64)?.field("value")?.as_f64()?
+        } catch {
+            std.json.Bad { .. } => std.f64.NAN,
+        }
+        assert std.f64.is_finite(parsed) && parsed.to_f32() == target
+    }
+
+    // Exact integer, -0.0, and non-finite values serialize cleanly (0 for -0.0/NaN/Inf).
+    let ctx2: UiContext = UiContext.new()
+    begin_frame(mut ctx2, 800i32, 450i32, 2.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    push_ui_node(mut ctx2, "one", .Slider, "One", 1.0f32, false, true, false, marrow.rect(0.0f32, 0.0f32, 10.0f32, 10.0f32))
+    push_ui_node(mut ctx2, "nz", .Slider, "NZ", -0.0f32, false, true, false, marrow.rect(0.0f32, 0.0f32, 10.0f32, 10.0f32))
+    push_ui_node(mut ctx2, "nan", .Slider, "NaN", std.f32.NAN, false, true, false, marrow.rect(0.0f32, 0.0f32, 10.0f32, 10.0f32))
+    push_ui_node(mut ctx2, "inf", .Slider, "Inf", std.f32.INFINITY, false, true, false, marrow.rect(0.0f32, 0.0f32, 10.0f32, 10.0f32))
+    let js2: str = encode_tree_json(ctx2)
+    assert js2.contains("\"id\":\"one\",\"role\":\"slider\",\"owner_mod\":\"\",\"label\":\"One\",\"value\":1,")
+    assert js2.contains("\"label\":\"NZ\",\"value\":0,")
+    assert js2.contains("\"label\":\"NaN\",\"value\":0,")
+    assert js2.contains("\"label\":\"Inf\",\"value\":0,")
+}
+
 test "issue_2958_multiline_glyph_run_and_text_bounds_height_and_clip" {
     let ctx: UiContext = UiContext.new()
     begin_frame(mut ctx, 320i32, 200i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
