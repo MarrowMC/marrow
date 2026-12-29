@@ -155,6 +155,9 @@ priv fn run_cli() -> u8 needs {
         out_line("marrow ${CLI_VERSION}")
         return 0u8
     }
+    if cli_try_handle_help_json(args) is .Some(rc) {
+        return rc
+    }
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
         print_usage()
         return 0u8

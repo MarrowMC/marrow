@@ -92,7 +92,7 @@ When you launch Minecraft with `--agent --headless`, `marrow drive` can open you
 
 ## All 51 CLI commands {#commands}
 
-Everything ships in one native binary. Pass `-h` or `--help` to view flags, or `-V` for the version.
+Everything ships in one native binary. Pass `-h` or `--help` to view flags, `marrow help --json` (or `marrow <command> --help --json`) for the versioned offline command catalog, or `-V` for the version.
 
 | Command | What it does |
 |---|---|

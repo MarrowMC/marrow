@@ -1,0 +1,934 @@
+namespace cli
+
+// Versioned, offline CLI command catalog (#2381).
+//
+// Exposed via:
+//   marrow --help --json | marrow -h --json | marrow help --json
+//   marrow help <command> --json | marrow <command> --help --json | marrow <command> -h --json
+//
+// Plain --help / -h / help (without --json) is left untouched.
+
+priv const CLI_CATALOG_SCHEMA: str = "marrow.cli-catalog.v1"
+priv const CLI_CATALOG_SCHEMA_VERSION: u64 = 1u64
+
+priv struct CatPos {
+    pub name: str
+    pub required: bool
+    pub repeatable: bool
+}
+
+priv struct CatSub {
+    pub name: str
+    pub summary: str
+}
+
+priv struct CatFlag {
+    pub name: str
+    pub short: str
+    pub aliases: Vec<str>
+    pub takes_value: bool
+    pub value_type: str
+    pub enum_vals: Vec<str>
+    pub repeatable: bool
+    pub req_flags: Vec<str>
+    pub conflicts_with: Vec<str>
+}
+
+priv struct CatCmd {
+    pub name: str
+    pub summary: str
+    pub supports_json: bool
+    pub supports_dry_run: bool
+    pub requires_live_game: bool
+    pub writes_files: bool
+    pub forwards_args: str
+    pub positionals: Vec<CatPos>
+    pub subcommands: Vec<CatSub>
+    pub flags: Vec<CatFlag>
+    /// Parser source files used by the drift-guard test (not emitted in JSON).
+    pub source_files: Vec<str>
+}
+
+priv fn cp(name: str, required: bool, repeatable: bool) -> CatPos {
+    CatPos { name: name.clone(), required: required, repeatable: repeatable }
+}
+
+priv fn cs(name: str, summary: str) -> CatSub {
+    CatSub { name: name.clone(), summary: summary.clone() }
+}
+
+priv fn cfb(name: str) -> CatFlag {
+    CatFlag {
+        name: name.clone(), short: "", aliases: Vec.new<str>(),
+        takes_value: false, value_type: "bool", enum_vals: Vec.new<str>(),
+        repeatable: false, req_flags: Vec.new<str>(), conflicts_with: Vec.new<str>(),
+    }
+}
+
+priv fn cfbs(name: str, short: str) -> CatFlag {
+    CatFlag {
+        name: name.clone(), short: short.clone(), aliases: Vec.new<str>(),
+        takes_value: false, value_type: "bool", enum_vals: Vec.new<str>(),
+        repeatable: false, req_flags: Vec.new<str>(), conflicts_with: Vec.new<str>(),
+    }
+}
+
+priv fn cfv(name: str, vtype: str) -> CatFlag {
+    CatFlag {
+        name: name.clone(), short: "", aliases: Vec.new<str>(),
+        takes_value: true, value_type: vtype.clone(), enum_vals: Vec.new<str>(),
+        repeatable: false, req_flags: Vec.new<str>(), conflicts_with: Vec.new<str>(),
+    }
+}
+
+priv fn cfvs(name: str, short: str, vtype: str) -> CatFlag {
+    CatFlag {
+        name: name.clone(), short: short.clone(), aliases: Vec.new<str>(),
+        takes_value: true, value_type: vtype.clone(), enum_vals: Vec.new<str>(),
+        repeatable: false, req_flags: Vec.new<str>(), conflicts_with: Vec.new<str>(),
+    }
+}
+
+priv fn cfvr(name: str, vtype: str) -> CatFlag {
+    CatFlag {
+        name: name.clone(), short: "", aliases: Vec.new<str>(),
+        takes_value: true, value_type: vtype.clone(), enum_vals: Vec.new<str>(),
+        repeatable: true, req_flags: Vec.new<str>(), conflicts_with: Vec.new<str>(),
+    }
+}
+
+priv fn cfe(name: str, vals: Vec<str>) -> CatFlag {
+    CatFlag {
+        name: name.clone(), short: "", aliases: Vec.new<str>(),
+        takes_value: true, value_type: "enum", enum_vals: vals.clone(),
+        repeatable: false, req_flags: Vec.new<str>(), conflicts_with: Vec.new<str>(),
+    }
+}
+
+priv fn cfx(
+    name: str, short: str, aliases: Vec<str>, takes_value: bool, vtype: str,
+    enum_vals: Vec<str>, repeatable: bool, req_flags: Vec<str>, conflicts_with: Vec<str>,
+) -> CatFlag {
+    CatFlag {
+        name: name.clone(), short: short.clone(), aliases: aliases.clone(),
+        takes_value: takes_value, value_type: vtype.clone(), enum_vals: enum_vals.clone(),
+        repeatable: repeatable, req_flags: req_flags.clone(), conflicts_with: conflicts_with.clone(),
+    }
+}
+
+priv fn cf_help() -> CatFlag { cfbs("--help", "-h") }
+priv fn cf_json() -> CatFlag { cfb("--json") }
+
+priv fn cli_build_command_catalog() -> Vec<CatCmd> {
+    let out: Vec<CatCmd> = Vec.with_capacity<CatCmd>(51u64)
+    out.push(CatCmd {
+        name: "new", summary: "Scaffold a starter Blood mod.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("mod-id", true, false)],
+        subcommands: [],
+        flags: [cfv("--dir", "path"), cfb("--empty"), cfb("--ui"), cfb("--gpu"), cfx("--world", "", ["--sim"], false, "bool", [], false, [], []), cf_json(), cf_help()],
+        source_files: ["cli/cmd_new_check.blood"],
+    })
+    out.push(CatCmd {
+        name: "check", summary: "Verify package DAG, manifests, hook capabilities, assets, and wiring.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [cp("root", false, false)],
+        subcommands: [],
+        flags: [cfx("--blood", "", [], false, "bool", [], false, [], ["--names"]), cfx("--names", "", [], false, "bool", [], false, [], ["--blood"]), cfv("--db", "path"), cfb("--clean"), cfb("--strict-wiring"), cfvr("--assets-dir", "path"), cfb("--sandbox"), cfx("--allow-input-write", "", [], false, "bool", [], false, ["--sandbox"], []), cfx("--allow-files", "", [], false, "bool", [], false, ["--sandbox"], []), cf_json(), cf_help()],
+        source_files: ["cli/cmd_new_check.blood"],
+    })
+    out.push(CatCmd {
+        name: "test", summary: "Run blood test with a cached store and auto-staged SDK.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "blood test",
+        positionals: [cp("mod-dir", false, false), cp("blood-test-args", false, true)],
+        subcommands: [],
+        flags: [cfv("--sdk", "path"), cfv("--db", "path"), cfv("--slot", "string"), cfb("--clean"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_new_check.blood"],
+    })
+    out.push(CatCmd {
+        name: "prop", summary: "Run deterministic property-based test suites.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--seed", "string"), cfv("--cases", "integer"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_prop.blood"],
+    })
+    out.push(CatCmd {
+        name: "fuzz", summary: "Fuzz .clot item conservation over a headless in-process host.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfvr("--clot", "path"), cfv("--dll", "path"), cfv("--replay", "path"), cfb("--self-test"), cfv("--seed", "string"), cfv("--runs", "integer"), cfv("--steps", "integer"), cfv("--fault-rate", "number"), cfv("--block", "string"), cfv("--blocks", "string"), cfv("--oracle", "string"), cfb("--no-shrink"), cfv("--out-dir", "path"), cfv("--out-repro", "path"), cfv("--max-episodes-per-proc", "integer"), cfv("--timeout-ms", "integer"), cfv("--timeout-sec", "integer"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_fuzz.blood"],
+    })
+    out.push(CatCmd {
+        name: "abi-gen", summary: "Emit or verify Blood, Java, manifest, and SDK opcode ABI files.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--out-blood", "path"), cfv("--out-java", "path"), cfv("--out-manifest", "path"), cfv("--out-sdk-opcodes", "path"), cfb("--check"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_abi_gen.blood"],
+    })
+    out.push(CatCmd {
+        name: "build-host", summary: "Build standalone JDK 25 Java host JARs.",
+        supports_json: false, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--out-dir", "path"), cfv("--root", "path"), cf_help()],
+        source_files: ["cli/cmd_abi_gen.blood"],
+    })
+    out.push(CatCmd {
+        name: "build", summary: "Build a hot-reloadable --cdylib mod (.bmod).",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("mod-dir", true, false)],
+        subcommands: [],
+        flags: [cfv("-o", "path"), cfx("--dev", "", [], false, "bool", [], false, [], ["--release"]), cfx("--release", "", [], false, "bool", [], false, [], ["--dev"]), cfv("--sdk", "path"), cfv("--db", "path"), cfb("--clean"), cfb("--allow-host-caps"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_new_check.blood"],
+    })
+    out.push(CatCmd {
+        name: "fuse", summary: "Pack or compile a mod or mods directory and assets into a .clot image.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("mod-or-mods-dir", false, false)],
+        subcommands: [],
+        flags: [cfv("-o", "path"), cfx("--compile", "", [], false, "bool", [], false, [], ["--c-tags-only"]), cfv("--mc", "string"), cfv("--sdk", "path"), cfv("--db", "path"), cfx("--clean", "", [], false, "bool", [], false, ["--compile"], []), cfvr("--merge-clot", "path"), cfvr("--assets-dir", "path"), cfx("--assets-from", "", ["--include-upstream"], true, "path", [], true, [], []), cfb("--no-export-content"), cfb("--no-vessel-patches"), cfx("--lock", "", [], true, "path", [], false, [], ["--c-tags-only"]), cfx("--dispatch", "", [], true, "path", [], false, [], ["--c-tags-only"]), cfx("--release", "", [], false, "bool", [], false, [], ["--dev"]), cfx("--dev", "", [], false, "bool", [], false, [], ["--release"]), cfe("--opt", ["0", "2"]), cfx("--sandbox", "", [], false, "bool", [], false, [], ["--allow-host-caps", "--c-tags-only"]), cfx("--allow-input-write", "", [], false, "bool", [], false, ["--sandbox"], []), cfx("--allow-files", "", [], false, "bool", [], false, ["--sandbox"], []), cfx("--allow-host-caps", "", [], false, "bool", [], false, [], ["--sandbox"]), cfx("--allow-external-deps", "", [], false, "bool", [], false, [], ["--c-tags-only"]), cfb("--include-c-tags"), cfx("--c-tags-only", "", [], false, "bool", [], false, [], ["--compile", "--sandbox", "--allow-external-deps", "--lock", "--dispatch"]), cfb("--timings"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_fuse_inspect.blood"],
+    })
+    out.push(CatCmd {
+        name: "export-content", summary: "Export or verify a canonical data-only content.mcnt file.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("mod-dir", false, false)],
+        subcommands: [],
+        flags: [cfvs("--out", "-o", "path"), cfb("--check"), cfv("--sdk", "path"), cfv("--db", "path"), cfb("--sandbox"), cfx("--allow-input-write", "", [], false, "bool", [], false, ["--sandbox"], []), cfx("--allow-files", "", [], false, "bool", [], false, ["--sandbox"], []), cf_json(), cf_help()],
+        source_files: ["cli/cmd_export_content.blood"],
+    })
+    out.push(CatCmd {
+        name: "inspect", summary: "Verify BLAKE3-256 and inspect a .clot, content.mcnt, or .marrow file.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [cp("file", true, false)],
+        subcommands: [],
+        flags: [cfb("--content"), cfb("--members"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_fuse_inspect.blood"],
+    })
+    out.push(CatCmd {
+        name: "import", summary: "Start an offline 26.4.1 port from a Fabric or NeoForge mod folder or JAR.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("source", true, false)],
+        subcommands: [],
+        flags: [cfv("--id", "string"), cfv("-o", "path"), cfb("--allow-license"), cfb("--dry-run"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_import_mod.blood"],
+    })
+    out.push(CatCmd {
+        name: "import-assets", summary: "Import assets permitted by import.bcfg into a .clot.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("mod-dir", false, false), cp("archive", true, false)],
+        subcommands: [],
+        flags: [cfv("-o", "path"), cfx("--policy", "", ["--bcfg"], true, "path", [], false, [], []), cfvr("--extra-jar", "path"), cfx("--compile-sections", "", [], false, "bool", [], false, [], ["--no-compile-sections"]), cfx("--no-compile-sections", "", [], false, "bool", [], false, [], ["--compile-sections"]), cfv("--mc", "string"), cfb("--inspect"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_import.blood"],
+    })
+    out.push(CatCmd {
+        name: "dev", summary: "Watch and hot-reload mod code and assets, or run the Workbench companion.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("mod-dir", false, false)],
+        subcommands: [],
+        flags: [cfv("--game-dir", "path"), cfv("--sdk", "path"), cfv("--db", "path"), cfv("--slot", "integer"), cfb("--once"), cfb("--poll"), cfv("--poll-ms", "integer"), cfb("--allow-registry-drift"), cfb("--workbench"), cfv("--agent", "string"), cfvr("--agent-arg", "string"), cfv("--max-retries", "integer"), cfx("--agent-timeout-sec", "", ["--timeout-s"], true, "integer", [], false, [], []), cfv("--verify-ticks", "integer"), cfb("--verify-shot"), cfb("--allow-input-write"), cfb("--mock-agent"), cfv("--mock-agent-run", "string"), cfv("--max-jobs", "integer"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_drive_mcp_dev_install.blood", "cli/cmd_workbench.blood"],
+    })
+    out.push(CatCmd {
+        name: "install", summary: "Write a standalone PrismLauncher patch (optionally fusing a pack).",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--prism", "string"), cfv("--prism-dir", "path"), cfx("--game-dir", "", ["--gamedir"], true, "path", [], false, [], []), cfv("--mc", "string"), cfv("--name", "string"), cfb("--create"), cfb("--create-flatworld"), cfb("--force"), cfb("--dry-run"), cfb("--patch-jvm-args"), cfv("--agent-jar", "path"), cfv("--bridge-jar", "path"), cfv("--legacy-agent", "path"), cfx("--dll", "", ["--runtime"], true, "path", [], false, [], []), cfv("--metal-dylib", "path"), cfv("--cli", "path"), cfv("--clot", "path"), cfv("--pack", "path"), cfv("--build-pack", "path"), cfvr("--assets-from", "path"), cfvr("--merge-clot", "path"), cfv("--shaderpacks", "path"), cfv("--sdk", "path"), cfv("--mvmap", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_drive_mcp_dev_install.blood"],
+    })
+    out.push(CatCmd {
+        name: "drive", summary: "Control a running --agent Minecraft instance over loopback HTTP.",
+        supports_json: true, supports_dry_run: false, requires_live_game: true, writes_files: false,
+        forwards_args: "",
+        positionals: [cp("verb", true, false), cp("args", false, true)],
+        subcommands: [cs("state", "Read live game, camera, clock, and mod state (GET /state)."), cs("tree", "Read live semantic UI tree (GET /tree)."), cs("act", "Send a JSON action (POST /act)."), cs("wait", "Wait for frames, ticks, job, or predicate (POST /wait)."), cs("shot", "Capture a PNG screenshot (GET /screenshot)."), cs("screenshot", "Alias for shot."), cs("bench", "Read live frame-time telemetry (GET /bench)."), cs("logs", "Read host and mod log ring entries (GET /logs)."), cs("events", "Read bounded Core.dev_emit events (GET /dev-events)."), cs("cmd", "Run a slash command (POST /act cmd)."), cs("chat", "Send a chat message (POST /act chat)."), cs("local-msg", "Show a local client message (POST /act local_msg)."), cs("look", "Turn player view (POST /act look)."), cs("goto", "Navigate to coordinates (POST /act goto)."), cs("place", "Place a block (POST /act place)."), cs("interact", "Interact with a block (POST /act interact).")],
+        flags: [cfv("--game-dir", "path"), cfvs("--out", "-o", "path"), cfe("--stage", ["final", "world", "ui"]), cfv("--region", "string"), cfe("--view", ["full", "motion"]), cfv("--frames", "integer"), cfv("--since", "integer"), cfv("--until", "integer"), cfv("--mod", "string"), cfb("--all"), cfv("--tag", "integer"), cfx("--limit", "", [], true, "integer", [], false, [], ["--tail"]), cfx("--tail", "", [], true, "integer", [], false, [], ["--limit"]), cfv("--decode", "string"), cfv("--max-bytes", "integer"), cfv("--job", "integer"), cfe("--kind", ["system", "debug", "actionbar"]), cfv("--timeout-ms", "integer"), cfb("--no-wait"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_drive_mcp_dev_install.blood"],
+    })
+    out.push(CatCmd {
+        name: "mcp", summary: "Start the stdio JSON-RPC 2.0 MCP server (game tools and offline SDK resources).",
+        supports_json: false, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--game-dir", "path"), cfv("--sdk", "path"), cfb("--read-only"), cf_help()],
+        source_files: ["cli/cmd_drive_mcp_dev_install.blood"],
+    })
+    out.push(CatCmd {
+        name: "skill", summary: "Print the self-contained SKILL.md guide for agents.",
+        supports_json: false, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [],
+        source_files: ["cli/cmd_new_check.blood"],
+    })
+    out.push(CatCmd {
+        name: "bench", summary: "Run native fuse, mmap, SoA, trigram, watcher, or offline sim benchmarks.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--mods", "integer"), cfv("--nodes", "integer"), cfv("--ticks", "integer"), cfv("--warmup", "integer"), cfv("--seed", "integer"), cfv("--pack-dir", "path"), cfv("--runtime", "path"), cfv("--dispatch-iters", "integer"), cfb("--watch"), cfv("--watch-iters", "integer"), cfb("--sim"), cfv("--clot", "path"), cfv("--dll", "path"), cfv("--world", "path"), cfv("--max-ms", "integer"), cfv("--slice-ms", "integer"), cfb("--exact"), cfx("--forecast", "", [], false, "bool", [], false, [], ["--commit"]), cfx("--commit", "", [], false, "bool", [], false, [], ["--forecast"]), cfv("--out", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_bench_audit.blood"],
+    })
+    out.push(CatCmd {
+        name: "bench-ab", summary: "Run the 3-machine A/B performance parity suite.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfb("--run"), cfb("--dry-run"), cfb("--list-arms"), cfb("--check-idle"), cfb("--summarize"), cfb("--init-receipt"), cfb("--clean-verify"), cfb("--all"), cfv("--arm", "string"), cfv("--arms", "string"), cfv("--machine", "string"), cfv("--runs", "integer"), cfv("--frames", "integer"), cfv("--warmup", "integer"), cfv("--cooldown-sec", "integer"), cfv("--sample-ms", "integer"), cfv("--timeout-sec", "integer"), cfv("--heap-mb", "integer"), cfv("--rd", "integer"), cfv("--res", "string"), cfv("--width", "integer"), cfv("--height", "integer"), cfv("--display-scale", "number"), cfx("--fullscreen", "", [], false, "bool", [], false, [], ["--windowed"]), cfx("--windowed", "", [], false, "bool", [], false, [], ["--fullscreen"]), cfb("--hide-hud"), cfb("--hide-hand"), cfb("--allow-clouds"), cfb("--allow-busy"), cfb("--no-dgpu"), cfb("--interleave"), cfb("--resume"), cfb("--force"), cfb("--strict"), cfv("--max-cpu", "number"), cfv("--max-gpu", "number"), cfb("--ignore-zero-cpu-daemons"), cfvr("--ignore-idle-process", "string"), cfv("--clot", "path"), cfv("--clot-arm-b", "path"), cfv("--pack", "path"), cfv("--world", "path"), cfv("--prism", "path"), cfv("--java", "path"), cfv("--dll", "path"), cfv("--agent-jar", "path"), cfv("--bridge-jar", "path"), cfv("--probe-jar", "path"), cfv("--shaderpacks-dir", "path"), cfv("--temp-root", "path"), cfv("--out", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_bench_ab.blood"],
+    })
+    out.push(CatCmd {
+        name: "bench-all", summary: "Run the full cross-platform benchmark harness.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfb("--dry-run"), cfb("--all-prism"), cfv("--machine", "string"), cfv("--marrow-bin", "path"), cfv("--mods", "integer"), cfv("--runs", "integer"), cfv("--root", "path"), cfv("--out", "path"), cfv("--out-dir", "path"), cfb("--skip-fps"), cfb("--skip-gen"), cfb("--skip-java"), cfb("--skip-marrow"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_bench_all.blood"],
+    })
+    out.push(CatCmd {
+        name: "audit-legacy", summary: "Run a pure-Blood ZIP Central Directory audit of a legacy mods directory.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [cp("mods-dir", true, false)],
+        subcommands: [],
+        flags: [cfbs("--verbose", "-v"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_bench_audit.blood"],
+    })
+    out.push(CatCmd {
+        name: "audit-mods", summary: "Audit mod JAR directories for loaders, Mixins, and nested JARs.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfvr("--dir", "string"), cfb("--all-prism"), cfb("--recursive"), cfb("--receipt"), cfv("--out", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_bench_tools.blood"],
+    })
+    out.push(CatCmd {
+        name: "diff-png", summary: "Compare two PNG images or inspect PNG metadata.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [cp("a", true, false), cp("b", false, false)],
+        subcommands: [],
+        flags: [cfv("--crop", "string"), cfx("--diff-out", "", ["--out-diff"], true, "path", [], false, [], []), cfb("--always-diff"), cfb("--info"), cfv("--max-mae", "number"), cfv("--threshold", "number"), cfv("--threshold-pct", "number"), cfv("--quality", "integer"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_diff_docs.blood"],
+    })
+    out.push(CatCmd {
+        name: "parity", summary: "Validate visual parity cases and diff reference vs actual PNGs.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--cases", "path"), cfv("--mod", "string"), cfb("--strict"), cfv("--ref-dir", "path"), cfv("--actual-dir", "path"), cfv("--diff-dir", "path"), cfv("--max-mae-full", "number"), cfv("--max-mae-crop", "number"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_parity.blood"],
+    })
+    out.push(CatCmd {
+        name: "mod-parity", summary: "Compare mod parity frames and packs against golden references.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfb("--list"), cfb("--compare"), cfb("--check-missing"), cfb("--prepare-capture"), cfb("--compare-pack"), cfb("--self-test"), cfb("--all"), cfb("--always-diff"), cfb("--crop-only"), cfb("--strict"), cfv("--case", "string"), cfv("--cases", "path"), cfv("--engine", "string"), cfv("--filter", "string"), cfv("--mod", "string"), cfx("--marrow-bin", "", ["--marrow-exe"], true, "path", [], false, [], []), cfv("--ref-dir", "path"), cfv("--out-diffs", "path"), cfv("--out-md", "path"), cfv("--out-report", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_mod_parity.blood"],
+    })
+    out.push(CatCmd {
+        name: "snapshot", summary: "Compare or update a golden PNG snapshot directory.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--actual", "path"), cfv("--golden", "path"), cfv("--diff-dir", "path"), cfv("--max-mae", "number"), cfb("--update"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_parity.blood"],
+    })
+    out.push(CatCmd {
+        name: "sdk", summary: "Install or locate the Marrow SDK.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("subcommand", true, false)],
+        subcommands: [cs("install", "Install Marrow SDK packages to --dest or the default path."), cs("path", "Print the resolved Marrow SDK path.")],
+        flags: [cfb("--full"), cfv("--dest", "path"), cfv("--from", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_parity.blood"],
+    })
+    out.push(CatCmd {
+        name: "docs", summary: "Extract /// API docs, inspect hook contracts, or verify doc snippets.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfx("--root", "", [], true, "path", [], false, [], ["--hook", "--list-hooks"]), cfx("--symbol", "", [], true, "string", [], true, [], ["--symbols-from", "--verify", "--hook", "--list-hooks"]), cfx("--symbols-from", "", [], true, "path", [], false, [], ["--symbol", "--verify", "--hook", "--list-hooks"]), cfx("--pkg", "", [], true, "string", [], false, [], ["--verify", "--hook", "--list-hooks"]), cfx("--out", "", [], true, "path", [], false, [], ["--verify", "--hook", "--list-hooks"]), cfx("--site-schema", "", [], false, "bool", [], false, [], ["--verify", "--hook", "--list-hooks"]), cfx("--hook", "", [], true, "string", [], false, [], ["--list-hooks", "--verify", "--root", "--symbol", "--symbols-from", "--pkg", "--out", "--site-schema"]), cfx("--list-hooks", "", [], false, "bool", [], false, [], ["--hook", "--verify", "--root", "--symbol", "--symbols-from", "--pkg", "--out", "--site-schema"]), cfx("--verify", "", [], false, "bool", [], false, [], ["--symbol", "--symbols-from", "--pkg", "--out", "--site-schema", "--hook", "--list-hooks"]), cf_json(), cf_help()],
+        source_files: ["cli/cmd_diff_docs.blood"],
+    })
+    out.push(CatCmd {
+        name: "arena-init", summary: "Create a deterministic arena world for Minecraft 26.4.1.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--version", "string"), cfv("--game-dir", "path"), cfe("--preset", ["superflat", "default", "deep_flat"]), cfx("--structures", "", [], false, "bool", [], false, [], ["--no-structures"]), cfx("--no-structures", "", [], false, "bool", [], false, [], ["--structures"]), cfv("--seed", "string"), cfv("--name", "string"), cfv("--day-time", "integer"), cfb("--write-options"), cfx("--overwrite", "", ["--force"], false, "bool", [], false, [], []), cf_json(), cf_help()],
+        source_files: ["cli/cmd_arena.blood"],
+    })
+    out.push(CatCmd {
+        name: "launch-plan", summary: "Resolve the PrismLauncher or Marrow Launcher, LWJGL, and audio launch plan.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--version", "string"), cfv("--game-dir", "path"), cfx("--prism-root", "", [], true, "path", [], false, [], ["--marrow-games"]), cfx("--marrow-games", "", [], true, "path", [], false, [], ["--prism-root"]), cfv("--audio", "string"), cfv("--out-wav", "path"), cfb("--write-options"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_launch_plan.blood"],
+    })
+    out.push(CatCmd {
+        name: "capture-docs", summary: "Capture docs DemoStage media and encode for the web.",
+        supports_json: true, supports_dry_run: false, requires_live_game: true, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--slug", "string"), cfv("--id", "string"), cfvs("--out", "-o", "path"), cfb("--list"), cfv("--plan", "path"), cfv("--game-dir", "path"), cfv("--requires", "string"), cfb("--encode"), cfb("--encode-webp"), cfb("--encode-webm"), cfb("--keep-raw"), cfx("--audio", "", ["--audio-wav"], true, "path", [], false, [], []), cf_json(), cf_help()],
+        source_files: ["cli/cmd_capture.blood"],
+    })
+    out.push(CatCmd {
+        name: "capture-site", summary: "Capture and encode site media plan assets.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfb("--all"), cfv("--only", "string"), cfb("--list"), cfb("--verify-plan"), cfb("--dry-run"), cfb("--self-test"), cfb("--force"), cfb("--keep-raw"), cfb("--rebuild-clots"), cfb("--record-audio"), cfb("--skip-docs"), cfb("--skip-encode"), cfx("--agent-core", "", [], false, "bool", [], false, [], ["--no-agent-core"]), cfx("--no-agent-core", "", [], false, "bool", [], false, [], ["--agent-core"]), cfv("--plan", "path"), cfv("--out-dir", "path"), cfv("--work-dir", "path"), cfv("--bin-dir", "path"), cfv("--strips-dir", "path"), cfv("--gamedir", "path"), cfv("--control", "path"), cfv("--report", "path"), cfv("--mcpt", "path"), cfv("--mvmap", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_capture_site.blood"],
+    })
+    out.push(CatCmd {
+        name: "encode-web", summary: "Encode PNG, MP4, or MVID captures into WebP or VP9 WebM.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("input", true, false)],
+        subcommands: [],
+        flags: [cfvs("--out", "-o", "path"), cfx("--audio", "", ["--audio-wav"], true, "path", [], false, [], []), cfv("--frame", "integer"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_capture.blood"],
+    })
+    out.push(CatCmd {
+        name: "gen-pack", summary: "Generate a deterministic 4-layer acyclic test pack.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--count", "integer"), cfvs("--out", "-o", "path"), cfv("--seed", "integer"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_gen_doctor.blood"],
+    })
+    out.push(CatCmd {
+        name: "gen-200-mods", summary: "Generate a deterministic heterogeneous 4-layer benchmark pack.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfvs("--out", "-o", "path"), cfv("--count", "integer"), cfv("--seed", "integer"), cfv("--dep-format", "string"), cfb("--clean"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_bench_tools.blood"],
+    })
+    out.push(CatCmd {
+        name: "extract-baselines", summary: "Extract read-only benchmark baseline receipts.",
+        supports_json: false, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--out", "path"), cfv("--prism", "path"), cfv("--root", "path"), cfv("--dll", "path"), cfv("--agent-jar", "path"), cfv("--bridge-jar", "path"), cfb("--preserve-marrow"), cf_help()],
+        source_files: ["cli/cmd_extract_baselines.blood"],
+    })
+    out.push(CatCmd {
+        name: "e2e", summary: "Run or validate pure-Blood live end-to-end scenario specs.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--scenario", "path"), cfv("--dir", "path"), cfx("--validate", "", ["--dry-run"], false, "bool", [], false, [], []), cfb("--fail-fast"), cfb("--strict-input"), cfb("--strict-logs"), cfv("--control", "path"), cfx("--game-dir", "", ["--gamedir"], true, "path", [], false, [], []), cfv("--out-dir", "path"), cfv("--contact-sheet", "path"), cfv("--timeout-ms", "integer"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_e2e.blood"],
+    })
+    out.push(CatCmd {
+        name: "record", summary: "Record headless VP9 WebM gameplay video from a scenario.",
+        supports_json: true, supports_dry_run: true, requires_live_game: true, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--scenario", "path"), cfv("--out", "path"), cfv("--contact-sheet", "path"), cfv("--control", "path"), cfx("--game-dir", "", ["--gamedir"], true, "path", [], false, [], []), cfx("--audio", "", ["--audio-wav"], true, "path", [], false, [], []), cfv("--fps", "integer"), cfv("--crf", "integer"), cfv("--crop", "string"), cfv("--zoom-pct", "integer"), cfv("--max-bytes", "integer"), cfb("--keep-frames"), cfb("--validate"), cfb("--dry-run"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_record.blood"],
+    })
+    out.push(CatCmd {
+        name: "mc-driver", summary: "Launch and drive headless vanilla Minecraft for test runs.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--mc", "string"), cfv("--versions", "string"), cfv("--scenario", "path"), cfv("--scenario-dir", "path"), cfx("--prism", "", [], true, "path", [], false, [], ["--marrow-games"]), cfx("--marrow-games", "", [], true, "path", [], false, [], ["--prism"]), cfv("--java", "path"), cfv("--world", "path"), cfv("--clot", "path"), cfx("--dll", "", ["--marrow-dll"], true, "path", [], false, [], []), cfv("--agent-jar", "path"), cfv("--agent-port", "integer"), cfv("--shaderpacks", "path"), cfv("--out-dir", "path"), cfv("--contact-sheet", "path"), cfv("--audio-wav", "path"), cfv("--mcpt", "path"), cfv("--mvmap", "path"), cfv("--width", "integer"), cfv("--height", "integer"), cfv("--threshold", "number"), cfx("--timeout-sec", "", ["--timeout"], true, "integer", [], false, [], []), cfx("--headless", "", [], false, "bool", [], false, [], ["--no-headless"]), cfx("--no-headless", "", [], false, "bool", [], false, [], ["--headless"]), cfb("--dry-run"), cfb("--fail-fast"), cfx("--keep-gamedir", "", ["--keep-temp"], false, "bool", [], false, [], []), cfb("--record-audio"), cfb("--require-runtime"), cfb("--strict-input"), cfb("--strict-logs"), cfb("--update-snapshots"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_mc_driver.blood"],
+    })
+    out.push(CatCmd {
+        name: "test-tiers", summary: "Run the multi-tier verification test suite.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfe("--tier", ["0", "1", "2", "3", "all"]), cfv("--filter", "string"), cfv("--report", "path"), cfv("--mc", "string"), cfv("--versions", "string"), cfv("--prism", "path"), cfv("--clot", "path"), cfx("--dll", "", ["--marrow-dll"], true, "path", [], false, [], []), cfv("--marrow-exe", "path"), cfv("--seed", "integer"), cfv("--cases", "integer"), cfv("--threshold", "number"), cfx("--headless", "", [], false, "bool", [], false, [], ["--no-headless"]), cfx("--no-headless", "", [], false, "bool", [], false, [], ["--headless"]), cfx("--keep-gamedir", "", ["--keep-temp"], false, "bool", [], false, [], []), cfb("--require-runtime"), cfb("--update-snapshots"), cfb("--dry-run"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_test_tiers.blood"],
+    })
+    out.push(CatCmd {
+        name: "doctor", summary: "Check blood, java, artifacts, and agent health.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--game-dir", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_gen_doctor.blood"],
+    })
+    out.push(CatCmd {
+        name: "pack", summary: "Pack a mod into a .marrow archive and companion assets .zip.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("mod-dir", false, false)],
+        subcommands: [],
+        flags: [cfvs("--out", "-o", "path"), cfv("--sdk", "path"), cfv("--db", "path"), cfb("--no-shrink"), cfb("--no-export-content"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_registry.blood"],
+    })
+    out.push(CatCmd {
+        name: "add", summary: "Plan or install mods into the shared store and instance.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("id[@ver]", true, true)],
+        subcommands: [],
+        flags: [cfv("--instance", "path"), cfv("--home", "path"), cfv("--registry", "string"), cfx("--plan", "", ["--dry-run"], false, "bool", [], false, [], []), cfx("--apply", "", ["--yes"], false, "bool", [], false, [], []), cfb("--allow-pc-access"), cfb("--offline"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_registry.blood"],
+    })
+    out.push(CatCmd {
+        name: "play", summary: "Install a pack, stage .clot files, or wire a PrismLauncher instance.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("pack[@ver]", true, false)],
+        subcommands: [],
+        flags: [cfv("--instance", "path"), cfv("--home", "path"), cfv("--registry", "string"), cfx("--plan", "", ["--dry-run"], false, "bool", [], false, [], []), cfb("--allow-pc-access"), cfb("--offline"), cfb("--prism"), cfv("--prism-dir", "path"), cfv("--name", "string"), cfv("--agent-jar", "path"), cfv("--bridge-jar", "path"), cfx("--dll", "", ["--runtime"], true, "path", [], false, [], []), cfv("--metal-dylib", "path"), cfv("--cli", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_registry.blood"],
+    })
+    out.push(CatCmd {
+        name: "sync", summary: "Fetch or verify missing layers pinned in marrow.lock.json or a server manifest.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--instance", "path"), cfv("--home", "path"), cfv("--registry", "string"), cfx("--plan", "", ["--dry-run"], false, "bool", [], false, [], []), cfx("--apply", "", ["--yes"], false, "bool", [], false, [], []), cfb("--allow-pc-access"), cfb("--offline"), cfb("--strict-remote"), cfb("--allow-source-mods"), cfb("--allow-input-write"), cfb("--require-signature"), cfv("--registry-pubkey", "string"), cfb("--store"), cfv("--server-manifest", "path"), cfv("--verify-data-clot", "path"), cfv("--compile-source", "path"), cfv("--assets", "path"), cfv("--assets-blake3", "string"), cfv("--id", "string"), cfv("--version", "string"), cfv("--declared-caps", "string"), cfv("--sdk", "path"), cfv("--blake3", "string"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_reg_sync.blood"],
+    })
+    out.push(CatCmd {
+        name: "update", summary: "Check for or apply mod updates (never auto-updates).",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("id", false, true)],
+        subcommands: [],
+        flags: [cfv("--instance", "path"), cfv("--home", "path"), cfv("--registry", "string"), cfx("--plan", "", ["--dry-run"], false, "bool", [], false, [], []), cfx("--apply", "", ["--yes"], false, "bool", [], false, [], []), cfb("--allow-pc-access"), cfb("--offline"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_registry.blood"],
+    })
+    out.push(CatCmd {
+        name: "gc", summary: "List or remove unused layers from the shared store.",
+        supports_json: true, supports_dry_run: true, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfb("--apply"), cfv("--home", "path"), cfvr("--instance", "path"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_registry.blood"],
+    })
+    out.push(CatCmd {
+        name: "cache", summary: "List or clear per-world mod cache under .marrow/mod-cache.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [cp("subcommand", true, false)],
+        subcommands: [cs("list", "List cached per-world mod entries."), cs("clear", "Remove cached per-world mod entries.")],
+        flags: [cfv("--game-dir", "path"), cfv("--mod", "string"), cfv("--world", "string"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_cache.blood"],
+    })
+    out.push(CatCmd {
+        name: "tree", summary: "Print the resolved mod dependency tree.",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: false,
+        forwards_args: "",
+        positionals: [cp("mods-dir", false, false)],
+        subcommands: [],
+        flags: [cf_json(), cf_help()],
+        source_files: ["cli/cmd_gen_doctor.blood"],
+    })
+    out.push(CatCmd {
+        name: "logo", summary: "Generate a deterministic mod logo (PNG or SVG).",
+        supports_json: true, supports_dry_run: false, requires_live_game: false, writes_files: true,
+        forwards_args: "",
+        positionals: [],
+        subcommands: [],
+        flags: [cfv("--name", "string"), cfv("--seed", "string"), cfvs("--out", "-o", "path"), cfv("--format", "string"), cfv("--size", "integer"), cfv("--palette", "string"), cfv("--shape", "string"), cfv("--symbol", "string"), cfv("--bg", "string"), cfb("--sheet"), cfv("--cols", "integer"), cfb("--list-traits"), cf_json(), cf_help()],
+        source_files: ["cli/cmd_logo.blood"],
+    })
+    out
+}
+
+priv fn cat_push_flag_json(mut b: std.bytes.Bytes, f: CatFlag) {
+    b.push_str("{\"name\":")
+    json_push_str(mut b, f.name)
+    b.push_str(",\"short\":")
+    if f.short.len() > 0u64 { json_push_str(mut b, f.short) } else { b.push_str("null") }
+    b.push_str(",\"aliases\":")
+    fuse_json_push_str_array(mut b, f.aliases)
+    b.push_str(",\"takes_value\":")
+    b.push_str(if f.takes_value { "true" } else { "false" })
+    b.push_str(",\"value_type\":")
+    json_push_str(mut b, f.value_type)
+    b.push_str(",\"enum\":")
+    fuse_json_push_str_array(mut b, f.enum_vals)
+    b.push_str(",\"repeatable\":")
+    b.push_str(if f.repeatable { "true" } else { "false" })
+    b.push_str(",\"requires\":")
+    fuse_json_push_str_array(mut b, f.req_flags)
+    b.push_str(",\"conflicts_with\":")
+    fuse_json_push_str_array(mut b, f.conflicts_with)
+    b.push_byte('}')
+}
+
+priv fn cat_push_cmd_json(mut b: std.bytes.Bytes, c: CatCmd) {
+    b.push_str("{\"name\":")
+    json_push_str(mut b, c.name)
+    b.push_str(",\"summary\":")
+    json_push_str(mut b, c.summary)
+    b.push_str(",\"supports_json\":")
+    b.push_str(if c.supports_json { "true" } else { "false" })
+    b.push_str(",\"supports_dry_run\":")
+    b.push_str(if c.supports_dry_run { "true" } else { "false" })
+    b.push_str(",\"requires_live_game\":")
+    b.push_str(if c.requires_live_game { "true" } else { "false" })
+    b.push_str(",\"writes_files\":")
+    b.push_str(if c.writes_files { "true" } else { "false" })
+    b.push_str(",\"forwards_args\":")
+    if c.forwards_args.len() > 0u64 { json_push_str(mut b, c.forwards_args) } else { b.push_str("null") }
+    b.push_str(",\"positionals\":[")
+    let pi: u64 = 0u64
+    while pi < c.positionals.len() {
+        if pi > 0u64 { b.push_byte(',') }
+        b.push_str("{\"name\":")
+        json_push_str(mut b, c.positionals[pi].name)
+        b.push_str(",\"required\":")
+        b.push_str(if c.positionals[pi].required { "true" } else { "false" })
+        b.push_str(",\"repeatable\":")
+        b.push_str(if c.positionals[pi].repeatable { "true" } else { "false" })
+        b.push_byte('}')
+        pi += 1u64
+    }
+    b.push_str("],\"subcommands\":[")
+    let si: u64 = 0u64
+    while si < c.subcommands.len() {
+        if si > 0u64 { b.push_byte(',') }
+        b.push_str("{\"name\":")
+        json_push_str(mut b, c.subcommands[si].name)
+        b.push_str(",\"summary\":")
+        json_push_str(mut b, c.subcommands[si].summary)
+        b.push_byte('}')
+        si += 1u64
+    }
+    b.push_str("],\"flags\":[")
+    let fi: u64 = 0u64
+    while fi < c.flags.len() {
+        if fi > 0u64 { b.push_byte(',') }
+        cat_push_flag_json(mut b, c.flags[fi])
+        fi += 1u64
+    }
+    b.push_str("]}")
+}
+
+priv fn cat_push_envelope_head(mut b: std.bytes.Bytes) {
+    let abi_hash: str = wire.format_abi_hash_hex(wire.compute_abi_schema_hash(wire.canonical_abi_schema()))
+    let sdk_hash: str = wire.format_abi_hash_hex(wire.sdk_schema_hash(wire.canonical_sdk_schema()))
+    b.push_str("{\"ok\":true,\"schema\":")
+    json_push_str(mut b, CLI_CATALOG_SCHEMA)
+    b.push_str(",\"schema_version\":")
+    b.push_u64(CLI_CATALOG_SCHEMA_VERSION)
+    b.push_str(",\"marrow_version\":")
+    json_push_str(mut b, CLI_VERSION)
+    b.push_str(",\"target_mc\":")
+    json_push_str(mut b, dh_format_mc_code(wire.HOST_STATUS_MC_VERSION))
+    b.push_str(",\"abi_schema_hash\":")
+    json_push_str(mut b, abi_hash)
+    b.push_str(",\"sdk_schema_hash\":")
+    json_push_str(mut b, sdk_hash)
+}
+
+priv fn cli_format_catalog_json(cmds: Vec<CatCmd>) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65536u64)
+    cat_push_envelope_head(mut b)
+    b.push_str(",\"global_flags\":[")
+    cat_push_flag_json(mut b, cfx("--version", "-V", ["version"], false, "bool", [], false, [], []))
+    b.push_byte(',')
+    cat_push_flag_json(mut b, cfx("--help", "-h", ["help"], false, "bool", [], false, [], []))
+    b.push_str("],\"command_count\":")
+    b.push_u64(cmds.len())
+    b.push_str(",\"commands\":[")
+    let i: u64 = 0u64
+    while i < cmds.len() {
+        if i > 0u64 { b.push_byte(',') }
+        cat_push_cmd_json(mut b, cmds[i])
+        i += 1u64
+    }
+    b.push_str("]}")
+    bytes_to_str_lossy(b)
+}
+
+priv fn cli_format_single_cmd_json(c: CatCmd) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    cat_push_envelope_head(mut b)
+    b.push_str(",\"command\":")
+    cat_push_cmd_json(mut b, c)
+    b.push_byte('}')
+    bytes_to_str_lossy(b)
+}
+
+priv fn cat_find_cmd(cmds: Vec<CatCmd>, name: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < cmds.len() {
+        if cmds[i].name == name {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn cat_is_help_tok(s: str) -> bool {
+    s == "--help" || s == "-h"
+}
+
+/// Intercepts `marrow --help --json`, `marrow help [cmd] --json`, and
+/// `marrow <cmd> --help --json` (in either flag order, supporting `-h`).
+/// Returns `.None` for all other invocations so plain `--help` and forwarded
+/// args after `--` remain unchanged.
+priv fn cli_try_handle_help_json(args: Vec<str>) -> Option<u8> needs { std.sys.Stdio } {
+    if args.len() < 2u64 {
+        return .None
+    }
+    let first: str = args[0u64]
+    let is_top_help: bool = first == "help" || cat_is_help_tok(first)
+        || (first == "--json" && (args[1u64] == "help" || cat_is_help_tok(args[1u64])))
+    if is_top_help {
+        if !has_flag(args, "--json") {
+            return .None
+        }
+        let target: str = ""
+        let i: u64 = 0u64
+        while i < args.len() {
+            let a: str = args[i]
+            if a == "--json" || a == "help" || cat_is_help_tok(a) {
+                i += 1u64
+                continue
+            }
+            if a.starts_with("-") || target.len() > 0u64 {
+                cli_err_out(true, "unexpected argument '${a}' for help --json (usage: marrow help [command] --json)")
+                return .Some(2u8)
+            }
+            target = a.clone()
+            i += 1u64
+        }
+        let cmds: Vec<CatCmd> = cli_build_command_catalog()
+        if target.len() == 0u64 {
+            out_line(cli_format_catalog_json(cmds))
+            return .Some(0u8)
+        }
+        match cat_find_cmd(cmds, target) {
+            .Some(idx) => {
+                out_line(cli_format_single_cmd_json(cmds[idx]))
+                return .Some(0u8)
+            },
+            .None => {
+                cli_err_out(true, "unknown command '${target}' (run 'marrow help --json' to list commands)")
+                return .Some(2u8)
+            },
+        }
+    }
+
+    // `marrow <cmd> --help --json` (or `--json --help` / `-h --json` / `--json -h`).
+    if args.len() == 3u64 && !first.starts_with("-") {
+        let a1: str = args[1u64]
+        let a2: str = args[2u64]
+        let match_pair: bool = (cat_is_help_tok(a1) && a2 == "--json") || (a1 == "--json" && cat_is_help_tok(a2))
+        if match_pair {
+            let cmds: Vec<CatCmd> = cli_build_command_catalog()
+            match cat_find_cmd(cmds, first) {
+                .Some(idx) => {
+                    out_line(cli_format_single_cmd_json(cmds[idx]))
+                    return .Some(0u8)
+                },
+                .None => {
+                    cli_err_out(true, "unknown command '${first}' (run 'marrow help --json' to list commands)")
+                    return .Some(2u8)
+                },
+            }
+        }
+    }
+    .None
+}
+
+priv fn cat_src_has_flag_lit(srcs: Vec<str>, flag: str) -> bool {
+    let q1: str = "\"${flag}\""
+    let q2: str = "\"${flag}=\""
+    let i: u64 = 0u64
+    while i < srcs.len() {
+        if srcs[i].contains(q1) || srcs[i].contains(q2) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+test "cli_issue_2381_command_catalog_drift_guard_and_dispatch" {
+    let cmds: Vec<CatCmd> = cli_build_command_catalog()
+    let reg: Vec<str> = registered_cli_subcommands()
+    assert cmds.len() == reg.len()
+
+    // 1. Exact 1:1 match with registered_cli_subcommands(), no duplicates, valid JSON per command.
+    let seen: Map<str, bool> = Map.new<str, bool>()
+    let i: u64 = 0u64
+    while i < cmds.len() {
+        let nm: str = cmds[i].name
+        assert seen.lookup(nm) is .None
+        seen.insert(nm.clone(), true)
+        assert_valid_json_str(cli_format_single_cmd_json(cmds[i]))
+        // supports_json matches presence of --json flag.
+        let has_j: bool = false
+        let fi: u64 = 0u64
+        let fseen: Map<str, bool> = Map.new<str, bool>()
+        while fi < cmds[i].flags.len() {
+            let fnm: str = cmds[i].flags[fi].name
+            assert fseen.lookup(fnm) is .None
+            fseen.insert(fnm.clone(), true)
+            if fnm == "--json" { has_j = true }
+            fi += 1u64
+        }
+        assert has_j == cmds[i].supports_json
+        if nm == "drive" {
+            let si: u64 = 0u64
+            while si < cmds[i].subcommands.len() {
+                assert is_valid_drive_verb(cmds[i].subcommands[si].name)
+                si += 1u64
+            }
+            assert cmds[i].subcommands.len() >= 16u64
+        }
+        i += 1u64
+    }
+    let ri: u64 = 0u64
+    while ri < reg.len() {
+        assert seen.lookup(reg[ri]) is .Some(_)
+        ri += 1u64
+    }
+    assert_valid_json_str(cli_format_catalog_json(cmds))
+
+    // 2. Drift guard against cli/main.blood and each command's real cli/cmd_*.blood parser file(s).
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide { std.sys.SystemFs, InstallCaptureStdio(out_cap, err_cap) } {
+        if fs_read_text("cli/main.blood") is .Some(main_src) {
+            let parsed_main: Vec<str> = parse_registered_subcommands_from_main(main_src)
+            assert parsed_main.len() == cmds.len()
+            let mi: u64 = 0u64
+            while mi < parsed_main.len() {
+                assert seen.lookup(parsed_main[mi]) is .Some(_)
+                mi += 1u64
+            }
+            let ci: u64 = 0u64
+            while ci < cmds.len() {
+                let srcs: Vec<str> = Vec.new<str>()
+                let sfi: u64 = 0u64
+                while sfi < cmds[ci].source_files.len() {
+                    let .Some(stxt) = fs_read_text(cmds[ci].source_files[sfi]) else { assert false; return }
+                    srcs.push(move stxt)
+                    sfi += 1u64
+                }
+                let fi: u64 = 0u64
+                while fi < cmds[ci].flags.len() {
+                    let fl: CatFlag = cmds[ci].flags[fi]
+                    assert cat_src_has_flag_lit(srcs, fl.name)
+                    if fl.short.len() > 0u64 {
+                        assert cat_src_has_flag_lit(srcs, fl.short)
+                    }
+                    let ai: u64 = 0u64
+                    while ai < fl.aliases.len() {
+                        assert cat_src_has_flag_lit(srcs, fl.aliases[ai])
+                        ai += 1u64
+                    }
+                    fi += 1u64
+                }
+                ci += 1u64
+            }
+        }
+
+        // 3. Dispatch semantics: plain help untouched, JSON help forms accepted, unknown cmd -> exit 2 JSON.
+        assert cli_try_handle_help_json(["--help"]) is .None
+        assert cli_try_handle_help_json(["-h"]) is .None
+        assert cli_try_handle_help_json(["help"]) is .None
+        assert cli_try_handle_help_json(["fuse", "--help"]) is .None
+        assert cli_try_handle_help_json(["test", "--", "--help", "--json"]) is .None
+
+        assert cli_try_handle_help_json(["--help", "--json"]) == .Some(0u8)
+        let h1: str = install_capture_take(out_cap)
+        assert_valid_json_str(h1)
+        assert h1.contains("\"schema\":\"marrow.cli-catalog.v1\"") && h1.contains("\"command_count\":51")
+
+        assert cli_try_handle_help_json(["--json", "--help"]) == .Some(0u8)
+        assert_valid_json_str(install_capture_take(out_cap))
+
+        assert cli_try_handle_help_json(["help", "--json"]) == .Some(0u8)
+        assert_valid_json_str(install_capture_take(out_cap))
+
+        assert cli_try_handle_help_json(["help", "add", "--json"]) == .Some(0u8)
+        let ha: str = install_capture_take(out_cap)
+        assert_valid_json_str(ha)
+        assert ha.contains("\"name\":\"add\"") && ha.contains("\"--home\"")
+
+        assert cli_try_handle_help_json(["test", "--help", "--json"]) == .Some(0u8)
+        let ht: str = install_capture_take(out_cap)
+        assert_valid_json_str(ht)
+        assert ht.contains("\"forwards_args\":\"blood test\"")
+
+        assert cli_try_handle_help_json(["docs", "--json", "-h"]) == .Some(0u8)
+        let hd: str = install_capture_take(out_cap)
+        assert_valid_json_str(hd)
+        assert hd.contains("\"--hook\"") && hd.contains("\"--list-hooks\"") && hd.contains("\"--symbols-from\"")
+
+        assert cli_try_handle_help_json(["help", "no-such-cmd", "--json"]) == .Some(2u8)
+        let e1: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(e1)
+        assert e1.starts_with("{\"ok\":false,\"error\":") && e1.contains("unknown command")
+
+        assert cli_try_handle_help_json(["no-such-cmd", "--help", "--json"]) == .Some(2u8)
+        let e2: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(e2)
+
+        assert cli_try_handle_help_json(["help", "new", "extra", "--json"]) == .Some(2u8)
+        let e3: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(e3)
+    }
+}
