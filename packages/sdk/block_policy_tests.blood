@@ -543,6 +543,49 @@ test "issue_3186_sim_rejects_client_domain_tracking_and_movement_reads" {
     }
 }
 
+test "issue_3187_sim_player_tracks_chunk_indexed_lookup_and_removal" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let _p = sim_add_player(s, 42u32, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    let r: i32 = 32i32
+    for dz in -r..(r + 1i32) {
+        for dx in -r..(r + 1i32) {
+            sim_set_player_tracks_chunk(s, 42u32, 0i32, dx, dz, true)
+        }
+    }
+    // Duplicate insert is a no-op; other-dimension entry stays isolated.
+    sim_set_player_tracks_chunk(s, 42u32, 0i32, r, r, true)
+    sim_set_player_tracks_chunk(s, 42u32, -1i32, 0i32, 0i32, true)
+    assert std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.players[0u64].tracked_chunks.len()
+    }) == 4226u64
+
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        let before: u64 = std.perf.heap_allocs()
+        let hits: u32 = 0u32
+        for _i in 0u32..4096u32 {
+            if WorldRead.player_tracks_chunk(42u32, 0i32, -r, -r) { hits += 1u32 }
+            if WorldRead.player_tracks_chunk(42u32, 0i32, r, r) { hits += 1u32 }
+            if WorldRead.player_tracks_chunk(42u32, 0i32, r + 1i32, r) { hits += 1u32 }
+        }
+        assert std.perf.heap_allocs() == before
+        assert hits == 8192u32
+        assert !WorldRead.player_tracks_chunk(42u32, -1i32, 0i32, 0i32)
+        assert !WorldRead.player_tracks_chunk(0u32, 0i32, 0i32, 0i32)
+
+        // Removing the first entry swap-removes the tail (-1, 0, 0) and updates its index.
+        sim_set_player_tracks_chunk(s, 42u32, 0i32, -r, -r, false)
+        assert !WorldRead.player_tracks_chunk(42u32, 0i32, -r, -r)
+        assert WorldRead.player_tracks_chunk(42u32, 0i32, r, r)
+        assert WorldWrite.player_teleport(42u32, -1i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.0f32, 0.0f32)
+        assert WorldRead.player_tracks_chunk(42u32, -1i32, 0i32, 0i32)
+        assert !WorldRead.player_tracks_chunk(42u32, 0i32, r, r)
+        sim_set_player_tracks_chunk(s, 42u32, -1i32, 0i32, 0i32, false)
+        assert !WorldRead.player_tracks_chunk(42u32, -1i32, 0i32, 0i32)
+    }
+}
+
 test "issue_1479_chunk_ticket_ticking_bounds_and_simhost" {
     assert CHUNK_TICKET_TICKING_MAX_RADIUS == 16u8
     assert CHUNK_TICKET_TICKING_MAX_TICKS == 72_000u32

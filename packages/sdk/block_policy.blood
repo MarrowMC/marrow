@@ -6226,6 +6226,40 @@ pub fn decode_player_tracks_chunk_req(raw: [u8]) -> Option<(u32, i32, i32, i32)>
 
 /// Sets or clears simulated server-side chunk-tracking membership for `player_id` on an already-locked `SimState`.
 /// Ignored when `player_id == 0` or no matching simulated player exists.
+@budget(max_heap_allocs: 0)
+priv fn sim_tracked_dim_find(p: SimPlayer, dim: i32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < p.tracked_chunks_by_dim.len() {
+        if p.tracked_chunks_by_dim[i].dim == dim {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn sim_tracked_dim_ensure(mut p: SimPlayer, dim: i32) -> u64 {
+    if sim_tracked_dim_find(p, dim) is .Some(di) {
+        return di
+    }
+    let di: u64 = p.tracked_chunks_by_dim.len()
+    p.tracked_chunks_by_dim.push(SimTrackedChunkDim { dim, slots: Map.new<u64, u64>() })
+    di
+}
+
+priv fn sim_tracked_chunks_rebuild_index(mut p: SimPlayer) {
+    p.tracked_chunks_by_dim.clear()
+    let i: u64 = 0u64
+    while i < p.tracked_chunks.len() {
+        let e: (i32, i32, i32) = p.tracked_chunks[i]
+        let di: u64 = sim_tracked_dim_ensure(mut p, e.0)
+        p.tracked_chunks_by_dim[di].slots.insert(pack_chunk_pos(e.1, e.2), i)
+        i += 1u64
+    }
+    p.tracked_chunks_indexed_len = p.tracked_chunks.len()
+}
+
+/// Sets or clears simulated server-side chunk-tracking membership for `player_id` on a locked `SimState`.
 pub fn sim_set_player_tracks_chunk_locked(
     mut st: SimState,
     player_id: u32,
@@ -6236,19 +6270,37 @@ pub fn sim_set_player_tracks_chunk_locked(
 ) {
     if player_id == 0u32 { return }
     let .Some(pi) = find_player_idx(st, player_id) else { return }
-    let i: u64 = 0u64
-    while i < st.players[pi].tracked_chunks.len() {
-        let e: (i32, i32, i32) = st.players[pi].tracked_chunks[i]
-        if e.0 == dim && e.1 == cx && e.2 == cz {
-            if !tracking {
-                try { let _ = st.players[pi].tracked_chunks.swap_remove(i)? } catch { std.NotFound { .. } => {} }
+    if st.players[pi].tracked_chunks_indexed_len != st.players[pi].tracked_chunks.len() {
+        sim_tracked_chunks_rebuild_index(mut st.players[pi])
+    }
+    let key: u64 = pack_chunk_pos(cx, cz)
+    if sim_tracked_dim_find(st.players[pi], dim) is .Some(di) {
+        if st.players[pi].tracked_chunks_by_dim[di].slots.lookup(key) is .Some(idx) {
+            if idx < st.players[pi].tracked_chunks.len() {
+                let cur: (i32, i32, i32) = st.players[pi].tracked_chunks[idx]
+                if cur.0 == dim && cur.1 == cx && cur.2 == cz {
+                    if !tracking {
+                        let _ = st.players[pi].tracked_chunks_by_dim[di].slots.remove(key)
+                        try { let _ = st.players[pi].tracked_chunks.swap_remove(idx)? } catch { std.NotFound { .. } => {} }
+                        if idx < st.players[pi].tracked_chunks.len() {
+                            let moved: (i32, i32, i32) = st.players[pi].tracked_chunks[idx]
+                            let mdi: u64 = sim_tracked_dim_ensure(mut st.players[pi], moved.0)
+                            st.players[pi].tracked_chunks_by_dim[mdi].slots.insert(pack_chunk_pos(moved.1, moved.2), idx)
+                        }
+                        st.players[pi].tracked_chunks_indexed_len = st.players[pi].tracked_chunks.len()
+                    }
+                    return
+                }
             }
-            return
+            sim_tracked_chunks_rebuild_index(mut st.players[pi])
         }
-        i += 1u64
     }
     if tracking {
+        let idx: u64 = st.players[pi].tracked_chunks.len()
         st.players[pi].tracked_chunks.push((dim, cx, cz))
+        let di: u64 = sim_tracked_dim_ensure(mut st.players[pi], dim)
+        st.players[pi].tracked_chunks_by_dim[di].slots.insert(key, idx)
+        st.players[pi].tracked_chunks_indexed_len = st.players[pi].tracked_chunks.len()
     }
 }
 
@@ -6274,6 +6326,15 @@ pub fn sim_player_tracks_chunk_locked(st: SimState, player_id: u32, dim: i32, cx
     if player_id == 0u32 { return false }
     let .Some(pi) = find_player_idx(st, player_id) else { return false }
     if st.players[pi].dim != dim { return false }
+    if st.players[pi].tracked_chunks_indexed_len == st.players[pi].tracked_chunks.len() {
+        let .Some(di) = sim_tracked_dim_find(st.players[pi], dim) else { return false }
+        let .Some(idx) = st.players[pi].tracked_chunks_by_dim[di].slots.lookup(pack_chunk_pos(cx, cz)) else { return false }
+        if idx < st.players[pi].tracked_chunks.len() {
+            let e: (i32, i32, i32) = st.players[pi].tracked_chunks[idx]
+            return e.0 == dim && e.1 == cx && e.2 == cz
+        }
+        return false
+    }
     let i: u64 = 0u64
     while i < st.players[pi].tracked_chunks.len() {
         let e: (i32, i32, i32) = st.players[pi].tracked_chunks[i]
