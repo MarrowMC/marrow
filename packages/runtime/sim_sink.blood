@@ -1800,6 +1800,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_WAYPOINT_SET
         || op == SYNC_OP_WAYPOINT_REMOVE
         || op == SYNC_OP_CONTAINER_UNPACK_LOOT
+        || op == SYNC_OP_DROP_CONTAINER_STACK
         || op == SYNC_OP_ENCHANTMENT_DENY_PAIR
         || op == SYNC_OP_ENCHANTMENT_DENY
         || op == SYNC_OP_RECIPE_FILTER

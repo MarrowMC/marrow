@@ -709,6 +709,16 @@ public final class Mc264PillarOPr1Test {
             checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opDay, new byte[4], 4, out1, 1), "i4001: null ad rc=1");
             checkEq(0, out1[0], "i4001: null ad -> None (0)");
 
+            int opDrop = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DROP_CONTAINER_STACK;
+            byte[] out12 = new byte[12];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDrop, new byte[39], 39, out12, 12), "i4002: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opDrop, new byte[40], 40, out12, 11), "i4002: small out");
+            checkEq(12, Mc264ServerPolicy.handleSyncCall(null, opDrop, new byte[40], 40, out12, 12), "i4002: null ad rc=12");
+            checkEq(com.marrow.hostcore.ServerPolicyCodec.DROP_ERR_DENIED, HostCallCodec.getLe32(out12, 0), "i4002: null ad denied");
+            checkEq(0L, HostCallCodec.getLe64(out12, 4), "i4002: null ad accepted=0");
+
             // Last-writer-wins and [-2048, 2031] bounds.
             check(!Mc264ServerPolicy.setMapScanFor(0, -1, 40), "i1654: neg mapId");
             check(Mc264ServerPolicy.setMapScanFor(0, 7, -2048), "i1654: min -2048");

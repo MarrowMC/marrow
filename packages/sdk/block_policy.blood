@@ -362,6 +362,10 @@ pub struct SimBlockPolicyState {
     pub dim_is_day: Vec<SimDimDay>
     /// Deterministic `Ui.number_format_symbols` fixture for `SimHost`.
     pub number_symbols: Option<NumberSymbols>
+    /// Recorded `WorldWrite.drop_container_stack` calls in `SimHost`.
+    pub container_drops: Vec<SimContainerDrop>
+    /// Optional injected refusal status for `WorldWrite.drop_container_stack` in `SimHost` (`0` = none).
+    pub drop_container_refusal: u32
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -798,6 +802,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         dim_flags: Vec.new<SimDimFlags>(),
         dim_is_day: Vec.new<SimDimDay>(),
         number_symbols: .Some(number_symbols_default()),
+        container_drops: Vec.new<SimContainerDrop>(),
+        drop_container_refusal: 0u32,
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -9609,4 +9615,145 @@ pub fn sim_set_number_format_symbols(s: std.sync.Shared<std.sync.Mutex<SimState>
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.block_policy.number_symbols = sym
     })
+}
+
+/// Fixed little-endian request size for `WorldWrite.drop_container_stack` (`40` bytes).
+pub const DROP_CONTAINER_STACK_REQ_WIRE_BYTES: u64 = 40u64
+
+/// Fixed little-endian response size for `WorldWrite.drop_container_stack` (`12` bytes: `status: u32, accepted: i64`).
+pub const DROP_CONTAINER_STACK_RESP_WIRE_BYTES: u64 = 12u64
+
+/// Maximum worst-case `ItemEntity` count allowed per `WorldWrite.drop_container_stack` call (`256`).
+pub const DROP_CONTAINER_MAX_ENTITIES: u32 = 256u32
+
+/// `DropResult.status`: all requested items were accepted and dropped.
+pub const DROP_OK: u32 = 0u32
+
+/// `DropResult.status`: denied (wrong side, missing capability, stopping server, or remote session).
+pub const DROP_ERR_DENIED: u32 = 1u32
+
+/// `DropResult.status`: invalid stack handle, non-positive amount, invalid metadata ID, or out-of-bounds position.
+pub const DROP_ERR_INVALID: u32 = 2u32
+
+/// `DropResult.status`: target dimension or chunk is not currently loaded.
+pub const DROP_ERR_UNLOADED: u32 = 3u32
+
+/// `DropResult.status`: worst-case vanilla split count exceeds `DROP_CONTAINER_MAX_ENTITIES` (nothing dropped).
+pub const DROP_ERR_OVERFLOW: u32 = 4u32
+
+/// Outcome of `WorldWrite.drop_container_stack`. On any non-`DROP_OK` status, `accepted` is `0`
+/// and no items were dropped so the caller can retain the full stack without loss.
+@derive(Copy, Eq)
+pub struct DropResult {
+    /// One of `DROP_OK` or `DROP_ERR_*`.
+    pub status: u32
+    /// Exact item count accepted by the host (`0` on refusal).
+    pub accepted: i64
+}
+
+/// Recorded `WorldWrite.drop_container_stack` invocation inside `SimHost`.
+@derive(Copy)
+pub struct SimContainerDrop {
+    /// Target dimension ID.
+    pub dim: i32
+    /// Target block X.
+    pub x: i32
+    /// Target block Y.
+    pub y: i32
+    /// Target block Z.
+    pub z: i32
+    /// Accepted stack handle.
+    pub stack: StackHandle
+}
+
+/// Encodes a 40-byte `WorldWrite.drop_container_stack` request into `dst[0..40]`.
+@budget(max_heap_allocs: 0)
+pub fn encode_drop_container_stack_req(
+    mut dst: [u8],
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    stack: StackHandle,
+) -> bool {
+    if dst.len() < DROP_CONTAINER_STACK_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    wire.put_i32_le(mut dst, 4u64, x)
+    wire.put_i32_le(mut dst, 8u64, y)
+    wire.put_i32_le(mut dst, 12u64, z)
+    wire.put_u64_le(mut dst, 16u64, stack.key.bits)
+    wire.put_i64_le(mut dst, 24u64, stack.amount)
+    wire.put_u64_le(mut dst, 32u64, stack.aux_val)
+    true
+}
+
+/// Encodes a 12-byte `DropResult` response into `dst[0..12]`.
+@budget(max_heap_allocs: 0)
+pub fn encode_drop_container_stack_resp(mut dst: [u8], res: DropResult) -> bool {
+    if dst.len() < DROP_CONTAINER_STACK_RESP_WIRE_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, res.status)
+    wire.put_i64_le(mut dst, 4u64, res.accepted)
+    true
+}
+
+/// Decodes a 12-byte `DropResult` response, returning `DROP_ERR_DENIED` (`accepted = 0`) if malformed.
+@budget(max_heap_allocs: 0)
+pub fn decode_drop_container_stack_resp(src: [u8]) -> DropResult {
+    if src.len() != DROP_CONTAINER_STACK_RESP_WIRE_BYTES {
+        return DropResult { status: DROP_ERR_DENIED, accepted: 0i64 }
+    }
+    let status: u32 = wire.get_u32_le(src, 0u64)
+    let accepted: i64 = wire.get_i64_le(src, 4u64)
+    if status > DROP_ERR_OVERFLOW || accepted < 0i64 || (status != DROP_OK && accepted != 0i64) {
+        return DropResult { status: DROP_ERR_DENIED, accepted: 0i64 }
+    }
+    DropResult { status, accepted }
+}
+
+/// Injects a refusal status (`DROP_ERR_*`, or `DROP_OK` to clear) for `WorldWrite.drop_container_stack` in `SimHost`.
+pub fn sim_set_drop_container_refusal(s: std.sync.Shared<std.sync.Mutex<SimState>>, status: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.drop_container_refusal = status
+    })
+}
+
+/// Returns the number of accepted `WorldWrite.drop_container_stack` calls recorded in `SimHost`.
+pub fn sim_container_drops_len(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.block_policy.container_drops.len()
+    })
+}
+
+/// Applies `WorldWrite.drop_container_stack` against an already-locked `SimState`.
+pub fn sim_drop_container_stack_locked(
+    mut st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    stack: StackHandle,
+) -> DropResult {
+    if stack.key.bits == 0u64 || stack.amount <= 0i64 || stack.amount > 2147483647i64
+        || stack.aux_val >= META_ID_INVALID.to_u64()
+    {
+        return DropResult { status: DROP_ERR_INVALID, accepted: 0i64 }
+    }
+    if (sim_dimension_flags_locked(st, dim) & DIM_FLAG_LOADED) == 0u32 {
+        return DropResult { status: DROP_ERR_UNLOADED, accepted: 0i64 }
+    }
+    let full: i64 = stack.amount / 64i64
+    let rem: i64 = stack.amount % 64i64
+    let worst: i64 = full * 7i64 + (if rem > 0i64 { (rem + 9i64) / 10i64 } else { 0i64 })
+    if full > 36i64 || worst > DROP_CONTAINER_MAX_ENTITIES.to_i64() {
+        return DropResult { status: DROP_ERR_OVERFLOW, accepted: 0i64 }
+    }
+    if st.block_policy.drop_container_refusal != DROP_OK {
+        return DropResult { status: st.block_policy.drop_container_refusal, accepted: 0i64 }
+    }
+    st.block_policy.container_drops.push(SimContainerDrop { dim, x, y, z, stack })
+    DropResult { status: DROP_OK, accepted: stack.amount }
 }

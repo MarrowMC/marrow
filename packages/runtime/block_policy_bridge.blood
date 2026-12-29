@@ -136,6 +136,8 @@ pub const SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS: u32 = 960u32
 pub const SYNC_OP_PLAYER_MOVEMENT_SAMPLE: u32 = 961u32
 /// `CFG_HOST_SYNC_CALL` opcode for server-only, read-only `WorldRead.dimension_is_day`.
 pub const SYNC_OP_DIMENSION_IS_DAY: u32 = 962u32
+/// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `WorldWrite.drop_container_stack`.
+pub const SYNC_OP_DROP_CONTAINER_STACK: u32 = 963u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -3023,6 +3025,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_WAYPOINT_SET
         || op == marrow.OP_WW_WAYPOINT_REMOVE
         || op == marrow.OP_WW_CONTAINER_UNPACK_LOOT
+        || op == marrow.OP_WW_DROP_CONTAINER_STACK
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
         || op == marrow.OP_WW_SET_BOAT_FRICTION
         || op == marrow.OP_WW_SET_MINECART_MAX_SPEED
@@ -4695,6 +4698,33 @@ pub fn rt_dispatch_ww_block_policy_raw(
         let ok: bool = rtw_waypoint_set(mut b_sl[0u64], mod_slot, pid, key, pos, color, style_h)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
+    if op == marrow.OP_WW_DROP_CONTAINER_STACK {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap.to_u64() < marrow.DROP_CONTAINER_STACK_RESP_WIRE_BYTES || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if in_ptr == 0u64 || il != marrow.DROP_CONTAINER_STACK_REQ_WIRE_BYTES {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let req: [u8; 40] = [0u8; 40]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let stack: marrow.StackHandle = marrow.StackHandle {
+            key: resource.ResourceKey { bits: wire.get_u64_le(req, 16u64) },
+            amount: wire.get_i64_le(req, 24u64),
+            aux_val: wire.get_u64_le(req, 32u64),
+        }
+        let res: marrow.DropResult = rtw_drop_container_stack(
+            mut b_sl[0u64],
+            wire.get_i32_le(req, 0u64), wire.get_i32_le(req, 4u64),
+            wire.get_i32_le(req, 8u64), wire.get_i32_le(req, 12u64),
+            stack,
+        )
+        let resp: [u8; 12] = [0u8; 12]
+        let _ok: bool = marrow.encode_drop_container_stack_resp(mut resp, res)
+        return svc_reply_bytes(out_ptr, out_cap, resp)
+    }
     if op == marrow.OP_WW_CONTAINER_UNPACK_LOOT {
         if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) { return abi_vtable.SVC_ERR_DENIED }
         if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -5200,4 +5230,39 @@ pub fn rtw_block_set_pick_item(
     let ok: bool = rc == 1i32 && out[0u64] == 1u8
     if ok && item_hash != 0u64 { rt_block_policy_mark_slot(mut b, mod_slot) }
     ok
+}
+
+/// Applies server-only, mutating `WorldWrite.drop_container_stack` against `b`.
+pub fn rtw_drop_container_stack(
+    mut b: HostBridge,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    stack: marrow.StackHandle,
+) -> marrow.DropResult needs { sys.SysC } {
+    if b.mod_cfg.remote_session {
+        return marrow.DropResult { status: marrow.DROP_ERR_DENIED, accepted: 0i64 }
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) {
+            return marrow.DropResult { status: marrow.DROP_ERR_DENIED, accepted: 0i64 }
+        }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return marrow.DropResult { status: marrow.DROP_ERR_DENIED, accepted: 0i64 }
+        }
+        return marrow.sim_drop_container_stack_locked(mut b.sim, dim, x, y, z, stack)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) {
+        return marrow.DropResult { status: marrow.DROP_ERR_DENIED, accepted: 0i64 }
+    }
+    let req: [u8; 40] = [0u8; 40]
+    let _ok: bool = marrow.encode_drop_container_stack_req(mut req, dim, x, y, z, stack)
+    let out: [u8; 12] = [0u8; 12]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_DROP_CONTAINER_STACK, req, mut out)
+    if rc != 12i32 {
+        return marrow.DropResult { status: marrow.DROP_ERR_DENIED, accepted: 0i64 }
+    }
+    marrow.decode_drop_container_stack_resp(out)
 }

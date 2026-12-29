@@ -3839,3 +3839,52 @@ test "issue_4005_number_format_symbols_simhost_and_codec" {
         assert Ui.number_format_symbols() is .None
     }
 }
+
+
+test "issue_4002_drop_container_stack_simhost_and_codec" {
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+    assert OP_WW_DROP_CONTAINER_STACK == 0x010808u32
+    let st_ok: StackHandle = StackHandle {
+        key: resource.ResourceKey { bits: 0x1234_5678u64 },
+        amount: 64i64,
+        aux_val: 7u64,
+    }
+    let req: [u8; 40] = [0u8; 40]
+    assert encode_drop_container_stack_req(mut req, -1i32, 10i32, 64i32, -20i32, st_ok)
+    assert wire.get_i32_le(req, 0u64) == -1i32 && wire.get_i32_le(req, 12u64) == -20i32
+    assert wire.get_u64_le(req, 16u64) == 0x1234_5678u64
+    assert wire.get_i64_le(req, 24u64) == 64i64
+    assert wire.get_u64_le(req, 32u64) == 7u64
+
+    let resp: [u8; 12] = [0u8; 12]
+    assert encode_drop_container_stack_resp(mut resp, DropResult { status: DROP_OK, accepted: 64i64 })
+    assert decode_drop_container_stack_resp(resp) == DropResult { status: DROP_OK, accepted: 64i64 }
+    assert decode_drop_container_stack_resp(resp[0u64..11u64]) == DropResult { status: DROP_ERR_DENIED, accepted: 0i64 }
+
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldWrite.drop_container_stack(0i32, 1i32, 64i32, 2i32, st_ok) == DropResult { status: DROP_OK, accepted: 64i64 }
+        assert sim_container_drops_len(s) == 1u64
+
+        // Unloaded dim, invalid handle/meta, and overflow reject with accepted == 0.
+        assert WorldWrite.drop_container_stack(999i32, 0i32, 64i32, 0i32, st_ok) == DropResult { status: DROP_ERR_UNLOADED, accepted: 0i64 }
+        let bad_meta: StackHandle = StackHandle { key: st_ok.key, amount: 1i64, aux_val: META_ID_INVALID.to_u64() }
+        assert WorldWrite.drop_container_stack(0i32, 0i32, 64i32, 0i32, bad_meta) == DropResult { status: DROP_ERR_INVALID, accepted: 0i64 }
+        let bad_zero: StackHandle = StackHandle { key: st_ok.key, amount: 0i64, aux_val: 0u64 }
+        assert WorldWrite.drop_container_stack(0i32, 0i32, 64i32, 0i32, bad_zero) == DropResult { status: DROP_ERR_INVALID, accepted: 0i64 }
+        let too_big: StackHandle = StackHandle { key: st_ok.key, amount: 10000i64, aux_val: 0u64 }
+        assert WorldWrite.drop_container_stack(0i32, 0i32, 64i32, 0i32, too_big) == DropResult { status: DROP_ERR_OVERFLOW, accepted: 0i64 }
+
+        // Injected refusal lets caller verify zero silent loss.
+        sim_set_drop_container_refusal(s, DROP_ERR_OVERFLOW)
+        assert WorldWrite.drop_container_stack(0i32, 1i32, 64i32, 2i32, st_ok) == DropResult { status: DROP_ERR_OVERFLOW, accepted: 0i64 }
+        assert sim_container_drops_len(s) == 1u64
+        sim_set_drop_container_refusal(s, DROP_OK)
+
+        // Client domain denied.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldWrite.drop_container_stack(0i32, 1i32, 64i32, 2i32, st_ok) == DropResult { status: DROP_ERR_DENIED, accepted: 0i64 }
+    }
+}

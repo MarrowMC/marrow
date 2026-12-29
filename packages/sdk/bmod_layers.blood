@@ -14833,6 +14833,20 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_entity_animate_req(mut req, entity, action) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_ANIMATE, req)
     }
+    fn drop_container_stack(dim: i32, x: i32, y: i32, z: i32, stack: StackHandle) -> DropResult {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return DropResult { status: DROP_ERR_DENIED, accepted: 0i64 }
+        }
+        let req: [u8; 40] = [0u8; 40]
+        if !encode_drop_container_stack_req(mut req, dim, x, y, z, stack) {
+            return DropResult { status: DROP_ERR_INVALID, accepted: 0i64 }
+        }
+        let resp: [u8; 12] = [0u8; 12]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DROP_CONTAINER_STACK, req, mut resp) else {
+            return DropResult { status: DROP_ERR_DENIED, accepted: 0i64 }
+        }
+        decode_drop_container_stack_resp(resp[0u64..n])
+    }
     fn entity_set_flags(entity: ai.EntityId, set_mask: u32, clear_mask: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !entity_set_flags_args_ok(entity, set_mask, clear_mask) {
             return false

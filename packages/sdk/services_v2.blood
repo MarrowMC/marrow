@@ -10160,6 +10160,15 @@ pub shareable service WorldWrite {
     /// permission-level state; use `WorldWrite.player_swing` for players), missing/removed
     /// entities, and unknown `action > 257`. Server-only.
     fn entity_animate(entity: ai.EntityId, action: u32) -> bool
+    /// Server-only: scatters `stack` at block `(dim, x, y, z)` using vanilla
+    /// `Containers.dropItemStack` (its native `10..=30` split sizes, offsets, and velocity
+    /// randomness), preserving all item components via `stack.aux_val`.
+    ///
+    /// Rejects unloaded dimensions/chunks (without loading chunks), invalid handles/metadata,
+    /// out-of-bounds positions, and calls whose worst-case split count exceeds
+    /// `DROP_CONTAINER_MAX_ENTITIES` (`256`) with `accepted == 0` and zero entities spawned.
+    /// Test offline with `sim_set_drop_container_refusal` and `sim_container_drops_len`.
+    fn drop_container_stack(dim: i32, x: i32, y: i32, z: i32, stack: StackHandle) -> DropResult
     /// Sets or clears (`target == ai.ENTITY_NULL`) any live `Mob`'s attack target in the same `ServerLevel`.
     /// When `ignore_ticks > 0` (clamped to `ENTITY_TARGET_IGNORE_MAX_TICKS`), vetoes `Mob.setTarget` for
     /// `ignore_entity` (or all targets when `ignore_entity == ai.ENTITY_NULL`) with zero FFM upcall.

@@ -348,6 +348,65 @@ public final class Mc264ServerPolicy {
         return ServerPolicyCodec.DIMENSION_IS_DAY_RESP_BYTES;
     }
 
+    private static int writeDropContainerResp(byte[] out, int status, long accepted) {
+        HostCallCodec.putLe32(out, 0, status);
+        HostCallCodec.putLe64(out, 4, accepted);
+        return ServerPolicyCodec.DROP_CONTAINER_STACK_RESP_BYTES;
+    }
+
+    /** Server-only, mutating handler for {@link ServerPolicyCodec#SYNC_OP_DROP_CONTAINER_STACK}. */
+    static int hcDropContainerStack(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.DROP_CONTAINER_STACK_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.DROP_CONTAINER_STACK_RESP_BYTES
+            || out.length < ServerPolicyCodec.DROP_CONTAINER_STACK_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return writeDropContainerResp(out, ServerPolicyCodec.DROP_ERR_DENIED, 0L);
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return writeDropContainerResp(out, ServerPolicyCodec.DROP_ERR_DENIED, 0L);
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        int x = HostCallCodec.getLe32(in, 4);
+        int y = HostCallCodec.getLe32(in, 8);
+        int z = HostCallCodec.getLe32(in, 12);
+        long keyBits = HostCallCodec.getLe64(in, 16);
+        long amount = HostCallCodec.getLe64(in, 24);
+        long auxVal = HostCallCodec.getLe64(in, 32);
+        if (keyBits == 0L || amount <= 0L || amount > Integer.MAX_VALUE
+            || !com.marrow.hostcore.PlayerOpsCodec.isValidDropItemExMeta(auxVal)) {
+            return writeDropContainerResp(out, ServerPolicyCodec.DROP_ERR_INVALID, 0L);
+        }
+        net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(x, y, z);
+        if (!Level.isInSpawnableBounds(pos)) {
+            return writeDropContainerResp(out, ServerPolicyCodec.DROP_ERR_INVALID, 0L);
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null || lvl.getChunkSource().getChunkNow(x >> 4, z >> 4) == null) {
+            return writeDropContainerResp(out, ServerPolicyCodec.DROP_ERR_UNLOADED, 0L);
+        }
+        net.minecraft.world.item.ItemStack template =
+            ad.resolveStackTemplateForDrop(keyBits, (int) auxVal, "DROP_CONTAINER_META");
+        if (template == null || template.isEmpty()) {
+            return writeDropContainerResp(out, ServerPolicyCodec.DROP_ERR_INVALID, 0L);
+        }
+        int maxStack = Math.max(1, template.getMaxStackSize());
+        if (ServerPolicyCodec.dropContainerWorstCaseEntities(amount, maxStack) < 0) {
+            return writeDropContainerResp(out, ServerPolicyCodec.DROP_ERR_OVERFLOW, 0L);
+        }
+        long rem = amount;
+        while (rem > 0L) {
+            int n = (int) Math.min(rem, maxStack);
+            net.minecraft.world.Containers.dropItemStack(lvl, x, y, z, template.copyWithCount(n));
+            rem -= n;
+        }
+        return writeDropContainerResp(out, ServerPolicyCodec.DROP_OK, amount);
+    }
+
     private static final Object MAP_CREATE_LOCK = new Object();
     private static int mapCreateTick = Integer.MIN_VALUE;
     private static int mapCreateCountInTick;
@@ -775,6 +834,8 @@ public final class Mc264ServerPolicy {
                 hcWaypointRemove(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_CONTAINER_UNPACK_LOOT ->
                 Mc264PortBeOps.syncContainerUnpackLoot(ad != null ? ad.server() : null, ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_DROP_CONTAINER_STACK ->
+                hcDropContainerStack(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->

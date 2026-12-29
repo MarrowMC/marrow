@@ -23427,6 +23427,15 @@ public final class HostCoreRuntimeTest {
         checkEq(930, ServerPolicyCodec.SYNC_OP_SET_MAP_SCAN_FOR, "i1654: SYNC_OP_SET_MAP_SCAN_FOR == 930");
         checkEq(931, ServerPolicyCodec.SYNC_OP_DIMENSION_FLAGS, "i1654: SYNC_OP_DIMENSION_FLAGS == 931");
         checkEq(962, ServerPolicyCodec.SYNC_OP_DIMENSION_IS_DAY, "i4001: SYNC_OP_DIMENSION_IS_DAY == 962");
+        checkEq(963, ServerPolicyCodec.SYNC_OP_DROP_CONTAINER_STACK, "i4002: SYNC_OP_DROP_CONTAINER_STACK == 963");
+        checkEq(7, ServerPolicyCodec.dropContainerWorstCaseEntities(64L, 64), "i4002: 64/64 -> 7");
+        checkEq(256, ServerPolicyCodec.dropContainerWorstCaseEntities(256L, 1), "i4002: 256/1 -> 256");
+        checkEq(-1, ServerPolicyCodec.dropContainerWorstCaseEntities(257L, 1), "i4002: 257/1 overflow");
+        checkEq(-1, ServerPolicyCodec.dropContainerWorstCaseEntities(Long.MAX_VALUE, 64), "i4002: MAX_VALUE overflow");
+        checkEq(-1, ServerPolicyCodec.dropContainerWorstCaseEntities(0L, 64), "i4002: 0 invalid");
+        check(VersionPolicy.checkClotCompat("prev-1028.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x64B95931D268D06DL, 0L, 5141, "0.3.25"),
+            HostAbi.MC_26_4_1, true).ok(), "i4002: prior 1028-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1026.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xE67F81E5CAD711B6L, 0L, 5141, "0.3.25"),
             HostAbi.MC_26_4_1, true).ok(), "i4001: prior 1026-op SDK_SCHEMA_HASH stays compatible");

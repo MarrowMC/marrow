@@ -867,6 +867,40 @@ public final class ServerPolicyCodec {
     public static final int DIMENSION_IS_DAY_REQ_BYTES = 4;
     /** Response byte size for {@link #SYNC_OP_DIMENSION_IS_DAY}. */
     public static final int DIMENSION_IS_DAY_RESP_BYTES = 1;
+    /** {@code WorldWrite.drop_container_stack} (server-only, mutating; 40 B req -> 12 B {@code status:u32, accepted:i64}). */
+    public static final int SYNC_OP_DROP_CONTAINER_STACK = 963;
+    /** Request byte size for {@link #SYNC_OP_DROP_CONTAINER_STACK}. */
+    public static final int DROP_CONTAINER_STACK_REQ_BYTES = 40;
+    /** Response byte size for {@link #SYNC_OP_DROP_CONTAINER_STACK}. */
+    public static final int DROP_CONTAINER_STACK_RESP_BYTES = 12;
+    /** Maximum worst-case {@code ItemEntity} count per {@link #SYNC_OP_DROP_CONTAINER_STACK} call. */
+    public static final int DROP_CONTAINER_MAX_ENTITIES = PlayerOpsCodec.DROP_ITEM_EX_MAX_ENTITIES;
+    /** {@link #SYNC_OP_DROP_CONTAINER_STACK} status: all items accepted. */
+    public static final int DROP_OK = 0;
+    /** {@link #SYNC_OP_DROP_CONTAINER_STACK} status: denied / wrong thread / stopping. */
+    public static final int DROP_ERR_DENIED = 1;
+    /** {@link #SYNC_OP_DROP_CONTAINER_STACK} status: invalid stack, metadata, or out-of-bounds pos. */
+    public static final int DROP_ERR_INVALID = 2;
+    /** {@link #SYNC_OP_DROP_CONTAINER_STACK} status: target dimension or chunk is unloaded. */
+    public static final int DROP_ERR_UNLOADED = 3;
+    /** {@link #SYNC_OP_DROP_CONTAINER_STACK} status: worst-case split count exceeds {@link #DROP_CONTAINER_MAX_ENTITIES}. */
+    public static final int DROP_ERR_OVERFLOW = 4;
+
+    /**
+     * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla
+     * {@code Containers.dropItemStack} (which splits {@code 10..=30} items per entity) when
+     * dropping {@code amount} items with {@code maxStack}, or {@code -1} if invalid or exceeding
+     * {@link #DROP_CONTAINER_MAX_ENTITIES}.
+     */
+    public static int dropContainerWorstCaseEntities(long amount, int maxStack) {
+        if (amount <= 0L || maxStack <= 0) return -1;
+        long fullStacks = amount / maxStack;
+        long rem = amount % maxStack;
+        long perFull = (maxStack + 9L) / 10L;
+        if (fullStacks > DROP_CONTAINER_MAX_ENTITIES / perFull) return -1;
+        long total = fullStacks * perFull + (rem > 0L ? (rem + 9L) / 10L : 0L);
+        return total > DROP_CONTAINER_MAX_ENTITIES ? -1 : (int) total;
+    }
     /** Exact request byte size for {@link #SYNC_OP_PLAYER_MOVEMENT_SAMPLE}. */
     public static final int PLAYER_MOVEMENT_SAMPLE_REQ_BYTES = 4;
     /** Exact present response byte size for {@link #SYNC_OP_PLAYER_MOVEMENT_SAMPLE}. */

@@ -14329,6 +14329,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_animate_locked(mut st, entity, action)
         })
     }
+    fn drop_container_stack(dim: i32, x: i32, y: i32, z: i32, stack: StackHandle) -> DropResult {
+        std.sync.Shared.with_mutex<SimState, DropResult>(s, |mut st: SimState| -> DropResult {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return DropResult { status: DROP_ERR_DENIED, accepted: 0i64 }
+            }
+            sim_drop_container_stack_locked(mut st, dim, x, y, z, stack)
+        })
+    }
     fn entity_set_flags(entity: ai.EntityId, set_mask: u32, clear_mask: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
