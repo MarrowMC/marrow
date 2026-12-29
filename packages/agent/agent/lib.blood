@@ -717,12 +717,28 @@ pub struct AgentServer {
     priv bench_frame_ns: Vec<u64>
     /// Parallel ring buffer of strictly increasing `HF_FRAME_INDEX` keys matching `bench_frame_ns`.
     priv bench_frame_ids: Vec<u64>
+    /// Parallel ring buffer of unclamped wall-clock frame intervals in nanoseconds (`0` when unavailable).
+    priv bench_frame_raw_ns: Vec<u64>
+    /// Parallel ring buffer marking whether `clock_mode == .Step` when the sample was recorded.
+    priv bench_frame_stepped: Vec<bool>
     /// Index of the oldest entry in `bench_frame_ns` once full (`MAX_BENCH_FRAMES`).
     priv bench_frame_head: u64
     /// Most recent `HF_FRAME_INDEX` recorded into `bench_frame_ns`.
     priv bench_last_frame_idx: u64
     /// `true` once at least one valid frame delta has been recorded into `bench_frame_ns`.
     priv bench_has_last_frame: bool
+    /// Monotonic recording/world generation incremented whenever the `GET /bench` ring is reset.
+    priv bench_gen: u64
+    /// `true` once at least one sample has been evicted from `bench_frame_ns` in the current `bench_gen`.
+    priv bench_has_evicted: bool
+    /// Highest `HF_FRAME_INDEX` evicted from `bench_frame_ns` in the current `bench_gen`.
+    priv bench_last_evicted_frame: u64
+    /// `true` when a keyed raw wall-clock interval arrived before its matching `record_bench_frame_sample`.
+    priv bench_has_pending_raw: bool
+    /// Frame index of the stashed raw wall-clock interval.
+    priv bench_pending_raw_frame: u64
+    /// Stashed unclamped raw wall-clock interval in nanoseconds.
+    priv bench_pending_raw_ns: u64
     /// Continuous frame-1 counter of frames recorded since the last world load (never reset after warmup).
     priv spike_frames_total: u64
     /// Continuous count of frames strictly slower than 16 ms since the last world load.
@@ -1786,9 +1802,17 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         extra_state_mask: 0u16,
         bench_frame_ns: Vec.with_capacity<u64>(MAX_BENCH_FRAMES),
         bench_frame_ids: Vec.with_capacity<u64>(MAX_BENCH_FRAMES),
+        bench_frame_raw_ns: Vec.with_capacity<u64>(MAX_BENCH_FRAMES),
+        bench_frame_stepped: Vec.with_capacity<bool>(MAX_BENCH_FRAMES),
         bench_frame_head: 0u64,
         bench_last_frame_idx: 0u64,
         bench_has_last_frame: false,
+        bench_gen: 1u64,
+        bench_has_evicted: false,
+        bench_last_evicted_frame: 0u64,
+        bench_has_pending_raw: false,
+        bench_pending_raw_frame: 0u64,
+        bench_pending_raw_ns: 0u64,
         spike_frames_total: 0u64,
         spike_frames_gt_16ms: 0u64,
         spike_frames_gt_33ms: 0u64,
@@ -1872,11 +1896,7 @@ priv fn reset_server_stopped(mut srv: AgentServer) needs { std.sys.Fs } {
     reset_mod_ext_on_stop(mut srv)
     reset_dev_ext_on_stop(mut srv)
     reset_input_sequence(mut srv)
-    srv.bench_frame_ns.clear()
-    srv.bench_frame_ids.clear()
-    srv.bench_frame_head = 0u64
-    srv.bench_last_frame_idx = 0u64
-    srv.bench_has_last_frame = false
+    reset_bench_frames(mut srv)
     srv.java_block_entities = 0u64
     srv.java_block_entities_scope = JAVA_BE_SCOPE_UNAVAILABLE
     clear_bindings_catalog(mut srv)
@@ -1967,13 +1987,62 @@ pub fn spike_max_frame_us(srv: AgentServer) -> u64 {
     srv.spike_max_frame_us
 }
 
+/// Maximum number of keyed `frame_samples` entries returned by one `GET /bench?detail=true` call.
+pub const MAX_BENCH_DETAIL_FRAMES: u64 = 1024u64
+
+/// Clears the retained `GET /bench` frame ring and advances its monotonic `bench_gen` without reallocating.
+@budget(max_heap_allocs: 0)
+pub fn reset_bench_frames(mut srv: AgentServer) {
+    srv.bench_frame_ns.clear()
+    srv.bench_frame_ids.clear()
+    srv.bench_frame_raw_ns.clear()
+    srv.bench_frame_stepped.clear()
+    srv.bench_frame_head = 0u64
+    srv.bench_last_frame_idx = 0u64
+    srv.bench_has_last_frame = false
+    srv.bench_has_evicted = false
+    srv.bench_last_evicted_frame = 0u64
+    srv.bench_has_pending_raw = false
+    srv.bench_pending_raw_frame = 0u64
+    srv.bench_pending_raw_ns = 0u64
+    srv.bench_gen += 1u64
+}
+
 /// Records an unclamped raw frame interval in nanoseconds into `spike_max_frame_us` so
 /// `GET /bench` reports the true worst-case spike even when `HF_DT_SEC` is clamped for simulation.
+@budget(max_heap_allocs: 0)
 pub fn record_raw_frame_spike_ns(mut srv: AgentServer, dt_ns: u64) {
     let dt_us: u64 = dt_ns / 1000u64
     if dt_us > srv.spike_max_frame_us {
         srv.spike_max_frame_us = dt_us
     }
+}
+
+/// Records an unclamped raw wall-clock frame interval keyed to `frame_idx`, updating
+/// `spike_max_frame_us` and aligning the interval with the matching `GET /bench?detail=true`
+/// sample whether called before or immediately after `record_bench_frame_sample`.
+@budget(max_heap_allocs: 0)
+pub fn record_raw_frame_interval_ns(mut srv: AgentServer, frame_idx: u64, dt_ns: u64) {
+    record_raw_frame_spike_ns(mut srv, dt_ns)
+    if dt_ns == 0u64 {
+        return
+    }
+    let n: u64 = srv.bench_frame_raw_ns.len()
+    if srv.bench_has_last_frame && srv.bench_last_frame_idx == frame_idx && n > 0u64 {
+        let last_slot: u64 = if n < MAX_BENCH_FRAMES {
+            n - 1u64
+        } else {
+            (srv.bench_frame_head + MAX_BENCH_FRAMES - 1u64) % MAX_BENCH_FRAMES
+        }
+        srv.bench_frame_raw_ns[last_slot] = dt_ns
+        return
+    }
+    if srv.bench_has_last_frame && frame_idx < srv.bench_last_frame_idx {
+        return
+    }
+    srv.bench_has_pending_raw = true
+    srv.bench_pending_raw_frame = frame_idx
+    srv.bench_pending_raw_ns = dt_ns
 }
 
 @budget(max_heap_allocs: 0)
@@ -5400,13 +5469,32 @@ pub fn record_bench_frame_sample(mut srv: AgentServer, frame_idx: u64, dt_sec: f
     let .Some(dt_ns) = dt_sec_to_ns(dt_sec) else {
         return
     }
+    let raw_ns: u64 = if srv.bench_has_pending_raw && srv.bench_pending_raw_frame == frame_idx {
+        let v: u64 = srv.bench_pending_raw_ns
+        srv.bench_has_pending_raw = false
+        srv.bench_pending_raw_ns = 0u64
+        v
+    } else {
+        if srv.bench_has_pending_raw && frame_idx > srv.bench_pending_raw_frame {
+            srv.bench_has_pending_raw = false
+            srv.bench_pending_raw_ns = 0u64
+        }
+        0u64
+    }
+    let stepped: bool = srv.clock_mode == .Step
     if srv.bench_frame_ns.len() < MAX_BENCH_FRAMES {
         srv.bench_frame_ns.push(dt_ns)
         srv.bench_frame_ids.push(frame_idx)
+        srv.bench_frame_raw_ns.push(raw_ns)
+        srv.bench_frame_stepped.push(stepped)
     } else {
         let slot: u64 = srv.bench_frame_head % MAX_BENCH_FRAMES
+        srv.bench_last_evicted_frame = srv.bench_frame_ids[slot]
+        srv.bench_has_evicted = true
         srv.bench_frame_ns[slot] = dt_ns
         srv.bench_frame_ids[slot] = frame_idx
+        srv.bench_frame_raw_ns[slot] = raw_ns
+        srv.bench_frame_stepped[slot] = stepped
         srv.bench_frame_head = (slot + 1u64) % MAX_BENCH_FRAMES
     }
     let dt_us: u64 = dt_ns / 1000u64
@@ -5459,6 +5547,7 @@ priv fn encode_bench_json(
     limit: Option<u64>,
     since: Option<u64>,
     until: Option<u64>,
+    detail: bool,
 ) -> str {
     let dt: f32 = wire.get_f32_le(frame.bytes, wire.HF_DT_SEC)
     let fps: f32 = effective_fps(srv, frame)
@@ -5596,7 +5685,73 @@ priv fn encode_bench_json(
         push_dec_u64(mut out, srv.bench_frame_ns[(ring_start + fi) % n_frames])
         fi += 1u64
     }
-    out.push_str("]}")
+    out.push_byte(']')
+    if detail {
+        let detail_count: u64 = if emit_count > MAX_BENCH_DETAIL_FRAMES { MAX_BENCH_DETAIL_FRAMES } else { emit_count }
+        let detail_start: u64 = hi - detail_count
+        let inverted: bool = match (since, until) {
+            (.Some(s), .Some(u)) => u <= s,
+            _ => false,
+        }
+        let truncated_start: bool = !inverted && srv.bench_has_evicted && match since {
+            .None => true,
+            .Some(s) => s < srv.bench_last_evicted_frame,
+        }
+        let page_truncated: bool = detail_count < avail
+        out.push_str(",\"frame_window\":{\"gen\":")
+        push_dec_u64(mut out, srv.bench_gen)
+        out.push_str(",\"capacity\":")
+        push_dec_u64(mut out, MAX_BENCH_FRAMES)
+        out.push_str(",\"retained\":")
+        push_dec_u64(mut out, n_frames)
+        out.push_str(",\"max_page\":")
+        push_dec_u64(mut out, MAX_BENCH_DETAIL_FRAMES)
+        out.push_str(",\"oldest_frame\":")
+        if n_frames > 0u64 {
+            push_dec_u64(mut out, srv.bench_frame_ids[ring_start])
+        } else {
+            out.push_str("null")
+        }
+        out.push_str(",\"newest_frame\":")
+        if n_frames > 0u64 {
+            push_dec_u64(mut out, srv.bench_frame_ids[(ring_start + n_frames - 1u64) % n_frames])
+        } else {
+            out.push_str("null")
+        }
+        out.push_str(",\"last_evicted_frame\":")
+        if srv.bench_has_evicted {
+            push_dec_u64(mut out, srv.bench_last_evicted_frame)
+        } else {
+            out.push_str("null")
+        }
+        out.push_str(",\"truncated_start\":")
+        out.push_str(if truncated_start { "true" } else { "false" })
+        out.push_str(",\"page_truncated\":")
+        out.push_str(if page_truncated { "true" } else { "false" })
+        out.push_str("},\"frame_samples\":[")
+        let di: u64 = detail_start
+        while di < hi {
+            if di > detail_start {
+                out.push_byte(',')
+            }
+            let slot: u64 = (ring_start + di) % n_frames
+            out.push_str("{\"frame\":")
+            push_dec_u64(mut out, srv.bench_frame_ids[slot])
+            out.push_str(",\"dt_ns\":")
+            push_dec_u64(mut out, srv.bench_frame_ns[slot])
+            let rns: u64 = srv.bench_frame_raw_ns[slot]
+            if rns > 0u64 {
+                out.push_str(",\"raw_ns\":")
+                push_dec_u64(mut out, rns)
+            }
+            out.push_str(",\"stepped\":")
+            out.push_str(if srv.bench_frame_stepped[slot] { "true" } else { "false" })
+            out.push_byte('}')
+            di += 1u64
+        }
+        out.push_byte(']')
+    }
+    out.push_byte('}')
     finish_utf8(out)
 }
 
@@ -5618,7 +5773,10 @@ priv fn handle_bench_request(
     {
         return build_json_response(400u16, "{\"error\":\"bad_query\"}")
     }
-    build_json_response(200u16, encode_bench_json(srv, frame, gpu_ctx, limit, since, until))
+    let .Some(detail) = parse_query_bool(query, "detail") else {
+        return build_json_response(400u16, "{\"error\":\"bad_query\"}")
+    }
+    build_json_response(200u16, encode_bench_json(srv, frame, gpu_ctx, limit, since, until, detail))
 }
 
 priv fn push_log_entry_json(mut out: std.bytes.Bytes, entry: LogEntry) {

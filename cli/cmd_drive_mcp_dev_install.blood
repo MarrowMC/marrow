@@ -149,7 +149,7 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
     } else if verb == "shot" || verb == "screenshot" {
         .Some("usage: marrow drive shot [-o <file.png>] [--stage <final|world|ui>] [--region <x,y,w,h>] [--game-dir <dir>] [--json]")
     } else if verb == "bench" {
-        .Some("usage: marrow drive bench [--frames <n>] [--since <frame>] [--until <frame>] [--game-dir <dir>] [--json]")
+        .Some("usage: marrow drive bench [--frames <n>] [--since <frame>] [--until <frame>] [--detail] [--game-dir <dir>] [--json]")
     } else if verb == "logs" {
         .Some("usage: marrow drive logs [<since> | --since <seq>] [--mod <id>] [--all] [--game-dir <dir>] [--json]")
     } else if verb == "events" {
@@ -1116,6 +1116,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     let mod_filter: str = ""
     let mod_seen: bool = false
     let show_all_logs: bool = false
+    let bench_detail: bool = false
     let no_wait: bool = false
     let out_opt: Option<str> = .None
     let frames_opt: Option<str> = .None
@@ -1240,6 +1241,8 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             }
         } else if a == "--all" {
             show_all_logs = true
+        } else if a == "--detail" {
+            bench_detail = true
         } else if a == "--no-wait" {
             no_wait = true
         } else if a == "--json" {
@@ -1259,6 +1262,9 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     }
     if until_opt is .Some && sub != "bench" {
         return .Err("--until is only valid with 'marrow drive bench'")
+    }
+    if bench_detail && sub != "bench" {
+        return .Err("--detail is only valid with 'marrow drive bench'")
     }
     if job_opt is .Some && sub != "wait" {
         return .Err("--job is only valid with 'marrow drive wait'")
@@ -1349,7 +1355,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
                 .None => return .Err("invalid --until value '${us}' (expected non-negative integer)"),
             },
         }
-        path = match build_bench_query_path(frames_u, since_u, until_u) {
+        path = match build_bench_query_path(frames_u, since_u, until_u, bench_detail) {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
@@ -5830,7 +5836,9 @@ priv fn mcp_push_bench_output_schema(mut b: std.bytes.Bytes) {
     b.push_str("\"java_block_entities\":{\"type\":\"integer\",\"minimum\":0},")
     b.push_str("\"draw_calls\":{\"type\":\"integer\",\"minimum\":0},")
     b.push_str("\"mods\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"slot\":{\"type\":\"integer\",\"minimum\":0},\"id\":{\"type\":\"string\"},\"enabled\":{\"type\":\"boolean\"},\"last_us\":{\"type\":\"integer\",\"minimum\":0},\"traps\":{\"type\":\"integer\",\"minimum\":0},\"quarantined\":{\"type\":\"boolean\"}},\"required\":[\"slot\",\"enabled\",\"last_us\",\"traps\",\"quarantined\"],\"additionalProperties\":true}},")
-    b.push_str("\"frame_ns\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0}}")
+    b.push_str("\"frame_ns\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0}},")
+    b.push_str("\"frame_window\":{\"type\":\"object\",\"properties\":{\"gen\":{\"type\":\"integer\",\"minimum\":1},\"capacity\":{\"type\":\"integer\",\"minimum\":0},\"retained\":{\"type\":\"integer\",\"minimum\":0},\"max_page\":{\"type\":\"integer\",\"minimum\":1},\"oldest_frame\":{\"type\":[\"integer\",\"null\"]},\"newest_frame\":{\"type\":[\"integer\",\"null\"]},\"last_evicted_frame\":{\"type\":[\"integer\",\"null\"]},\"truncated_start\":{\"type\":\"boolean\"},\"page_truncated\":{\"type\":\"boolean\"}},\"additionalProperties\":true},")
+    b.push_str("\"frame_samples\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"frame\":{\"type\":\"integer\",\"minimum\":0},\"dt_ns\":{\"type\":\"integer\",\"minimum\":0},\"raw_ns\":{\"type\":\"integer\",\"minimum\":1},\"stepped\":{\"type\":\"boolean\"}},\"required\":[\"frame\",\"dt_ns\",\"stepped\"],\"additionalProperties\":true}}")
     b.push_str("},\"required\":[\"boot_us\",\"clot_mmap_us\",\"clot_bytes\",\"fps\",\"frame_ms\",\"gpu_ms\",\"programs_cached\",\"programs_compiled\",\"frame_min_us\",\"frame_p50_us\",\"frame_p95_us\",\"frame_p99_us\",\"frame_max_us\",\"frames_total\",\"frames_gt_16ms\",\"frames_gt_33ms\",\"frames_gt_100ms\",\"max_frame_us\",\"server_p50_us\",\"server_p95_us\",\"java_block_entities\",\"draw_calls\",\"mods\",\"frame_ns\"],\"additionalProperties\":true}")
 }
 
@@ -6020,7 +6028,7 @@ priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> s
     }
     if !read_only || mcp_tool_is_read_only("mc_bench") {
         mcp_push_tool_sep(mut b, mut first)
-        b.push_str("{\"name\":\"mc_bench\",\"description\":\"Read live frame-time and per-mod telemetry (GET /bench). Optional frames, since (exclusive frame index), and until (inclusive frame index) slice only frame_ns (newest matching samples in ascending order; frames=0 returns frame_ns:[] for a summary-only read). Summary fields (fps, frame_ms, gpu_ms, frame_*_us, server_*_us, and cumulative spike counters) reflect the full profiler ring and session totals, not the selected frame_ns window.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Maximum number of newest frame_ns samples to return from the selected range (0 returns a summary-only response with frame_ns:[]).\"},\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Exclusive lower bound on frame index (keeps frames with id > since).\"},\"until\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive upper bound on frame index (keeps frames with id <= until).\"}}}")
+        b.push_str("{\"name\":\"mc_bench\",\"description\":\"Read live frame-time and per-mod telemetry (GET /bench). Optional frames, since (exclusive frame index), and until (inclusive frame index) slice only frame_ns (newest matching samples in ascending order; frames=0 returns frame_ns:[] for a summary-only read). Set detail=true to also return frame_window retention metadata and keyed frame_samples (frame, dt_ns, optional unclamped raw_ns, stepped; capped at 1024 newest entries per page) while leaving frame_ns unchanged. Summary fields (fps, frame_ms, gpu_ms, frame_*_us, server_*_us, and cumulative spike counters) reflect the full profiler ring and session totals, not the selected frame_ns window.\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Maximum number of newest frame_ns samples to return from the selected range (0 returns a summary-only response with frame_ns:[]).\"},\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Exclusive lower bound on frame index (keeps frames with id > since).\"},\"until\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive upper bound on frame index (keeps frames with id <= until).\"},\"detail\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Include frame_window retention metadata and keyed frame_samples (up to 1024 newest entries, with raw_ns omitted when unavailable).\"}}}")
         if with_out { mcp_push_bench_output_schema(mut b) }
         b.push_byte('}')
     }
@@ -6264,6 +6272,7 @@ priv fn build_bench_query_path(
     frames: Option<u64>,
     since: Option<u64>,
     until: Option<u64>,
+    detail: bool,
 ) -> Result<str, str> {
     let pb: std.bytes.Bytes = std.bytes.Bytes.new()
     pb.push_str("/bench")
@@ -6283,6 +6292,11 @@ priv fn build_bench_query_path(
         pb.push_byte(if has_q { '&' } else { '?' })
         pb.push_str("until=")
         pb.push_u64(uv)
+        has_q = true
+    }
+    if detail {
+        pb.push_byte(if has_q { '&' } else { '?' })
+        pb.push_str("detail=true")
     }
     let out: str = bytes_to_str_lossy(pb)
     if !is_valid_http_target(out) {
@@ -6330,7 +6344,15 @@ priv fn mcp_build_bench_path(args_raw: str) -> Result<str, str> {
         .Ok { value } => value,
         .Err { error } => return .Err(move error),
     }
-    match build_bench_query_path(frames, since, until) {
+    let detail: bool = match (try { ac.get_field("detail")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.detail: malformed JSON") }) {
+        .None => false,
+        .Some(dc) => try {
+            dc.as_bool()?
+        } catch {
+            std.json.Bad { .. } => return .Err("Invalid params.arguments.detail: expected boolean"),
+        },
+    }
+    match build_bench_query_path(frames, since, until, detail) {
         .Ok { value } => .Ok(move value),
         .Err { error } => .Err("Invalid params.arguments: ${error}"),
     }
@@ -10154,7 +10176,7 @@ test "cli_issue_2351_drive_bench_and_mcp_frame_windows" {
     } {
         assert cmd_drive(["drive", "bench", "--help"]) == 0u8
         let help_txt: str = install_capture_take(out_cap)
-        assert help_txt.contains("usage: marrow drive bench [--frames <n>] [--since <frame>] [--until <frame>] [--game-dir <dir>] [--json]")
+        assert help_txt.contains("usage: marrow drive bench [--frames <n>] [--since <frame>] [--until <frame>] [--detail] [--game-dir <dir>] [--json]")
 
         assert cmd_drive(["drive", "bench", "--frames", "-1", "--json"]) == 2u8
         let j1: str = install_capture_take(out_cap)
@@ -10254,6 +10276,28 @@ test "cli_issue_2351_drive_bench_and_mcp_frame_windows" {
             assert !resp.contains("-32602") && resp.contains("control.json")
         }
     }
+}
+
+test "cli_issue_3134_drive_bench_and_mc_bench_detail" {
+    match parse_drive_args(["drive", "bench", "--detail"], ".") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/bench?detail=true",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bench", "--frames", "10", "--since", "20", "--until", "40", "--detail"], ".") {
+        .Ok { value } => assert value.path == "/bench?frames=10&since=20&until=40&detail=true",
+        .Err { .. } => assert false,
+    }
+    assert parse_drive_args(["drive", "state", "--detail"], ".") is .Err
+    match mcp_build_tool_request("mc_bench", "{\"detail\":true,\"since\":5}") {
+        .Ok { value } => assert value.path == "/bench?since=5&detail=true",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_tool_request("mc_bench", "{\"detail\":false}") {
+        .Ok { value } => assert value.path == "/bench",
+        .Err { .. } => assert false,
+    }
+    assert mcp_build_tool_request("mc_bench", "{\"detail\":\"yes\"}") is .Err
+    assert mcp_build_tool_request("mc_bench", "{\"detail\":1}") is .Err
 }
 
 test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {

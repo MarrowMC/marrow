@@ -4884,3 +4884,76 @@ test "issue_3125_wait_state_eq_fields_and_unsupported_error" {
     }
     assert srv.waits.is_empty()
 }
+
+test "issue_3134_bench_detail_keyed_raw_intervals_and_retention" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40274u32)
+    let other: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40274u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 1. Empty ring and default GET /bench omits frame_window/frame_samples; bad detail -> 400.
+    let (c0, b0) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench", 1u64, "")
+    assert c0 == 200u16 && !b0.contains("\"frame_window\"") && !b0.contains("\"frame_samples\"")
+    let (cd0, bd0) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?detail=true", 1u64, "")
+    assert cd0 == 200u16 && bd0.contains("\"gen\":1") && bd0.contains("\"oldest_frame\":null") && bd0.contains("\"newest_frame\":null")
+    assert bd0.contains("\"last_evicted_frame\":null") && bd0.contains("\"truncated_start\":false") && bd0.contains("\"frame_samples\":[]")
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?detail=maybe", 1u64, "").0 == 400u16
+
+    // 2. Clipped stalls, pre-sample and post-sample keyed raw intervals, missing raw_ns, and stepped flag.
+    // Frame 1: no raw interval (first frame -> raw_ns omitted).
+    record_bench_frame_sample(mut srv, 1u64, 0.015625f32)
+    // Frame 21: raw recorded BEFORE sample (runtime HOOK_FRAME_BEGIN order), earlier 3s spike.
+    record_raw_frame_interval_ns(mut srv, 21u64, 3_000_000_000u64)
+    record_bench_frame_sample(mut srv, 21u64, 1.0f32)
+    record_raw_frame_interval_ns(mut other, 21u64, 3_000_000_000u64)
+    record_bench_frame_sample(mut other, 21u64, 1.0f32)
+    // Frame 22: raw recorded AFTER sample, stepped=true on srv.
+    srv.clock_mode = .Step
+    record_bench_frame_sample(mut srv, 22u64, 1.0f32)
+    record_raw_frame_interval_ns(mut srv, 22u64, 1_100_000_000u64)
+    srv.clock_mode = .Wall
+    record_bench_frame_sample(mut other, 22u64, 1.0f32)
+    record_raw_frame_interval_ns(mut other, 22u64, 2_900_000_000u64)
+    // Stale pending raw for skipped frame 23 must NOT attach to frame 24.
+    record_raw_frame_interval_ns(mut srv, 23u64, 999_000_000u64)
+    record_bench_frame_sample(mut srv, 24u64, 0.015625f32)
+
+    let (_, sa) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?since=21&until=22&detail=true", 2u64, "")
+    let (_, sb) = send_pure(mut other, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?since=21&until=22&detail=true", 2u64, "")
+    assert sa != sb
+    assert sa.contains("\"frame_ns\":[1000000000]")
+    assert sa.contains("{\"frame\":22,\"dt_ns\":1000000000,\"raw_ns\":1100000000,\"stepped\":true}")
+    assert sb.contains("{\"frame\":22,\"dt_ns\":1000000000,\"raw_ns\":2900000000,\"stepped\":false}")
+
+    let (_, s_all) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?detail=true", 3u64, "")
+    assert s_all.contains("{\"frame\":1,\"dt_ns\":15625000,\"stepped\":false}")
+    assert s_all.contains("{\"frame\":21,\"dt_ns\":1000000000,\"raw_ns\":3000000000,\"stepped\":false}")
+    assert s_all.contains("{\"frame\":24,\"dt_ns\":15625000,\"stepped\":false}")
+    assert !s_all.contains("999000000")
+
+    // 3. Gap identity: [41,43,44] vs [41,42,44] produce distinct detail responses.
+    let g1: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40274u32)
+    let g2: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 40274u32)
+    for id in [41u64, 43u64, 44u64] { record_bench_frame_sample(mut g1, id, 0.015625f32) }
+    for id in [41u64, 42u64, 44u64] { record_bench_frame_sample(mut g2, id, 0.015625f32) }
+    let (_, bg1) = send_pure(mut g1, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?since=40&until=44&detail=true", 4u64, "")
+    let (_, bg2) = send_pure(mut g2, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?since=40&until=44&detail=true", 4u64, "")
+    assert bg1 != bg2 && bg1.contains("\"frame\":43") && bg2.contains("\"frame\":42")
+
+    // 4. World-load reset bumps gen and clears ring; wraparound (4099 frames) distinguishes evicted vs future.
+    reset_bench_frames(mut srv)
+    for i in 1u64..4100u64 {
+        record_bench_frame_sample(mut srv, i, 0.015625f32)
+    }
+    let (_, ev) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?since=0&until=3&detail=true", 5u64, "")
+    let (_, edge) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?since=3&until=5&detail=true", 5u64, "")
+    let (_, fut) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?since=4099&until=4102&detail=true", 5u64, "")
+    let (_, full) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/bench?detail=true", 5u64, "")
+    assert ev.contains("\"gen\":2") && ev.contains("\"oldest_frame\":4") && ev.contains("\"newest_frame\":4099")
+    assert ev.contains("\"last_evicted_frame\":3") && ev.contains("\"truncated_start\":true") && ev.contains("\"frame_samples\":[]")
+    assert edge.contains("\"truncated_start\":false") && edge.contains("\"frame\":4") && edge.contains("\"frame\":5")
+    assert fut.contains("\"truncated_start\":false") && fut.contains("\"frame_samples\":[]")
+    assert full.contains("\"page_truncated\":true") && full.contains("\"max_page\":1024")
+    assert full.contains("\"frame\":3076") && !full.contains("\"frame\":3075") && full.contains("\"frame\":4099")
+}
