@@ -3167,7 +3167,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             {
                 return false
             }
-            sim_terrain_preview_config_in(mut st.terrain_preview, flags, replace_dims, cfg)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_terrain_preview_config_slot_in(mut st.terrain_preview, slot, flags, replace_dims, cfg)
         })
     }
     fn event_hit() -> Option<EventHit> {

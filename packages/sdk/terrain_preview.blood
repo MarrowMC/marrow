@@ -491,6 +491,44 @@ pub struct SimTerrainPreviewProvider {
     pub cfg: Vec<u8>
 }
 
+// Per-slot simulated terrain-preview provider record for non-zero `active_mod_slot` values.
+priv struct SimTerrainPreviewSlot {
+    priv slot: u32
+    priv enabled: bool
+    priv mod_id: str
+    priv version: str
+    priv configured: bool
+    priv flags: u32
+    priv replace_dims: Vec<i32>
+    priv cfg: Vec<u8>
+}
+
+priv fn sim_tp_slot_new(slot: u32) -> SimTerrainPreviewSlot {
+    SimTerrainPreviewSlot {
+        slot: slot
+        enabled: true
+        mod_id: "mod_${slot}"
+        version: "0.1.0"
+        configured: false
+        flags: 0u32
+        replace_dims: Vec.new<i32>()
+        cfg: Vec.new<u8>()
+    }
+}
+
+priv fn sim_tp_slot_empty() -> SimTerrainPreviewSlot {
+    SimTerrainPreviewSlot {
+        slot: 0u32
+        enabled: true
+        mod_id: ""
+        version: ""
+        configured: false
+        flags: 0u32
+        replace_dims: Vec.new<i32>()
+        cfg: Vec.new<u8>()
+    }
+}
+
 /// Deterministic in-memory terrain-preview state backing `SimHost`.
 pub struct SimTerrainPreviewState {
     /// Simulates manifest `terrain_preview: true` for the calling mod (defaults to `true`).
@@ -511,6 +549,8 @@ pub struct SimTerrainPreviewState {
     pub providers: Vec<SimTerrainPreviewProvider>
     /// Simulated count of active `.Gen` mods subscribing to `HOOK_CHUNK_GEN` without `terrain_preview: true`.
     pub unpreviewed_gen_count: u32
+    // Self-configured entries for `active_mod_slot > 0`, sorted by ascending `slot`.
+    priv slot_providers: Vec<SimTerrainPreviewSlot>
 }
 
 /// Creates a default, empty `SimTerrainPreviewState`.
@@ -525,7 +565,35 @@ pub fn sim_terrain_preview_state_new() -> SimTerrainPreviewState {
         self_cfg: Vec.new<u8>()
         providers: Vec.new<SimTerrainPreviewProvider>()
         unpreviewed_gen_count: 0u32
+        slot_providers: Vec.new<SimTerrainPreviewSlot>()
     }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_tp_find_slot(st: SimTerrainPreviewState, slot: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < st.slot_providers.len() {
+        if st.slot_providers[i].slot == slot {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn sim_tp_ensure_slot(mut st: SimTerrainPreviewState, slot: u32) -> u64 {
+    if sim_tp_find_slot(st, slot) is .Some(idx) {
+        return idx
+    }
+    st.slot_providers.push(sim_tp_slot_new(slot))
+    let j: u64 = st.slot_providers.len() - 1u64
+    while j > 0u64 && st.slot_providers[j].slot < st.slot_providers[j - 1u64].slot {
+        let a: SimTerrainPreviewSlot = std.mem.replace<SimTerrainPreviewSlot>(mut st.slot_providers[j], sim_tp_slot_empty())
+        let b: SimTerrainPreviewSlot = std.mem.replace<SimTerrainPreviewSlot>(mut st.slot_providers[j - 1u64], move a)
+        st.slot_providers[j] = move b
+        j -= 1u64
+    }
+    j
 }
 
 priv fn tp_copy_bytes(src: [u8]) -> Vec<u8> {
@@ -567,6 +635,35 @@ pub fn sim_terrain_preview_config_in(
     true
 }
 
+priv fn sim_terrain_preview_config_slot_in(
+    mut st: SimTerrainPreviewState,
+    slot: u32,
+    flags: u32,
+    replace_dims: [i32],
+    cfg: [u8],
+) -> bool {
+    if slot == 0u32 {
+        return sim_terrain_preview_config_in(mut st, flags, replace_dims, cfg)
+    }
+    if !terrain_preview_cfg_is_valid(flags, replace_dims.len(), cfg.len()) {
+        return false
+    }
+    if sim_tp_find_slot(st, slot) is .Some(existing) {
+        if !st.slot_providers[existing].enabled {
+            return false
+        }
+    }
+    let idx: u64 = sim_tp_ensure_slot(mut st, slot)
+    if !st.slot_providers[idx].enabled {
+        return false
+    }
+    st.slot_providers[idx].configured = true
+    st.slot_providers[idx].flags = flags
+    st.slot_providers[idx].replace_dims = terrain_preview_canonical_dims(replace_dims)
+    st.slot_providers[idx].cfg = tp_copy_bytes(cfg)
+    true
+}
+
 /// Computes `WorldRead.terrain_preview_info(dim)` from a locked `SimTerrainPreviewState`.
 @budget(max_heap_allocs: 0)
 pub fn sim_terrain_preview_info_in(st: SimTerrainPreviewState, dim: i32) -> TerrainPreviewInfo {
@@ -588,6 +685,26 @@ pub fn sim_terrain_preview_info_in(st: SimTerrainPreviewState, dim: i32) -> Terr
             info_flags = info_flags | PREVIEW_INFO_FLAG_REPLACES_DIM
         }
         count += 1u32
+    }
+    let si: u64 = 0u64
+    while si < st.slot_providers.len() {
+        if st.slot_providers[si].enabled && st.slot_providers[si].configured {
+            h = terrain_preview_hash_provider(
+                h,
+                st.slot_providers[si].mod_id,
+                st.slot_providers[si].version,
+                st.slot_providers[si].flags,
+                st.slot_providers[si].replace_dims.view_of(),
+                st.slot_providers[si].cfg.view_of(),
+            )
+            if (st.slot_providers[si].flags & PREVIEW_CFG_FLAG_REPLACE_DIM) != 0u32
+                && tp_dims_contains(st.slot_providers[si].replace_dims.view_of(), dim)
+            {
+                info_flags = info_flags | PREVIEW_INFO_FLAG_REPLACES_DIM
+            }
+            count += 1u32
+        }
+        si += 1u64
     }
     let i: u64 = 0u64
     while i < st.providers.len() {
@@ -616,14 +733,20 @@ pub fn sim_terrain_preview_info_in(st: SimTerrainPreviewState, dim: i32) -> Terr
     }
 }
 
-/// Enables or disables simulated `terrain_preview: true` opt-in on `SimHost` (defaults to `true`).
+/// Enables or disables simulated `terrain_preview: true` opt-in for the active mod slot on `SimHost` (defaults to `true`).
 pub fn sim_set_terrain_preview_enabled(s: std.sync.Shared<std.sync.Mutex<SimState>>, enabled: bool) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-        st.terrain_preview.enabled = enabled
+        let slot: u32 = st.active_mod_slot.to_u32()
+        if slot == 0u32 {
+            st.terrain_preview.enabled = enabled
+        } else {
+            let idx: u64 = sim_tp_ensure_slot(mut st.terrain_preview, slot)
+            st.terrain_preview.slot_providers[idx].enabled = enabled
+        }
     })
 }
 
-/// Sets the calling mod's `(mod_id, version)` used in `SimHost` terrain-preview `config_hash`.
+/// Sets the active mod slot's `(mod_id, version)` used in `SimHost` terrain-preview `config_hash`.
 pub fn sim_set_terrain_preview_identity(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
     mod_id: str,
@@ -632,8 +755,15 @@ pub fn sim_set_terrain_preview_identity(
     let id_c: str = mod_id.clone()
     let ver_c: str = version.clone()
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
-        st.terrain_preview.self_mod_id = id_c.clone()
-        st.terrain_preview.self_version = ver_c.clone()
+        let slot: u32 = st.active_mod_slot.to_u32()
+        if slot == 0u32 {
+            st.terrain_preview.self_mod_id = id_c.clone()
+            st.terrain_preview.self_version = ver_c.clone()
+        } else {
+            let idx: u64 = sim_tp_ensure_slot(mut st.terrain_preview, slot)
+            st.terrain_preview.slot_providers[idx].mod_id = id_c.clone()
+            st.terrain_preview.slot_providers[idx].version = ver_c.clone()
+        }
     })
 }
 
@@ -675,18 +805,45 @@ pub fn sim_add_terrain_preview_provider(
     true
 }
 
-/// Clears all simulated terrain-preview providers and the calling mod's registered config.
+/// Clears only the active mod slot's registered `Core.terrain_preview_config` on `SimHost`,
+/// leaving other mod slots and static `sim_add_terrain_preview_provider` fixtures untouched.
+pub fn sim_clear_terrain_preview_cfg(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let slot: u32 = st.active_mod_slot.to_u32()
+        if slot == 0u32 {
+            st.terrain_preview.self_configured = false
+            st.terrain_preview.self_flags = 0u32
+            st.terrain_preview.self_replace_dims.clear()
+            st.terrain_preview.self_cfg.clear()
+        } else if sim_tp_find_slot(st.terrain_preview, slot) is .Some(idx) {
+            st.terrain_preview.slot_providers[idx].configured = false
+            st.terrain_preview.slot_providers[idx].flags = 0u32
+            st.terrain_preview.slot_providers[idx].replace_dims.clear()
+            st.terrain_preview.slot_providers[idx].cfg.clear()
+        }
+    })
+}
+
+/// Clears all simulated terrain-preview providers and every mod slot's registered config.
 pub fn sim_clear_terrain_preview_providers(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.terrain_preview.self_configured = false
         st.terrain_preview.self_flags = 0u32
         st.terrain_preview.self_replace_dims.clear()
         st.terrain_preview.self_cfg.clear()
+        let i: u64 = 0u64
+        while i < st.terrain_preview.slot_providers.len() {
+            st.terrain_preview.slot_providers[i].configured = false
+            st.terrain_preview.slot_providers[i].flags = 0u32
+            st.terrain_preview.slot_providers[i].replace_dims.clear()
+            st.terrain_preview.slot_providers[i].cfg.clear()
+            i += 1u64
+        }
         st.terrain_preview.providers.clear()
     })
 }
 
-/// Returns a copy of the calling mod's latest `Core.terrain_preview_config` `(flags, replace_dims, cfg)`,
+/// Returns a copy of the active mod slot's latest `Core.terrain_preview_config` `(flags, replace_dims, cfg)`,
 /// or `.None` if not yet configured.
 pub fn sim_terrain_preview_cfg(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
@@ -694,13 +851,27 @@ pub fn sim_terrain_preview_cfg(
     std.sync.Shared.with_mutex<SimState, Option<(u32, Vec<i32>, Vec<u8>)>>(
         s,
         |mut st: SimState| -> Option<(u32, Vec<i32>, Vec<u8>)> {
-            if !st.terrain_preview.self_configured {
+            let slot: u32 = st.active_mod_slot.to_u32()
+            if slot == 0u32 {
+                if !st.terrain_preview.self_configured {
+                    return .None
+                }
+                return .Some((
+                    st.terrain_preview.self_flags,
+                    terrain_preview_canonical_dims(st.terrain_preview.self_replace_dims.view_of()),
+                    tp_copy_bytes(st.terrain_preview.self_cfg.view_of()),
+                ))
+            }
+            let .Some(idx) = sim_tp_find_slot(st.terrain_preview, slot) else {
+                return .None
+            }
+            if !st.terrain_preview.slot_providers[idx].configured {
                 return .None
             }
             .Some((
-                st.terrain_preview.self_flags,
-                terrain_preview_canonical_dims(st.terrain_preview.self_replace_dims.view_of()),
-                tp_copy_bytes(st.terrain_preview.self_cfg.view_of()),
+                st.terrain_preview.slot_providers[idx].flags,
+                terrain_preview_canonical_dims(st.terrain_preview.slot_providers[idx].replace_dims.view_of()),
+                tp_copy_bytes(st.terrain_preview.slot_providers[idx].cfg.view_of()),
             ))
         },
     )

@@ -299,3 +299,83 @@ test "issue_2729_terrain_preview_validate_output_enforces_mcs1_accuracy" {
         di += 1u64
     }
 }
+
+test "issue_2730_sim_host_terrain_preview_per_slot_providers" {
+    let s1 = sim_new()
+    defer sim_close(move s1)
+    let s2 = sim_new()
+    defer sim_close(move s2)
+
+    let hash_12: u64 = 0u64
+    provide { SimHost(s1) } {
+        sim_set_active_mod_slot(s1, 1u16)
+        sim_set_terrain_preview_identity(s1, "reefs", "1.0.0")
+        assert Core.terrain_preview_config(PREVIEW_CFG_FLAG_REPLACE_DIM, [0i32], "reef")
+        let first: TerrainPreviewInfo = WorldRead.terrain_preview_info(0i32)
+        assert first.flags == PREVIEW_INFO_FLAG_REPLACES_DIM && first.provider_count == 1u32
+
+        sim_set_active_mod_slot(s1, 2u16)
+        sim_set_terrain_preview_identity(s1, "arches", "2.0.0")
+        assert sim_terrain_preview_cfg(s1) is .None
+        assert Core.terrain_preview_config(PREVIEW_CFG_FLAG_REPLACE_DIM, [-1i32], "arch")
+
+        // Both providers coexist with distinct replaced dimensions.
+        let ow: TerrainPreviewInfo = WorldRead.terrain_preview_info(0i32)
+        let ne: TerrainPreviewInfo = WorldRead.terrain_preview_info(-1i32)
+        let en: TerrainPreviewInfo = WorldRead.terrain_preview_info(1i32)
+        assert ow.provider_count == 2u32 && ow.flags == PREVIEW_INFO_FLAG_REPLACES_DIM
+        assert ne.provider_count == 2u32 && ne.flags == PREVIEW_INFO_FLAG_REPLACES_DIM
+        assert en.provider_count == 2u32 && en.flags == 0u32
+        assert ow.config_hash == ne.config_hash && ow.config_hash != first.config_hash
+        hash_12 = ow.config_hash
+
+        // Each slot reads back its own configuration.
+        sim_set_active_mod_slot(s1, 1u16)
+        let .Some((f1, d1, c1)) = sim_terrain_preview_cfg(s1) else { assert false; return }
+        assert f1 == PREVIEW_CFG_FLAG_REPLACE_DIM && d1.len() == 1u64 && d1[0u64] == 0i32 && c1[0u64] == 'r'
+        sim_set_active_mod_slot(s1, 2u16)
+        let .Some((f2, d2, c2)) = sim_terrain_preview_cfg(s1) else { assert false; return }
+        assert f2 == PREVIEW_CFG_FLAG_REPLACE_DIM && d2.len() == 1u64 && d2[0u64] == -1i32 && c2[0u64] == 'a'
+
+        // Reconfiguring slot 1 changes hash without overwriting slot 2.
+        sim_set_active_mod_slot(s1, 1u16)
+        assert Core.terrain_preview_config(PREVIEW_CFG_FLAG_REPLACE_DIM, [0i32, 1i32], "reef2")
+        let recfg: TerrainPreviewInfo = WorldRead.terrain_preview_info(1i32)
+        assert recfg.provider_count == 2u32 && recfg.flags == PREVIEW_INFO_FLAG_REPLACES_DIM && recfg.config_hash != hash_12
+        assert WorldRead.terrain_preview_info(-1i32).flags == PREVIEW_INFO_FLAG_REPLACES_DIM
+
+        // Disabling slot 1 only excludes slot 1.
+        sim_set_terrain_preview_enabled(s1, false)
+        assert !Core.terrain_preview_config(0u32, [], "no")
+        assert WorldRead.terrain_preview_info(0i32).provider_count == 1u32
+        assert WorldRead.terrain_preview_info(0i32).flags == 0u32
+        assert WorldRead.terrain_preview_info(-1i32).flags == PREVIEW_INFO_FLAG_REPLACES_DIM
+        sim_set_terrain_preview_enabled(s1, true)
+        assert WorldRead.terrain_preview_info(0i32).provider_count == 2u32
+
+        // Clearing slot 1 leaves slot 2 and static fixtures intact; clearing all empties everything.
+        assert sim_add_terrain_preview_provider(s1, "static", "0.1.0", 0u32, [], "s")
+        sim_clear_terrain_preview_cfg(s1)
+        assert sim_terrain_preview_cfg(s1) is .None
+        assert WorldRead.terrain_preview_info(0i32).provider_count == 2u32
+        assert WorldRead.terrain_preview_info(0i32).flags == 0u32
+        assert WorldRead.terrain_preview_info(-1i32).flags == PREVIEW_INFO_FLAG_REPLACES_DIM
+        sim_set_active_mod_slot(s1, 2u16)
+        assert sim_terrain_preview_cfg(s1) is .Some(_)
+
+        sim_clear_terrain_preview_providers(s1)
+        assert sim_terrain_preview_cfg(s1) is .None
+        assert WorldRead.terrain_preview_info(-1i32) == terrain_preview_info_empty()
+    }
+
+    // Registration order does not change config_hash (sorted by ascending slot).
+    provide { SimHost(s2) } {
+        sim_set_active_mod_slot(s2, 2u16)
+        sim_set_terrain_preview_identity(s2, "arches", "2.0.0")
+        assert Core.terrain_preview_config(PREVIEW_CFG_FLAG_REPLACE_DIM, [-1i32], "arch")
+        sim_set_active_mod_slot(s2, 1u16)
+        sim_set_terrain_preview_identity(s2, "reefs", "1.0.0")
+        assert Core.terrain_preview_config(PREVIEW_CFG_FLAG_REPLACE_DIM, [0i32], "reef")
+        assert WorldRead.terrain_preview_info(0i32).config_hash == hash_12
+    }
+}
