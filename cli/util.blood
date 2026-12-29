@@ -929,7 +929,7 @@ pub fn rewrite_pkg_unloaded(src: str, member_rel: str, src_mod_dir: str) -> str 
     rewrite_pkg_unloaded_from(src, member_rel, "", src_mod_dir)
 }
 
-priv fn write_workspace_blood(ws_dir: str, members: Vec<str>) -> bool needs { std.sys.Fs } {
+priv fn format_workspace_blood(members: Vec<str>) -> str {
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     b.push_str("Workspace {\n    members: [\n")
     let i: u64 = 0u64
@@ -940,7 +940,11 @@ priv fn write_workspace_blood(ws_dir: str, members: Vec<str>) -> bool needs { st
         i += 1u64
     }
     b.push_str("    ]\n}\n")
-    fs_write_text(pjoin(ws_dir, "workspace.blood"), bytes_to_str_lossy(b))
+    bytes_to_str_lossy(b)
+}
+
+priv fn write_workspace_blood(ws_dir: str, members: Vec<str>) -> bool needs { std.sys.Fs } {
+    fs_write_text(pjoin(ws_dir, "workspace.blood"), format_workspace_blood(members))
 }
 
 priv fn str_vec_contains(xs: Vec<str>, needle: str) -> bool {
@@ -1382,6 +1386,8 @@ priv fn stage_copy_package_dir(
     skip_mod_assets: bool,
     pkg_label: str,
     inner_rels: Vec<str>,
+    is_sdk: bool,
+    mut sync: StageSyncCtx,
 ) -> Result<(), str> needs { std.sys.Fs } {
     let files: Vec<str> = Vec.new<str>()
     stage_collect_files_rec(src_pkg_dir, "", skip_mod_assets, false, inner_rels, mut files)
@@ -1414,7 +1420,10 @@ priv fn stage_copy_package_dir(
                         rewrite_pkg_unloaded_from(txt, dst_member_rel, src_member_rel, src_pkg_dir)
                     }
                 }
-                if !fs_write_text(pjoin(dst_pkg_dir, "package.blood"), rewritten) {
+                if sync.enabled {
+                    let raw_rw: [u8] = rewritten
+                    stage_sync_bytes(mut sync, pjoin(dst_member_rel, "package.blood"), raw_rw, pkg_label)?
+                } else if !fs_write_text(pjoin(dst_pkg_dir, "package.blood"), rewritten) {
                     return .Err("failed to write staged package.blood for '${pkg_label}'")
                 }
             } else if frel.ends_with("/package.blood") && stage_inner_rel_matches(inner_rels, pparent(frel)) {
@@ -1430,9 +1439,14 @@ priv fn stage_copy_package_dir(
                 }
                 let inner_src_dir: str = pjoin(src_pkg_dir, inner_rel)
                 let rewritten: str = rewrite_pkg_unloaded_from(txt, inner_dst_member, inner_src_member, inner_src_dir)
-                if !fs_write_text(pjoin(dst_pkg_dir, frel), rewritten) {
+                if sync.enabled {
+                    let raw_rw: [u8] = rewritten
+                    stage_sync_bytes(mut sync, pjoin(dst_member_rel, frel), raw_rw, "${pkg_label}/${inner_rel}")?
+                } else if !fs_write_text(pjoin(dst_pkg_dir, frel), rewritten) {
                     return .Err("failed to write staged package.blood for '${pkg_label}/${inner_rel}'")
                 }
+            } else if sync.enabled {
+                stage_sync_raw_file(mut sync, src_file, pjoin(dst_member_rel, frel), is_sdk, pkg_label)?
             } else {
                 let .Some(data) = fs_read_bytes(src_file) else {
                     return .Err("failed to read staged file '${src_file}'")
@@ -1535,14 +1549,26 @@ priv fn stage_sdk_and_mods_workspace_impl(
     skip_mod_tests: bool,
     skip_mod_assets: bool,
 ) -> Result<StagedWorkspace, str> needs { std.sys.Fs } {
+    let (sw, _sync) = stage_sdk_and_mods_workspace_sync(stage_dir, sdk_root, mod_dirs, skip_mod_tests, skip_mod_assets, "")?
+    .Ok(move sw)
+}
+
+priv fn stage_sdk_and_mods_workspace_sync(
+    stage_dir: str,
+    sdk_root: str,
+    mod_dirs: Vec<str>,
+    skip_mod_tests: bool,
+    skip_mod_assets: bool,
+    stamp_path: str,
+) -> Result<(StagedWorkspace, StageSyncResult), str> needs { std.sys.Fs } {
     if !is_sdk_root(sdk_root) {
         return .Err("invalid SDK root '${sdk_root}': expected packages/sdk/package.blood")
     }
+    let abs_sdk_root: str = resolve_abs_path(sdk_root)
+    let sync: StageSyncCtx = stage_sync_open(stage_dir, stamp_path, abs_sdk_root)?
     if !fs_mkdir_all(stage_dir) {
         return .Err("failed to create staging workspace '${stage_dir}'")
     }
-
-    let abs_sdk_root: str = resolve_abs_path(sdk_root)
     let staged_names: Map<str, bool> = Map.new<str, bool>()
     let staged_names_lower: Map<str, str> = Map.new<str, str>()
     let root_names_lower: Map<str, str> = Map.new<str, str>()
@@ -1721,7 +1747,7 @@ priv fn stage_sdk_and_mods_workspace_impl(
         let src_pkg_dir: str = pjoin(sdk_root, rel)
         let dst_member: str = pjoin("sdk", rel)
         let dst_pkg_dir: str = pjoin(stage_dir, dst_member)
-        match stage_copy_package_dir(src_pkg_dir, dst_pkg_dir, dst_member, rel, sdk_pkg_srcs[csi], true, false, rel, no_inner) {
+        match stage_copy_package_dir(src_pkg_dir, dst_pkg_dir, dst_member, rel, sdk_pkg_srcs[csi], true, false, rel, no_inner, true, mut sync) {
             .Ok { .. } => (),
             .Err { error } => return .Err(move error),
         }
@@ -1762,7 +1788,7 @@ priv fn stage_sdk_and_mods_workspace_impl(
             }
             let dst_member: str = pjoin("sdk", erel)
             let dst_pkg_dir: str = pjoin(stage_dir, dst_member)
-            match stage_copy_package_dir(src_pkg_dir, dst_pkg_dir, dst_member, erel, extra_pkg_src, true, false, erel, no_inner) {
+            match stage_copy_package_dir(src_pkg_dir, dst_pkg_dir, dst_member, erel, extra_pkg_src, true, false, erel, no_inner, true, mut sync) {
                 .Ok { .. } => (),
                 .Err { error } => return .Err(move error),
             }
@@ -1809,7 +1835,7 @@ priv fn stage_sdk_and_mods_workspace_impl(
             inner_rels.push(pm.inner[iri].rel.clone())
             iri += 1u64
         }
-        match stage_copy_package_dir(pm.dir, dst_mod_dir, member_rel, pm.src_member_rel, pm.pkg_src, skip_mod_tests, skip_mod_assets, pm.pkg_name, inner_rels) {
+        match stage_copy_package_dir(pm.dir, dst_mod_dir, member_rel, pm.src_member_rel, pm.pkg_src, skip_mod_tests, skip_mod_assets, pm.pkg_name, inner_rels, false, mut sync) {
             .Ok { .. } => (),
             .Err { error } => return .Err(move error),
         }
@@ -1826,14 +1852,35 @@ priv fn stage_sdk_and_mods_workspace_impl(
         mi += 1u64
     }
 
-    if !write_workspace_blood(stage_dir, members) {
+    if sync.enabled {
+        stage_sync_write_workspace_blood(mut sync, members)?
+    } else if !write_workspace_blood(stage_dir, members) {
         return .Err("failed to write staged workspace.blood in '${stage_dir}'")
     }
-    .Ok(StagedWorkspace {
+    let sync_res: StageSyncResult = stage_sync_finish(mut sync)?
+    .Ok((StagedWorkspace {
         stage_dir: stage_dir.clone()
         members: move members
         mods: move staged_mods
-    })
+    }, move sync_res))
+}
+
+priv fn stage_sdk_and_mods_workspace_cached(
+    stage_dir: str,
+    sdk_root: str,
+    mod_dirs: Vec<str>,
+    stamp_path: str,
+) -> Result<(StagedWorkspace, StageSyncResult), str> needs { std.sys.Fs } {
+    stage_sdk_and_mods_workspace_sync(stage_dir, sdk_root, mod_dirs, false, true, stamp_path)
+}
+
+priv fn stage_sdk_and_mods_workspace_for_fuse_cached(
+    stage_dir: str,
+    sdk_root: str,
+    mod_dirs: Vec<str>,
+    stamp_path: str,
+) -> Result<(StagedWorkspace, StageSyncResult), str> needs { std.sys.Fs } {
+    stage_sdk_and_mods_workspace_sync(stage_dir, sdk_root, mod_dirs, true, true, stamp_path)
 }
 
 /// Copies the minimal transitive Marrow SDK packages (omitting SDK test files),

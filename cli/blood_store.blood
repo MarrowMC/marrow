@@ -1018,16 +1018,29 @@ priv fn blood_store_stage_dir_for_db(db_path: str) -> str needs { std.sys.Fs, st
     pjoin_os(std.sys.temp_dir(), "marrow-stage-db-${key}")
 }
 
-// Safely removes any leftover directory at `blood_store_stage_dir_for_db(db_path)`
-// (refusing symlinks, non-directories, and paths outside `temp_dir`) and returns it.
+// Sibling stamp path storing incremental staging metadata outside `stage_dir`.
+priv fn blood_store_stage_stamp_for_dir(stage_dir: str) -> str {
+    "${stage_dir}.stamp"
+}
+
+// Validates (and, when `clean` is true, wipes) `blood_store_stage_dir_for_db(db_path)`,
+// refusing symlinks, non-directories, and paths outside `temp_dir`.
 // Callers must hold the exclusive `BloodStoreLease` for `db_path`.
-priv fn blood_store_prepare_stage_dir(db_path: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Env } {
+priv fn blood_store_prepare_reusable_stage_dir(db_path: str, clean: bool) -> Result<str, str> needs { std.sys.Fs, std.sys.Env } {
     let tmp: str = std.sys.temp_dir()
     let tmp_c: str = blood_store_canon_path(tmp)
     if tmp_c.len() == 0u64 || blood_store_is_fs_root_canon(tmp_c) {
         return .Err("refusing to stage workspace under invalid temp directory '${tmp}'")
     }
     let dir: str = blood_store_stage_dir_for_db(db_path)
+    if clean {
+        let stamp: str = blood_store_stage_stamp_for_dir(dir)
+        if fuse_cache_lstat(stamp) is .Some(sst) {
+            if sst.kind == std.sys.FileKind.File {
+                fs_remove_quiet(stamp)
+            }
+        }
+    }
     if fuse_cache_lstat(dir) is .Some(st) {
         if st.kind != std.sys.FileKind.Dir {
             return .Err("refusing to overwrite non-directory staging path '${dir}'")
@@ -1036,12 +1049,21 @@ priv fn blood_store_prepare_stage_dir(db_path: str) -> Result<str, str> needs { 
         if dir_c == tmp_c || !blood_store_path_is_within_canon(dir_c, tmp_c) {
             return .Err("refusing to remove staging path '${dir}' outside temp directory '${tmp}'")
         }
-        fs_remove_tree_quiet(dir)
-        if fuse_cache_lstat(dir).is_some() {
-            return .Err("failed to remove leftover staging directory '${dir}'")
+        if clean {
+            fs_remove_tree_quiet(dir)
+            if fuse_cache_lstat(dir).is_some() {
+                return .Err("failed to remove leftover staging directory '${dir}'")
+            }
         }
     }
     .Ok(move dir)
+}
+
+// Safely removes any leftover directory at `blood_store_stage_dir_for_db(db_path)`
+// (refusing symlinks, non-directories, and paths outside `temp_dir`) and returns it.
+// Callers must hold the exclusive `BloodStoreLease` for `db_path`.
+priv fn blood_store_prepare_stage_dir(db_path: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Env } {
+    blood_store_prepare_reusable_stage_dir(db_path, true)
 }
 
 priv fn blood_store_extract_quoted_after(line: str, needle: str) -> str {

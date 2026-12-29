@@ -1,0 +1,886 @@
+namespace cli
+
+// Incremental, stamp-backed reuse for deterministic per-store staging workspaces
+// (`marrow-stage-db-<key>`). Callers must hold the exclusive `BloodStoreLease`
+// for the backing `--db` store (#1943).
+//
+// The binary stamp lives as a sibling file (`<stage_dir>.stamp`) outside the
+// staged workspace so `stage_dir` itself contains only real workspace files.
+//
+// Safety invariants:
+// - SDK files take the stat-only fast path only when the stamp matches the
+//   current CLI/Marrow/schema identity and exact `abs_sdk_root`, both source and
+//   destination `lstat` as regular files matching `(len, mtime_ns, ctime_ns,
+//   inode, inode_hi, dev)`, AND `src.mtime_ns` is strictly more than 2 seconds
+//   older than the stamp file's own `mtime_ns` (racy-git guard against
+//   same-tick/same-second edits).
+// - Mod files, rewritten `package.blood` files, and recently-modified SDK files
+//   are always read and Blake3-hashed; `write_atomic` is still skipped when the
+//   digest and destination `lstat` match the stamp.
+// - The stamp is deleted before the first mutation of `stage_dir` and rewritten
+//   atomically only after all files are synced and unlisted entries are pruned,
+//   so a killed process never leaves a stale stamp behind.
+// - Symlinks in source files, destination files, destination parent directories,
+//   or the stamp path itself are never followed.
+
+priv const STAGE_STAMP_MAGIC: u32 = 0x3147_5453u32 // "STG1"
+priv const STAGE_STAMP_VERSION: u32 = 1u32
+priv const STAGE_STAMP_MAX_BYTES: u64 = 16u64 * 1024u64 * 1024u64
+priv const STAGE_STAMP_MAX_ENTRIES: u64 = 65_536u64
+priv const STAGE_RACY_GUARD_NS: i64 = 2_000_000_000i64
+
+@derive(Copy, Eq)
+priv struct StageStatSig {
+    priv len: u64
+    priv mtime_ns: i64
+    priv ctime_ns: i64
+    priv inode: u64
+    priv inode_hi: u64
+    priv dev: u64
+}
+
+priv fn stage_stat_sig_of(st: std.sys.Stat) -> StageStatSig {
+    StageStatSig {
+        len: st.len
+        mtime_ns: st.modified.ns
+        ctime_ns: st.changed.ns
+        inode: st.inode
+        inode_hi: st.inode_hi
+        dev: st.dev
+    }
+}
+
+priv fn stage_stat_sig_zero() -> StageStatSig {
+    StageStatSig {
+        len: 0u64
+        mtime_ns: 0i64
+        ctime_ns: 0i64
+        inode: 0u64
+        inode_hi: 0u64
+        dev: 0u64
+    }
+}
+
+priv fn stage_is_non_racy(src_mtime_ns: i64, stamp_mtime_ns: i64) -> bool {
+    src_mtime_ns > 0i64
+        && stamp_mtime_ns > 0i64
+        && stamp_mtime_ns > src_mtime_ns
+        && (stamp_mtime_ns - src_mtime_ns) > STAGE_RACY_GUARD_NS
+}
+
+priv struct StageStampEntry {
+    priv rel: str
+    priv src: StageStatSig
+    priv dst: StageStatSig
+    priv hash: [u8; 32]
+    priv is_sdk: bool
+}
+
+/// Per-file `(rel, len, blake3)` digest recorded during incremental staging.
+priv struct StageFileDigest {
+    priv rel: str
+    priv len: u64
+    priv hash: [u8; 32]
+}
+
+/// Counters describing work performed by one incremental staging pass.
+@derive(Copy, Eq)
+priv struct StageSyncStats {
+    priv reused_stat: u64
+    priv reused_hash: u64
+    priv written: u64
+    priv pruned: u64
+}
+
+/// Summary returned by `stage_sdk_and_mods_workspace*_cached`.
+priv struct StageSyncResult {
+    priv complete: bool
+    priv files: Vec<StageFileDigest>
+    priv stats: StageSyncStats
+}
+
+priv struct StageSyncCtx {
+    priv enabled: bool
+    priv stage_dir: str
+    priv stamp_path: str
+    priv abs_sdk_root: str
+    priv prev_stamp_mtime_ns: i64
+    priv prev_entries: Vec<StageStampEntry>
+    priv prev_by_rel: Map<str, u64>
+    priv next_entries: Vec<StageStampEntry>
+    priv kept: Map<str, bool>
+    priv checked_dirs: Map<str, bool>
+    priv files: Vec<StageFileDigest>
+    priv stats: StageSyncStats
+    priv dirty: bool
+    priv stamp_invalidated: bool
+    priv had_valid_stamp: bool
+}
+
+priv fn stage_sync_disabled() -> StageSyncCtx {
+    StageSyncCtx {
+        enabled: false
+        stage_dir: ""
+        stamp_path: ""
+        abs_sdk_root: ""
+        prev_stamp_mtime_ns: 0i64
+        prev_entries: Vec.new<StageStampEntry>()
+        prev_by_rel: Map.new<str, u64>()
+        next_entries: Vec.new<StageStampEntry>()
+        kept: Map.new<str, bool>()
+        checked_dirs: Map.new<str, bool>()
+        files: Vec.new<StageFileDigest>()
+        stats: StageSyncStats { reused_stat: 0u64, reused_hash: 0u64, written: 0u64, pruned: 0u64 }
+        dirty: false
+        stamp_invalidated: false
+        had_valid_stamp: false
+    }
+}
+
+priv fn stage_hash_eq(a: [u8; 32], b: [u8; 32]) -> bool {
+    let i: u64 = 0u64
+    while i < 32u64 {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn stage_push_i64_le(mut b: std.bytes.Bytes, v: i64) {
+    let tmp: [u8; 8] = [0u8; 8]
+    wire.put_i64_le(mut tmp, 0u64, v)
+    b.push_bytes(tmp)
+}
+
+priv fn stage_push_stat_sig(mut b: std.bytes.Bytes, s: StageStatSig) {
+    b.push_u64_le(s.len)
+    stage_push_i64_le(mut b, s.mtime_ns)
+    stage_push_i64_le(mut b, s.ctime_ns)
+    b.push_u64_le(s.inode)
+    b.push_u64_le(s.inode_hi)
+    b.push_u64_le(s.dev)
+}
+
+priv fn stage_read_stat_sig(mut r: prim.ByteReader) -> Option<StageStatSig> {
+    let .Some(len) = r.read_u64_le() else { return .None }
+    let mtime_ns: i64 = match r.take(8u64) { .Some(mb) => wire.get_i64_le(mb, 0u64), .None => return .None }
+    let ctime_ns: i64 = match r.take(8u64) { .Some(cb) => wire.get_i64_le(cb, 0u64), .None => return .None }
+    let .Some(inode) = r.read_u64_le() else { return .None }
+    let .Some(inode_hi) = r.read_u64_le() else { return .None }
+    let .Some(dev) = r.read_u64_le() else { return .None }
+    .Some(StageStatSig {
+        len: len
+        mtime_ns: mtime_ns
+        ctime_ns: ctime_ns
+        inode: inode
+        inode_hi: inode_hi
+        dev: dev
+    })
+}
+
+priv fn stage_push_lp_str(mut b: std.bytes.Bytes, s: str) {
+    let raw: [u8] = s
+    b.push_u32_le(raw.len().to_u32())
+    b.push_bytes(raw)
+}
+
+priv fn stage_read_lp_str(mut r: prim.ByteReader, max_len: u64) -> Option<str> {
+    let .Some(n32) = r.read_u32_le() else { return .None }
+    let n: u64 = n32.to_u64()
+    if n > max_len {
+        return .None
+    }
+    let .Some(raw) = r.take(n) else { return .None }
+    try {
+        .Some(std.text.from_utf8_slice(raw)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn stage_stamp_decode(raw: [u8], want_sdk_root: str) -> Option<Vec<StageStampEntry>> {
+    if raw.len() < 40u64 || raw.len() > STAGE_STAMP_MAX_BYTES {
+        return .None
+    }
+    let r: prim.ByteReader = prim.ByteReader.new(raw)
+    let .Some(magic) = r.read_u32_le() else { return .None }
+    let .Some(ver) = r.read_u32_le() else { return .None }
+    if magic != STAGE_STAMP_MAGIC || ver != STAGE_STAMP_VERSION {
+        return .None
+    }
+    let .Some(sdk_h) = r.read_u64_le() else { return .None }
+    let .Some(abi_h) = r.read_u64_le() else { return .None }
+    if sdk_h != marrow.SDK_SCHEMA_HASH || abi_h != wire.ABI_SCHEMA_HASH {
+        return .None
+    }
+    let .Some(mver) = stage_read_lp_str(mut r, 128u64) else { return .None }
+    let .Some(cver) = stage_read_lp_str(mut r, 128u64) else { return .None }
+    let .Some(sroot) = stage_read_lp_str(mut r, 8192u64) else { return .None }
+    if mver != wire.MARROW_VERSION || cver != CLI_VERSION || sroot != want_sdk_root {
+        return .None
+    }
+    let .Some(cnt32) = r.read_u32_le() else { return .None }
+    let cnt: u64 = cnt32.to_u64()
+    if cnt > STAGE_STAMP_MAX_ENTRIES {
+        return .None
+    }
+    // Each entry has at least 4 (rel_len) + 1 (rel) + 48 (src) + 48 (dst) + 32 (hash) + 1 (flag) = 134 bytes.
+    if cnt * 134u64 > r.remaining() {
+        return .None
+    }
+    let out: Vec<StageStampEntry> = Vec.with_capacity<StageStampEntry>(cnt)
+    let i: u64 = 0u64
+    while i < cnt {
+        let .Some(rel) = stage_read_lp_str(mut r, 4096u64) else { return .None }
+        if !is_confined_rel_file_path(rel) {
+            return .None
+        }
+        let .Some(src) = stage_read_stat_sig(mut r) else { return .None }
+        let .Some(dst) = stage_read_stat_sig(mut r) else { return .None }
+        let hash: [u8; 32] = [0u8; 32]
+        {
+            let .Some(hb) = r.take(32u64) else { return .None }
+            let hi: u64 = 0u64
+            while hi < 32u64 {
+                hash[hi] = hb[hi]
+                hi += 1u64
+            }
+        }
+        let flag: u8 = match r.take(1u64) { .Some(fb) => fb[0u64], .None => return .None }
+        if flag > 1u8 {
+            return .None
+        }
+        out.push(StageStampEntry {
+            rel: move rel
+            src: src
+            dst: dst
+            hash: hash
+            is_sdk: flag == 1u8
+        })
+        i += 1u64
+    }
+    if r.remaining() != 0u64 {
+        return .None
+    }
+    .Some(move out)
+}
+
+priv fn stage_stamp_encode(abs_sdk_root: str, entries: [StageStampEntry]) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64 + abs_sdk_root.len() + entries.len() * 180u64)
+    b.push_u32_le(STAGE_STAMP_MAGIC)
+    b.push_u32_le(STAGE_STAMP_VERSION)
+    b.push_u64_le(marrow.SDK_SCHEMA_HASH)
+    b.push_u64_le(wire.ABI_SCHEMA_HASH)
+    stage_push_lp_str(mut b, wire.MARROW_VERSION)
+    stage_push_lp_str(mut b, CLI_VERSION)
+    stage_push_lp_str(mut b, abs_sdk_root)
+    b.push_u32_le(entries.len().to_u32())
+    let i: u64 = 0u64
+    while i < entries.len() {
+        stage_push_lp_str(mut b, entries[i].rel)
+        stage_push_stat_sig(mut b, entries[i].src)
+        stage_push_stat_sig(mut b, entries[i].dst)
+        b.push_bytes(entries[i].hash)
+        b.push_byte(if entries[i].is_sdk { 1u8 } else { 0u8 })
+        i += 1u64
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn stage_sync_open(stage_dir: str, stamp_path: str, abs_sdk_root: str) -> Result<StageSyncCtx, str> needs { std.sys.Fs } {
+    if stamp_path.len() == 0u64 {
+        return .Ok(stage_sync_disabled())
+    }
+    if fuse_cache_lstat(stage_dir) is .Some(sst) {
+        if sst.kind != std.sys.FileKind.Dir {
+            return .Err("refusing symlinked or non-directory staging workspace '${stage_dir}'")
+        }
+    }
+    let ctx: StageSyncCtx = stage_sync_disabled()
+    ctx.enabled = true
+    ctx.stage_dir = stage_dir.clone()
+    ctx.stamp_path = stamp_path.clone()
+    ctx.abs_sdk_root = abs_sdk_root.clone()
+    ctx.dirty = true
+    if fuse_cache_lstat(stamp_path) is .Some(st) {
+        if st.kind == std.sys.FileKind.Symlink {
+            return .Err("refusing symlinked staging stamp '${stamp_path}'")
+        }
+        if st.kind == std.sys.FileKind.File && st.len <= STAGE_STAMP_MAX_BYTES {
+            if fs_read_bytes(stamp_path) is .Some(raw) {
+                if stage_stamp_decode(raw.view_of(), abs_sdk_root) is .Some(entries) {
+                    let map: Map<str, u64> = Map.new<str, u64>()
+                    let i: u64 = 0u64
+                    while i < entries.len() {
+                        let _ = map.insert(entries[i].rel.clone(), i)
+                        i += 1u64
+                    }
+                    ctx.prev_stamp_mtime_ns = st.modified.ns
+                    ctx.prev_entries = move entries
+                    ctx.prev_by_rel = move map
+                    ctx.had_valid_stamp = true
+                    ctx.dirty = false
+                }
+            }
+        }
+        if !ctx.had_valid_stamp && st.kind == std.sys.FileKind.File {
+            fs_remove_quiet(stamp_path)
+            ctx.stamp_invalidated = true
+        }
+    } else {
+        ctx.stamp_invalidated = true
+    }
+    .Ok(move ctx)
+}
+
+priv fn stage_sync_invalidate_stamp(mut ctx: StageSyncCtx) needs { std.sys.Fs } {
+    ctx.dirty = true
+    if !ctx.stamp_invalidated && ctx.stamp_path.len() > 0u64 {
+        fs_remove_quiet(ctx.stamp_path)
+        ctx.stamp_invalidated = true
+    }
+}
+
+priv fn stage_sync_ensure_real_parent(mut ctx: StageSyncCtx, stage_rel: str) -> Result<(), str> needs { std.sys.Fs } {
+    let parent_rel: str = pparent(stage_rel)
+    if parent_rel.len() == 0u64 || parent_rel == "." {
+        return .Ok(())
+    }
+    if ctx.checked_dirs.lookup(parent_rel) is .Some(_) {
+        return .Ok(())
+    }
+    let raw: [u8] = parent_rel
+    let n: u64 = raw.len()
+    let i: u64 = 0u64
+    while i <= n {
+        if i == n || raw[i] == '/' {
+            if i > 0u64 {
+                let prefix: str = parent_rel[0u64..i].clone()
+                if ctx.checked_dirs.lookup(prefix) is .None {
+                    let full: str = pjoin(ctx.stage_dir, prefix)
+                    match fuse_cache_lstat(full) {
+                        .Some(st) => {
+                            if st.kind == std.sys.FileKind.Symlink {
+                                return .Err("refusing symlinked directory '${full}' inside staging workspace")
+                            }
+                            if st.kind != std.sys.FileKind.Dir {
+                                stage_sync_invalidate_stamp(mut ctx)
+                                fs_remove_quiet(full)
+                                if !fs_mkdir_all(full) {
+                                    return .Err("failed to create staged directory '${full}'")
+                                }
+                            }
+                        },
+                        .None => {
+                            stage_sync_invalidate_stamp(mut ctx)
+                            if !fs_mkdir_all(full) {
+                                return .Err("failed to create staged directory '${full}'")
+                            }
+                        },
+                    }
+                    let _ = ctx.checked_dirs.insert(move prefix, true)
+                }
+            }
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn stage_sync_prepare_dst(mut ctx: StageSyncCtx, dst_file: str) -> Result<Option<std.sys.Stat>, str> needs { std.sys.Fs } {
+    match fuse_cache_lstat(dst_file) {
+        .None => .Ok(.None),
+        .Some(st) => {
+            if st.kind == std.sys.FileKind.Symlink || st.kind == std.sys.FileKind.Other {
+                return .Err("refusing symlinked or special file '${dst_file}' inside staging workspace")
+            }
+            if st.kind == std.sys.FileKind.Dir {
+                stage_sync_invalidate_stamp(mut ctx)
+                fs_remove_tree_quiet(dst_file)
+                return .Ok(.None)
+            }
+            .Ok(.Some(st))
+        },
+    }
+}
+
+priv fn stage_sync_record(
+    mut ctx: StageSyncCtx,
+    stage_rel: str,
+    src_sig: StageStatSig,
+    dst_sig: StageStatSig,
+    hash: [u8; 32],
+    is_sdk: bool,
+) {
+    let _ = ctx.kept.insert(stage_rel.clone(), true)
+    ctx.files.push(StageFileDigest {
+        rel: stage_rel.clone()
+        len: dst_sig.len
+        hash: hash
+    })
+    ctx.next_entries.push(StageStampEntry {
+        rel: stage_rel.clone()
+        src: src_sig
+        dst: dst_sig
+        hash: hash
+        is_sdk: is_sdk
+    })
+}
+
+priv fn stage_sync_raw_file(
+    mut ctx: StageSyncCtx,
+    src_file: str,
+    stage_rel: str,
+    is_sdk: bool,
+    pkg_label: str,
+) -> Result<(), str> needs { std.sys.Fs } {
+    let .Some(src_st) = fuse_cache_lstat(src_file) else {
+        return .Err("failed to stat staged file '${src_file}'")
+    }
+    if src_st.kind == std.sys.FileKind.Symlink {
+        return .Err("refusing symlinked file '${src_file}' while staging '${pkg_label}'")
+    }
+    if src_st.kind != std.sys.FileKind.File {
+        return .Err("refusing non-regular file '${src_file}' while staging '${pkg_label}'")
+    }
+    let src_sig: StageStatSig = stage_stat_sig_of(src_st)
+    stage_sync_ensure_real_parent(mut ctx, stage_rel)?
+    let dst_file: str = pjoin(ctx.stage_dir, stage_rel)
+    let dst_opt: Option<std.sys.Stat> = stage_sync_prepare_dst(mut ctx, dst_file)?
+    let prev_idx_opt: Option<u64> = ctx.prev_by_rel.lookup(stage_rel)
+
+    // Stat-only fast path for settled SDK files (older than 2s before the stamp).
+    if is_sdk {
+        if prev_idx_opt is .Some(pi) {
+            if dst_opt is .Some(ds) {
+                let pe_is_sdk: bool = ctx.prev_entries[pi].is_sdk
+                let pe_src: StageStatSig = ctx.prev_entries[pi].src
+                let pe_dst: StageStatSig = ctx.prev_entries[pi].dst
+                let pe_hash: [u8; 32] = ctx.prev_entries[pi].hash
+                let dst_sig: StageStatSig = stage_stat_sig_of(ds)
+                if pe_is_sdk
+                    && pe_src == src_sig
+                    && pe_dst == dst_sig
+                    && stage_is_non_racy(src_sig.mtime_ns, ctx.prev_stamp_mtime_ns)
+                {
+                    stage_sync_record(mut ctx, stage_rel, src_sig, dst_sig, pe_hash, true)
+                    ctx.stats.reused_stat += 1u64
+                    return .Ok(())
+                }
+            }
+        }
+    }
+
+    // Content-verified path (always used for mod files and recently-modified SDK files).
+    let .Some(data) = fs_read_bytes(src_file) else {
+        return .Err("failed to read staged file '${src_file}'")
+    }
+    let h: [u8; 32] = std.hash.blake3(data.view_of())
+    if prev_idx_opt is .Some(pi) {
+        if dst_opt is .Some(ds) {
+            let pe_src: StageStatSig = ctx.prev_entries[pi].src
+            let pe_dst: StageStatSig = ctx.prev_entries[pi].dst
+            let pe_hash: [u8; 32] = ctx.prev_entries[pi].hash
+            let dst_sig: StageStatSig = stage_stat_sig_of(ds)
+            if pe_dst == dst_sig && stage_hash_eq(pe_hash, h) {
+                if pe_src != src_sig || (is_sdk && !stage_is_non_racy(src_sig.mtime_ns, ctx.prev_stamp_mtime_ns)) {
+                    ctx.dirty = true
+                }
+                stage_sync_record(mut ctx, stage_rel, src_sig, dst_sig, h, is_sdk)
+                ctx.stats.reused_hash += 1u64
+                return .Ok(())
+            }
+        }
+    }
+
+    stage_sync_invalidate_stamp(mut ctx)
+    if !fs_write_bytes(dst_file, data.view_of()) {
+        return .Err("failed to stage file '${dst_file}'")
+    }
+    let .Some(new_ds) = fuse_cache_lstat(dst_file) else {
+        return .Err("failed to stat written staged file '${dst_file}'")
+    }
+    if new_ds.kind != std.sys.FileKind.File {
+        return .Err("refusing non-regular staged file '${dst_file}'")
+    }
+    stage_sync_record(mut ctx, stage_rel, src_sig, stage_stat_sig_of(new_ds), h, is_sdk)
+    ctx.stats.written += 1u64
+    .Ok(())
+}
+
+priv fn stage_sync_bytes(
+    mut ctx: StageSyncCtx,
+    stage_rel: str,
+    data: [u8],
+    err_label: str,
+) -> Result<(), str> needs { std.sys.Fs } {
+    stage_sync_ensure_real_parent(mut ctx, stage_rel)?
+    let dst_file: str = pjoin(ctx.stage_dir, stage_rel)
+    let dst_opt: Option<std.sys.Stat> = stage_sync_prepare_dst(mut ctx, dst_file)?
+    let h: [u8; 32] = std.hash.blake3(data)
+    let z: StageStatSig = stage_stat_sig_zero()
+    if ctx.prev_by_rel.lookup(stage_rel) is .Some(pi) {
+        if dst_opt is .Some(ds) {
+            let pe_dst: StageStatSig = ctx.prev_entries[pi].dst
+            let pe_hash: [u8; 32] = ctx.prev_entries[pi].hash
+            let dst_sig: StageStatSig = stage_stat_sig_of(ds)
+            if pe_dst == dst_sig && stage_hash_eq(pe_hash, h) {
+                stage_sync_record(mut ctx, stage_rel, z, dst_sig, h, false)
+                ctx.stats.reused_hash += 1u64
+                return .Ok(())
+            }
+        }
+    }
+    stage_sync_invalidate_stamp(mut ctx)
+    if !fs_write_bytes(dst_file, data) {
+        return .Err("failed to write staged package.blood for '${err_label}'")
+    }
+    let .Some(new_ds) = fuse_cache_lstat(dst_file) else {
+        return .Err("failed to stat written staged file '${dst_file}'")
+    }
+    if new_ds.kind != std.sys.FileKind.File {
+        return .Err("refusing non-regular staged file '${dst_file}'")
+    }
+    stage_sync_record(mut ctx, stage_rel, z, stage_stat_sig_of(new_ds), h, false)
+    ctx.stats.written += 1u64
+    .Ok(())
+}
+
+priv fn stage_sync_write_workspace_blood(mut ctx: StageSyncCtx, members: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
+    let text: str = format_workspace_blood(members)
+    let dst: str = pjoin(ctx.stage_dir, "workspace.blood")
+    let dst_opt: Option<std.sys.Stat> = stage_sync_prepare_dst(mut ctx, dst)?
+    let need_write: bool = match dst_opt {
+        .Some(ds) => {
+            if ds.len != text.len() {
+                true
+            } else {
+                match fs_read_text(dst) {
+                    .Some(cur) => cur != text,
+                    .None => true,
+                }
+            }
+        },
+        .None => true,
+    }
+    if need_write {
+        if !fs_write_text(dst, text) {
+            return .Err("failed to write staged workspace.blood in '${ctx.stage_dir}'")
+        }
+    }
+    let _ = ctx.kept.insert("workspace.blood", true)
+    .Ok(())
+}
+
+// Recursively removes every file, symlink, and empty directory under `stage_dir`
+// that is not listed in `ctx.kept`. Never follows symlinks. Returns `true` when
+// at least one kept file remains inside `rel_prefix`.
+priv fn stage_sync_prune_rec(mut ctx: StageSyncCtx, rel_prefix: str) -> Result<bool, str> needs { std.sys.Fs } {
+    let cur: str = if rel_prefix.len() == 0u64 { ctx.stage_dir.clone() } else { pjoin(ctx.stage_dir, rel_prefix) }
+    let entries_opt: Option<Vec<std.sys.DirEntry>> = try {
+        .Some(std.sys.Fs.list(cur)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(entries) = entries_opt else {
+        return .Err("failed to list staging directory '${cur}' while pruning")
+    }
+    let any_kept: bool = false
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let nm: str = entries[i].name.clone()
+        if nm.len() > 0u64 && nm != "." && nm != ".." {
+            let rel: str = if rel_prefix.len() == 0u64 { nm } else { pjoin(rel_prefix, nm) }
+            let full: str = pjoin(ctx.stage_dir, rel)
+            let .Some(st) = fuse_cache_lstat(full) else {
+                i += 1u64
+                continue
+            }
+            if st.kind == std.sys.FileKind.Dir {
+                let child_kept: bool = stage_sync_prune_rec(mut ctx, rel)?
+                if child_kept {
+                    any_kept = true
+                } else {
+                    if ctx.prev_by_rel.len() > 0u64 && (rel.starts_with("sdk/") || rel.starts_with("mods/")) {
+                        stage_sync_invalidate_stamp(mut ctx)
+                    }
+                    fs_remove_tree_quiet(full)
+                    if fuse_cache_lstat(full).is_some() {
+                        return .Err("failed to prune stale staging directory '${full}'")
+                    }
+                }
+            } else if st.kind == std.sys.FileKind.File && ctx.kept.lookup(rel) is .Some(_) {
+                any_kept = true
+            } else {
+                // Only invalidate the stamp when removing a previously-stamped entry
+                // (removing transient `fused_pack/*` or `generated_dispatch.blood` leaves
+                // all stamped `sdk/` and `mods/` entries valid).
+                if ctx.prev_by_rel.lookup(rel) is .Some(_) {
+                    stage_sync_invalidate_stamp(mut ctx)
+                }
+                fs_remove_quiet(full)
+                if fuse_cache_lstat(full).is_some() {
+                    return .Err("failed to prune stale staging entry '${full}'")
+                }
+                ctx.stats.pruned += 1u64
+            }
+        }
+        i += 1u64
+    }
+    .Ok(any_kept)
+}
+
+priv fn stage_sync_finish(mut ctx: StageSyncCtx) -> Result<StageSyncResult, str> needs { std.sys.Fs } {
+    if !ctx.enabled {
+        return .Ok(StageSyncResult {
+            complete: false
+            files: Vec.new<StageFileDigest>()
+            stats: ctx.stats
+        })
+    }
+    let _ = stage_sync_prune_rec(mut ctx, "")?
+    if ctx.next_entries.len() != ctx.prev_entries.len() {
+        ctx.dirty = true
+    }
+    if ctx.dirty && ctx.next_entries.len() <= STAGE_STAMP_MAX_ENTRIES {
+        let can_write: bool = match fuse_cache_lstat(ctx.stamp_path) {
+            .None => true,
+            .Some(st) => st.kind == std.sys.FileKind.File,
+        }
+        if can_write {
+            let encoded: Vec<u8> = stage_stamp_encode(ctx.abs_sdk_root, ctx.next_entries.view_of())
+            if encoded.len() <= STAGE_STAMP_MAX_BYTES {
+                let _ = fs_write_bytes(ctx.stamp_path, encoded.view_of())
+            }
+        }
+    }
+    let files: Vec<StageFileDigest> = std.mem.replace<Vec<StageFileDigest>>(mut ctx.files, Vec.new<StageFileDigest>())
+    .Ok(StageSyncResult {
+        complete: true
+        files: move files
+        stats: ctx.stats
+    })
+}
+
+/// Computes the exact same `fuse_cache_workspace_digest` (v4, per-file Blake3)
+/// from already-verified staged file digests plus freshly emitted root/fused_pack files,
+/// without re-reading unchanged SDK or mod files from disk.
+priv fn stage_compute_workspace_digest(
+    staged_files: [StageFileDigest],
+    extra_files: [StageFileDigest],
+) -> str {
+    let total: u64 = staged_files.len() + extra_files.len()
+    if total == 0u64 {
+        return ""
+    }
+    let rels: Vec<str> = Vec.with_capacity<str>(total)
+    let by_rel: Map<str, u64> = Map.new<str, u64>()
+    let si: u64 = 0u64
+    while si < staged_files.len() {
+        let r: str = staged_files[si].rel.clone()
+        let _ = by_rel.insert(r.clone(), si)
+        rels.push(move r)
+        si += 1u64
+    }
+    let ei: u64 = 0u64
+    while ei < extra_files.len() {
+        let r: str = extra_files[ei].rel.clone()
+        let _ = by_rel.insert(r.clone(), staged_files.len() + ei)
+        rels.push(move r)
+        ei += 1u64
+    }
+    rels.sort()
+    let hasher: std.hash.Blake3 = std.hash.Blake3.new()
+    let lb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64)
+    let i: u64 = 0u64
+    while i < rels.len() {
+        let rel: str = rels[i]
+        let .Some(idx) = by_rel.lookup(rel) else {
+            return ""
+        }
+        let (flen, fhash): (u64, [u8; 32]) = if idx < staged_files.len() {
+            (staged_files[idx].len, staged_files[idx].hash)
+        } else {
+            let j: u64 = idx - staged_files.len()
+            (extra_files[j].len, extra_files[j].hash)
+        }
+        let rel_raw: [u8] = rel
+        lb.clear()
+        lb.push_u64_le(rel_raw.len())
+        hasher.update(lb.view_of())
+        hasher.update(rel_raw)
+        lb.clear()
+        lb.push_u64_le(flen)
+        hasher.update(lb.view_of())
+        hasher.update(fhash)
+        i += 1u64
+    }
+    let digest: [u8; 32] = hasher.finish()
+    fmt_hex_bytes(digest)
+}
+
+priv fn stage_digest_of_text(rel: str, text: str) -> StageFileDigest {
+    let raw: [u8] = text
+    StageFileDigest {
+        rel: rel.clone()
+        len: raw.len()
+        hash: std.hash.blake3(raw)
+    }
+}
+
+priv fn sc_t_make_fake_sdk(sdk_dir: str, tag: str) needs { std.sys.Fs } {
+    let rels: Vec<str> = sdk_stage_rel_dirs()
+    let i: u64 = 0u64
+    while i < rels.len() {
+        let pdir: str = pjoin(sdk_dir, rels[i])
+        assert fs_write_text(pjoin(pdir, "package.blood"), "Package { name: \"p_${i}\" caps: [] }\n")
+        assert fs_write_text(pjoin(pdir, "lib.blood"), "namespace p_${i}\n// ${tag}\n")
+        i += 1u64
+    }
+}
+
+test "issue_2378_stage_cache_reuse_edit_add_delete_sdk_switch_and_digest" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = temp_stage_dir("sc-2378", std.sys.Clock.now())
+        fs_remove_tree_quiet(base)
+        let cleanup: str = base.clone()
+        defer fs_remove_tree_quiet(cleanup)
+
+        let sdk_a: str = pjoin(base, "sdk_a")
+        let sdk_b: str = pjoin(base, "sdk_b")
+        sc_t_make_fake_sdk(sdk_a, "alpha")
+        sc_t_make_fake_sdk(sdk_b, "beta")
+
+        let mod_dir: str = pjoin(base, "demo")
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package { name: \"demo\" caps: [] unloaded: [\"marrow.blood\"] deps: [] }\n")
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod { id: \"demo\", version: \"0.1.0\" }\n")
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace demo\npub fn v() -> u32 { 1u32 }\n")
+        assert fs_write_text(pjoin(mod_dir, "extra.blood"), "namespace demo\npub fn e() -> u32 { 2u32 }\n")
+        assert fs_write_text(pjoin(mod_dir, "tests.blood"), "namespace demo\ntest \"t\" { assert true }\n")
+
+        let stage_dir: str = pjoin(base, "stage")
+        let stamp: str = blood_store_stage_stamp_for_dir(stage_dir)
+
+        // 1. Cold stage (test mode keeps tests.blood).
+        let .Ok((sw1, r1)) = stage_sdk_and_mods_workspace_cached(stage_dir, sdk_a, [mod_dir.clone()], stamp) else {
+            assert false; return
+        }
+        assert r1.complete && r1.stats.written > 0u64 && r1.stats.reused_stat == 0u64 && r1.stats.reused_hash == 0u64
+        assert fs_exists(pjoin(stage_dir, "mods/demo/tests.blood"))
+        assert fs_exists(stamp)
+
+        // 2. Warm unchanged reuse: zero writes, zero prunes, and fast digest matches full disk digest.
+        let .Ok((sw2, r2)) = stage_sdk_and_mods_workspace_cached(stage_dir, sdk_a, [mod_dir.clone()], stamp) else {
+            assert false; return
+        }
+        assert r2.complete && r2.stats.written == 0u64 && r2.stats.pruned == 0u64
+        assert r2.stats.reused_stat + r2.stats.reused_hash == r1.stats.written
+        let ws_txt: str = format_workspace_blood(sw2.members)
+        let fast_d: str = stage_compute_workspace_digest(r2.files.view_of(), [stage_digest_of_text("workspace.blood", ws_txt)])
+        let full_d: str = fuse_cache_workspace_digest(stage_dir)
+        assert fuse_cache_is_valid_key(fast_d) && fast_d == full_d
+        assert sw1.members.len() == sw2.members.len()
+
+        // 3. Switching to fuse mode prunes tests.blood and any leftover fused_pack/ artifact without rewriting SDK files.
+        assert fs_write_text(pjoin(stage_dir, "fused_pack/lib.blood"), "namespace fused_pack\n")
+        assert fs_write_text(pjoin(stage_dir, "fused_pack.bmod.dll"), "OLD")
+        let .Ok((sw3, r3)) = stage_sdk_and_mods_workspace_for_fuse_cached(stage_dir, sdk_a, [mod_dir.clone()], stamp) else {
+            assert false; return
+        }
+        assert r3.stats.written == 0u64 && r3.stats.pruned == 3u64
+        assert !fs_exists(pjoin(stage_dir, "mods/demo/tests.blood"))
+        assert !fs_exists(pjoin(stage_dir, "fused_pack"))
+        assert !fs_exists(pjoin(stage_dir, "fused_pack.bmod.dll"))
+        let d3_fast: str = stage_compute_workspace_digest(r3.files.view_of(), [stage_digest_of_text("workspace.blood", format_workspace_blood(sw3.members))])
+        assert d3_fast == fuse_cache_workspace_digest(stage_dir) && d3_fast != full_d
+
+        // 4. Same-length mod edit (1u32 -> 9u32), added mod file, and deleted mod file.
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace demo\npub fn v() -> u32 { 9u32 }\n")
+        assert fs_write_text(pjoin(mod_dir, "added.blood"), "namespace demo\npub fn a() -> u32 { 3u32 }\n")
+        fs_remove_quiet(pjoin(mod_dir, "extra.blood"))
+        let .Ok((sw4, r4)) = stage_sdk_and_mods_workspace_for_fuse_cached(stage_dir, sdk_a, [mod_dir.clone()], stamp) else {
+            assert false; return
+        }
+        assert r4.stats.written == 2u64 && r4.stats.pruned == 1u64
+        assert (fs_read_text(pjoin(stage_dir, "mods/demo/lib.blood")) ?? "").contains("9u32")
+        assert fs_exists(pjoin(stage_dir, "mods/demo/added.blood"))
+        assert !fs_exists(pjoin(stage_dir, "mods/demo/extra.blood"))
+        let d4_fast: str = stage_compute_workspace_digest(r4.files.view_of(), [stage_digest_of_text("workspace.blood", format_workspace_blood(sw4.members))])
+        assert d4_fast == fuse_cache_workspace_digest(stage_dir) && d4_fast != d3_fast
+
+        // 5. Same-length SDK file edit (caught by racy-git guard / stat check) + SDK-root switch invalidation.
+        assert fs_write_text(pjoin(sdk_a, "packages/sdk/lib.blood"), "namespace p_12\n// ALPHA\n")
+        let .Ok((_sw5, r5)) = stage_sdk_and_mods_workspace_for_fuse_cached(stage_dir, sdk_a, [mod_dir.clone()], stamp) else {
+            assert false; return
+        }
+        assert r5.stats.written == 1u64
+        assert (fs_read_text(pjoin(stage_dir, "sdk/packages/sdk/lib.blood")) ?? "").contains("ALPHA")
+
+        let .Ok((_sw6, r6)) = stage_sdk_and_mods_workspace_for_fuse_cached(stage_dir, sdk_b, [mod_dir.clone()], stamp) else {
+            assert false; return
+        }
+        assert r6.stats.reused_stat == 0u64 && r6.stats.reused_hash == 0u64 && r6.stats.written > 0u64
+        assert (fs_read_text(pjoin(stage_dir, "sdk/packages/sdk/lib.blood")) ?? "").contains("beta")
+
+        // 6. Racy-git guard boundary check (strictly > 2s required, no overflow on negative/zero).
+        assert !stage_is_non_racy(0i64, 10_000_000_000i64)
+        assert !stage_is_non_racy(10_000_000_000i64, 10_000_000_000i64)
+        assert !stage_is_non_racy(10_000_000_000i64, 12_000_000_000i64)
+        assert stage_is_non_racy(10_000_000_000i64, 12_000_000_001i64)
+        assert !stage_is_non_racy(15_000_000_000i64, 10_000_000_000i64)
+
+        // 7. Symlink safety: stage_dir, stamp, dst parent dir, dst file, and src file all fail closed.
+        let ci: bool = is_win()
+        let sym_cases: [str; 5] = [
+            stage_dir.clone(),
+            stamp.clone(),
+            pjoin(stage_dir, "mods/demo"),
+            pjoin(stage_dir, "mods/demo/lib.blood"),
+            pjoin(mod_dir, "lib.blood"),
+        ]
+        let si: u64 = 0u64
+        while si < 5u64 {
+            let st = std.sync.Shared.new_mutex<ParityLinkState>(ParityLinkState {
+                case_insensitive: ci,
+                symlink_keys: [parity_link_key(sym_cases[si], ci)],
+                resolve_from_keys: Vec.new<str>(),
+                resolve_to_paths: Vec.new<str>(),
+                blocked_prefix_key: "",
+                blocked_mutations: 0u64,
+            })
+            defer { std.sync.Shared.release_mutex(move st) }
+            provide { ParityLinkFs(st) } {
+                match stage_sdk_and_mods_workspace_for_fuse_cached(stage_dir, sdk_b, [mod_dir.clone()], stamp) {
+                    .Ok { .. } => assert false,
+                    .Err { error } => assert error.contains("symlink"),
+                }
+            }
+            si += 1u64
+        }
+
+        // 8. blood_store_prepare_reusable_stage_dir keeps dir when clean=false, wipes dir+stamp when clean=true,
+        //    and refuses a regular file or symlink at the stage path.
+        let tmp_dir: str = pjoin(base, "tmp")
+        assert fs_mkdir_all(tmp_dir)
+        let db_p: str = pjoin(base, "db")
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("TEMP", tmp_dir)
+            std.sys.Env.Test.set("TMP", tmp_dir)
+            std.sys.Env.Test.set("TMPDIR", tmp_dir)
+            let .Ok { value: rd1 } = blood_store_prepare_reusable_stage_dir(db_p, false) else { assert false; return }
+            let marker: str = pjoin_os(rd1, "keep.txt")
+            let rstamp: str = blood_store_stage_stamp_for_dir(rd1)
+            assert fs_write_text(marker, "ok")
+            assert fs_write_text(rstamp, "s")
+            let .Ok { value: rd2 } = blood_store_prepare_reusable_stage_dir(db_p, false) else { assert false; return }
+            assert rd2 == rd1 && fs_exists(marker) && fs_exists(rstamp)
+            let .Ok { value: rd3 } = blood_store_prepare_reusable_stage_dir(db_p, true) else { assert false; return }
+            assert rd3 == rd1 && !fs_exists(rd1) && !fs_exists(rstamp)
+            assert fs_write_text(rd1, "not-a-dir")
+            assert blood_store_prepare_reusable_stage_dir(db_p, false) is .Err { .. }
+            fs_remove_quiet(rd1)
+        }
+    }
+}

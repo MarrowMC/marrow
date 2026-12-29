@@ -8798,7 +8798,7 @@ priv fn cmd_fuse_export_content_worker(args: Vec<str>) -> u8 needs { std.sys.Std
     fuse_cex_run_worker_rows(FUSE_CEX_DYN_SLOT, out_dir, rows, FUSE_CEX_INIT_BUF_BYTES)
 }
 
-priv const FUSE_CACHE_SCHEMA: str = "marrow-fuse-cache-v3"
+priv const FUSE_CACHE_SCHEMA: str = "marrow-fuse-cache-v4"
 priv const FUSE_CACHE_DEFAULT_MAX_BYTES: u64 = 1_073_741_824u64
 priv const FUSE_CACHE_MAX_DIR_DEPTH: u32 = 8u32
 
@@ -9398,7 +9398,8 @@ priv fn fuse_cache_workspace_digest_from_rels(ws_dir: str, rels: Vec<str>) -> st
         lb.clear()
         lb.push_u64_le(data.len())
         hasher.update(lb.view_of())
-        hasher.update(data.view_of())
+        let file_hash: [u8; 32] = std.hash.blake3(data.view_of())
+        hasher.update(file_hash)
         i += 1u64
     }
     let digest: [u8; 32] = hasher.finish()
@@ -9666,8 +9667,14 @@ priv fn emit_and_build_fused_bmod(
     let db_had_entries: bool = if db_explicit { explicit_had_entries } else { fuse_db_dir_has_entries(db) }
     let db_status: str = fuse_classify_db_status(db_is_temp, clean_db, db_had_entries)
     defer { blood_store_release(move lease) }
+    let reuse_stage: bool = db.len() > 0u64 && !db_is_temp && !sandbox
     let ws_dir: str = if db.len() > 0u64 {
-        match blood_store_prepare_stage_dir(db) {
+        let prep: Result<str, str> = if reuse_stage {
+            blood_store_prepare_reusable_stage_dir(db, clean_db)
+        } else {
+            blood_store_prepare_stage_dir(db)
+        }
+        match prep {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
@@ -9675,9 +9682,14 @@ priv fn emit_and_build_fused_bmod(
         fs_remove_tree_quiet(fallback_ws_dir)
         fallback_ws_dir
     }
-    let ws_cleanup: str = ws_dir.clone()
-    defer fs_remove_tree_quiet(ws_cleanup)
-    let staged: StagedWorkspace = match stage_sdk_and_mods_workspace_for_fuse(ws_dir, sdk_root, stage_mod_dirs) {
+    let ws_cleanup: str = if reuse_stage { "" } else { ws_dir.clone() }
+    defer {
+        if ws_cleanup.len() > 0u64 {
+            fs_remove_tree_quiet(ws_cleanup)
+        }
+    }
+    let stage_stamp: str = if reuse_stage { blood_store_stage_stamp_for_dir(ws_dir) } else { "" }
+    let (staged, stage_sync): (StagedWorkspace, StageSyncResult) = match stage_sdk_and_mods_workspace_for_fuse_cached(ws_dir, sdk_root, stage_mod_dirs, stage_stamp) {
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
@@ -9829,7 +9841,16 @@ priv fn emit_and_build_fused_bmod(
     }
     let tramp_c: str = manifest.emit_bmod_tramp_c()
 
-    if !write_workspace_blood(ws_dir, all_members)
+    let ws_blood_src: str = format_workspace_blood(all_members)
+    let gen_digests: Vec<StageFileDigest> = Vec.with_capacity<StageFileDigest>(7u64)
+    if stage_sync.complete {
+        gen_digests.push(stage_digest_of_text("workspace.blood", ws_blood_src))
+        gen_digests.push(stage_digest_of_text("generated_dispatch.blood", dispatch_v2))
+        gen_digests.push(stage_digest_of_text("fused_pack/package.blood", pkg_src))
+        gen_digests.push(stage_digest_of_text("fused_pack/lib.blood", shim_src))
+        gen_digests.push(stage_digest_of_text("fused_pack/c/bmod_tramp.c", tramp_c))
+    }
+    if !fs_write_text(pjoin(ws_dir, "workspace.blood"), ws_blood_src)
         || !fs_write_text(pjoin_os(ws_dir, "generated_dispatch.blood"), dispatch_v2)
         || !fs_write_text(pjoin_os(pkg_dir, "package.blood"), pkg_src)
         || !fs_write_text(pjoin_os(pkg_dir, "lib.blood"), shim_src)
@@ -9839,12 +9860,18 @@ priv fn emit_and_build_fused_bmod(
     }
     if want_export {
         let exp_src: str = gen_fused_content_export_source(builders)
+        if stage_sync.complete {
+            gen_digests.push(stage_digest_of_text("fused_pack/content_export.blood", exp_src))
+        }
         if !fs_write_text(pjoin_os(pkg_dir, "content_export.blood"), exp_src) {
             return .Err("failed to emit fused content export source under '${pkg_dir}'")
         }
     }
     if want_cfg_schema {
         let cs_src: str = gen_fused_config_schema_export_source(cfg_schema_specs)
+        if stage_sync.complete {
+            gen_digests.push(stage_digest_of_text("fused_pack/config_schema_export.blood", cs_src))
+        }
         if !fs_write_text(pjoin_os(pkg_dir, "config_schema_export.blood"), cs_src) {
             return .Err("failed to emit fused config schema export source under '${pkg_dir}'")
         }
@@ -9865,7 +9892,11 @@ priv fn emit_and_build_fused_bmod(
     }
 
     let tree_digest: str = if cache_root.len() > 0u64 {
-        fuse_cache_workspace_digest(ws_dir)
+        if stage_sync.complete && !sandbox {
+            stage_compute_workspace_digest(stage_sync.files.view_of(), gen_digests.view_of())
+        } else {
+            fuse_cache_workspace_digest(ws_dir)
+        }
     } else {
         "".clone()
     }

@@ -2236,6 +2236,7 @@ priv fn check_run_compiler(
         }
     }
     let db: str = lease.db_path.clone()
+    let db_is_temp: bool = lease.kind is .Temp
     defer { blood_store_release(move lease) }
     let stage_cleanup: str = ""
     defer {
@@ -2246,8 +2247,14 @@ priv fn check_run_compiler(
     let path_rules: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
     if check_need_stage {
         let sdk_root: str = check_sdk_root
+        let reuse_stage: bool = !names_only && db.len() > 0u64 && !db_is_temp && !sandbox
         let stage_dir: str = if !names_only && db.len() > 0u64 {
-            match blood_store_prepare_stage_dir(db) {
+            let prep: Result<str, str> = if reuse_stage {
+                blood_store_prepare_reusable_stage_dir(db, clean_db)
+            } else {
+                blood_store_prepare_stage_dir(db)
+            }
+            match prep {
                 .Ok { value } => move value,
                 .Err { error } => {
                     err_line("error: ${error}")
@@ -2259,8 +2266,11 @@ priv fn check_run_compiler(
             fs_remove_tree_quiet(td)
             td
         }
-        stage_cleanup = stage_dir.clone()
-        let staged: StagedWorkspace = match stage_sdk_and_mods_workspace(stage_dir, sdk_root, [root.clone()]) {
+        if !reuse_stage {
+            stage_cleanup = stage_dir.clone()
+        }
+        let stage_stamp: str = if reuse_stage { blood_store_stage_stamp_for_dir(stage_dir) } else { "" }
+        let (staged, _sync): (StagedWorkspace, StageSyncResult) = match stage_sdk_and_mods_workspace_cached(stage_dir, sdk_root, [root.clone()], stage_stamp) {
             .Ok { value } => move value,
             .Err { error } => {
                 err_line("error: ${error}")
@@ -3544,6 +3554,7 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         },
     }
     let db_path: str = lease.db_path.clone()
+    let db_is_temp: bool = lease.kind is .Temp
     defer { blood_store_release(move lease) }
 
     let run_cwd: str = ""
@@ -3558,8 +3569,14 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
     let path_rules: Vec<StagedPathRule> = Vec.new<StagedPathRule>()
     if need_stage {
         let sdk_root: str = test_sdk_root
+        let reuse_stage: bool = db_path.len() > 0u64 && !db_is_temp
         let stage_dir: str = if db_path.len() > 0u64 {
-            match blood_store_prepare_stage_dir(db_path) {
+            let prep: Result<str, str> = if reuse_stage {
+                blood_store_prepare_reusable_stage_dir(db_path, clean_db)
+            } else {
+                blood_store_prepare_stage_dir(db_path)
+            }
+            match prep {
                 .Ok { value } => move value,
                 .Err { error } => {
                     cli_err_out(want_json, error)
@@ -3571,8 +3588,11 @@ priv fn cmd_test(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             fs_remove_tree_quiet(td)
             td
         }
-        stage_cleanup = stage_dir.clone()
-        let staged: StagedWorkspace = match stage_sdk_and_mods_workspace(stage_dir, sdk_root, test_stage_mod_dirs(target_dir)) {
+        if !reuse_stage {
+            stage_cleanup = stage_dir.clone()
+        }
+        let stage_stamp: str = if reuse_stage { blood_store_stage_stamp_for_dir(stage_dir) } else { "" }
+        let (staged, _sync): (StagedWorkspace, StageSyncResult) = match stage_sdk_and_mods_workspace_cached(stage_dir, sdk_root, test_stage_mod_dirs(target_dir), stage_stamp) {
             .Ok { value } => move value,
             .Err { error } => {
                 cli_err_out(want_json, error)
