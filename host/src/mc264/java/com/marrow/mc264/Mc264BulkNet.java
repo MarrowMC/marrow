@@ -4,6 +4,7 @@ import com.marrow.hostcore.BulkNetScheduler;
 import com.marrow.hostcore.HostCoreRuntime;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import java.lang.ref.WeakReference;
 import java.util.HashSet;
 import java.util.List;
@@ -12,6 +13,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.ToIntFunction;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
@@ -44,6 +46,10 @@ public final class Mc264BulkNet {
     private final BulkNetScheduler serverScheduler;
     private final BulkNetScheduler clientScheduler;
     private final ConcurrentHashMap<UUID, WeakReference<Connection>> playerConnections = new ConcurrentHashMap<>();
+    /** Server-thread-only per-tick entity-ID index; populated and cleared inside {@link #onServerTickAfter}. */
+    private final Int2ObjectOpenHashMap<ServerPlayer> tickPlayersById = new Int2ObjectOpenHashMap<>();
+    private final BulkNetScheduler.LinkProbe serverLinkProbe = this::probeIndexedPlayer;
+    private final BulkNetScheduler.FrameSender serverFrameSender = this::sendToIndexedPlayer;
     private final BulkNetScheduler.RxSink rxSink;
     private volatile long lastServerResetEpoch = -1L;
     private volatile long lastClientResetEpoch = -1L;
@@ -274,28 +280,12 @@ public final class Mc264BulkNet {
         }
         if (serverScheduler.peerCount() > 0 && srv.getPlayerList() != null) {
             double mspt = srv.getCurrentSmoothedTickTime();
-            serverScheduler.drainTick(
-                System.nanoTime(),
-                mspt,
-                peerId -> {
-                    ServerPlayer sp = findPlayerById(srv, peerId);
-                    if (sp == null || sp.connection == null || sp.hasDisconnected()) {
-                        return BulkNetScheduler.LinkState.DISCONNECTED;
-                    }
-                    return probeConnection(connectionFor(sp));
-                },
-                (peerId, frame) -> {
-                    ServerPlayer sp = findPlayerById(srv, peerId);
-                    if (sp == null || sp.connection == null || sp.hasDisconnected()) {
-                        return false;
-                    }
-                    if (frame.length > MarrowPayload.MAX_PAYLOAD_BYTES) {
-                        return false;
-                    }
-                    sp.connection.send(new ClientboundCustomPayloadPacket(new MarrowPayload(payloadType(), frame)));
-                    return true;
-                }
-            );
+            indexById(srv.getPlayerList().getPlayers(), ServerPlayer::getId, tickPlayersById);
+            try {
+                serverScheduler.drainTick(System.nanoTime(), mspt, serverLinkProbe, serverFrameSender);
+            } finally {
+                tickPlayersById.clear();
+            }
         }
         if (runtime.isBulkNetAllocated()) {
             serverScheduler.flushRx(rxSink);
@@ -372,6 +362,8 @@ public final class Mc264BulkNet {
 
     /** Resets server-side bulk streams and player connection bindings on server stop. */
     void onServerStop() {
+        tickPlayersById.clear();
+        tickPlayersById.trim();
         playerConnections.clear();
         serverScheduler.resetWorld();
         if (runtime.isBulkNetAllocated()) {
@@ -394,6 +386,8 @@ public final class Mc264BulkNet {
 
     /** Clears all state when {@link Mc264Adapter} uninstalls. */
     void shutdown() {
+        tickPlayersById.clear();
+        tickPlayersById.trim();
         playerConnections.clear();
         pendingClientMarrowServer = false;
         serverScheduler.resetAll();
@@ -439,14 +433,34 @@ public final class Mc264BulkNet {
         }
     }
 
-    private static ServerPlayer findPlayerById(MinecraftServer srv, int entityId) {
-        List<ServerPlayer> players = srv.getPlayerList().getPlayers();
-        for (int i = 0; i < players.size(); i++) {
-            ServerPlayer sp = players.get(i);
-            if (sp != null && sp.getId() == entityId) {
-                return sp;
+    private BulkNetScheduler.LinkState probeIndexedPlayer(int peerId) {
+        ServerPlayer sp = tickPlayersById.get(peerId);
+        if (sp == null || sp.connection == null || sp.hasDisconnected()) {
+            return BulkNetScheduler.LinkState.DISCONNECTED;
+        }
+        return probeConnection(connectionFor(sp));
+    }
+
+    private boolean sendToIndexedPlayer(int peerId, byte[] frame) {
+        ServerPlayer sp = tickPlayersById.get(peerId);
+        if (sp == null || sp.connection == null || sp.hasDisconnected()) {
+            return false;
+        }
+        if (frame.length > MarrowPayload.MAX_PAYLOAD_BYTES) {
+            return false;
+        }
+        sp.connection.send(new ClientboundCustomPayloadPacket(new MarrowPayload(payloadType(), frame)));
+        return true;
+    }
+
+    /** Rebuilds {@code out} from {@code items} in one linear pass, preserving first-match order. */
+    static <T> void indexById(List<T> items, ToIntFunction<T> idFn, Int2ObjectOpenHashMap<T> out) {
+        out.clear();
+        for (int i = 0, n = items.size(); i < n; i++) {
+            T item = items.get(i);
+            if (item != null) {
+                out.putIfAbsent(idFn.applyAsInt(item), item);
             }
         }
-        return null;
     }
 }
