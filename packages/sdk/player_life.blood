@@ -417,6 +417,9 @@ pub fn sim_player_respawn(
             from_dim = st.players[i].dim
             st.players[i].dim = dim
             st.players[i].pos = pos
+            if from_dim != dim {
+                sim_prune_player_inv_sessions_locked(mut st)
+            }
             let eid: ai.EntityId = st.players[i].entity_id
             let pyaw: f32 = st.players[i].yaw
             let ppitch: f32 = st.players[i].pitch

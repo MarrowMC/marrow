@@ -577,6 +577,7 @@ pub struct SimWorldOpsState {
     pub opened_vanilla_menus_at: Vec<SimOpenedVanillaMenuAt>
     /// Recorded accepted `(viewer_id, target_id, flags)` calls to `WorldWrite.open_player_inventory`.
     pub opened_player_inventories: Vec<(u32, u32, u32)>
+    priv active_player_inv_sessions: Vec<SimPlayerInvSession>
     /// Simulated entity-control, SNBT snapshot, BE extra-tick, and break-speed state.
     pub entity_ctrl: SimEntityControlState
     /// Simulated industry/automation state (loot, brewing, shearing, enchanting, biome mobs, fireworks).
@@ -608,6 +609,7 @@ pub fn SimWorldOpsState.new() -> SimWorldOpsState {
         opened_vanilla_menus: Vec.new<(u32, u8)>(),
         opened_vanilla_menus_at: Vec.new<SimOpenedVanillaMenuAt>(),
         opened_player_inventories: Vec.new<(u32, u32, u32)>(),
+        active_player_inv_sessions: Vec.new<SimPlayerInvSession>(),
         entity_ctrl: SimEntityControlState.new(),
         industry: SimIndustryState.new(),
     }
@@ -2481,6 +2483,95 @@ pub fn sim_opened_player_inventories(s: std.sync.Shared<std.sync.Mutex<SimState>
     })
 }
 
+@derive(Copy, Eq)
+priv struct SimPlayerInvSession {
+    priv viewer_id: u32
+    priv target_id: u32
+    priv session_gen: u32
+    priv viewer_dim: i32
+    priv target_dim: i32
+    priv read_only: bool
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_drop_player_inv_session_locked(mut st: SimState, viewer_id: u32) {
+    let i: u64 = 0u64
+    while i < st.world_ops.active_player_inv_sessions.len() {
+        if st.world_ops.active_player_inv_sessions[i].viewer_id == viewer_id {
+            let last: u64 = st.world_ops.active_player_inv_sessions.len() - 1u64
+            if i != last {
+                st.world_ops.active_player_inv_sessions[i] = st.world_ops.active_player_inv_sessions[last]
+            }
+            let _: Option<SimPlayerInvSession> = try { .Some(st.world_ops.active_player_inv_sessions.pop()?) } catch { std.NotFound { .. } => .None }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_clear_all_player_inv_sessions_locked(mut st: SimState) {
+    st.world_ops.active_player_inv_sessions.clear()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_player_inv_participant_live(st: SimState, player_id: u32, allow_spectator: bool) -> bool {
+    if sim_player_vitals_locked(st, player_id) is .Some(v) {
+        if v.health <= 0.0f32 || (v.flags & PLAYER_FLAG_DEAD) != 0u32 {
+            return false
+        }
+        if !allow_spectator && v.game_mode == GAME_MODE_SPECTATOR {
+            return false
+        }
+    }
+    true
+}
+
+// Mirrors `Mc264PlayerInventoryMenu.stillValid`: closes an active `open_player_inventory`
+// session when either participant leaves, dies, or changes dimension (or a writable viewer
+// enters spectator), without disturbing a newer replacement menu of a different `session_gen`.
+@budget(max_heap_allocs: 0)
+priv fn sim_prune_player_inv_sessions_locked(mut st: SimState) {
+    let i: u64 = 0u64
+    while i < st.world_ops.active_player_inv_sessions.len() {
+        let sess: SimPlayerInvSession = st.world_ops.active_player_inv_sessions[i]
+        let drop_entry: bool = false
+        if find_player_idx(st, sess.viewer_id) is .Some(vi) {
+            let matches_gen: bool = match st.players[vi].open_menu {
+                .Some(m) => m.session_gen == sess.session_gen,
+                .None => false,
+            }
+            if !matches_gen {
+                drop_entry = true
+            } else {
+                let target_ok: bool = match find_player_idx(st, sess.target_id) {
+                    .Some(ti) => st.players[ti].dim == sess.target_dim
+                        && sim_player_inv_participant_live(st, sess.target_id, true),
+                    .None => false,
+                }
+                let viewer_ok: bool = st.players[vi].dim == sess.viewer_dim
+                    && sim_player_inv_participant_live(st, sess.viewer_id, sess.read_only)
+                if !viewer_ok || !target_ok {
+                    st.players[vi].open_menu = .None
+                    st.players[vi].open_screen = .None
+                    drop_entry = true
+                }
+            }
+        } else {
+            drop_entry = true
+        }
+        if drop_entry {
+            let last: u64 = st.world_ops.active_player_inv_sessions.len() - 1u64
+            if i != last {
+                st.world_ops.active_player_inv_sessions[i] = st.world_ops.active_player_inv_sessions[last]
+            }
+            let _: Option<SimPlayerInvSession> = try { .Some(st.world_ops.active_player_inv_sessions.pop()?) } catch { std.NotFound { .. } => .None }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
 /// Locked `SimState` implementation of `WorldWrite.open_player_inventory`.
 pub fn sim_open_player_inventory_locked(mut st: SimState, viewer_id: u32, target_id: u32, flags: u32) -> bool {
     if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
@@ -2492,7 +2583,7 @@ pub fn sim_open_player_inventory_locked(mut st: SimState, viewer_id: u32, target
         return false
     }
     let .Some(vi) = find_player_idx(st, viewer_id) else { return false }
-    if find_player_idx(st, target_id).is_none() { return false }
+    let .Some(ti) = find_player_idx(st, target_id) else { return false }
     let read_only: bool = (flags & PLAYER_INV_READ_ONLY) != 0u32
     if sim_player_vitals_locked(st, viewer_id) is .Some(vv) {
         if vv.health <= 0.0f32 || (vv.flags & PLAYER_FLAG_DEAD) != 0u32 || (!read_only && vv.game_mode == GAME_MODE_SPECTATOR) {
@@ -2505,7 +2596,18 @@ pub fn sim_open_player_inventory_locked(mut st: SimState, viewer_id: u32, target
         }
     }
     let v_dim: i32 = st.players[vi].dim
+    let t_dim: i32 = st.players[ti].dim
     let _rec: bool = sim_record_open_menu_locked(mut st, viewer_id, 0u64, 0u16, true, false, v_dim, 0i32, 0i32, 0i32)
+    if st.players[vi].open_menu is .Some(om) {
+        st.world_ops.active_player_inv_sessions.push(SimPlayerInvSession {
+            viewer_id,
+            target_id,
+            session_gen: om.session_gen,
+            viewer_dim: v_dim,
+            target_dim: t_dim,
+            read_only,
+        })
+    }
     st.world_ops.opened_player_inventories.push((viewer_id, target_id, flags))
     true
 }

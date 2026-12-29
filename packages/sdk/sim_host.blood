@@ -7068,6 +7068,7 @@ pub fn sim_advance_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         if now > 0i64 {
             let _moved: u32 = sim_step_carriers_locked(mut st, now.to_u64())
         }
+        sim_prune_player_inv_sessions_locked(mut st)
     })
     sim_advance_frame(s)
 }
@@ -7822,10 +7823,14 @@ priv fn sim_player_teleport_locked(
     let .Some(i) = find_player_idx(st, player_id) else {
         return false
     }
+    let prev_dim: i32 = st.players[i].dim
     st.players[i].dim = dim
     st.players[i].pos = pos
     st.players[i].yaw = yaw
     st.players[i].pitch = pitch
+    if prev_dim != dim {
+        sim_prune_player_inv_sessions_locked(mut st)
+    }
     sim_move_player_entity_locked(mut st, player_id, st.players[i].entity_id, dim, pos, yaw, pitch)
     true
 }

@@ -1441,3 +1441,84 @@ test "issue_2013_sim_spawn_entity_nbt_sets_type_hash" {
         assert st.entities.def_id[idx.to_u64()] == 7u32
     })
 }
+
+test "issue_2442_sim_open_player_inventory_closes_on_dim_change" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let p0: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let p1: Vec3d = Vec3d { x: 12.0f64, y: 64.0f64, z: -4.0f64 }
+    let _v = sim_add_player(s, 7u32, 0i32, p0)
+    let _t1 = sim_add_player(s, 8u32, 0i32, p0)
+    let _t2 = sim_add_player(s, 9u32, 0i32, p0)
+
+    provide { SimHost(s) } {
+        // Target dimension change closes the viewer's session; same-dim teleport keeps it open.
+        assert WorldWrite.open_player_inventory(7u32, 8u32, PLAYER_INV_FLAG_NONE)
+        let m0: Option<PlayerOpenMenu> = WorldRead.player_open_menu(7u32)
+        assert m0.is_some()
+        assert WorldWrite.player_teleport(8u32, 0i32, p1, 0.0f32, 0.0f32)
+        assert WorldWrite.player_teleport(7u32, 0i32, p1, 0.0f32, 0.0f32)
+        sim_advance_tick(s)
+        assert WorldRead.player_open_menu(7u32) == m0
+
+        assert WorldWrite.player_teleport(8u32, -1i32, p0, 0.0f32, 0.0f32)
+        assert WorldRead.player_dim(8u32) == -1i32
+        assert WorldRead.player_open_menu(7u32) is .None
+        sim_advance_tick(s)
+        assert WorldRead.player_open_menu(7u32) is .None
+
+        // Cross-dimension initial open stays valid until the viewer changes dimension.
+        assert WorldWrite.open_player_inventory(7u32, 8u32, PLAYER_INV_FLAG_NONE)
+        let m1: Option<PlayerOpenMenu> = WorldRead.player_open_menu(7u32)
+        assert m1.is_some()
+        sim_advance_tick(s)
+        assert WorldRead.player_open_menu(7u32) == m1
+        assert WorldWrite.player_teleport(7u32, 1i32, p0, 0.0f32, 0.0f32)
+        assert WorldRead.player_open_menu(7u32) is .None
+
+        // Replacing the menu ensures the old target changing dimension cannot close the new menu.
+        assert WorldWrite.open_player_inventory(7u32, 8u32, PLAYER_INV_FLAG_NONE)
+        assert WorldWrite.open_player_inventory(7u32, 9u32, PLAYER_INV_FLAG_NONE)
+        let m2: Option<PlayerOpenMenu> = WorldRead.player_open_menu(7u32)
+        assert m2.is_some()
+        assert WorldWrite.player_teleport(8u32, 0i32, p0, 0.0f32, 0.0f32)
+        sim_advance_tick(s)
+        assert WorldRead.player_open_menu(7u32) == m2
+
+        // Direct dimension mutation is pruned on sim_advance_tick.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if find_player_idx(st, 9u32) is .Some(ti) {
+                st.players[ti].dim = -1i32
+            }
+        })
+        sim_advance_tick(s)
+        assert WorldRead.player_open_menu(7u32) is .None
+
+        // Cross-dimension respawn also closes the session.
+        assert WorldWrite.open_player_inventory(7u32, 9u32, PLAYER_INV_FLAG_NONE)
+        assert WorldRead.player_open_menu(7u32).is_some()
+        let _ev: PlayerRespawnEvent = sim_player_respawn(s, 9u32, 0i32, p0, false, false)
+        assert WorldRead.player_open_menu(7u32) is .None
+
+        // Writable session closes when viewer becomes spectator; read-only stays open.
+        assert WorldWrite.open_player_inventory(7u32, 8u32, PLAYER_INV_FLAG_NONE)
+        let spec_v: PlayerVitals = player_vitals_empty()
+        spec_v.health = 20.0f32
+        spec_v.game_mode = GAME_MODE_SPECTATOR
+        sim_set_player_vitals(s, 7u32, .Some(spec_v))
+        sim_advance_tick(s)
+        assert WorldRead.player_open_menu(7u32) is .None
+
+        assert WorldWrite.open_player_inventory(7u32, 8u32, PLAYER_INV_READ_ONLY)
+        sim_advance_tick(s)
+        assert WorldRead.player_open_menu(7u32).is_some()
+
+        // Target death closes the session on tick.
+        let dead_v: PlayerVitals = player_vitals_empty()
+        dead_v.health = 0.0f32
+        dead_v.flags = PLAYER_FLAG_DEAD
+        sim_set_player_vitals(s, 8u32, .Some(dead_v))
+        sim_advance_tick(s)
+        assert WorldRead.player_open_menu(7u32) is .None
+    }
+}

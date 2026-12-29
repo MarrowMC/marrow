@@ -309,6 +309,7 @@ pub fn sim_record_open_menu_locked(
     let .Some(idx) = find_player_idx(st, player_id) else {
         return false
     }
+    sim_drop_player_inv_session_locked(mut st, player_id)
     let gen: u32 = sim_alloc_open_menu_gen_locked(mut st)
     st.players[idx].open_menu = .Some(PlayerOpenMenu {
         owner_mod_hash: if is_vanilla_container { 0u64 } else { owner_mod_hash },
@@ -332,6 +333,7 @@ pub fn sim_record_open_menu_locked(
 /// Clears any tracked open menu and `open_screen` for `player_id` on a locked `SimState`.
 @budget(max_heap_allocs: 0)
 pub fn sim_clear_open_menu_locked(mut st: SimState, player_id: u32) {
+    sim_drop_player_inv_session_locked(mut st, player_id)
     if find_player_idx(st, player_id) is .Some(idx) {
         st.players[idx].open_menu = .None
         st.players[idx].open_screen = .None
@@ -341,6 +343,7 @@ pub fn sim_clear_open_menu_locked(mut st: SimState, player_id: u32) {
 /// Clears all tracked open menus and `open_screen` entries across every player on a locked `SimState`.
 @budget(max_heap_allocs: 0)
 pub fn sim_clear_all_open_menus_locked(mut st: SimState) {
+    sim_clear_all_player_inv_sessions_locked(mut st)
     let i: u64 = 0u64
     while i < st.players.len() {
         st.players[i].open_menu = .None
@@ -374,6 +377,7 @@ pub fn sim_set_player_open_menu(
         let .Some(idx) = find_player_idx(st, player_id) else {
             return false
         }
+        sim_drop_player_inv_session_locked(mut st, player_id)
         st.players[idx].open_menu = menu
         match menu {
             .Some(m) => {
