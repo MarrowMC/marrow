@@ -153,7 +153,7 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
     } else if verb == "logs" {
         .Some("usage: marrow drive logs [<since> | --since <seq>] [--mod <id>] [--all] [--game-dir <dir>] [--json]")
     } else if verb == "events" {
-        .Some("usage: marrow drive events [--mod <id>] [--tag <u32>] [--since <seq>] [--limit <n> | --tail <n>] [--decode <base64|utf8|json>] [--max-bytes <n>] [--game-dir <dir>] [--json]")
+        .Some("usage: marrow drive events [--mod <id>] [--tag <u32>] [--since <seq>] [--limit <n> | --tail <n>] [--decode <base64|utf8|json>] [--decoded-only] [--max-bytes <n>] [--game-dir <dir>] [--json]")
     } else if verb == "bindings" {
         .Some("usage: marrow drive bindings [--key <key>]... [--limit <n>] [--game-dir <dir>] [--json]")
     } else if verb == "client-trace" {
@@ -649,6 +649,9 @@ pub struct DevEventsOpts {
     pub is_tail: bool
     /// Effective event count cap (`1..=1024`).
     pub max_count: u64
+    /// When `true` (requires `decode` = `utf8` or `json`), omit `data_b64` on entries that decode
+    /// cleanly while preserving `data_b64` and `decode_error` on failures.
+    pub decoded_only: bool
 }
 
 priv const DEV_EVENTS_DEFAULT_LIMIT: u64 = 64u64
@@ -691,6 +694,7 @@ priv fn build_dev_events_request(
     tail: Option<u64>,
     decode_raw: Option<str>,
     max_bytes_raw: Option<u64>,
+    decoded_only: bool,
 ) -> Result<(str, DevEventsOpts), str> {
     match validate_logs_mod_filter(mod_filter) {
         .Ok { .. } => (),
@@ -719,6 +723,9 @@ priv fn build_dev_events_request(
             .Ok { value } => value,
             .Err { error } => return .Err(move error),
         },
+    }
+    if decoded_only && decode == .Base64 {
+        return .Err("decoded_only requires decode 'utf8' or 'json'")
     }
     let max_bytes: u64 = match max_bytes_raw {
         .None => DEV_EVENTS_DEFAULT_MAX_BYTES,
@@ -760,7 +767,7 @@ priv fn build_dev_events_request(
     if !is_valid_http_target(out) {
         return .Err("dev-events query target is invalid or exceeds maximum length")
     }
-    .Ok((move out, DevEventsOpts { decode: decode, max_bytes: max_bytes, is_tail: is_tail, max_count: max_count }))
+    .Ok((move out, DevEventsOpts { decode: decode, max_bytes: max_bytes, is_tail: is_tail, max_count: max_count, decoded_only: decoded_only }))
 }
 
 priv fn trim_ascii_json_ws(s: [u8]) -> [u8] {
@@ -813,7 +820,7 @@ priv fn dev_event_json_within_depth(raw: [u8], max_depth: u64) -> bool {
     true
 }
 
-priv fn format_dev_event_entry(ec: std.json.Cursor, decode: DevEventsDecode) -> Result<(u64, str), str> {
+priv fn format_dev_event_entry(ec: std.json.Cursor, decode: DevEventsDecode, decoded_only: bool) -> Result<(u64, str), str> {
     let parsed: Option<(u64, str, u32, u64, u64, str)> = try {
         let seq: u64 = ec.field("seq")?.as_u64()?
         let mod_id: str = ec.field("mod_id")?.as_str()?
@@ -842,9 +849,10 @@ priv fn format_dev_event_entry(ec: std.json.Cursor, decode: DevEventsDecode) -> 
     eb.push_u64(ts_ns)
     eb.push_str(",\"len\":")
     eb.push_u64(plen)
-    eb.push_str(",\"data_b64\":")
-    json_push_str(mut eb, data_b64)
-    if decode != .Base64 {
+    if decode == .Base64 {
+        eb.push_str(",\"data_b64\":")
+        json_push_str(mut eb, data_b64)
+    } else {
         let dec_opt: Option<Vec<u8>> = if data_b64.len() == 0u64 {
             .Some(Vec.new<u8>())
         } else {
@@ -855,12 +863,22 @@ priv fn format_dev_event_entry(ec: std.json.Cursor, decode: DevEventsDecode) -> 
             }
         }
         match dec_opt {
-            .None => eb.push_str(",\"decode_error\":\"invalid_base64\""),
+            .None => {
+                eb.push_str(",\"data_b64\":")
+                json_push_str(mut eb, data_b64)
+                eb.push_str(",\"decode_error\":\"invalid_base64\"")
+            },
             .Some(dec) => {
                 let dv: [u8] = dec.view_of()
                 if !std.bytes.is_valid_utf8(dv) {
+                    eb.push_str(",\"data_b64\":")
+                    json_push_str(mut eb, data_b64)
                     eb.push_str(",\"decode_error\":\"invalid_utf8\"")
                 } else if decode == .Utf8 {
+                    if !decoded_only {
+                        eb.push_str(",\"data_b64\":")
+                        json_push_str(mut eb, data_b64)
+                    }
                     eb.push_str(",\"data_utf8\":")
                     json_push_str(mut eb, std.text.from_utf8_lossy(dv))
                 } else {
@@ -877,9 +895,15 @@ priv fn format_dev_event_entry(ec: std.json.Cursor, decode: DevEventsDecode) -> 
                         }
                     }
                     if valid_json {
+                        if !decoded_only {
+                            eb.push_str(",\"data_b64\":")
+                            json_push_str(mut eb, data_b64)
+                        }
                         eb.push_str(",\"data_json\":")
                         eb.push_bytes(trimmed)
                     } else {
+                        eb.push_str(",\"data_b64\":")
+                        json_push_str(mut eb, data_b64)
                         eb.push_str(",\"decode_error\":\"invalid_json\"")
                     }
                 }
@@ -993,7 +1017,7 @@ priv fn format_dev_events_response(raw_body: [u8], opts: DevEventsOpts) -> Resul
             let .Some(ec) = ec_opt else {
                 break
             }
-            let (seq, formatted) = match format_dev_event_entry(ec, opts.decode) {
+            let (seq, formatted) = match format_dev_event_entry(ec, opts.decode, opts.decoded_only) {
                 .Ok { value } => move value,
                 .Err { error } => return .Err(move error),
             }
@@ -1032,7 +1056,7 @@ priv fn format_dev_events_response(raw_body: [u8], opts: DevEventsOpts) -> Resul
             }
             let (lo, hi): (u64, u64) = ranges[k]
             let ec: std.json.Cursor = std.json.Cursor.new(arr_raw[lo..hi])
-            let (_seq, formatted) = match format_dev_event_entry(ec, opts.decode) {
+            let (_seq, formatted) = match format_dev_event_entry(ec, opts.decode, opts.decoded_only) {
                 .Ok { value } => move value,
                 .Err { error } => return .Err(move error),
             }
@@ -1225,6 +1249,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     let mod_filter: str = ""
     let mod_seen: bool = false
     let show_all_logs: bool = false
+    let decoded_only: bool = false
     let bench_detail: bool = false
     let no_wait: bool = false
     let out_opt: Option<str> = .None
@@ -1365,6 +1390,8 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             }
         } else if a == "--all" {
             show_all_logs = true
+        } else if a == "--decoded-only" {
+            decoded_only = true
         } else if a == "--detail" {
             bench_detail = true
         } else if a == "--no-wait" {
@@ -1422,6 +1449,9 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     }
     if decode_opt is .Some && sub != "events" {
         return .Err("--decode is only valid with 'marrow drive events'")
+    }
+    if decoded_only && sub != "events" {
+        return .Err("--decoded-only is only valid with 'marrow drive events'")
     }
     if max_bytes_opt is .Some && sub != "events" {
         return .Err("--max-bytes is only valid with 'marrow drive events'")
@@ -1645,7 +1675,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
                 .None => return .Err("invalid --max-bytes value '${ms}' (expected positive integer)"),
             },
         }
-        match build_dev_events_request(since_u, mod_filter, tag_u, limit_u, tail_u, decode_opt, max_bytes_u) {
+        match build_dev_events_request(since_u, mod_filter, tag_u, limit_u, tail_u, decode_opt, max_bytes_u, decoded_only) {
             .Ok { value: (ep, eo) } => {
                 path = move ep
                 events_opts = .Some(eo)
@@ -6106,7 +6136,7 @@ priv fn mcp_push_events_output_schema(mut b: std.bytes.Bytes) {
     b.push_str("\"dropped\":{\"type\":\"integer\",\"minimum\":0},")
     b.push_str("\"truncated\":{\"type\":\"boolean\"},")
     b.push_str("\"decode\":{\"type\":\"string\",\"enum\":[\"base64\",\"utf8\",\"json\"]},")
-    b.push_str("\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"seq\":{\"type\":\"integer\",\"minimum\":0},\"mod_id\":{\"type\":\"string\"},\"tag\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295},\"ts_ns\":{\"type\":\"integer\",\"minimum\":0},\"len\":{\"type\":\"integer\",\"minimum\":0},\"data_b64\":{\"type\":\"string\"},\"data_utf8\":{\"type\":\"string\"},\"data_json\":{},\"decode_error\":{\"type\":\"string\",\"enum\":[\"invalid_base64\",\"invalid_utf8\",\"invalid_json\"]}},\"required\":[\"seq\",\"mod_id\",\"tag\",\"ts_ns\",\"len\",\"data_b64\"],\"additionalProperties\":true}}")
+    b.push_str("\"entries\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"seq\":{\"type\":\"integer\",\"minimum\":0},\"mod_id\":{\"type\":\"string\"},\"tag\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295},\"ts_ns\":{\"type\":\"integer\",\"minimum\":0},\"len\":{\"type\":\"integer\",\"minimum\":0},\"data_b64\":{\"type\":\"string\",\"description\":\"Raw RFC 4648 base64 payload. Always present by default and on decode_error; omitted only when decoded_only is true and decoding succeeds.\"},\"data_utf8\":{\"type\":\"string\"},\"data_json\":{},\"decode_error\":{\"type\":\"string\",\"enum\":[\"invalid_base64\",\"invalid_utf8\",\"invalid_json\"]}},\"required\":[\"seq\",\"mod_id\",\"tag\",\"ts_ns\",\"len\"],\"additionalProperties\":true}}")
     b.push_str("},\"required\":[\"next_seq\",\"dropped\",\"truncated\",\"decode\",\"entries\"],\"additionalProperties\":true}")
 }
 
@@ -6539,7 +6569,7 @@ priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> s
     }
     if !read_only || mcp_tool_is_read_only("mc_events") {
         mcp_push_tool_sep(mut b, mut first)
-        b.push_str("{\"name\":\"mc_events\",\"description\":\"Read bounded, non-streaming Core.dev_emit developer events (GET /dev-events) without exposing control credentials. Returns next_seq, dropped, truncated, decode, and entries (always preserving data_b64).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive starting sequence number.\"},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional emitting mod id filter.\"},\"tag\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295,\"description\":\"Optional u32 event tag filter.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Max matching events from oldest (default 64, clamped to 1024). Cannot be combined with tail.\"},\"tail\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Newest N matching events in ascending seq order (clamped to 1024). Cannot be combined with limit.\"},\"decode\":{\"type\":\"string\",\"enum\":[\"base64\",\"utf8\",\"json\"],\"default\":\"base64\",\"description\":\"Payload decoding mode. base64 keeps data_b64 only; utf8/json also adds data_utf8/data_json or decode_error while keeping data_b64.\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1048576,\"default\":65536,\"description\":\"Max formatted entry bytes returned (default 65536, clamped to 1048576). Sets truncated=true when hit.\"}}}")
+        b.push_str("{\"name\":\"mc_events\",\"description\":\"Read bounded, non-streaming Core.dev_emit developer events (GET /dev-events) without exposing control credentials. Returns next_seq, dropped, truncated, decode, and entries (preserving data_b64 by default and on decode_error; set decoded_only=true with utf8 or json to omit it on successful decode).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive starting sequence number.\"},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional emitting mod id filter.\"},\"tag\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295,\"description\":\"Optional u32 event tag filter.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Max matching events from oldest (default 64, clamped to 1024). Cannot be combined with tail.\"},\"tail\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Newest N matching events in ascending seq order (clamped to 1024). Cannot be combined with limit.\"},\"decode\":{\"type\":\"string\",\"enum\":[\"base64\",\"utf8\",\"json\"],\"default\":\"base64\",\"description\":\"Payload decoding mode. base64 keeps data_b64 only; utf8/json also adds data_utf8/data_json or decode_error while keeping data_b64.\"},\"decoded_only\":{\"type\":\"boolean\",\"default\":false,\"description\":\"When true (requires decode utf8 or json), omit data_b64 on entries that decode cleanly; failed entries still retain data_b64 and decode_error. Applied before max_bytes.\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1048576,\"default\":65536,\"description\":\"Max formatted entry bytes returned (default 65536, clamped to 1048576). Sets truncated=true when hit.\"}}}")
         if with_out { mcp_push_events_output_schema(mut b) }
         b.push_byte('}')
     }
@@ -7316,7 +7346,11 @@ priv fn mcp_build_events_request(args_raw: str) -> Result<(str, DevEventsOpts), 
         .None => .None,
         .Some(bc) => try { .Some(bc.as_u64()?) } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.max_bytes: expected positive integer") },
     }
-    match build_dev_events_request(since, mod_str, tag, limit, tail, decode_raw, max_bytes) {
+    let decoded_only: bool = match (try { ac.get_field("decoded_only")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.decoded_only: malformed JSON") }) {
+        .None => false,
+        .Some(dc) => try { dc.as_bool()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.decoded_only: expected boolean") },
+    }
+    match build_dev_events_request(since, mod_str, tag, limit, tail, decode_raw, max_bytes, decoded_only) {
         .Ok { value } => .Ok(move value),
         .Err { error } => .Err("Invalid params.arguments: ${error}"),
     }
@@ -10589,7 +10623,7 @@ test "drive_events_and_mcp_mc_events_args_schema_and_offline" {
     } catch {
         std.json.Bad { .. } => 0u64,
     }
-    assert tool_count == 9u64
+    assert tool_count == 11u64
 
     // MCP argument parsing.
     match mcp_build_events_request("{}") {
@@ -10674,7 +10708,7 @@ test "drive_events_and_mcp_mc_events_args_schema_and_offline" {
 test "drive_events_format_decode_truncation_and_multipage_no_loss" {
     // Empty result + dropped/eviction counter preserved.
     let empty_raw: [u8] = "{\"next_seq\":17,\"dropped\":5,\"entries\":[]}"
-    let o_b64: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 65_536u64, is_tail: false, max_count: 64u64 }
+    let o_b64: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 65_536u64, is_tail: false, max_count: 64u64, decoded_only: false }
     match format_dev_events_response(empty_raw, o_b64) {
         .Ok { value } => {
             assert_valid_json_str(value)
@@ -10696,7 +10730,7 @@ test "drive_events_format_decode_truncation_and_multipage_no_loss" {
     assert rb.contains("\"dropped\":2") && rb.contains("\"next_seq\":10") && rb.contains("\"truncated\":false")
 
     // utf8 mode decodes valid UTF-8 and flags invalid UTF-8 while keeping data_b64.
-    let o_utf8: DevEventsOpts = DevEventsOpts { decode: .Utf8, max_bytes: 65_536u64, is_tail: false, max_count: 64u64 }
+    let o_utf8: DevEventsOpts = DevEventsOpts { decode: .Utf8, max_bytes: 65_536u64, is_tail: false, max_count: 64u64, decoded_only: false }
     let .Ok { value: ru } = format_dev_events_response(mix_raw, o_utf8) else { assert false; return }
     assert_valid_json_str(ru)
     let ru_b: [u8] = ru
@@ -10713,7 +10747,7 @@ test "drive_events_format_decode_truncation_and_multipage_no_loss" {
     assert ok_u
 
     // json mode decodes valid single JSON value and flags invalid UTF-8 / invalid JSON / trailing / empty.
-    let o_json: DevEventsOpts = DevEventsOpts { decode: .Json, max_bytes: 65_536u64, is_tail: false, max_count: 64u64 }
+    let o_json: DevEventsOpts = DevEventsOpts { decode: .Json, max_bytes: 65_536u64, is_tail: false, max_count: 64u64, decoded_only: false }
     let .Ok { value: rj } = format_dev_events_response(mix_raw, o_json) else { assert false; return }
     assert_valid_json_str(rj)
     let rj_b: [u8] = rj
@@ -10734,7 +10768,7 @@ test "drive_events_format_decode_truncation_and_multipage_no_loss" {
     // Forward byte-cap truncation & multi-page no-loss polling across sparse seqs [10, 15, 20].
     let page1_src: [u8] = "{\"next_seq\":25,\"dropped\":0,\"entries\":[{\"seq\":10,\"mod_id\":\"m\",\"tag\":1,\"ts_ns\":1,\"len\":2,\"data_b64\":\"aGk=\"},{\"seq\":15,\"mod_id\":\"m\",\"tag\":1,\"ts_ns\":2,\"len\":2,\"data_b64\":\"aGk=\"},{\"seq\":20,\"mod_id\":\"m\",\"tag\":1,\"ts_ns\":3,\"len\":2,\"data_b64\":\"aGk=\"}]}"
     // Each entry is 67 bytes; max_bytes=150 fits exactly 2 entries (seq 10 and 15), stopping before seq 20.
-    let o_cap: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 150u64, is_tail: false, max_count: 64u64 }
+    let o_cap: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 150u64, is_tail: false, max_count: 64u64, decoded_only: false }
     let .Ok { value: p1 } = format_dev_events_response(page1_src, o_cap) else { assert false; return }
     assert_valid_json_str(p1)
     let p1_b: [u8] = p1
@@ -10757,12 +10791,12 @@ test "drive_events_format_decode_truncation_and_multipage_no_loss" {
     assert p2.contains("\"next_seq\":25") && p2.contains("\"truncated\":false") && p2.contains("\"seq\":20")
 
     // If even the first entry exceeds max_bytes, emit 0 entries, truncated=true, and keep next_seq=10 (no skip).
-    let o_tiny: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 10u64, is_tail: false, max_count: 64u64 }
+    let o_tiny: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 10u64, is_tail: false, max_count: 64u64, decoded_only: false }
     let .Ok { value: pt } = format_dev_events_response(page1_src, o_tiny) else { assert false; return }
     assert pt == "{\"next_seq\":10,\"dropped\":0,\"truncated\":true,\"decode\":\"base64\",\"entries\":[]}"
 
     // Tail mode byte-cap keeps the newest entries in ascending seq order and keeps snapshot next_seq=25.
-    let o_tail_cap: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 150u64, is_tail: true, max_count: 64u64 }
+    let o_tail_cap: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 150u64, is_tail: true, max_count: 64u64, decoded_only: false }
     let .Ok { value: ptail } = format_dev_events_response(page1_src, o_tail_cap) else { assert false; return }
     assert_valid_json_str(ptail)
     let ptail_b: [u8] = ptail
@@ -11427,7 +11461,7 @@ test "cli_issue_3550_tree_max_resp_matches_or_exceeds_e2e" {
 }
 
 test "cli_issue_3378_mc_events_deep_json_preserves_structured_result" {
-    let opts: DevEventsOpts = DevEventsOpts { decode: .Json, max_bytes: 65_536u64, is_tail: false, max_count: 8u64 }
+    let opts: DevEventsOpts = DevEventsOpts { decode: .Json, max_bytes: 65_536u64, is_tail: false, max_count: 8u64, decoded_only: false }
     let ok_b64: str = http.base64_encode("{\"ok\":true}")
     for depth in [0u64, 1u64, 122u64, 123u64, 124u64, 125u64, 126u64, 127u64, 128u64, 129u64] {
         let p: std.bytes.Bytes = std.bytes.Bytes.with_capacity(depth * 2u64 + 1u64)
@@ -11477,7 +11511,7 @@ test "cli_issue_3381_mc_events_tail_formats_only_retained_suffix" {
     }
     body.push_str("]}")
     let raw: [u8] = body.view_of()
-    let opts: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 1024u64, is_tail: true, max_count: 1024u64 }
+    let opts: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 1024u64, is_tail: true, max_count: 1024u64, decoded_only: false }
     let before: u64 = std.perf.heap_allocs()
     let .Ok { value: reply } = format_dev_events_response(raw, opts) else { assert false; return }
     let allocs: u64 = std.perf.heap_allocs() - before
@@ -11488,7 +11522,7 @@ test "cli_issue_3381_mc_events_tail_formats_only_retained_suffix" {
     assert allocs < 64u64
 
     // Two-entry tail keeps ascending seq order.
-    let opts2: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 2048u64, is_tail: true, max_count: 1024u64 }
+    let opts2: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 2048u64, is_tail: true, max_count: 1024u64, decoded_only: false }
     let .Ok { value: r2 } = format_dev_events_response(raw, opts2) else { assert false; return }
     let ok_order: bool = try {
         let c: std.json.Cursor = std.json.Cursor.new(r2)
@@ -11502,10 +11536,50 @@ test "cli_issue_3381_mc_events_tail_formats_only_retained_suffix" {
 }
 
 test "cli_issue_3384_format_dev_events_preserves_session_id" {
-    let opts: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 65_536u64, is_tail: false, max_count: 64u64 }
+    let opts: DevEventsOpts = DevEventsOpts { decode: .Base64, max_bytes: 65_536u64, is_tail: false, max_count: 64u64, decoded_only: false }
     let raw: [u8] = "{\"next_seq\":17,\"session_id\":\"0123456789abcdef0123456789abcdef\",\"dropped\":0,\"entries\":[]}"
     let .Ok { value: out } = format_dev_events_response(raw, opts) else { assert false; return }
     assert out == "{\"next_seq\":17,\"session_id\":\"0123456789abcdef0123456789abcdef\",\"dropped\":0,\"truncated\":false,\"decode\":\"base64\",\"entries\":[]}"
     let wire_res: str = mcp_tool_json_result(out, true)
     assert wire_res.contains("\"isError\":false") && wire_res.contains("0123456789abcdef0123456789abcdef")
+}
+
+test "cli_issue_3393_drive_and_mcp_events_decoded_only_projection" {
+    let .Ok { value: dp } = parse_drive_args(["drive", "events", "--decode", "json", "--decoded-only"], ".") else { assert false; return }
+    let .Some(do_opts) = dp.events_opts else { assert false; return }
+    assert do_opts.decode == .Json && do_opts.decoded_only
+    assert parse_drive_args(["drive", "events", "--decoded-only"], ".") is .Err
+    assert parse_drive_args(["drive", "events", "--decode", "base64", "--decoded-only"], ".") is .Err
+    assert parse_drive_args(["drive", "logs", "--decoded-only"], ".") is .Err
+
+    let .Ok { value: mp } = mcp_build_tool_request("mc_events", "{\"decode\":\"utf8\",\"decoded_only\":true}") else { assert false; return }
+    let .Some(mo) = mp.events_opts else { assert false; return }
+    assert mo.decode == .Utf8 && mo.decoded_only
+    assert mcp_build_tool_request("mc_events", "{\"decoded_only\":true}") is .Err
+    assert mcp_build_tool_request("mc_events", "{\"decode\":\"json\",\"decoded_only\":\"yes\"}") is .Err
+
+    let ok_b64: str = http.base64_encode("{\"cx\":12,\"cz\":-4}")
+    let bad_json_b64: str = http.base64_encode("{bad")
+    let raw: str = "{\"next_seq\":4,\"dropped\":0,\"entries\":[{\"seq\":1,\"mod_id\":\"t\",\"tag\":1,\"ts_ns\":10,\"len\":17,\"data_b64\":\"${ok_b64}\"},{\"seq\":2,\"mod_id\":\"t\",\"tag\":1,\"ts_ns\":20,\"len\":3,\"data_b64\":\"AP/+\"},{\"seq\":3,\"mod_id\":\"t\",\"tag\":1,\"ts_ns\":30,\"len\":4,\"data_b64\":\"${bad_json_b64}\"}]}"
+    let o_lossless: DevEventsOpts = DevEventsOpts { decode: .Json, max_bytes: 65_536u64, is_tail: false, max_count: 16u64, decoded_only: false }
+    let o_compact: DevEventsOpts = DevEventsOpts { decode: .Json, max_bytes: 65_536u64, is_tail: false, max_count: 16u64, decoded_only: true }
+    let .Ok { value: rl } = format_dev_events_response(raw, o_lossless) else { assert false; return }
+    let .Ok { value: rc } = format_dev_events_response(raw, o_compact) else { assert false; return }
+    assert rl.contains(ok_b64) && !rc.contains(ok_b64)
+    assert rc.contains("\"data_json\":{\"cx\":12,\"cz\":-4}")
+    assert rc.contains("\"data_b64\":\"AP/+\",\"decode_error\":\"invalid_utf8\"")
+    assert rc.contains("\"data_b64\":\"${bad_json_b64}\",\"decode_error\":\"invalid_json\"")
+    assert rc.len() < rl.len()
+
+    let one_raw: str = "{\"next_seq\":2,\"dropped\":0,\"entries\":[{\"seq\":1,\"mod_id\":\"t\",\"tag\":1,\"ts_ns\":10,\"len\":17,\"data_b64\":\"${ok_b64}\"}]}"
+    let tight_lossless: DevEventsOpts = DevEventsOpts { decode: .Json, max_bytes: 95u64, is_tail: false, max_count: 16u64, decoded_only: false }
+    let tight_compact: DevEventsOpts = DevEventsOpts { decode: .Json, max_bytes: 95u64, is_tail: false, max_count: 16u64, decoded_only: true }
+    let .Ok { value: tl } = format_dev_events_response(one_raw, tight_lossless) else { assert false; return }
+    let .Ok { value: tc } = format_dev_events_response(one_raw, tight_compact) else { assert false; return }
+    assert tl.contains("\"truncated\":true") && !tl.contains("\"seq\":1")
+    assert tc.contains("\"truncated\":false") && tc.contains("\"seq\":1") && !tc.contains("data_b64")
+
+    let tj: str = mcp_tools_list_json()
+    assert_valid_json_str(tj)
+    assert tj.contains("\"decoded_only\"")
 }
