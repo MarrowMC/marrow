@@ -272,3 +272,50 @@ test "issue_2614_sim_capture_retains_stage_and_crop_rect" {
         assert Gpu.capture_world_poll(a, mut px) == 12i64 && px[8u64] == 77u8
     }
 }
+
+test "issue_2615_sim_capture_per_owner_rate_limit" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let buf: [u8; 12] = [0u8; 12]
+    provide { SimHost(sim) } {
+        // Default permissive mode allows > 16 sequential captures at t = 0.
+        sim_set_active_mod_slot(sim, 1u16)
+        for i in 0u32..20u32 {
+            let r: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 1u32, 1u32, 0u32)
+            assert r != 0u64
+            assert sim_enqueue_capture_rgba8(sim, 1u32, 1u32, [i.to_u8(), 0u8, 0u8, 255u8])
+            assert Gpu.capture_world_poll(r, mut buf) == 12i64
+        }
+
+        // Enable host-matched 16/s per-slot admission.
+        sim_set_capture_rate_limit(sim, true)
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.time_ns = 5_000_000_000u64 })
+        for i in 0u32..CAPTURE_RATE_LIMIT_PER_SEC {
+            let r: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 1u32, 1u32, 0u32)
+            assert r != 0u64
+            assert sim_enqueue_capture_rgba8(sim, 1u32, 1u32, [i.to_u8(), 0u8, 0u8, 255u8])
+            assert Gpu.capture_world_poll(r, mut buf) == 12i64
+        }
+        // 17th request in the same window is rejected (both standard and rect).
+        assert Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 1u32, 1u32, 0u32) == 0u64
+        assert Gpu.capture_world_request_rect(CAPTURE_STAGE_POST_GUI, 0u32, 0u32, 0u32, 0u32, 1u32, 1u32, 0u32) == 0u64
+
+        // Separate owner slot is unaffected.
+        sim_set_active_mod_slot(sim, 2u16)
+        let r2: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 1u32, 1u32, 0u32)
+        assert r2 != 0u64
+
+        // 1 ns before the 1s boundary: still rejected for slot 1.
+        sim_set_active_mod_slot(sim, 1u16)
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+            st.time_ns = 5_000_000_000u64 + CAPTURE_RATE_WINDOW_NS - 1u64
+        })
+        assert Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 1u32, 1u32, 0u32) == 0u64
+
+        // Exact 1s boundary (now - ts >= RATE_WINDOW_NS): admitted again.
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+            st.time_ns = 5_000_000_000u64 + CAPTURE_RATE_WINDOW_NS
+        })
+        assert Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 1u32, 1u32, 0u32) != 0u64
+    }
+}

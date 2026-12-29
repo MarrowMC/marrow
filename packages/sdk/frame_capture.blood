@@ -37,6 +37,10 @@ pub const CAPTURE_MAX_PAYLOAD_BYTES: u64 = 8u64 + 1024u64 * 1024u64 * 4u64
 pub const CAPTURE_MAX_IN_FLIGHT_PER_SLOT: u32 = 2u32
 /// Maximum concurrent tracked captures across all mod slots.
 pub const CAPTURE_MAX_IN_FLIGHT_TOTAL: u32 = 8u32
+/// Host sliding-window length in nanoseconds for per-slot capture rate admission (1 second).
+pub const CAPTURE_RATE_WINDOW_NS: u64 = 1_000_000_000u64
+/// Maximum accepted capture requests per mod slot within `CAPTURE_RATE_WINDOW_NS` (matches `Mc264FrameReadback`).
+pub const CAPTURE_RATE_LIMIT_PER_SEC: u32 = 16u32
 /// Fixed wire byte length of an `OP_GPU_CAPTURE_WORLD_REQUEST` request.
 pub const CAPTURE_REQ_WIRE_BYTES: u64 = 20u64
 /// Fixed wire byte length of an `OP_GPU_CAPTURE_WORLD_REQUEST_RECT` request.
@@ -479,6 +483,9 @@ pub struct SimFrameCaptureState {
     pub look_sens_by_slot: Vec<(u32, f32)>
     /// Composed multiplicative look-sensitivity scale clamped to `[0.01, 4.0]`.
     pub look_sensitivity_scale: f32
+    /// When `true`, enforces `CAPTURE_RATE_LIMIT_PER_SEC` per `CAPTURE_RATE_WINDOW_NS` per mod slot (default `false`).
+    pub rate_limit_enabled: bool = false
+    priv rate_timestamps: Vec<(u32, u64)>
 }
 
 /// Creates an empty `SimFrameCaptureState`.
@@ -492,7 +499,21 @@ pub fn SimFrameCaptureState.new() -> SimFrameCaptureState {
         ui_mesh_draws_this_frame: 0u64,
         look_sens_by_slot: Vec.new<(u32, f32)>(),
         look_sensitivity_scale: 1.0f32,
+        rate_limit_enabled: false,
+        rate_timestamps: Vec.new<(u32, u64)>(),
     }
+}
+
+/// Enables or disables host-matched per-slot capture rate admission (`16` requests per
+/// `CAPTURE_RATE_WINDOW_NS` on `SimState.time_ns`) in `SimHost`. Defaults to `false` so
+/// pure pixel tests stay permissive; disabling clears recorded timestamps.
+pub fn sim_set_capture_rate_limit(s: std.sync.Shared<std.sync.Mutex<SimState>>, enabled: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.frame_capture.rate_limit_enabled = enabled
+        if !enabled {
+            st.frame_capture.rate_timestamps.clear()
+        }
+    })
 }
 
 @budget(max_heap_allocs: 0)
@@ -648,6 +669,8 @@ priv fn fc_enqueue_request_locked(
     max_w: u32,
     max_h: u32,
     flags: u32,
+    now_ns: u64,
+    use_clock: bool,
 ) -> u64 {
     if fc.captures.len() >= CAPTURE_MAX_IN_FLIGHT_TOTAL.to_u64() {
         return 0u64
@@ -662,6 +685,25 @@ priv fn fc_enqueue_request_locked(
     }
     if sc >= CAPTURE_MAX_IN_FLIGHT_PER_SLOT {
         return 0u64
+    }
+    if fc.rate_limit_enabled && use_clock {
+        let ri: u64 = 0u64
+        let recent: u32 = 0u32
+        while ri < fc.rate_timestamps.len() {
+            let (rs, ts): (u32, u64) = fc.rate_timestamps[ri]
+            if rs == slot {
+                if now_ns < ts || now_ns - ts >= CAPTURE_RATE_WINDOW_NS {
+                    let _ = try fc.rate_timestamps.swap_remove(ri)
+                    continue
+                }
+                recent += 1u32
+            }
+            ri += 1u64
+        }
+        if recent >= CAPTURE_RATE_LIMIT_PER_SEC {
+            return 0u64
+        }
+        fc.rate_timestamps.push((slot, now_ns))
     }
     let id: u64 = fc.next_req_id
     fc.next_req_id = if id == std.u64.MAX { 1u64 } else { id + 1u64 }
@@ -710,7 +752,25 @@ pub fn sim_capture_world_request_locked(
     if !capture_world_req_valid(stage, crop_mode, max_w, max_h, flags) {
         return 0u64
     }
-    fc_enqueue_request_locked(mut fc, slot, stage, crop_mode, 0u32, 0u32, 0u32, 0u32, max_w, max_h, flags)
+    fc_enqueue_request_locked(mut fc, slot, stage, crop_mode, 0u32, 0u32, 0u32, 0u32, max_w, max_h, flags, 0u64, false)
+}
+
+/// Applies `Gpu.capture_world_request` into `fc` for `slot` at simulated timestamp `now_ns`,
+/// honoring `fc.rate_limit_enabled` when enabled.
+pub fn sim_capture_world_request_at_locked(
+    mut fc: SimFrameCaptureState,
+    slot: u32,
+    stage: u32,
+    crop_mode: u32,
+    max_w: u32,
+    max_h: u32,
+    flags: u32,
+    now_ns: u64,
+) -> u64 {
+    if !capture_world_req_valid(stage, crop_mode, max_w, max_h, flags) {
+        return 0u64
+    }
+    fc_enqueue_request_locked(mut fc, slot, stage, crop_mode, 0u32, 0u32, 0u32, 0u32, max_w, max_h, flags, now_ns, true)
 }
 
 /// Applies `Gpu.capture_world_request_rect` into `fc` for `slot`, preserving `stage`,
@@ -722,7 +782,20 @@ pub fn sim_capture_world_request_rect_locked(
     if !capture_world_rect_req_valid(stage, x, y, w, h, max_w, max_h, flags) {
         return 0u64
     }
-    fc_enqueue_request_locked(mut fc, slot, stage, CAPTURE_CROP_RECT, x, y, w, h, max_w, max_h, flags)
+    fc_enqueue_request_locked(mut fc, slot, stage, CAPTURE_CROP_RECT, x, y, w, h, max_w, max_h, flags, 0u64, false)
+}
+
+/// Applies `Gpu.capture_world_request_rect` into `fc` for `slot` at simulated timestamp `now_ns`,
+/// honoring `fc.rate_limit_enabled` when enabled.
+pub fn sim_capture_world_request_rect_at_locked(
+    mut fc: SimFrameCaptureState, slot: u32,
+    stage: u32, x: u32, y: u32, w: u32, h: u32, max_w: u32, max_h: u32, flags: u32,
+    now_ns: u64,
+) -> u64 {
+    if !capture_world_rect_req_valid(stage, x, y, w, h, max_w, max_h, flags) {
+        return 0u64
+    }
+    fc_enqueue_request_locked(mut fc, slot, stage, CAPTURE_CROP_RECT, x, y, w, h, max_w, max_h, flags, now_ns, true)
 }
 
 /// Returns a FIFO-ordered snapshot of active capture requests owned by `slot` from a locked state.
@@ -869,6 +942,14 @@ pub fn sim_frame_capture_clear_slot_locked(mut fc: SimFrameCaptureState, slot: u
             fc_remove_capture_ordered(mut fc.captures, i)
         } else {
             i += 1u64
+        }
+    }
+    let ri: u64 = 0u64
+    while ri < fc.rate_timestamps.len() {
+        if fc.rate_timestamps[ri].0 == slot {
+            let _ = try fc.rate_timestamps.swap_remove(ri)
+        } else {
+            ri += 1u64
         }
     }
     let _s: bool = sim_set_look_sensitivity_locked(mut fc, slot, 1.0f32)

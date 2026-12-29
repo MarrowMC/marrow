@@ -5417,7 +5417,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u64 }
             let slot: u32 = st.active_mod_slot.to_u32()
-            sim_capture_world_request_locked(mut st.frame_capture, slot, stage, crop_mode, max_w, max_h, flags)
+            let now_ns: u64 = st.time_ns
+            sim_capture_world_request_at_locked(mut st.frame_capture, slot, stage, crop_mode, max_w, max_h, flags, now_ns)
         })
     }
     fn capture_world_poll(req_id: u64, mut out_rgba: [u8]) -> i64 {
@@ -5462,7 +5463,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u64 }
             let slot: u32 = st.active_mod_slot.to_u32()
-            sim_capture_world_request_rect_locked(mut st.frame_capture, slot, stage, x, y, w, h, max_w, max_h, flags)
+            let now_ns: u64 = st.time_ns
+            sim_capture_world_request_rect_at_locked(mut st.frame_capture, slot, stage, x, y, w, h, max_w, max_h, flags, now_ns)
         })
     }
     fn set_held_canvas(hand: u8, tex_id: u32, frame_tex_id: u32, mode: u8, scale: f32, stack_count: u8) -> bool {
