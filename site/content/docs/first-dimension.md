@@ -132,7 +132,8 @@ Mod {
     side: .Both
     mc: ["26.4.1"]
     caps: [.Assets, .Gen, .WorldRead, .WorldWrite]
-    hooks: [.Init, .ChunkGen, .ServerTick]
+    // Add .Init, .ChunkGen, and .ServerTick once you define on_init, on_chunk_gen, and on_server_tick.
+    hooks: []
     deps: []
 }
 

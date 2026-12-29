@@ -285,7 +285,8 @@ Mod {
     side: .Both
     mc: ["26.4.1"]
     caps: [.Assets]
-    hooks: [.Init]
+    // Add .Init once you define on_init (register_content is harvested automatically by fuse).
+    hooks: []
     deps: []
 }
 ```

@@ -17,7 +17,7 @@ Keep the shrine loader, palette map, and loot table in `ember/shrine.blood`. Sto
 
 :::files
 - `ember/`
-  - `marrow.blood` Mod manifest (`caps: [.Assets, .Gen]`, `hooks: [.Init, .ChunkGen]`)
+  - `marrow.blood` Mod manifest (`caps: [.Assets, .Gen]`, `hooks: []`)
   - `package.blood` Depends on `schematic`, `worldgen`, and `content`
   - `shrine.blood` Decodes `.schem`/`.nbt`, rotates, anchors to terrain, and rolls loot
   - `shrine_tests.blood` Tests round-trip decode, 90-degree rotation, halo overflow, and loot
@@ -158,7 +158,8 @@ Mod {
     side: .Both
     mc: ["26.4.1"]
     caps: [.Assets, .Gen]
-    hooks: [.Init, .ChunkGen]
+    // Add .Init and .ChunkGen once you define on_init and on_chunk_gen.
+    hooks: []
     deps: []
 }
 
