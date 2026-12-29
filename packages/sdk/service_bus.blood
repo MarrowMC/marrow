@@ -523,6 +523,18 @@ pub struct SimServiceReply {
     pub bytes: Vec<u8>
 }
 
+/// One canned response registered for an exact `(service_hash, op, req)` triple in `SimHost`.
+pub struct SimServiceRequestReply {
+    /// Target `service_hash`.
+    pub service_hash: u64
+    /// Target `op` code.
+    pub op: u16
+    /// Exact request payload bytes required to match this entry.
+    pub req: Vec<u8>
+    /// Canned response bytes returned by `Core.service_call`.
+    pub bytes: Vec<u8>
+}
+
 /// One recorded `Core.service_call` or `Core.service_emit` invocation in `SimHost`.
 pub struct SimServiceCallRecord {
     /// `true` for `Core.service_emit`, `false` for `Core.service_call`.
@@ -574,6 +586,8 @@ pub struct SimServiceBusState {
     pub services: Vec<u64>
     /// Canned `Core.service_call` replies.
     pub replies: Vec<SimServiceReply>
+    /// Canned `Core.service_call` replies matched by exact `(service_hash, op, req)` bytes.
+    pub request_replies: Vec<SimServiceRequestReply>
     /// Distinct topics with at least one active subscriber via `Core.service_subscribe`.
     pub subscribed_topics: Vec<u64>
     /// Active per-slot topic subscriptions (capped by `SERVICE_MAX_TOPICS_PER_SLOT` and `SERVICE_MAX_TOPICS_TOTAL`).
@@ -593,6 +607,7 @@ pub fn sim_service_bus_state_new() -> SimServiceBusState {
     SimServiceBusState {
         services: Vec.new<u64>()
         replies: Vec.new<SimServiceReply>()
+        request_replies: Vec.new<SimServiceRequestReply>()
         subscribed_topics: Vec.new<u64>()
         topic_subs: Vec.new<SimTopicSub>()
         topic_replies: Vec.new<SimTopicReply>()
@@ -646,6 +661,63 @@ pub fn sim_register_service_reply(
     })
 }
 
+/// Registers a simulated service reply matched by exact `(svc_hash, op, req)` bytes on `SimHost`.
+/// Exact request-byte fixtures take precedence over `(svc_hash, op)` and wildcard-op fixtures.
+/// Re-registering the same triple replaces only that entry. Returns `false` when `svc_hash == 0`
+/// or when `req` or `reply` exceeds `SERVICE_MAX_IO_BYTES`.
+pub fn sim_register_service_reply_for_request(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    svc_hash: u64,
+    op: u16,
+    req: [u8],
+    reply: [u8],
+) -> bool {
+    if svc_hash == 0u64 || req.len() > SERVICE_MAX_IO_BYTES || reply.len() > SERVICE_MAX_IO_BYTES {
+        return false
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        let req_copy: Vec<u8> = sbs_clone_bytes(req)
+        let rep_copy: Vec<u8> = sbs_clone_bytes(reply)
+        if !st.service_bus.services.contains(svc_hash) {
+            st.service_bus.services.push(svc_hash)
+        }
+        let i: u64 = 0u64
+        while i < st.service_bus.request_replies.len() {
+            if st.service_bus.request_replies[i].service_hash == svc_hash
+                && st.service_bus.request_replies[i].op == op
+                && std.bytes.eq(st.service_bus.request_replies[i].req.view_of(), req_copy.view_of())
+            {
+                st.service_bus.request_replies[i].bytes = move rep_copy
+                return
+            }
+            i += 1u64
+        }
+        st.service_bus.request_replies.push(SimServiceRequestReply {
+            service_hash: svc_hash
+            op: op
+            req: move req_copy
+            bytes: move rep_copy
+        })
+    })
+    true
+}
+
+priv fn sbs_copy_reply(src: [u8], mut out: [u8]) -> i64 {
+    let rlen: u64 = src.len()
+    if rlen > SERVICE_MAX_IO_BYTES || rlen > out.len() {
+        if out.len() >= 4u64 {
+            let need: u32 = if rlen > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { rlen.to_u32() }
+            wire.put_u32_le(mut out, 0u64, need)
+        }
+        return SERVICE_ERR_TOO_SMALL
+    }
+    let k: u64 = 0u64
+    while k < rlen {
+        out[k] = src[k]
+        k += 1u64
+    }
+    rlen.to_i64()
+}
 /// Registers a simulated service error status (such as `SERVICE_ERR_TRAPPED`) for `(svc_hash, op)`.
 pub fn sim_register_service_error(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
@@ -748,6 +820,16 @@ pub fn sim_service_call_locked(mut st: SimState, svc_hash: u64, op: u16, req: [u
     if !st.service_bus.services.contains(svc_hash) {
         return SERVICE_ERR_NOT_FOUND
     }
+    let ri: u64 = 0u64
+    while ri < st.service_bus.request_replies.len() {
+        if st.service_bus.request_replies[ri].service_hash == svc_hash
+            && st.service_bus.request_replies[ri].op == op
+            && std.bytes.eq(st.service_bus.request_replies[ri].req.view_of(), req)
+        {
+            return sbs_copy_reply(st.service_bus.request_replies[ri].bytes.view_of(), mut out)
+        }
+        ri += 1u64
+    }
     let found: Option<u64> = .None
     let i: u64 = 0u64
     while i < st.service_bus.replies.len() {
@@ -769,20 +851,7 @@ pub fn sim_service_call_locked(mut st: SimState, svc_hash: u64, op: u16, req: [u
     if err < 0i64 {
         return err
     }
-    let rlen: u64 = st.service_bus.replies[idx].bytes.len()
-    if rlen > SERVICE_MAX_IO_BYTES || rlen > out.len() {
-        if out.len() >= 4u64 {
-            let need: u32 = if rlen > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { rlen.to_u32() }
-            wire.put_u32_le(mut out, 0u64, need)
-        }
-        return SERVICE_ERR_TOO_SMALL
-    }
-    let k: u64 = 0u64
-    while k < rlen {
-        out[k] = st.service_bus.replies[idx].bytes[k]
-        k += 1u64
-    }
-    rlen.to_i64()
+    sbs_copy_reply(st.service_bus.replies[idx].bytes.view_of(), mut out)
 }
 
 /// Executes `Core.service_subscribe` against a locked `SimState`.

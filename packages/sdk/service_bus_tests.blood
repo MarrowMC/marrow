@@ -255,3 +255,56 @@ test "service_bus_issue_2740_list_data_resources_enforces_4mib_limit" {
         assert out[0u64] == 0x5Au8 && out[7u64] == 0x5Au8
     }
 }
+
+test "service_bus_issue_2752_reply_matched_by_request_bytes" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let svc: u64 = service_hash("demo.atlas.v1")
+
+    // Reject hash 0 and oversized req/reply without registering the service.
+    let too_big: Vec<u8> = Vec.filled<u8>(SERVICE_MAX_IO_BYTES + 1u64, 0x11u8)
+    assert !sim_register_service_reply_for_request(s, 0u64, 1u16, [0u8], "ok")
+    assert !sim_register_service_reply_for_request(s, svc, 1u16, too_big.view_of(), "ok")
+    assert !sim_register_service_reply_for_request(s, svc, 1u16, [0u8], too_big.view_of())
+    provide { SimHost(s) } {
+        assert !Core.service_exists(svc)
+    }
+
+    // Register opcode fallback plus exact request-keyed pages 0 and 15.
+    sim_register_service_reply(s, svc, 1u16, "fallback")
+    assert sim_register_service_reply_for_request(s, svc, 1u16, [0u8], "page-0")
+    assert sim_register_service_reply_for_request(s, svc, 1u16, [15u8], "page-15")
+
+    provide { SimHost(s) } {
+        let out: [u8; 16] = [0u8; 16]
+        // Fetch 15, 0, 0, 15 in order.
+        assert Core.service_call(svc, 1u16, [15u8], mut out) == 7i64
+        assert std.bytes.eq(out[0u64..7u64], "page-15")
+        assert Core.service_call(svc, 1u16, [0u8], mut out) == 6i64
+        assert std.bytes.eq(out[0u64..6u64], "page-0")
+        assert Core.service_call(svc, 1u16, [0u8], mut out) == 6i64
+        assert std.bytes.eq(out[0u64..6u64], "page-0")
+        assert Core.service_call(svc, 1u16, [15u8], mut out) == 7i64
+        assert std.bytes.eq(out[0u64..7u64], "page-15")
+
+        // Unmatched request hits the existing opcode fallback.
+        assert Core.service_call(svc, 1u16, [7u8], mut out) == 8i64
+        assert std.bytes.eq(out[0u64..8u64], "fallback")
+
+        // Size probe works identically for request-keyed replies.
+        let small: [u8; 4] = [0u8; 4]
+        assert Core.service_call(svc, 1u16, [15u8], mut small) == SERVICE_ERR_TOO_SMALL
+        assert service_needed_len(small) == 7u32
+
+        // Re-registering the same triple replaces only that entry.
+        assert sim_register_service_reply_for_request(s, svc, 1u16, [0u8], "page-0-v2")
+        assert Core.service_call(svc, 1u16, [0u8], mut out) == 9i64
+        assert std.bytes.eq(out[0u64..9u64], "page-0-v2")
+        assert Core.service_call(svc, 1u16, [15u8], mut out) == 7i64
+        assert std.bytes.eq(out[0u64..7u64], "page-15")
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.service_bus.request_replies.len() == 2u64
+        assert st.service_bus.calls.len() == 8u64
+    })
+}
