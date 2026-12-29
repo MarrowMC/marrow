@@ -1014,3 +1014,60 @@ test "issue_3290_cursor_and_selection_multibyte_and_unaligned" {
         }
     }
 }
+
+test "issue_3291_delta_undo_redo_memory_selection_and_multibyte" {
+    let t: TextEditController = TextEditController.new()
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4064u64)
+    for _i in 0u64..4064u64 { b.push_byte(0x61u8) }
+    let init: str = try { b.to_str()? } catch { std.Malformed { .. } => "" }
+    TextEditController.set_text(mut t, init)
+    for _i in 0u64..32u64 {
+        assert TextEditController.on_char(mut t, 0x62u32)
+    }
+    let undo_bytes: u64 = 0u64
+    for i in 0u64..t.undo_stack.items.len() {
+        undo_bytes += t.undo_stack.items[i].buf.len()
+    }
+    assert undo_bytes == 0u64
+    for _i in 0u64..32u64 {
+        assert TextEditController.undo(mut t)
+    }
+    assert TextEditController.text(t) == init
+    let redo_bytes: u64 = 0u64
+    for i in 0u64..t.redo_stack.items.len() {
+        redo_bytes += t.redo_stack.items[i].buf.len()
+    }
+    assert redo_bytes == 32u64
+    for _i in 0u64..32u64 {
+        assert TextEditController.redo(mut t)
+    }
+    assert t.buf.len() == 4096u64
+
+    // Reversed-direction selection replacement and multibyte mid-buffer edit restore exact anchor/cursor.
+    TextEditController.set_text(mut t, "ab\u{00E9}cd\u{1F525}ef")
+    t.anchor = 6u64
+    t.cursor = 2u64
+    assert TextEditController.paste(mut t, "\u{2713}")
+    assert TextEditController.text(t) == "ab\u{2713}\u{1F525}ef"
+    assert TextEditController.undo(mut t)
+    assert TextEditController.text(t) == "ab\u{00E9}cd\u{1F525}ef"
+    assert t.anchor == 6u64 && t.cursor == 2u64
+    assert TextEditController.redo(mut t)
+    assert TextEditController.text(t) == "ab\u{2713}\u{1F525}ef"
+    assert t.cursor == 5u64 && t.anchor == 5u64
+
+    // Backspaces and full-buffer replacement undo cleanly.
+    TextEditController.set_text(mut t, "0123456789")
+    for _i in 0u64..5u64 {
+        assert te_test_press(mut t, KEY_BACKSPACE, MOD_NONE) == TextEditAction.Changed
+    }
+    assert TextEditController.text(t) == "01234"
+    assert te_test_press(mut t, KEY_A, MOD_CTRL) == TextEditAction.None
+    assert TextEditController.paste(mut t, "XYZ")
+    assert TextEditController.undo(mut t)
+    assert TextEditController.text(t) == "01234"
+    for _i in 0u64..5u64 {
+        assert TextEditController.undo(mut t)
+    }
+    assert TextEditController.text(t) == "0123456789"
+}

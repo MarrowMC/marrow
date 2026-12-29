@@ -26,14 +26,18 @@ pub enum TextEditAction {
     RequestPaste,
 }
 
-/// Saved buffer bytes and caret/selection offsets inside an undo or redo ring.
+/// Saved reversible splice delta (or full buffer snapshot) and caret/selection offsets
+/// inside an undo or redo ring.
 pub struct TextEditSnapshot {
-    /// Copied UTF-8 buffer bytes at the time the snapshot was recorded.
+    /// Deleted UTF-8 bytes to restore at `offset` (for a delta), or full buffer bytes.
     pub buf: Vec<u8>
-    /// Caret byte offset (always a valid UTF-8 boundary `<= buf.len()`).
+    /// Caret byte offset prior to the edit (always a valid UTF-8 boundary).
     pub cursor: u64
-    /// Selection anchor byte offset (always a valid UTF-8 boundary `<= buf.len()`).
+    /// Selection anchor byte offset prior to the edit (always a valid UTF-8 boundary).
     pub anchor: u64
+    priv is_delta: bool
+    priv offset: u64
+    priv remove_len: u64
 }
 
 /// Bounded ring buffer holding up to `TEXT_EDIT_MAX_HISTORY` (`32`) snapshots.
@@ -83,16 +87,35 @@ priv fn te_slice_to_owned_str(raw: [u8]) -> str {
     }
 }
 
-/// Copies a byte slice into a newly allocated `Vec<u8>`.
+/// Copies a byte slice into a newly allocated `Vec<u8>` (zero allocation when empty).
 priv fn te_clone_bytes(src: [u8]) -> Vec<u8> {
     let n: u64 = src.len()
-    let out: Vec<u8> = Vec.with_capacity<u8>(n)
-    let i: u64 = 0u64
-    while i < n {
-        out.push(src[i])
-        i += 1u64
+    if n == 0u64 {
+        return Vec.new<u8>()
     }
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    out.push_bytes(src)
     out
+}
+
+/// Replaces `buf[start..end]` with `insert`, mutating in place for tail appends/truncations.
+priv fn te_splice_buf(mut buf: Vec<u8>, start: u64, end: u64, insert: [u8]) {
+    let cur_len: u64 = buf.len()
+    if start == cur_len {
+        buf.push_bytes(insert)
+        return
+    }
+    if end == cur_len {
+        buf.truncate(start)
+        buf.push_bytes(insert)
+        return
+    }
+    let next_len: u64 = cur_len - (end - start) + insert.len()
+    let next_buf: Vec<u8> = Vec.with_capacity<u8>(next_len)
+    next_buf.push_bytes(buf[0u64..start])
+    next_buf.push_bytes(insert)
+    next_buf.push_bytes(buf[end..cur_len])
+    buf = move next_buf
 }
 
 /// Returns `true` when `b` is a UTF-8 continuation byte (`0b10xxxxxx`).
@@ -184,12 +207,24 @@ priv fn te_ring_clear(mut r: TextEditRing) {
     r.len = 0u64
 }
 
-/// Pushes a snapshot onto `r`, overwriting the oldest entry when `r.len == TEXT_EDIT_MAX_HISTORY`.
-priv fn te_ring_push(mut r: TextEditRing, buf: [u8], cursor: u64, anchor: u64) {
+/// Pushes a reversible splice delta (or full snapshot) onto `r`, overwriting the oldest
+/// entry when `r.len == TEXT_EDIT_MAX_HISTORY`.
+priv fn te_ring_push_entry(
+    mut r: TextEditRing,
+    buf: [u8],
+    cursor: u64,
+    anchor: u64,
+    is_delta: bool,
+    offset: u64,
+    remove_len: u64,
+) {
     let snap: TextEditSnapshot = TextEditSnapshot {
         buf: te_clone_bytes(buf),
         cursor: cursor,
         anchor: anchor,
+        is_delta: is_delta,
+        offset: offset,
+        remove_len: remove_len,
     }
     if r.len == 0u64 {
         r.head = 0u64
@@ -223,12 +258,15 @@ priv fn te_ring_pop(mut r: TextEditRing) -> Option<TextEditSnapshot> {
     r.len -= 1u64
     let cap: u64 = r.items.len()
     let slot: u64 = (r.head + r.len) % cap
+    let taken: Vec<u8> = std.mem.replace<Vec<u8>>(mut r.items[slot].buf, Vec.new<u8>())
     let copied: TextEditSnapshot = TextEditSnapshot {
-        buf: te_clone_bytes(r.items[slot].buf),
+        buf: move taken,
         cursor: r.items[slot].cursor,
         anchor: r.items[slot].anchor,
+        is_delta: r.items[slot].is_delta,
+        offset: r.items[slot].offset,
+        remove_len: r.items[slot].remove_len,
     }
-    r.items[slot].buf.clear()
     if r.len == 0u64 {
         r.head = 0u64
     }
@@ -469,27 +507,14 @@ priv fn te_replace_range(mut t: TextEditController, lo: u64, hi: u64, insert: [u
     }
     let snap_cursor: u64 = te_clamp_boundary(t.buf, t.cursor)
     let snap_anchor: u64 = te_clamp_boundary(t.buf, t.anchor)
-    te_ring_push(mut t.undo_stack, t.buf, snap_cursor, snap_anchor)
+    let is_delta: bool = del_len < cur_len
+    if is_delta {
+        te_ring_push_entry(mut t.undo_stack, t.buf[start..end], snap_cursor, snap_anchor, true, start, ins_len)
+    } else {
+        te_ring_push_entry(mut t.undo_stack, t.buf, snap_cursor, snap_anchor, false, 0u64, 0u64)
+    }
     te_ring_clear(mut t.redo_stack)
-
-    let next_len: u64 = cur_len - del_len + ins_len
-    let next_buf: Vec<u8> = Vec.with_capacity<u8>(next_len)
-    let i: u64 = 0u64
-    while i < start {
-        next_buf.push(t.buf[i])
-        i += 1u64
-    }
-    let j: u64 = 0u64
-    while j < ins_len {
-        next_buf.push(insert[j])
-        j += 1u64
-    }
-    let k: u64 = end
-    while k < cur_len {
-        next_buf.push(t.buf[k])
-        k += 1u64
-    }
-    t.buf = move next_buf
+    te_splice_buf(mut t.buf, start, end, insert)
     t.cursor = start + ins_len
     t.anchor = t.cursor
 }
@@ -790,8 +815,14 @@ pub fn TextEditController.undo(mut t: TextEditController) -> bool {
     }
     let cur_c: u64 = te_clamp_boundary(t.buf, t.cursor)
     let cur_a: u64 = te_clamp_boundary(t.buf, t.anchor)
-    te_ring_push(mut t.redo_stack, t.buf, cur_c, cur_a)
-    t.buf = move prev.buf
+    if prev.is_delta && prev.offset <= t.buf.len() && prev.remove_len <= t.buf.len() - prev.offset {
+        let rem_end: u64 = prev.offset + prev.remove_len
+        te_ring_push_entry(mut t.redo_stack, t.buf[prev.offset..rem_end], cur_c, cur_a, true, prev.offset, prev.buf.len())
+        te_splice_buf(mut t.buf, prev.offset, rem_end, prev.buf.view_of())
+    } else {
+        te_ring_push_entry(mut t.redo_stack, t.buf, cur_c, cur_a, false, 0u64, 0u64)
+        t.buf = move prev.buf
+    }
     t.cursor = te_clamp_boundary(t.buf, prev.cursor)
     t.anchor = te_clamp_boundary(t.buf, prev.anchor)
     true
@@ -806,8 +837,14 @@ pub fn TextEditController.redo(mut t: TextEditController) -> bool {
     }
     let cur_c: u64 = te_clamp_boundary(t.buf, t.cursor)
     let cur_a: u64 = te_clamp_boundary(t.buf, t.anchor)
-    te_ring_push(mut t.undo_stack, t.buf, cur_c, cur_a)
-    t.buf = move next.buf
+    if next.is_delta && next.offset <= t.buf.len() && next.remove_len <= t.buf.len() - next.offset {
+        let rem_end: u64 = next.offset + next.remove_len
+        te_ring_push_entry(mut t.undo_stack, t.buf[next.offset..rem_end], cur_c, cur_a, true, next.offset, next.buf.len())
+        te_splice_buf(mut t.buf, next.offset, rem_end, next.buf.view_of())
+    } else {
+        te_ring_push_entry(mut t.undo_stack, t.buf, cur_c, cur_a, false, 0u64, 0u64)
+        t.buf = move next.buf
+    }
     t.cursor = te_clamp_boundary(t.buf, next.cursor)
     t.anchor = te_clamp_boundary(t.buf, next.anchor)
     true
