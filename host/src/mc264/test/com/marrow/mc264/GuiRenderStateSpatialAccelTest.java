@@ -836,6 +836,60 @@ public final class GuiRenderStateSpatialAccelTest {
         check(!trimIdx.synced && !trimIdx.hasOversized && trimIdx.layers[0].bounds.length == 256,
             "onReset while !active unsyncs and trims oversized buffers");
 
+        // 11. #3239: Root node and elementStates ArrayList reuse across reset(), null on empty
+        // frame, child/up cleared, oversized list dropped, distinct states isolated, and pool
+        // cleared when disabled.
+        setSpatialEnabled(true);
+        GuiRenderState poolA = new GuiRenderState();
+        GuiRenderState poolB = new GuiRenderState();
+        GuiRenderStateAccess accA = (GuiRenderStateAccess) poolA;
+        GuiRenderStateAccess accB = (GuiRenderStateAccess) poolB;
+        DummyElement e0 = new DummyElement(new ScreenRectangle(0, 0, 10, 10));
+        DummyElement e1 = new DummyElement(new ScreenRectangle(0, 0, 10, 10));
+        addElem(poolA, e0);
+        addElem(poolA, e1); // overlaps -> creates up node
+        Object rootA1 = ((List<?>) fStrata.get(poolA)).get(0);
+        Object listA1 = fNodeElements.get(rootA1);
+        check(fNodeUp.get(rootA1) != null, "rootA1 has child up node before reset");
+        poolA.nextStratum();
+        poolA.blurBeforeThisStratum();
+        Object rootA1s2 = accA.marrow$getCurrentNode();
+        poolA.reset();
+        Object rootA2 = accA.marrow$getCurrentNode();
+        check(rootA2 == rootA1, "stratum 0 root node reused across reset");
+        check(fNodeUp.get(rootA2) == null, "reused root clears up link");
+        check(fNodeElements.get(rootA2) == null, "reused root keeps elementStates null when empty");
+        check(fFirstAfterBlur.getInt(poolA) == Integer.MAX_VALUE, "blur boundary resets to MAX_VALUE");
+        // Use disjoint bounds so vanilla's preserved lastElementBounds does not trigger up().
+        DummyElement e2 = new DummyElement(new ScreenRectangle(50, 50, 10, 10));
+        addElem(poolA, e2);
+        check(fNodeElements.get(rootA2) == listA1 && ((List<?>) listA1).size() == 1,
+            "reused root reuses cleared elementStates ArrayList");
+        poolA.nextStratum();
+        check(accA.marrow$getCurrentNode() == rootA1s2, "stratum 1 root node reused in order");
+        poolB.reset();
+        check(accB.marrow$getCurrentNode() != rootA1 && accB.marrow$getCurrentNode() != rootA1s2,
+            "distinct GuiRenderState instances never share pooled root nodes");
+        // Oversized element list (> MAX_RETAINED_ELEMENT_LIST) is dropped on reset.
+        poolA.reset();
+        for (int i = 0; i <= GuiRenderStateSpatialAccel.MAX_RETAINED_ELEMENT_LIST; i++) {
+            mNodeAddGuiElement.invoke(accA.marrow$getCurrentNode(), e0);
+        }
+        Object hugeList = fNodeElements.get(accA.marrow$getCurrentNode());
+        poolA.reset();
+        DummyElement e3 = new DummyElement(new ScreenRectangle(100, 100, 10, 10));
+        addElem(poolA, e3);
+        check(fNodeElements.get(accA.marrow$getCurrentNode()) != hugeList,
+            "oversized elementStates list is dropped on reset");
+        // Disabling drops pooled roots and allocates a fresh root on reset.
+        Object beforeDisable = accA.marrow$getCurrentNode();
+        setSpatialEnabled(false);
+        poolA.reset();
+        check(accA.marrow$getCurrentNode() != beforeDisable, "disabled reset does not reuse root node");
+        GuiRenderStateSpatialAccel.SpatialIndex idxA =
+            (GuiRenderStateSpatialAccel.SpatialIndex) accA.marrow$getSpatialIndex();
+        check(idxA.pooledRootCount == 0, "disabled reset clears pooled root nodes");
+
         String summary = GuiRenderStateSpatialAccel.statsSummary();
         check(summary.startsWith("[marrow-accel] gui_spatial "), "statsSummary format: " + summary);
         System.out.println("[GuiRenderStateSpatialAccelTest:agent-run] PASS (" + checks + " checks) " + summary);

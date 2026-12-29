@@ -3,7 +3,9 @@ package com.marrow.mc264;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.Mc264SceneHooks.GuiNodeAccess;
 import com.marrow.hostcore.Mc264SceneHooks.GuiRenderStateAccess;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.renderer.state.gui.BlitRenderState;
@@ -265,6 +267,76 @@ public final class GuiRenderStateSpatialAccel {
         }
     }
 
+    /** Maximum recycled stratum root {@code GuiRenderState$Node} instances retained per state. */
+    static final int MAX_POOLED_ROOT_NODES = 8;
+    /** Maximum {@code elementStates} list size recycled onto a pooled root node. */
+    static final int MAX_RETAINED_ELEMENT_LIST = 2048;
+
+    /**
+     * Clears {@code current} (releasing all element references) and returns it for reuse when it
+     * is a plain {@link ArrayList} at or below {@code maxRetained}; otherwise drops it.
+     */
+    public static List<?> recycleElementList(List<?> current, List<?> existingCached, int maxRetained) {
+        if (current == null) {
+            return existingCached;
+        }
+        int sz = current.size();
+        current.clear();
+        if (sz <= maxRetained && current.getClass() == ArrayList.class) {
+            return current;
+        }
+        return null;
+    }
+
+    /** Hooked at {@code HEAD} of {@code GuiRenderState.nextStratum()} to reuse a pooled root node. */
+    public static Object pollRootNode(GuiRenderState state) {
+        if (!active || state.getClass() != GuiRenderState.class) {
+            return null;
+        }
+        SpatialIndex idx = (SpatialIndex) ((GuiRenderStateAccess) state).marrow$getSpatialIndex();
+        if (idx == null || idx.pooledRootCount == 0) {
+            return null;
+        }
+        int top = --idx.pooledRootCount;
+        GuiNodeAccess node = idx.pooledRoots[top];
+        idx.pooledRoots[top] = null;
+        return node;
+    }
+
+    /** Hooked at {@code HEAD} of {@code GuiRenderState.reset()} before {@code strata.clear()}. */
+    public static void onBeforeReset(GuiRenderState state) {
+        refreshActive();
+        if (state.getClass() != GuiRenderState.class) {
+            return;
+        }
+        GuiRenderStateAccess acc = (GuiRenderStateAccess) state;
+        SpatialIndex idx = (SpatialIndex) acc.marrow$getSpatialIndex();
+        if (idx == null) {
+            return;
+        }
+        if (!active) {
+            idx.clearPooledRoots();
+            return;
+        }
+        List<?> strata = (List<?>) acc.marrow$getStrata();
+        if (strata == null || strata.isEmpty()) {
+            return;
+        }
+        int room = MAX_POOLED_ROOT_NODES - idx.pooledRootCount;
+        if (room <= 0) {
+            return;
+        }
+        // Push in reverse so stratum 0 is popped first on the next frame's reset -> nextStratum().
+        int take = Math.min(strata.size(), room);
+        for (int i = take - 1; i >= 0; i--) {
+            Object o = strata.get(i);
+            if (o instanceof GuiNodeAccess na && na.marrow$parent() == null) {
+                na.marrow$resetForReuse(MAX_RETAINED_ELEMENT_LIST);
+                idx.pooledRoots[idx.pooledRootCount++] = na;
+            }
+        }
+    }
+
     /** Hooked at {@code TAIL} of {@code GuiRenderState.reset()}. */
     public static void onReset(GuiRenderState state) {
         refreshActive();
@@ -275,6 +347,7 @@ public final class GuiRenderStateSpatialAccel {
         SpatialIndex idx = (SpatialIndex) acc.marrow$getSpatialIndex();
         if (!active) {
             if (idx != null) {
+                idx.clearPooledRoots();
                 if (idx.synced) {
                     idx.unsync();
                 }
@@ -425,6 +498,16 @@ public final class GuiRenderStateSpatialAccel {
         int layerCount;
         GuiNodeAccess[] nodes = new GuiNodeAccess[INITIAL_LAYER_CAP];
         NodeLayer[] layers = new NodeLayer[INITIAL_LAYER_CAP];
+        final GuiNodeAccess[] pooledRoots = new GuiNodeAccess[MAX_POOLED_ROOT_NODES];
+        int pooledRootCount;
+
+        void clearPooledRoots() {
+            int n = this.pooledRootCount;
+            if (n > 0) {
+                Arrays.fill(this.pooledRoots, 0, n, null);
+                this.pooledRootCount = 0;
+            }
+        }
 
         // Power-of-two shift parameters for branchless 8x8 tile grid mapping (updated only on empty stratum).
         int gridW;

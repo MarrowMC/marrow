@@ -57,12 +57,15 @@ public final class Mc264SceneHooks {
 
         /** Updates {@code GuiRenderState.current}. */
         void marrow$setCurrentNode(Object node);
+
+        /** Returns {@code GuiRenderState.strata}. */
+        Object marrow$getStrata();
     }
 
     /**
      * Zero-reflection accessor interface injected onto {@code GuiRenderState$Node} so
      * {@code GuiRenderStateSpatialAccel} tags active-stratum nodes with a primitive epoch/layer
-     * pair and reads {@code parent}/{@code up} directly.
+     * pair, reads {@code parent}/{@code up} directly, and resets pooled root nodes on frame reset.
      */
     public interface GuiNodeAccess {
         /** Returns packed {@code (epoch << 24) | layerIndex}, or {@code 0L} when untagged. */
@@ -76,6 +79,9 @@ public final class Mc264SceneHooks {
 
         /** Returns {@code GuiRenderState$Node.up}. */
         Object marrow$up();
+
+        /** Clears child links and draw-state references, caching a bounded empty element list. */
+        void marrow$resetForReuse(int maxRetainedElements);
     }
 
     public static final String BRIDGE_ENTITY_CULL = "com/marrow/mc264/EntityCullBridge";
@@ -107,6 +113,7 @@ public final class Mc264SceneHooks {
         "com/marrow/hostcore/Mc264SceneHooks$GuiNodeAccess";
     private static final String FIELD_SPATIAL_INDEX = "marrow$spatialIndex";
     private static final String FIELD_SPATIAL_TAG = "marrow$spatialTag";
+    private static final String FIELD_CACHED_ELEMENTS = "marrow$cachedElements";
 
     // Initialize ConstantDescs before MethodTypeDesc.ofDescriptor to avoid JDK 25's
     // PrimitiveClassDescImpl <-> ConstantDescs static-initializer ordering cycle.
@@ -942,23 +949,61 @@ public final class Mc264SceneHooks {
                     }
                     if ("nextStratum".equals(name) && "()V".equals(desc)) {
                         matched[2] = true;
-                        cb.transformMethod(mm, MethodTransform.transformingCode((code, el) -> {
-                            if (el instanceof ReturnInstruction) {
+                        MethodTypeDesc pollDesc = MethodTypeDesc.of(ConstantDescs.CD_Object, CD_GUI_RENDER_STATE);
+                        MethodTypeDesc listAddDesc = MethodTypeDesc.of(ConstantDescs.CD_boolean, ConstantDescs.CD_Object);
+                        cb.transformMethod(mm, MethodTransform.transformingCode(new CodeTransform() {
+                            @Override
+                            public void atStart(CodeBuilder code) {
+                                Label fallback = code.newLabel();
+                                int slot = code.allocateLocal(TypeKind.REFERENCE);
+                                code.aload(0);
+                                code.invokestatic(CD_GUI_SPATIAL, "pollRootNode", pollDesc);
+                                code.dup();
+                                code.astore(slot);
+                                code.ifnull(fallback);
+                                code.aload(0);
+                                code.aload(slot);
+                                code.checkcast(CD_GUI_RENDER_STATE_NODE);
+                                code.putfield(CD_GUI_RENDER_STATE, "current", CD_GUI_RENDER_STATE_NODE);
+                                code.aload(0);
+                                code.getfield(CD_GUI_RENDER_STATE, "strata", CD_LIST);
+                                code.aload(slot);
+                                code.invokeinterface(CD_LIST, "add", listAddDesc);
+                                code.pop();
                                 code.aload(0);
                                 code.invokestatic(CD_GUI_SPATIAL, "onNextStratum", MTD_GUI_STATE_VOID);
+                                code.return_();
+                                code.labelBinding(fallback);
                             }
-                            code.with(el);
+
+                            @Override
+                            public void accept(CodeBuilder code, CodeElement el) {
+                                if (el instanceof ReturnInstruction) {
+                                    code.aload(0);
+                                    code.invokestatic(CD_GUI_SPATIAL, "onNextStratum", MTD_GUI_STATE_VOID);
+                                }
+                                code.with(el);
+                            }
                         }));
                         return;
                     }
                     if ("reset".equals(name) && "()V".equals(desc)) {
                         matched[3] = true;
-                        cb.transformMethod(mm, MethodTransform.transformingCode((code, el) -> {
-                            if (el instanceof ReturnInstruction) {
+                        cb.transformMethod(mm, MethodTransform.transformingCode(new CodeTransform() {
+                            @Override
+                            public void atStart(CodeBuilder code) {
                                 code.aload(0);
-                                code.invokestatic(CD_GUI_SPATIAL, "onReset", MTD_GUI_STATE_VOID);
+                                code.invokestatic(CD_GUI_SPATIAL, "onBeforeReset", MTD_GUI_STATE_VOID);
                             }
-                            code.with(el);
+
+                            @Override
+                            public void accept(CodeBuilder code, CodeElement el) {
+                                if (el instanceof ReturnInstruction) {
+                                    code.aload(0);
+                                    code.invokestatic(CD_GUI_SPATIAL, "onReset", MTD_GUI_STATE_VOID);
+                                }
+                                code.with(el);
+                            }
                         }));
                         return;
                     }
@@ -1057,6 +1102,16 @@ public final class Mc264SceneHooks {
                         code.return_();
                     }
                 );
+                cb.withMethodBody(
+                    "marrow$getStrata",
+                    MethodTypeDesc.of(ConstantDescs.CD_Object),
+                    ClassFile.ACC_PUBLIC,
+                    code -> {
+                        code.aload(0);
+                        code.getfield(CD_GUI_RENDER_STATE, "strata", CD_LIST);
+                        code.areturn();
+                    }
+                );
             }
         });
         requireAll(CLS_GUI_RENDER_STATE, matched,
@@ -1076,14 +1131,52 @@ public final class Mc264SceneHooks {
             "Lnet/minecraft/client/renderer/state/gui/GuiRenderState$Node;");
         requireField(model, CLS_GUI_RENDER_STATE_NODE, "up",
             "Lnet/minecraft/client/renderer/state/gui/GuiRenderState$Node;");
+        requireField(model, CLS_GUI_RENDER_STATE_NODE, "elementStates", "Ljava/util/List;");
+        requireField(model, CLS_GUI_RENDER_STATE_NODE, "glyphStates", "Ljava/util/List;");
+        requireField(model, CLS_GUI_RENDER_STATE_NODE, "itemStates", "Ljava/util/List;");
+        requireField(model, CLS_GUI_RENDER_STATE_NODE, "textStates", "Ljava/util/List;");
+        requireField(model, CLS_GUI_RENDER_STATE_NODE, "picturesInPictureStates", "Ljava/util/List;");
 
         boolean[] sawIfaces = { false };
-        return cf.transformClass(model, new ClassTransform() {
+        boolean[] sawAddElem = { false };
+        byte[] out = cf.transformClass(model, new ClassTransform() {
             @Override
             public void accept(ClassBuilder cb, ClassElement ce) {
                 if (ce instanceof Interfaces inf) {
                     sawIfaces[0] = true;
                     emitInterfacesWith(cb, inf, CD_GUI_NODE_ACCESS);
+                    return;
+                }
+                if (ce instanceof MethodModel mm && mm.code().isPresent()
+                    && "addGuiElement".equals(mm.methodName().stringValue())
+                    && "(Lnet/minecraft/client/renderer/state/gui/GuiElementRenderState;)V"
+                        .equals(mm.methodType().stringValue())) {
+                    sawAddElem[0] = true;
+                    cb.transformMethod(mm, MethodTransform.transformingCode(new CodeTransform() {
+                        @Override
+                        public void atStart(CodeBuilder code) {
+                            Label done = code.newLabel();
+                            code.aload(0);
+                            code.getfield(CD_GUI_RENDER_STATE_NODE, "elementStates", CD_LIST);
+                            code.ifnonnull(done);
+                            code.aload(0);
+                            code.getfield(CD_GUI_RENDER_STATE_NODE, FIELD_CACHED_ELEMENTS, CD_LIST);
+                            code.ifnull(done);
+                            code.aload(0);
+                            code.aload(0);
+                            code.getfield(CD_GUI_RENDER_STATE_NODE, FIELD_CACHED_ELEMENTS, CD_LIST);
+                            code.putfield(CD_GUI_RENDER_STATE_NODE, "elementStates", CD_LIST);
+                            code.aload(0);
+                            code.aconst_null();
+                            code.putfield(CD_GUI_RENDER_STATE_NODE, FIELD_CACHED_ELEMENTS, CD_LIST);
+                            code.labelBinding(done);
+                        }
+
+                        @Override
+                        public void accept(CodeBuilder code, CodeElement el) {
+                            code.with(el);
+                        }
+                    }));
                     return;
                 }
                 cb.with(ce);
@@ -1095,6 +1188,7 @@ public final class Mc264SceneHooks {
                     cb.withInterfaceSymbols(CD_GUI_NODE_ACCESS);
                 }
                 cb.withField(FIELD_SPATIAL_TAG, ConstantDescs.CD_long, ClassFile.ACC_PRIVATE);
+                cb.withField(FIELD_CACHED_ELEMENTS, CD_LIST, ClassFile.ACC_PRIVATE);
                 cb.withMethodBody(
                     "marrow$getSpatialTag",
                     MethodTypeDesc.of(ConstantDescs.CD_long),
@@ -1136,8 +1230,40 @@ public final class Mc264SceneHooks {
                         code.areturn();
                     }
                 );
+                MethodTypeDesc recycleDesc = MethodTypeDesc.of(CD_LIST, CD_LIST, CD_LIST, ConstantDescs.CD_int);
+                cb.withMethodBody(
+                    "marrow$resetForReuse",
+                    MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_int),
+                    ClassFile.ACC_PUBLIC,
+                    code -> {
+                        code.aload(0);
+                        code.aconst_null();
+                        code.putfield(CD_GUI_RENDER_STATE_NODE, "up", CD_GUI_RENDER_STATE_NODE);
+                        code.aload(0);
+                        code.lconst_0();
+                        code.putfield(CD_GUI_RENDER_STATE_NODE, FIELD_SPATIAL_TAG, ConstantDescs.CD_long);
+                        code.aload(0);
+                        code.aload(0);
+                        code.getfield(CD_GUI_RENDER_STATE_NODE, "elementStates", CD_LIST);
+                        code.aload(0);
+                        code.getfield(CD_GUI_RENDER_STATE_NODE, FIELD_CACHED_ELEMENTS, CD_LIST);
+                        code.iload(1);
+                        code.invokestatic(CD_GUI_SPATIAL, "recycleElementList", recycleDesc);
+                        code.putfield(CD_GUI_RENDER_STATE_NODE, FIELD_CACHED_ELEMENTS, CD_LIST);
+                        for (String f : new String[] {
+                            "elementStates", "glyphStates", "itemStates", "textStates", "picturesInPictureStates"
+                        }) {
+                            code.aload(0);
+                            code.aconst_null();
+                            code.putfield(CD_GUI_RENDER_STATE_NODE, f, CD_LIST);
+                        }
+                        code.return_();
+                    }
+                );
             }
         });
+        requireAll(CLS_GUI_RENDER_STATE_NODE, sawAddElem, "addGuiElement");
+        return out;
     }
 
     private static boolean hasInterface(ClassModel model, String internalName) {
