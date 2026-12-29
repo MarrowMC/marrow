@@ -2,6 +2,80 @@
 
 What changed in Marrow, newest first.
 
+## 2026-12-29 v0.3.23
+
+### Highlights
+
+- **Upgraded to Blood `0.0.26`**: Marrow now builds, checks, and ships releases with Blood `0.0.26` (`#2be6ca2d`, store vintage `#33f2e756`, default workspace store cache directory `f37/` to `f43/`). `marrow doctor` now requires Blood `>= 0.0.26` for source builds, and `marrow fuse` preserves its actionable refusal message when Blood `0.0.26` exits `2` on a foreign `--db`; players running prebuilt releases do not need Blood. ([#2269](https://github.com/MarrowMC/marrow/pull/2269))
+- **Parallel Biome Hook & Batched Chunk Writes (SDK v3 at 1,015 Opcodes)**: `SDK_SCHEMA_HASH = 0x518A3D684D6AA68D` adds `2` additive `WorldWrite` opcodes (`1,013 -> 1,015`, `WorldWrite` `260 -> 262`) for `write_chunk_sections_batch` (plus a 28-byte uniform-section fast path) and `write_chunk_biomes_batch`, paired with the new parallel `HOOK_CHUNK_NOISE_BIOMES` (bit `56`, `HOOK_ACTIVE_COUNT = 57`), pre-grown batch builders, and zero-copy `TerrainWorker` batch submission. All `351` prior ABI v4 `SDK_SCHEMA_HASH` snapshots stay compatible (`352` total, including `v0.3.22`), so existing `.clot` packs keep loading without recompiling; `ABI_SCHEMA_HASH` moves from `0x85489C13272F9C82` to `0x115DB6A9205AF6A3`, so keep `marrow-agent-core.jar`, the CLI, and the native runtime paired from `v0.3.23`. ([#2235](https://github.com/MarrowMC/marrow/pull/2235), [#2245](https://github.com/MarrowMC/marrow/pull/2245), [#2252](https://github.com/MarrowMC/marrow/pull/2252), [#2254](https://github.com/MarrowMC/marrow/pull/2254))
+- **Client Terrain, Fluid, Translucent, Particle, Cloud, and Vulkan Upload Fast Paths**: When Vessel enables terrain rebuild or state-dedup acceleration (bare Marrow stays untouched, and each path is independently ablatable via `-Dmarrow.accel.disable=...`), `26.4.1` gains faster chunk-arrival-to-first-frame scheduling, `SectionCompiler.compile` traversal/fluid/AO, canonical fluid `BakedQuad` caching and motionless still-fluid shortcuts, zero-allocation translucent quad sorting and index emission, `QuadParticleRenderState` bulk vertex emission, `CloudRenderer.buildMesh`, pending copy-source range tracking, and a persistently-mapped Vulkan host staging ring. ([#2255](https://github.com/MarrowMC/marrow/pull/2255), [#2259](https://github.com/MarrowMC/marrow/pull/2259), [#2260](https://github.com/MarrowMC/marrow/pull/2260), [#2262](https://github.com/MarrowMC/marrow/pull/2262), [#2263](https://github.com/MarrowMC/marrow/pull/2263), [#2264](https://github.com/MarrowMC/marrow/pull/2264), [#2265](https://github.com/MarrowMC/marrow/pull/2265))
+- **Lighting, Worldgen, and Opt-In Feature Placement Acceleration**: `LightAccel` and `WorldgenAccel` now auto-activate for locally installed Vessel packs (honoring explicit `-Dmarrow.accel.*` overrides and `vanilla_parity`), with faster light BFS, `ChunkSkyLightSources.fillFrom`, initial sky/block `propagateLightSources`, flattened climate R-tree searches, and section-outer `Heightmap.primeHeightmaps`. You can also opt into single-threaded (`-Dmarrow.accel.features=true`) and parallel (`-Dmarrow.accel.features.parallel=true`) `ChunkStatus.FEATURES` acceleration. ([#2233](https://github.com/MarrowMC/marrow/pull/2233), [#2240](https://github.com/MarrowMC/marrow/pull/2240), [#2242](https://github.com/MarrowMC/marrow/pull/2242), [#2244](https://github.com/MarrowMC/marrow/pull/2244), [#2247](https://github.com/MarrowMC/marrow/pull/2247), [#2248](https://github.com/MarrowMC/marrow/pull/2248), [#2250](https://github.com/MarrowMC/marrow/pull/2250), [#2256](https://github.com/MarrowMC/marrow/pull/2256), [#2258](https://github.com/MarrowMC/marrow/pull/2258), [#2261](https://github.com/MarrowMC/marrow/pull/2261))
+- **Pre-Load `x86-64-v3` CPU Check & Stricter `marrow check` Diagnostics**: The host now checks for `x86-64-v3` CPU features before loading the native runtime so older `x86_64` CPUs get a clear error instead of a raw `SIGILL`. `marrow check` now validates `26.4.1` advancement criteria/requirements and rejects direct server-only `WorldRead`/`Data` calls inside client-only hooks, while sandbox `marrow fuse` timeouts report stage timing, DB status, and a retry hint. ([#2227](https://github.com/MarrowMC/marrow/pull/2227), [#2229](https://github.com/MarrowMC/marrow/pull/2229), [#2237](https://github.com/MarrowMC/marrow/pull/2237), [#2239](https://github.com/MarrowMC/marrow/pull/2239))
+
+### Breaking changes
+
+- **Blood `0.0.26` required for source builds**: `marrow doctor` now requires Blood `>= 0.0.26` (rejecting `0.0.25`), `release.json` pins `"blood": "0.0.26"`, and Blood `0.0.26` enforces direct `package.blood` `deps` declarations, exits `2` on a foreign `--db`, and moves its default store cache directory from `f37/` to `f43/`. Existing compiled ABI v4 `.bmod` and `.clot` binaries keep loading without recompiling, and players running prebuilt releases do not need Blood. ([#2269](https://github.com/MarrowMC/marrow/pull/2269))
+- **Host/runtime `ABI_SCHEMA_HASH` bump (`0x85489C13272F9C82` to `0x115DB6A9205AF6A3`)**: Adding `HOOK_CHUNK_NOISE_BIOMES` (bit `56`, `HOOK_ACTIVE_COUNT = 57`) updates the host-to-runtime `ABI_SCHEMA_HASH`. Update `marrow-agent-core.jar`, the CLI, and the native runtime (`marrow.dll` / `libmarrow.so` / `libmarrow.dylib`) together; existing ABI v4 `.clot` packs remain compatible. ([#2245](https://github.com/MarrowMC/marrow/pull/2245))
+
+### Core & Runtime
+
+#### Improvements
+
+- Upgrade the pinned Blood toolchain from `0.0.25` to `0.0.26` (`#2be6ca2d`, store vintage `#33f2e756`) across CI, release workflows, and `release.json`, and declare the two previously transitive direct dependencies (`cli -> marrow`, `world_mirror -> prim`) required by Blood `0.0.26` while preserving the strict package tier DAG (`68` packages, `275` edges). ([#2269](https://github.com/MarrowMC/marrow/pull/2269))
+- Add parallel `HOOK_CHUNK_NOISE_BIOMES` (primary hook bit `56`, `HOOK_ACTIVE_COUNT = 57`, `ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3`) and runtime dispatch for batched biome writes. Thanks [@FloorIsGround](https://github.com/FloorIsGround) (co-author, superseding [#2243](https://github.com/MarrowMC/marrow/pull/2243)). ([#2245](https://github.com/MarrowMC/marrow/pull/2245))
+
+### SDK
+
+#### Improvements
+
+- **Service opcode totals (`1,013` to `1,015`, `+2`)**: `WorldWrite` grows from `260` to `262`, keeping all `351` prior additive ABI v4 `SDK_SCHEMA_HASH` snapshots compatible (`352` total, `SDK_SCHEMA_HASH = 0x518A3D684D6AA68D`). ([#2235](https://github.com/MarrowMC/marrow/pull/2235), [#2245](https://github.com/MarrowMC/marrow/pull/2245))
+- **Batched section and biome writes**: Add a 28-byte uniform-section fast path and `write_chunk_sections_batch` (`0x010805`) ([#2235](https://github.com/MarrowMC/marrow/pull/2235)), plus `write_chunk_biomes_batch` (`0x010806`) and `ChunkBiomeBatch` ([#2245](https://github.com/MarrowMC/marrow/pull/2245)). Pre-grow `ChunkSectionBatch` and `ChunkBiomeBatch` buffers with branchless index validation ([#2252](https://github.com/MarrowMC/marrow/pull/2252)), and add inline-prefix zero-copy `TerrainWorker.submit_chunk_section_batch` / `submit_chunk_biome_batch` plus framing-only `validate_chunk_*_batch_framing` checks ([#2254](https://github.com/MarrowMC/marrow/pull/2254)). Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#2231](https://github.com/MarrowMC/marrow/issues/2231), [#2243](https://github.com/MarrowMC/marrow/pull/2243), [#2251](https://github.com/MarrowMC/marrow/pull/2251), and [#2253](https://github.com/MarrowMC/marrow/issues/2253).
+- **`SimHost` `PortBus` fixture**: Add an opt-in deterministic dynamic `PortBus` provider fixture for `SimHost` tests. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2225](https://github.com/MarrowMC/marrow/issues/2225). ([#2228](https://github.com/MarrowMC/marrow/pull/2228))
+
+#### Bug fixes
+
+- Respect the configured `WorldInfo` dimension height in `SimHost` `get_blocks` and `sees_sky`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2230](https://github.com/MarrowMC/marrow/issues/2230). ([#2232](https://github.com/MarrowMC/marrow/pull/2232))
+
+### Host
+
+#### Improvements
+
+- **Pre-load CPU ISA guard**: Add `CpuIsaCheck` to verify `x86-64-v3` support before mapping the native Marrow runtime on `x86_64`, avoiding raw `SIGILL` crashes on older CPUs (no-op on non-`x86_64`, and allows load when features cannot be determined reliably). Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#2226](https://github.com/MarrowMC/marrow/issues/2226). ([#2229](https://github.com/MarrowMC/marrow/pull/2229))
+- **Vessel auto-activation**: Auto-activate `LightAccel` and `WorldgenAccel` when a locally installed Vessel pack requests them, while keeping explicit `-Dmarrow.accel.*=false` overrides and bare Marrow untouched. ([#2247](https://github.com/MarrowMC/marrow/pull/2247))
+- **Lighting acceleration (`LightAccel`)**: Tighten `26.4.1` light BFS hot paths and align Vessel/property gates ([#2233](https://github.com/MarrowMC/marrow/pull/2233)), accelerate initial `SkyLightEngine.propagateLightSources` ([#2248](https://github.com/MarrowMC/marrow/pull/2248)), accelerate `ChunkSkyLightSources.fillFrom` with a face-occlusion cache ([#2256](https://github.com/MarrowMC/marrow/pull/2256)), accelerate initial `BlockLightEngine.propagateLightSources` ([#2258](https://github.com/MarrowMC/marrow/pull/2258)), and add `PackBridge` tables, ring queues, and interior fast paths to light BFS ([#2261](https://github.com/MarrowMC/marrow/pull/2261)). Thanks [@FloorIsGround](https://github.com/FloorIsGround).
+- **Worldgen & feature placement acceleration**: Flatten default climate R-tree searches ([#2240](https://github.com/MarrowMC/marrow/pull/2240)), add a section-outer `Heightmap.primeHeightmaps` fast path ([#2250](https://github.com/MarrowMC/marrow/pull/2250)), add opt-in single-threaded `26.4.1` feature placement acceleration (`-Dmarrow.accel.features=true`) ([#2244](https://github.com/MarrowMC/marrow/pull/2244)), and add opt-in parallel `ChunkStatus.FEATURES` dispatch (`-Dmarrow.accel.features.parallel=true`) ([#2242](https://github.com/MarrowMC/marrow/pull/2242)). Thanks [@FloorIsGround](https://github.com/FloorIsGround).
+
+#### Bug fixes
+
+- Use `ForkJoinPool.managedBlock` in `RegionLock.awaitIdle` and bound `closeAndDrain` in parallel feature placement. Thanks [@FloorIsGround](https://github.com/FloorIsGround). ([#2246](https://github.com/MarrowMC/marrow/pull/2246))
+- Mark `StructureStart.cachedBoundingBox` `volatile` and guard `DEBUG_FEATURE_COUNT` under parallel feature placement. Thanks [@FloorIsGround](https://github.com/FloorIsGround). ([#2249](https://github.com/MarrowMC/marrow/pull/2249))
+- Deflake the `testConcurrentEventRingProducers` wrap threshold in `hostcore` tests. ([#2234](https://github.com/MarrowMC/marrow/pull/2234))
+
+### Renderer
+
+#### Improvements
+
+- **Terrain compilation & chunk arrival**: Reduce client chunk-arrival-to-first-frame latency with budgeted light-update polling and section task scheduling ([#2259](https://github.com/MarrowMC/marrow/pull/2259)), accelerate `SectionCompiler.compile` traversal, fluid tessellation, and ambient occlusion with `RegionBlockCache` and `FastLightCache` ([#2260](https://github.com/MarrowMC/marrow/pull/2260)), and cache canonical immutable fluid `BakedQuad` instances with identity/MRU registration and motionless still-fluid fast paths (`-Dmarrow.accel.disable=fluid_quad_cache`) ([#2265](https://github.com/MarrowMC/marrow/pull/2265)). Thanks [@FloorIsGround](https://github.com/FloorIsGround).
+- **Translucent sorting, particles, and clouds**: Accelerate translucent quad sorting and index emission with exact descending IEEE-754 `Float.compare` stability and unaligned-safe LWJGL `MemoryUtil` writes (`-Dmarrow.accel.disable=fast_translucent_sort`) ([#2262](https://github.com/MarrowMC/marrow/pull/2262)), and accelerate `QuadParticleRenderState` vertex emission (via boot-classpath `MarrowBufferBuilderAccess`) and `CloudRenderer.buildMesh` (`-Dmarrow.accel.disable=fast_particles,fast_clouds`) ([#2264](https://github.com/MarrowMC/marrow/pull/2264)). Thanks [@FloorIsGround](https://github.com/FloorIsGround).
+- **Vulkan terrain uploads**: Track pending copy-source ranges in `RenderpearlVulkanAccel` ([#2255](https://github.com/MarrowMC/marrow/pull/2255)) and add a persistently-mapped host staging ring for Vulkan terrain uploads ([#2263](https://github.com/MarrowMC/marrow/pull/2263)). Thanks [@FloorIsGround](https://github.com/FloorIsGround).
+
+### CLI & Installers
+
+#### Improvements
+
+- Require Blood `>= 0.0.26` in `marrow doctor` and `install.ps1` (`-Channel nightly`), and check `blood_store_detect_workspace_mismatch` before non-zero exit handling in `marrow fuse` so Blood `0.0.26`'s exit `2` on a foreign `--db` still prints Marrow's actionable refusal message. ([#2269](https://github.com/MarrowMC/marrow/pull/2269))
+- Report stage timing, Blood DB status, and a retry hint when sandbox `marrow fuse` hits its timeout. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2224](https://github.com/MarrowMC/marrow/issues/2224). ([#2227](https://github.com/MarrowMC/marrow/pull/2227))
+- Validate `26.4.1` advancement criteria and requirements in `marrow check`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2236](https://github.com/MarrowMC/marrow/issues/2236). ([#2237](https://github.com/MarrowMC/marrow/pull/2237))
+- Reject direct server-only `WorldRead` and `Data` calls inside client-only hooks in `marrow check`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#2238](https://github.com/MarrowMC/marrow/issues/2238). ([#2239](https://github.com/MarrowMC/marrow/pull/2239))
+
+### Site & Docs
+
+#### Improvements
+
+- Document the `x86-64-v3` CPU ISA baseline in `quickstart.md` ([#2229](https://github.com/MarrowMC/marrow/pull/2229)), clarify `DimensionWorldgenInfo` vs `WorldRead.world_info` and `TerrainWorker` batch submission ([#2254](https://github.com/MarrowMC/marrow/pull/2254)), and update docs, specs, and `gen_registry.ts` for Blood `0.0.26` (`f43/` default cache directory) while preserving all historical `releases[]` Blood pins (`v0.3.17` through `v0.3.22` on `0.0.25`, `v0.3.16` on `0.0.24`, `v0.3.12` through `v0.3.15` on `0.0.23`, `v0.3.3` through `v0.3.11` on `0.0.22`, and `v0.3.2` on `0.0.19`) ([#2269](https://github.com/MarrowMC/marrow/pull/2269)).
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.22...v0.3.23
+
 ## 2026-12-28 v0.3.22
 
 ### Highlights
