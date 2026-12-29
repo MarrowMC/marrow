@@ -16,7 +16,7 @@ import net.minecraft.world.entity.Entity;
  * ({@link ClientMediaCodec#SYNC_OP_BLOCK_SCENE_COLLIDE} = {@code 621}).
  *
  * <p>Reuses the calling mod slot's retained {@link Mc264BlockScene} blocks and
- * {@code RetainedScene.revision} without draining render {@code dirtySections}, so a mod uploads
+ * {@code RetainedScene.geometryRevision} without draining render {@code dirtySections}, so a mod uploads
  * its blocks to the client once for both drawing and local-player collision.
  *
  * <p>Listed in {@code DedicatedServerTest.CLIENT_ONLY_ADAPTER_CLASSES}; never loaded on a
@@ -152,7 +152,7 @@ public final class Mc264ClientBlockCollider {
 
     /**
      * Ensures {@link Mc264BlockCollider#CLIENT} holds geometry matching the current
-     * {@link Mc264BlockScene} revision for {@code (slot, sceneId)}. Returns {@code false} when
+     * {@link Mc264BlockScene} geometry revision for {@code (slot, sceneId)}. Returns {@code false} when
      * the scene does not exist or volume caps are full.
      */
     static boolean syncSceneGeometry(int slot, int sceneId, Mc264BlockCollider.ShapeResolver resolver) {

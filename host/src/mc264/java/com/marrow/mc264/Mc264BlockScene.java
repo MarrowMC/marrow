@@ -204,6 +204,9 @@ final class Mc264BlockScene {
         }
     }
 
+    /** Monotonic counter (guarded by {@link #LOCK}) so freed and reused scene IDs never collide on geometry revision. */
+    private static long nextGeometryRevision = 1L;
+
     static final class RetainedScene {
         final int slot;
         final int sceneId;
@@ -231,6 +234,7 @@ final class Mc264BlockScene {
 
         boolean dirty = true;
         long revision;
+        long geometryRevision;
         boolean allSectionsDirty = true;
         final LongOpenHashSet dirtySections = new LongOpenHashSet();
         boolean hasHome;
@@ -266,6 +270,7 @@ final class Mc264BlockScene {
             this.dirtySections.clear();
             this.allSectionsDirty = true;
             this.revision++;
+            this.geometryRevision = nextGeometryRevision++;
             recomputeBounds();
             enqueueGpuClose();
             this.dirty = true;
@@ -295,6 +300,7 @@ final class Mc264BlockScene {
             this.dirtySections.clear();
             this.allSectionsDirty = true;
             this.revision++;
+            if (addCount > 0) this.geometryRevision = nextGeometryRevision++;
             enqueueGpuClose();
             this.dirty = true;
         }
@@ -1050,6 +1056,7 @@ final class Mc264BlockScene {
             sc.enqueueGpuClose();
             sc.dirty = true;
             sc.revision++;
+            sc.geometryRevision = nextGeometryRevision++;
             totalBlocks = totalBlocks - oldCount + nc;
             return true;
         }
@@ -1070,6 +1077,7 @@ final class Mc264BlockScene {
         }
 
         boolean changed = false;
+        boolean geomChanged = false;
         boolean needRecomputeBounds = false;
         ObjectIterator<Long2IntMap.Entry> applyIt = dedup.long2IntEntrySet().fastIterator();
         while (applyIt.hasNext()) {
@@ -1099,6 +1107,7 @@ final class Mc264BlockScene {
                 sc.count = last;
                 reconcileSceneBeAtLocked(sc, posKey, x, y, z, 0);
                 changed = true;
+                geomChanged = true;
                 sc.markSectionDirtyForBlock(x, y, z);
             } else if (idx >= 0) {
                 if (sc.stateIds[idx] == newState && sc.tints[idx] == newTint) continue;
@@ -1111,6 +1120,7 @@ final class Mc264BlockScene {
                 } else if (!wasVis && nowVis && !needRecomputeBounds) {
                     sc.expandBounds(x, y, z);
                 }
+                if (sc.stateIds[idx] != newState) geomChanged = true;
                 sc.stateIds[idx] = newState;
                 sc.tints[idx] = newTint;
                 reconcileSceneBeAtLocked(sc, posKey, x, y, z, newState);
@@ -1131,6 +1141,7 @@ final class Mc264BlockScene {
                     sc.expandBounds(x, y, z);
                 }
                 changed = true;
+                geomChanged = true;
                 sc.markSectionDirtyForBlock(x, y, z);
             }
         }
@@ -1139,6 +1150,7 @@ final class Mc264BlockScene {
             sc.enqueueGpuClose();
             sc.dirty = true;
             sc.revision++;
+            if (geomChanged) sc.geometryRevision = nextGeometryRevision++;
             totalBlocks = totalBlocks - oldCount + sc.count;
         }
         return true;
@@ -1472,12 +1484,12 @@ final class Mc264BlockScene {
         synchronized (LOCK) {
             RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
             if (sc == null) return null;
-            if (sc.revision == lastRevision) {
+            if (sc.geometryRevision == lastRevision) {
                 return UNCHANGED_COLLIDER_SNAPSHOT;
             }
             int n = sc.count;
             return new ColliderSnapshot(
-                true, sc.revision, n,
+                true, sc.geometryRevision, n,
                 Arrays.copyOf(sc.xs, n), Arrays.copyOf(sc.ys, n), Arrays.copyOf(sc.zs, n),
                 Arrays.copyOf(sc.stateIds, n)
             );

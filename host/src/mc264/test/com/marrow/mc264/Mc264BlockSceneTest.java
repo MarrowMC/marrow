@@ -43,6 +43,7 @@ public final class Mc264BlockSceneTest {
             testSceneAppendGrowth3147();
             testSortQuadsBackToFront3148();
             testBoundsFaceCounts3151();
+            testGeometryRevisionTintOnly3162();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -2328,6 +2329,92 @@ public final class Mc264BlockSceneTest {
             check(!srv.hasAirCarry(), "i2276: server never tracks airborne carry");
         } finally {
             srv.reset();
+        }
+    }
+
+    private static void testGeometryRevisionTintOnly3162() {
+        Mc264BlockScene.reset();
+        try {
+            int slot = 3, sid = 3162;
+            int[] resolves = { 0 };
+            Mc264BlockCollider.ShapeResolver counting = stateId -> {
+                resolves[0]++;
+                return stateId == 0 ? Mc264BlockCollider.EMPTY_BOXES : Mc264BlockCollider.FULL_BLOCK_BOXES;
+            };
+            check(upsertBlocks(slot, sid, 0, new int[][] {
+                { 0, 0, 0, 1, 0xFFFFFFFF },
+                { 1, 1, 1, 1, 0xFFFFFFFF },
+            }), "i3162: init");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(slot, sid, counting), "i3162: initial sync");
+            check(resolves[0] > 0, "i3162: initial sync resolved");
+            long g0 = Mc264BlockCollider.CLIENT.sourceRevision(slot, sid);
+            long r0 = Mc264BlockScene.sceneRevision(slot, sid);
+            int before = resolves[0];
+
+            // RGB-only and alpha-only tint patches bump render revision, not geometry revision.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 1, 1, 1, 1, 0x123456FF },
+            }), "i3162: rgb patch");
+            check(Mc264BlockScene.sceneRevision(slot, sid) == r0 + 1, "i3162: render rev bumped");
+            check(!Mc264BlockScene.snapshotForCollider(slot, sid, g0).changed(), "i3162: snapshot unchanged on rgb");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(slot, sid, counting), "i3162: sync after rgb");
+            check(resolves[0] == before, "i3162: zero resolver calls on rgb patch");
+            check(Mc264BlockCollider.CLIENT.sourceRevision(slot, sid) == g0, "i3162: geom rev unchanged");
+
+            // State-ID change rebuilds.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 1, 1, 1, 2, 0x123456FF },
+            }), "i3162: state patch");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(slot, sid, counting), "i3162: sync after state");
+            long g1 = Mc264BlockCollider.CLIENT.sourceRevision(slot, sid);
+            check(g1 != g0 && resolves[0] > before, "i3162: state change rebuilt");
+
+            // Insertion rebuilds.
+            before = resolves[0];
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 2, 0, 0, 1, 0xFFFFFFFF },
+            }), "i3162: insert patch");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(slot, sid, counting), "i3162: sync after insert");
+            long g2 = Mc264BlockCollider.CLIENT.sourceRevision(slot, sid);
+            check(g2 != g1 && resolves[0] > before, "i3162: insert rebuilt");
+
+            // Deletion rebuilds.
+            before = resolves[0];
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 2, 0, 0, 0, 0 },
+            }), "i3162: delete patch");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(slot, sid, counting), "i3162: sync after delete");
+            long g3 = Mc264BlockCollider.CLIENT.sourceRevision(slot, sid);
+            check(g3 != g2 && resolves[0] > before, "i3162: delete rebuilt");
+
+            // Append and full replacement rebuild.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_APPEND, new int[][] {
+                { 3, 0, 0, 1, 0xFFFFFFFF },
+            }), "i3162: append");
+            check(Mc264BlockScene.snapshotForCollider(slot, sid, g3).changed(), "i3162: append changes geom rev");
+            check(upsertBlocks(slot, sid, 0, new int[][] {
+                { 0, 0, 0, 1, 0xFFFFFFFF },
+            }), "i3162: replace");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(slot, sid, counting), "i3162: sync after replace");
+            long g4 = Mc264BlockCollider.CLIENT.sourceRevision(slot, sid);
+            check(g4 != g3, "i3162: replace rebuilt");
+
+            // Free + scene ID reuse gets a distinct monotonic geometry revision.
+            byte[] freeReq = new byte[8];
+            byte[] out1 = new byte[1];
+            HostCallCodec.putLe32(freeReq, 0, slot);
+            HostCallCodec.putLe32(freeReq, 4, sid);
+            check(Mc264BlockScene.handleSyncCallUncheckedThread(
+                ClientVfxCodec.SYNC_OP_BLOCK_SCENE_FREE, freeReq, 8, out1, 1) == 1 && out1[0] == 1, "i3162: free");
+            check(upsertBlocks(slot, sid, 0, new int[][] {
+                { 9, 9, 9, 3, 0xFFFFFFFF },
+            }), "i3162: recreate same id");
+            Mc264BlockScene.ColliderSnapshot reused = Mc264BlockScene.snapshotForCollider(slot, sid, g0);
+            check(reused != null && reused.changed() && reused.revision() != g4, "i3162: reused id distinct geom rev");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(slot, sid, counting), "i3162: sync reused");
+        } finally {
+            Mc264ClientBlockCollider.reset();
+            Mc264BlockScene.reset();
         }
     }
 
