@@ -5,6 +5,7 @@ import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.VirtualPackV2;
 import com.mojang.serialization.Lifecycle;
 import java.io.ByteArrayInputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
@@ -23,7 +24,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import net.minecraft.core.Holder;
 import net.minecraft.core.MappedRegistry;
@@ -240,10 +243,27 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
             : vpack.getResource(serverData, namespace, path);
     }
 
-    private List<String> listLayerPaths(boolean serverData, String namespace, String prefix) {
-        return dataLayer > 0
-            ? vpack.listExtraDataLayerPaths(dataLayer, namespace, prefix)
-            : vpack.listPaths(serverData, namespace, prefix);
+    private void listLayerSuppliers(
+        boolean serverData,
+        String namespace,
+        String prefix,
+        BiConsumer<String, Supplier<byte[]>> out
+    ) {
+        if (dataLayer > 0) {
+            vpack.listExtraDataLayerResourceSuppliers(dataLayer, namespace, prefix, out);
+        } else {
+            vpack.listResourceSuppliers(serverData, namespace, prefix, out);
+        }
+    }
+
+    private static IoSupplier<InputStream> lazyStream(Identifier id, Supplier<byte[]> supplier) {
+        return () -> {
+            byte[] data = supplier.get();
+            if (data == null) {
+                throw new FileNotFoundException("VirtualPackV2 resource unavailable: " + id);
+            }
+            return new ByteArrayInputStream(data);
+        };
     }
 
     @Override
@@ -291,29 +311,26 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
             || "worldgen".equals(prefix)
             || "worldgen/".equals(prefix));
         java.util.HashSet<String> emittedFeatures = mapWg ? new java.util.HashSet<>() : null;
-        for (String path : listLayerPaths(serverData, namespace, prefix)) {
+        listLayerSuppliers(serverData, namespace, prefix, (path, supplier) -> {
             Identifier id = Identifier.tryBuild(namespace, path);
             if (id == null) {
-                continue;
+                return;
             }
-            byte[] data = readLayerResource(serverData, namespace, path);
-            if (data != null) {
-                if (emittedFeatures != null && path.startsWith(WG_FEATURE_PFX)) {
-                    emittedFeatures.add(path);
-                }
-                out.accept(id, () -> new ByteArrayInputStream(data));
+            if (emittedFeatures != null && path.startsWith(WG_FEATURE_PFX)) {
+                emittedFeatures.add(path);
             }
-        }
+            out.accept(id, lazyStream(id, supplier));
+        });
         if (!serverData && BUILTIN_SHADER_NS.equals(namespace)) {
             if (matchesBuiltinGrayscalePrefix(prefix)) {
                 Identifier sid = Identifier.tryBuild(BUILTIN_SHADER_NS, BLOCK_GRAYSCALE_FSH_PATH);
-                if (sid != null && readLayerResource(false, BUILTIN_SHADER_NS, BLOCK_GRAYSCALE_FSH_PATH) == null) {
+                if (sid != null && !vpack.resourceExists(false, BUILTIN_SHADER_NS, BLOCK_GRAYSCALE_FSH_PATH)) {
                     out.accept(sid, () -> new ByteArrayInputStream(BLOCK_GRAYSCALE_FSH_BYTES));
                 }
             }
             if (matchesBuiltinWorkbenchIconPrefix(prefix)) {
                 Identifier wid = Identifier.tryBuild(BUILTIN_SHADER_NS, WORKBENCH_ICON_PNG_PATH);
-                if (wid != null && readLayerResource(false, BUILTIN_SHADER_NS, WORKBENCH_ICON_PNG_PATH) == null) {
+                if (wid != null && !vpack.resourceExists(false, BUILTIN_SHADER_NS, WORKBENCH_ICON_PNG_PATH)) {
                     out.accept(wid, () -> new ByteArrayInputStream(WORKBENCH_ICON_PNG_BYTES));
                 }
             }
@@ -322,24 +339,26 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
             String legacyPrefix = prefix.startsWith(WG_FEATURE_PFX)
                 ? WG_CONFIGURED_PFX + prefix.substring(WG_FEATURE_PFX.length())
                 : WG_CONFIGURED_DIR;
-            for (String legacyPath : listLayerPaths(true, namespace, legacyPrefix)) {
+            listLayerSuppliers(true, namespace, legacyPrefix, (legacyPath, supplier) -> {
                 if (!legacyPath.startsWith(WG_CONFIGURED_PFX)) {
-                    continue;
+                    return;
                 }
                 String mapped = WG_FEATURE_PFX + legacyPath.substring(WG_CONFIGURED_PFX.length());
                 if (emittedFeatures.contains(mapped)) {
-                    continue;
+                    return;
                 }
                 Identifier id = Identifier.tryBuild(namespace, mapped);
                 if (id == null) {
-                    continue;
+                    return;
                 }
-                byte[] legacy = readLayerResource(true, namespace, legacyPath);
-                if (legacy != null) {
-                    byte[] translated = VirtualPackV2.translateConfiguredFeature264(legacy);
-                    out.accept(id, () -> new ByteArrayInputStream(translated));
-                }
-            }
+                out.accept(id, () -> {
+                    byte[] legacy = supplier.get();
+                    if (legacy == null) {
+                        throw new FileNotFoundException("VirtualPackV2 resource unavailable: " + id);
+                    }
+                    return new ByteArrayInputStream(VirtualPackV2.translateConfiguredFeature264(legacy));
+                });
+            });
         }
     }
 

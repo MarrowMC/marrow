@@ -3342,58 +3342,106 @@ public final class VirtualPackV2 {
         }
         String dirPrefix = (isServerData ? PFX_DATA : PFX_ASSETS) + namespace + "/";
         String colonPrefix = isServerData ? null : (namespace + ":");
-        Slot[] snap = idx.slots;
-        int[] mounted = idx.mountedSlots;
-        PublishedSlots pub = isServerData ? null : idx.published;
         boolean legacyTex = !isServerData && isExtendedLegacyTextureEnabled();
         for (int i = 0; i < matches.size(); i++) {
             String rel = matches.get(i);
-            byte[] data;
-            if (isServerData) {
-                String fullKey = dirPrefix + rel;
-                byte[] synth = idx.synthesizedServerData.get(fullKey);
-                if (synth != null) {
-                    data = synth.clone();
-                } else {
-                    byte[] override = idx.published.devDataOverrides.isEmpty()
-                        ? null
-                        : idx.published.devDataOverrides.get(fullKey);
-                    data = override != null
-                        ? override.clone()
-                        : lookupCanonicalAcrossSlots(snap, mounted, dirPrefix, colonPrefix, rel);
-                }
-            } else if (!pub.devOverrides.isEmpty() && pub.devOverrides.containsKey(dirPrefix + rel)) {
-                byte[] override = pub.devOverrides.get(dirPrefix + rel);
-                data = maybeTransformClientAsset(pub, mcVersion, namespace, rel, override.clone());
-            } else if (idx.mergedBlocksAtlas != null
-                && NS_MINECRAFT.equals(namespace) && PATH_ATLAS_BLOCKS.equals(rel)) {
-                data = idx.mergedBlocksAtlas.clone();
-            } else if (mounted.length >= 2 && isClientLangJsonPath(rel)) {
-                data = lookupOrMergeClientLang(pub, namespace, rel, dirPrefix + rel);
-            } else if (mounted.length >= 2 && isClientAtlasJsonPath(rel)) {
-                data = lookupOrMergeClientAtlas(pub, namespace, rel, dirPrefix + rel);
-            } else if (legacyTex && isLegacyPluralTextureMcmeta(rel)) {
-                String basePngPath = rel.substring(0, rel.length() - SFX_MCMETA.length());
-                LegacyTextureHit target = resolveLegacyTextureTarget(pub, namespace, basePngPath);
-                data = readLegacyTextureHitBytes(target, true);
-            } else if (legacyTex && isLegacyPluralTexturePng(rel)) {
-                LegacyTextureHit target = resolveLegacyTextureTarget(pub, namespace, rel);
-                data = readLegacyTextureHitBytes(target, false);
-            } else {
-                data = lookupCanonicalAcrossSlots(snap, clientSlotsForNamespace(pub, namespace), dirPrefix, colonPrefix, rel);
-                if (data != null) {
-                    data = maybeTransformClientAsset(pub, mcVersion, namespace, rel, data);
-                } else {
-                    byte[] synth = idx.synthesizedClientAssets.get(dirPrefix + rel);
-                    if (synth != null) {
-                        data = synth.clone();
-                    }
-                }
-            }
+            byte[] data = readListedResource(idx, isServerData, namespace, dirPrefix, colonPrefix, legacyTex, rel);
             if (data != null) {
                 out.accept(rel, data);
             }
         }
+    }
+
+    /**
+     * Lists matching relative resource paths in {@code assets/} ({@code isServerData == false}) or
+     * {@code data/} ({@code isServerData == true}) against a single pinned index snapshot, passing
+     * each path and a lazy {@link Supplier} that materializes the payload from that exact snapshot
+     * only when invoked.
+     *
+     * <p>No payload bytes are copied during enumeration. Each {@link Supplier#get()} returns a
+     * fresh {@code byte[]} from the pinned snapshot (never mixing old listed paths with a newer
+     * reload's payloads), or {@code null} if the backing off-heap slot was closed by a later
+     * unmount or reload before the supplier was opened.
+     */
+    public void listResourceSuppliers(
+        boolean isServerData,
+        String namespace,
+        String prefix,
+        BiConsumer<String, Supplier<byte[]>> out
+    ) {
+        Objects.requireNonNull(out, "out");
+        IndexSnapshot idx = ensureIndex();
+        List<String> matches = matchPaths(idx, isServerData, namespace, prefix);
+        if (matches.isEmpty()) {
+            return;
+        }
+        String dirPrefix = (isServerData ? PFX_DATA : PFX_ASSETS) + namespace + "/";
+        String colonPrefix = isServerData ? null : (namespace + ":");
+        boolean legacyTex = !isServerData && isExtendedLegacyTextureEnabled();
+        PublishedSlots pub = idx.published;
+        for (int i = 0; i < matches.size(); i++) {
+            String rel = matches.get(i);
+            if (legacyTex && isLegacyPluralTextureMcmeta(rel) && !legacyPluralMcmetaExists(pub, namespace, rel)) {
+                continue;
+            }
+            out.accept(rel, () -> readListedResource(idx, isServerData, namespace, dirPrefix, colonPrefix, legacyTex, rel));
+        }
+    }
+
+    private byte[] readListedResource(
+        IndexSnapshot idx,
+        boolean isServerData,
+        String namespace,
+        String dirPrefix,
+        String colonPrefix,
+        boolean legacyTex,
+        String rel
+    ) {
+        Slot[] snap = idx.slots;
+        int[] mounted = idx.mountedSlots;
+        if (isServerData) {
+            String fullKey = dirPrefix + rel;
+            byte[] synth = idx.synthesizedServerData.get(fullKey);
+            if (synth != null) {
+                return synth.clone();
+            }
+            byte[] override = idx.published.devDataOverrides.isEmpty()
+                ? null
+                : idx.published.devDataOverrides.get(fullKey);
+            return override != null
+                ? override.clone()
+                : lookupCanonicalAcrossSlots(snap, mounted, dirPrefix, colonPrefix, rel);
+        }
+        PublishedSlots pub = idx.published;
+        if (!pub.devOverrides.isEmpty() && pub.devOverrides.containsKey(dirPrefix + rel)) {
+            byte[] override = pub.devOverrides.get(dirPrefix + rel);
+            return maybeTransformClientAsset(pub, mcVersion, namespace, rel, override.clone());
+        }
+        if (idx.mergedBlocksAtlas != null
+            && NS_MINECRAFT.equals(namespace) && PATH_ATLAS_BLOCKS.equals(rel)) {
+            return idx.mergedBlocksAtlas.clone();
+        }
+        if (mounted.length >= 2 && isClientLangJsonPath(rel)) {
+            return lookupOrMergeClientLang(pub, namespace, rel, dirPrefix + rel);
+        }
+        if (mounted.length >= 2 && isClientAtlasJsonPath(rel)) {
+            return lookupOrMergeClientAtlas(pub, namespace, rel, dirPrefix + rel);
+        }
+        if (legacyTex && isLegacyPluralTextureMcmeta(rel)) {
+            String basePngPath = rel.substring(0, rel.length() - SFX_MCMETA.length());
+            LegacyTextureHit target = resolveLegacyTextureTarget(pub, namespace, basePngPath);
+            return readLegacyTextureHitBytes(target, true);
+        }
+        if (legacyTex && isLegacyPluralTexturePng(rel)) {
+            LegacyTextureHit target = resolveLegacyTextureTarget(pub, namespace, rel);
+            return readLegacyTextureHitBytes(target, false);
+        }
+        byte[] data = lookupCanonicalAcrossSlots(snap, clientSlotsForNamespace(pub, namespace), dirPrefix, colonPrefix, rel);
+        if (data != null) {
+            return maybeTransformClientAsset(pub, mcVersion, namespace, rel, data);
+        }
+        byte[] synth = idx.synthesizedClientAssets.get(dirPrefix + rel);
+        return synth != null ? synth.clone() : null;
     }
 
     /** Returns sorted, deduplicated relative resource paths in {@code assets/<namespace>}. */
@@ -3511,6 +3559,50 @@ public final class VirtualPackV2 {
             }
         }
         return out;
+    }
+
+    /**
+     * Lists matching relative resource paths in extra server-data {@code layer} against a single
+     * pinned index snapshot, deferring payload reads until each {@link Supplier#get()} is invoked.
+     */
+    public void listExtraDataLayerResourceSuppliers(
+        int layer,
+        String namespace,
+        String prefix,
+        BiConsumer<String, Supplier<byte[]>> out
+    ) {
+        Objects.requireNonNull(out, "out");
+        if (namespace == null || prefix == null || layer < 1 || layer > MAX_EXTRA_DATA_LAYERS || !isSafeNamespace(namespace)) {
+            return;
+        }
+        IndexSnapshot idx = ensureIndex();
+        List<Map<String, String[]>> layers = idx.extraDataLayers;
+        if (layer > layers.size()) {
+            return;
+        }
+        String[] paths = layers.get(layer - 1).get(namespace);
+        if (paths == null || paths.length == 0) {
+            return;
+        }
+        String norm = prefix.isEmpty() || prefix.endsWith("/") ? prefix : prefix + "/";
+        String keyPrefix = PFX_DATA_LAYERS + layer + "/" + PFX_DATA + namespace + "/";
+        for (int i = 0; i < paths.length; i++) {
+            String p = paths[i];
+            if (!(norm.isEmpty() || p.startsWith(norm) || p.equals(prefix)) || !isSafePath(p)) {
+                continue;
+            }
+            String fullKey = keyPrefix + p;
+            if (idx.excludedServerKeys.contains(fullKey)) {
+                continue;
+            }
+            out.accept(p, () -> {
+                byte[] synth = idx.synthesizedServerData.get(fullKey);
+                if (synth != null) {
+                    return synth.clone();
+                }
+                return lookupExactAcrossSlots(idx.slots, idx.mountedSlots, fullKey);
+            });
+        }
     }
 
     /** Reads a resource from 1-based extra stacked {@code SERVER_DATA} {@code layer}, or {@code null}. */

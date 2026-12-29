@@ -111,6 +111,7 @@ public final class VirtualPackV2Test {
             testIssue3144SingleSourceLangAvoidsFullScan(backend);
             testIssue3146BatchedSlotPublication(backend);
             testIssue3216SinglePassMitxItemExtraction(backend);
+            testIssue3232LazyResourceListingSnapshotSafety(backend);
 
             testChunkIngestHeaderAndLayout(backend);
             testChunkIngestRoundTripAllModes(backend);
@@ -13471,6 +13472,74 @@ public final class VirtualPackV2Test {
         rb.putBytes(0L, bad, 0, bad.length);
         vp.mountSlot(2, null, null, rb, null);
         check(vp.slotContentItemIds(2) == null && vp.slotContentNoBlockItemIds(2) == null, "i3216: malformed returns null sets");
+        vp.close();
+    }
+
+    private static void testIssue3232LazyResourceListingSnapshotSafety(NativeBackend backend) {
+        // 1. Off-heap enumeration copies 0 arena bytes until a supplier is opened.
+        VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+        VfsSection s0 = buildVfs(
+            entry("assets/lazy/shaders/a.glsl", "// shader A payload"),
+            entry("assets/lazy/shaders/b.glsl", "// shader B payload"),
+            entry("assets/lazy/lang/en_us.json", "{\"a\":\"1\"}")
+        );
+        OffHeapRegion rawArena = backend.allocAligned(s0.arena.length, 64);
+        rawArena.putBytes(0L, s0.arena, 0, s0.arena.length);
+        long[] copied = new long[1];
+        OffHeapRegion tracedArena = (OffHeapRegion) java.lang.reflect.Proxy.newProxyInstance(
+            VirtualPackV2Test.class.getClassLoader(),
+            new Class<?>[]{OffHeapRegion.class},
+            (proxy, method, args) -> {
+                if ("getBytes".equals(method.getName())) {
+                    copied[0] += ((Integer) args[3]).intValue();
+                }
+                return method.invoke(rawArena, args);
+            }
+        );
+        OffHeapRegion vfsReg = backend.allocAligned(s0.vfs.length, 64);
+        vfsReg.putBytes(0L, s0.vfs, 0, s0.vfs.length);
+        vp.mountSlot(0, vfsReg, tracedArena);
+        // Prime index, then reset arena copy counter.
+        checkEq(2, vp.listPaths(false, "lazy", "shaders").size(), "i3232: 2 shaders indexed");
+        copied[0] = 0L;
+        Map<String, java.util.function.Supplier<byte[]>> sups = new LinkedHashMap<>();
+        vp.listResourceSuppliers(false, "lazy", "shaders", sups::put);
+        checkEq(2, sups.size(), "i3232: 2 suppliers emitted");
+        checkEq(0L, copied[0], "i3232: 0 arena bytes copied before open");
+
+        // Multiple opens return independent fresh copies.
+        byte[] a1 = sups.get("shaders/a.glsl").get();
+        byte[] a2 = sups.get("shaders/a.glsl").get();
+        checkStr("// shader A payload", a1, "i3232: first open");
+        checkStr("// shader A payload", a2, "i3232: second open");
+        check(a1 != a2, "i3232: distinct byte[] per open");
+        check(copied[0] > 0L, "i3232: bytes copied on open");
+
+        // Reload replacing the off-heap slot closes the old slot; old supplier returns null (never new bytes).
+        VfsSection s0New = buildVfs(entry("assets/lazy/shaders/b.glsl", "// NEW B"));
+        vp.mountSlot(0, s0New.vfs, s0New.arena);
+        check(sups.get("shaders/b.glsl").get() == null, "i3232: closed off-heap slot supplier returns null");
+
+        // 2. ByteArraySlot + dev override + merged lang: pinned snapshot keeps old payload across reload.
+        VfsSection s1 = buildVfs(entry("assets/lazy/lang/en_us.json", "{\"b\":\"2\"}"));
+        vp.mountSlot(1, s1.vfs, s1.arena);
+        VfsSection s0Lang = buildVfs(
+            entry("assets/lazy/shaders/b.glsl", "// OLD B"),
+            entry("assets/lazy/lang/en_us.json", "{\"a\":\"1\"}")
+        );
+        vp.mountSlot(0, s0Lang.vfs, s0Lang.arena);
+        vp.putDevAssetOverride("assets/lazy/shaders/b.glsl", "// DEV B".getBytes(StandardCharsets.UTF_8));
+        Map<String, byte[]> eager = new LinkedHashMap<>();
+        vp.listResources(false, "lazy", "", eager::put);
+        Map<String, java.util.function.Supplier<byte[]>> pinned = new LinkedHashMap<>();
+        vp.listResourceSuppliers(false, "lazy", "", pinned::put);
+        checkEq(eager.size(), pinned.size(), "i3232: parity count");
+
+        // Mutate pack with a newer override/slot after listing; pinned suppliers still match old eager snapshot.
+        vp.putDevAssetOverride("assets/lazy/shaders/b.glsl", "// NEWER DEV B".getBytes(StandardCharsets.UTF_8));
+        for (Map.Entry<String, byte[]> e : eager.entrySet()) {
+            check(Arrays.equals(e.getValue(), pinned.get(e.getKey()).get()), "i3232: pinned parity " + e.getKey());
+        }
         vp.close();
     }
 
