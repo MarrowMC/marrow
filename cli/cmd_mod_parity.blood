@@ -568,6 +568,7 @@ priv fn mp_valid_act_verbs() -> Vec<str> {
     v.push("move")
     v.push("look")
     v.push("goto")
+    v.push("sequence")
     v.push("stop")
     v.push("dig")
     v.push("place")
@@ -602,8 +603,64 @@ priv fn mp_is_valid_act_verb(s: str) -> bool {
     str_vec_contains(verbs, s)
 }
 
+priv const MP_MAX_WAIT_ID_BYTES: u64 = 512u64
+priv const MP_MAX_WAIT_TEXT_BYTES: u64 = 4096u64
+priv const MP_MAX_JOB_ID: u64 = 4294967295u64
+
 priv fn mp_is_valid_wait_pred(k: str) -> bool {
-    k == "frames" || k == "tree_has" || k == "state_eq" || k == "idle" || k == "splash_done" || k == "job_done"
+    k == "frames" || k == "ticks" || k == "tree_has" || k == "state_eq" || k == "idle" || k == "splash_done" || k == "job_done"
+}
+
+priv fn mp_is_valid_state_eq_scalar(vc: std.json.Cursor) -> bool {
+    try {
+        match vc.kind()? {
+            .Str => vc.as_str()?.len() <= MP_MAX_WAIT_TEXT_BYTES,
+            .Number | .Bool | .Null => vc.raw()?.len() <= MP_MAX_WAIT_TEXT_BYTES,
+            _ => false,
+        }
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}
+
+/// Validates a `/wait` `state_eq` predicate object, matching `packages/agent/agent/lib.blood` `parse_state_eq_pair`.
+priv fn mp_validate_wait_state_eq(sc: std.json.Cursor) -> bool {
+    let k: std.json.Kind = try { sc.kind()? } catch { std.json.Bad { .. } => return false }
+    if !(k is .Object) {
+        return false
+    }
+    let field_opt: Option<std.json.Cursor> = try { sc.opt_field("field")? } catch { std.json.Bad { .. } => return false }
+    let value_opt: Option<std.json.Cursor> = try { sc.opt_field("value")? } catch { std.json.Bad { .. } => return false }
+    match field_opt {
+        .Some(fc) => {
+            let .Some(vc) = value_opt else { return false }
+            let fname: str = try { fc.as_str()? } catch { std.json.Bad { .. } => return false }
+            if fname.len() == 0u64 || fname.len() > MP_MAX_WAIT_ID_BYTES { return false }
+            return mp_is_valid_state_eq_scalar(vc)
+        },
+        .None => {
+            if value_opt is .Some { return false }
+        },
+    }
+    let it: std.json.Cursor = sc
+    let seen: u64 = 0u64
+    while true {
+        let fo: Option<std.json.Field> = try { it.next_field()? } catch { std.json.Bad { .. } => return false }
+        let .Some(f) = fo else { break }
+        if seen > 0u64 { return false }
+        let key_raw: [u8] = f.key_raw
+        if key_raw.len() == 0u64 || key_raw.len() > MP_MAX_WAIT_ID_BYTES { return false }
+        let ki: u64 = 0u64
+        while ki < key_raw.len() {
+            let kb: u8 = key_raw[ki]
+            if kb == '\\' || kb < 32u8 || kb == 127u8 { return false }
+            ki += 1u64
+        }
+        if !std.bytes.is_valid_utf8(key_raw) { return false }
+        if !mp_is_valid_state_eq_scalar(f.value) { return false }
+        seen = 1u64
+    }
+    seen == 1u64
 }
 
 priv fn mp_valid_state_fields() -> Vec<str> {
@@ -1106,18 +1163,27 @@ priv fn mp_parse_step(sc: std.json.Cursor, label: str) -> Result<ModParityStep, 
                             return .Err("Invalid ${label}.body.${fk}: unknown /wait predicate")
                         }
                         pred_count += 1u64
-                        if fk == "frames" {
-                            let _: u64 = try { f.value.as_u64()? } catch { std.json.Bad { .. } => return .Err("Invalid ${label}.body.frames: expected non-negative integer") }
+                        if fk == "frames" || fk == "ticks" {
+                            let _: u64 = try { f.value.as_u64()? } catch { std.json.Bad { .. } => return .Err("Invalid ${label}.body.${fk}: expected non-negative integer") }
                         } else if fk == "tree_has" {
                             let th: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return .Err("Invalid ${label}.body.tree_has: expected non-empty string") }
-                            if th.len() == 0u64 {
-                                return .Err("Invalid ${label}.body.tree_has: expected non-empty string")
+                            if th.len() == 0u64 || th.len() > MP_MAX_WAIT_ID_BYTES {
+                                return .Err("Invalid ${label}.body.tree_has: expected non-empty string (<= ${MP_MAX_WAIT_ID_BYTES} bytes)")
                             }
                             tree_has = move th
-                        } else if fk == "splash_done" {
-                            let sd: bool = try { f.value.as_bool()? } catch { std.json.Bad { .. } => return .Err("Invalid ${label}.body.splash_done: expected true") }
-                            if !sd {
-                                return .Err("Invalid ${label}.body.splash_done: expected true")
+                        } else if fk == "splash_done" || fk == "idle" {
+                            let bv: bool = try { f.value.as_bool()? } catch { std.json.Bad { .. } => return .Err("Invalid ${label}.body.${fk}: expected true") }
+                            if !bv {
+                                return .Err("Invalid ${label}.body.${fk}: expected true")
+                            }
+                        } else if fk == "job_done" {
+                            let jid: u64 = try { f.value.as_u64()? } catch { std.json.Bad { .. } => return .Err("Invalid ${label}.body.job_done: expected positive u32 integer (1..=4294967295)") }
+                            if jid == 0u64 || jid > MP_MAX_JOB_ID {
+                                return .Err("Invalid ${label}.body.job_done: expected positive u32 integer (1..=4294967295)")
+                            }
+                        } else if fk == "state_eq" {
+                            if !mp_validate_wait_state_eq(f.value) {
+                                return .Err("Invalid ${label}.body.state_eq: expected {field, value} or single-key scalar object")
                             }
                         }
                     }

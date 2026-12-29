@@ -249,3 +249,62 @@ test "cli_mod_parity_manifest_selftest_and_cli_e2e" {
         }
     }
 }
+priv fn mp_test_wait_step_ok(body_json: str) -> bool {
+    let step: str = "{\"method\":\"POST\",\"path\":\"/wait\",\"body\":${body_json}}"
+    let c: std.json.Cursor = std.json.Cursor.new(step)
+    mp_parse_step(c, "s[0]") is .Ok(_)
+}
+
+test "cli_issue_2632_mod_parity_wait_predicates" {
+    // Valid predicates matching packages/agent/agent handle_wait_request.
+    assert mp_test_wait_step_ok("{\"ticks\":0,\"timeout_ms\":50}")
+    assert mp_test_wait_step_ok("{\"ticks\":20}")
+    assert mp_test_wait_step_ok("{\"frames\":0,\"timeout_ms\":50}")
+    assert mp_test_wait_step_ok("{\"frames\":3}")
+    assert mp_test_wait_step_ok("{\"idle\":true}")
+    assert mp_test_wait_step_ok("{\"splash_done\":true}")
+    assert mp_test_wait_step_ok("{\"job_done\":1}")
+    assert mp_test_wait_step_ok("{\"job_done\":4294967295}")
+    assert mp_test_wait_step_ok("{\"tree_has\":\"btn.ok\"}")
+    assert mp_test_wait_step_ok("{\"state_eq\":{\"in_world\":true}}")
+    assert mp_test_wait_step_ok("{\"state_eq\":{\"dim\":0}}")
+    assert mp_test_wait_step_ok("{\"state_eq\":{\"field\":\"in_world\",\"value\":true}}")
+    assert mp_test_wait_step_ok("{\"state_eq\":{\"field\":\"mc_version\",\"value\":\"26.4.1\"}}")
+
+    // Invalid predicates and malformed value shapes.
+    assert !mp_test_wait_step_ok("{}")
+    assert !mp_test_wait_step_ok("{\"timeout_ms\":50}")
+    assert !mp_test_wait_step_ok("{\"unknown\":1}")
+    assert !mp_test_wait_step_ok("{\"frames\":\"bad\"}")
+    assert !mp_test_wait_step_ok("{\"frames\":-1}")
+    assert !mp_test_wait_step_ok("{\"ticks\":\"bad\"}")
+    assert !mp_test_wait_step_ok("{\"ticks\":-1}")
+    assert !mp_test_wait_step_ok("{\"idle\":123}")
+    assert !mp_test_wait_step_ok("{\"idle\":false}")
+    assert !mp_test_wait_step_ok("{\"idle\":\"true\"}")
+    assert !mp_test_wait_step_ok("{\"splash_done\":false}")
+    assert !mp_test_wait_step_ok("{\"job_done\":false}")
+    assert !mp_test_wait_step_ok("{\"job_done\":0}")
+    assert !mp_test_wait_step_ok("{\"job_done\":4294967296}")
+    assert !mp_test_wait_step_ok("{\"job_done\":-1}")
+    assert !mp_test_wait_step_ok("{\"job_done\":\"1\"}")
+    assert !mp_test_wait_step_ok("{\"tree_has\":\"\"}")
+    assert !mp_test_wait_step_ok("{\"tree_has\":42}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":\"abc\"}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":[]}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":123}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":{}}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":{\"a\":1,\"b\":2}}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":{\"field\":\"in_world\"}}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":{\"value\":true}}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":{\"field\":\"\",\"value\":true}}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":{\"field\":1,\"value\":true}}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":{\"in_world\":{}}}")
+    assert !mp_test_wait_step_ok("{\"state_eq\":{\"in_world\":[]}}")
+
+    // Oversized tree_has (> 512 bytes) rejected.
+    let big: std.bytes.Bytes = std.bytes.Bytes.with_capacity(513u64)
+    for _ in 0..513 { big.push_byte('a') }
+    let big_s: str = bytes_to_str_lossy(big)
+    assert !mp_test_wait_step_ok("{\"tree_has\":\"${big_s}\"}")
+}
