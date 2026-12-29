@@ -66,6 +66,13 @@ public final class ChunkIngestQueue {
     /** Default maximum section records encoded and pushed per tick drain. */
     public static final int DEFAULT_MAX_SECTIONS_PER_DRAIN = 512;
 
+    /**
+     * Multiplier on {@code maxSections} bounding non-written section work (stale entries,
+     * {@link WriteOutcome#SKIP}, and rejected/deferred column cancellations) per {@link #drainFlagged}
+     * call. Checked before popping the next section so an in-progress column deferral stays atomic.
+     */
+    public static final int DEFAULT_MAX_NON_WRITTEN_SECTIONS_FACTOR = 4;
+
     /** Default maximum 32-byte column-unload records pushed per tick drain. */
     public static final int DEFAULT_MAX_UNLOADS_PER_DRAIN = 4_096;
 
@@ -585,11 +592,12 @@ public final class ChunkIngestQueue {
         return start - remaining;
     }
 
-    private void deferColumnLocked(ColumnKey col, long range) {
-        cancelPendingSectionsLocked(col, range);
+    private int deferColumnLocked(ColumnKey col, long range) {
+        int cancelled = cancelPendingSectionsLocked(col, range);
         if (deferredColumns.add(col)) {
             deferredEvents++;
         }
+        return cancelled;
     }
 
     private void queueColumnSectionsLocked(ColumnKey col, long range) {
@@ -2019,13 +2027,17 @@ public final class ChunkIngestQueue {
                 }
             }
             int sectionsWritten = 0;
+            long nonWrittenSections = 0L;
+            final long maxNonWrittenSections = maxSections <= 0
+                ? 0L
+                : (long) maxSections * DEFAULT_MAX_NON_WRITTEN_SECTIONS_FACTOR;
             boolean hasRejectedNonForced = false;
             long rejectedNonForcedDist = Long.MAX_VALUE;
             int rejectedNonForcedSecs = 0;
             boolean hasRejectedForced = false;
             long rejectedForcedDist = Long.MAX_VALUE;
             int rejectedForcedSecs = 0;
-            while (sectionsWritten < maxSections) {
+            while (sectionsWritten < maxSections && nonWrittenSections < maxNonWrittenSections) {
                 SectionKey key;
                 ColumnKey col;
                 boolean playerEdit;
@@ -2064,18 +2076,19 @@ public final class ChunkIngestQueue {
                         isTransient = range != null;
                     }
                     if (range == null || deferredColumns.contains(col)) {
+                        nonWrittenSections++;
                         continue;
                     }
                     int colSecs = sectionCount(range);
                     if (!emittedColumns.containsKey(col) && (long) emittedSections + colSecs > maxMirrorSections) {
                         if (isTransient) {
                             transientColumns.remove(col);
-                            cancelPendingSectionsLocked(col, range);
+                            nonWrittenSections += 1L + cancelPendingSectionsLocked(col, range);
                             continue;
                         }
                         colForced = isForcedColumn(forced, col);
                         if (colSecs > maxMirrorSections || (!colForced && anchorDim.length == 0)) {
-                            deferColumnLocked(col, range);
+                            nonWrittenSections += 1L + deferColumnLocked(col, range);
                             continue;
                         }
                         incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ);
@@ -2083,7 +2096,7 @@ public final class ChunkIngestQueue {
                         if ((!colForced && incDist == Long.MAX_VALUE)
                             || (!colForced && hasRejectedNonForced && incDist >= rejectedNonForcedDist && colSecs >= rejectedNonForcedSecs)
                             || (colForced && hasRejectedForced && incDist >= rejectedForcedDist && colSecs >= rejectedForcedSecs)) {
-                            deferColumnLocked(col, range);
+                            nonWrittenSections += 1L + deferColumnLocked(col, range);
                             continue;
                         }
                         int need = (int) ((long) emittedSections + colSecs - maxMirrorSections);
@@ -2110,7 +2123,7 @@ public final class ChunkIngestQueue {
                                     rejectedNonForcedSecs = colSecs;
                                 }
                             }
-                            deferColumnLocked(col, range);
+                            nonWrittenSections += 1L + deferColumnLocked(col, range);
                             continue;
                         }
                         hasRejectedNonForced = false;
@@ -2203,15 +2216,18 @@ public final class ChunkIngestQueue {
                     } else if (outcome == WriteOutcome.RING_FULL) {
                         requeueHeadLocked(key, col, playerEdit, reason, startEpoch);
                         break;
-                    } else if (this.epoch == startEpoch
-                        && transientColumns.containsKey(col)
-                        && !pendingPerColumn.containsKey(col)) {
-                        transientColumns.remove(col);
-                        Integer removedEm = emittedColumns.remove(col);
-                        if (removedEm != null) {
-                            emittedSections -= removedEm;
-                            emitTransientUnload = true;
-                            transientUnloadGen = allocGenerationLocked();
+                    } else {
+                        nonWrittenSections++;
+                        if (this.epoch == startEpoch
+                            && transientColumns.containsKey(col)
+                            && !pendingPerColumn.containsKey(col)) {
+                            transientColumns.remove(col);
+                            Integer removedEm = emittedColumns.remove(col);
+                            if (removedEm != null) {
+                                emittedSections -= removedEm;
+                                emitTransientUnload = true;
+                                transientUnloadGen = allocGenerationLocked();
+                            }
                         }
                     }
                 }

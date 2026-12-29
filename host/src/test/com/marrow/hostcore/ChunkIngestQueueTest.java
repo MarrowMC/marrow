@@ -274,6 +274,76 @@ public final class ChunkIngestQueueTest {
         int nrec = nq.drainFlagged(ring, 32, 10, List.of(new ChunkIngestQueue.Anchor(0, 100, 0)), null, writer);
         check(nrec == 4 && nq.evictedColumns() == 2 && nq.emittedColumnCount() == 1, "2975: nrec=" + nrec);
     }
+    private static void testDrainBoundsNonWrittenSections(OffHeapRegion ring) {
+        ChunkIngestQueue.FlaggedSectionWriter writer = uniformWriter();
+
+        // 1. 4,096 far 24-section columns (98,304 sections) with maxSections=512 are bounded per drain and converge.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue q = ChunkIngestQueue.forMirrorBudget(64 * 24);
+        for (int x = 0; x < 64; x++) {
+            check(q.enqueueColumnLoad(0, x, 0, -4, 19), "2977: init");
+        }
+        check(q.drainFlagged(ring, 4096, 64 * 24, List.of(), null, writer) == 64 * 24, "2977: fill");
+        ChunkIngestBridge.resetRing(ring);
+        for (int x = 64; x < 64 + 4096; x++) {
+            check(q.enqueueColumnLoad(0, x, 0, -4, 19), "2977: far");
+        }
+        List<ChunkIngestQueue.Anchor> a0 = List.of(new ChunkIngestQueue.Anchor(0, 0, 0));
+        int w0 = q.drainFlagged(ring, 4096, 512, a0, null, writer);
+        int maxNonWritten = 512 * ChunkIngestQueue.DEFAULT_MAX_NON_WRITTEN_SECTIONS_FACTOR;
+        int processed = 4096 * 24 - q.pendingSectionCount();
+        check(w0 == 0 && ChunkIngestBridge.isEmpty(ring), "2977: 0 written");
+        check(processed > 0 && processed < maxNonWritten + 24, "2977: bounded processed=" + processed);
+        check(q.deferredColumnCount() * 24 == processed, "2977: atomic column deferral");
+
+        // 2. Priority fairness: a player edit on a resident column drains immediately ahead of the far backlog.
+        check(q.enqueueSection(0, 0, 0, 0, true), "2977: priority edit");
+        int wp = q.drainFlagged(ring, 4096, 512, a0, null, writer);
+        check(wp == 1, "2977: priority edit written despite backlog");
+
+        // 3. View change + convergence: queue a closer column behind the backlog, drain until idle.
+        ChunkIngestBridge.resetRing(ring);
+        check(q.enqueueColumnLoad(0, -1, 0, -4, 19), "2977: closer col");
+        int drains = 0;
+        int totalWritten = 0;
+        int prevPending = q.pendingSectionCount();
+        while (!q.isIdle()) {
+            totalWritten += q.drainFlagged(ring, 4096, 512, a0, null, writer);
+            int curPending = q.pendingSectionCount();
+            check(curPending < prevPending, "2977: strict forward progress");
+            prevPending = curPending;
+            check(++drains <= 128, "2977: converged within 128 drains");
+        }
+        check(totalWritten == 25 && q.evictedColumns() == 1 && q.deferredColumnCount() == 4097,
+            "2977: closer col admitted (written=" + totalWritten + ", def=" + q.deferredColumnCount() + ")");
+
+        // 4. SKIP storm is also bounded and converges.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue sq = new ChunkIngestQueue(1024, 64, 1024);
+        for (int x = 0; x < 32; x++) {
+            check(sq.enqueueColumnLoad(0, x, 0, 0, 15), "2977: skip load");
+        }
+        int[] skips = { 0 };
+        ChunkIngestQueue.FlaggedSectionWriter skipWriter = (r, d, sx, sy, sz, gen, pe, extra) -> {
+            skips[0]++;
+            return ChunkIngestQueue.WriteOutcome.SKIP;
+        };
+        check(sq.drainFlagged(ring, 64, 32, List.of(), null, skipWriter) == 0, "2977: skip w=0");
+        check(skips[0] == 32 * ChunkIngestQueue.DEFAULT_MAX_NON_WRITTEN_SECTIONS_FACTOR,
+            "2977: skip bounded got " + skips[0]);
+        while (!sq.isIdle()) {
+            sq.drainFlagged(ring, 64, 32, List.of(), null, skipWriter);
+        }
+        check(skips[0] == 512, "2977: all 512 skipped");
+
+        // 5. Atomic column deferral when maxSections=1 on a 24-section column.
+        ChunkIngestQueue aq = new ChunkIngestQueue(128, 16, 24);
+        check(aq.enqueueColumnLoad(0, 0, 0, -4, 19), "2977: aq fill");
+        check(aq.drainFlagged(ring, 16, 24, List.of(), null, writer) == 24, "2977: aq drain");
+        check(aq.enqueueColumnLoad(0, 10, 0, -4, 19), "2977: aq far");
+        check(aq.drainFlagged(ring, 16, 1, a0, null, writer) == 0, "2977: aq defer");
+        check(aq.isIdle() && aq.deferredColumnCount() == 1, "2977: whole 24-section col deferred");
+    }
     public static void main(String[] args) {
         HostSuite.expectHostErrors();
         OffHeapRegion ring = ChunkIngestBridge.allocateRing(new FfmNativeBackend());
@@ -281,6 +351,7 @@ public final class ChunkIngestQueueTest {
         testDuplicateColumnLoadFastPath(ring);
         testDeferredRefillSinglePassAndOrdering(ring);
         testVictimSelectionCachedPerDrain(ring);
+        testDrainBoundsNonWrittenSections(ring);
         System.out.println("ChunkIngestQueueTest: OK");
     }
 }
