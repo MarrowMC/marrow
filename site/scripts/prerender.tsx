@@ -469,7 +469,7 @@ async function verifyMediaIntegrity(): Promise<{ checkedRefs: number; distMediaF
   const srcGlob = new Bun.Glob("**/*.{ts,tsx,css}");
   for await (const rel of srcGlob.scan({ cwd: SRC_DIR })) {
     const posixRel = rel.replace(/\\/g, "/");
-    if (posixRel.startsWith("generated/")) continue;
+    if (posixRel.startsWith("generated/") || /\.test\.tsx?$/.test(posixRel)) continue;
     const content = await Bun.file(join(SRC_DIR, rel)).text();
     SOURCE_TOKEN_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
