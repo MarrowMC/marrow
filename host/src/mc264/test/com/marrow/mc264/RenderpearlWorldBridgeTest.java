@@ -6647,6 +6647,76 @@ public final class RenderpearlWorldBridgeTest {
         }
     }
 
+    private static void testIssue3454AsyncScreenshotEncodeAndShutdown() throws Exception {
+        Path tmp = Files.createTempDirectory("marrow-i3454-");
+        Path dir = tmp.resolve(".marrow");
+        try {
+            int w = 64, h = 48;
+            byte[] srcBytes = new byte[w * h * 4];
+            new java.util.Random(3454L).nextBytes(srcBytes);
+            ByteBuffer src = ByteBuffer.allocateDirect(srcBytes.length);
+            src.put(0, srcBytes);
+
+            byte[] expectedFull = RenderpearlWorldBridge.encodePngRgba8BottomUp(src, w, h, 0, 0, w, h);
+            byte[] expectedCrop = RenderpearlWorldBridge.encodePngRgba8BottomUp(src, w, h, 10, 8, 20, 12);
+
+            RenderpearlWorldBridge closedRef;
+            try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+                closedRef = bridge;
+                check(!bridge.isScreenshotEncoderAlive(), "i3454: worker not started before first screenshot");
+
+                var q = new java.util.concurrent.ConcurrentLinkedQueue<RenderpearlWorldBridge.ScreenshotReq>();
+                q.add(new RenderpearlWorldBridge.ScreenshotReq(1L, 0, 0, w, h));
+                q.add(new RenderpearlWorldBridge.ScreenshotReq(2L, 10, 8, 20, 12));
+                var jobs = RenderpearlWorldBridge.captureScreenshotJobs(q, src, w, h, dir, null);
+                check(jobs.size() == 2 && q.isEmpty(), "i3454: captured 2 jobs and drained queue");
+
+                // Overwrite source buffer immediately (simulating GPU unmap/reuse) before encoding finishes.
+                byte[] zero = new byte[srcBytes.length];
+                src.put(0, zero);
+
+                for (var job : jobs) {
+                    check(bridge.enqueueScreenshotEncode(job), "i3454: enqueued job " + job.seq());
+                }
+                check(bridge.awaitScreenshotEncodes(10_000L), "i3454: async encodes completed");
+                check(java.util.Arrays.equals(expectedFull, Files.readAllBytes(dir.resolve("shot_1.png"))),
+                    "i3454: full PNG byte-identical after source overwrite");
+                check(java.util.Arrays.equals(expectedCrop, Files.readAllBytes(dir.resolve("shot_2.png"))),
+                    "i3454: cropped PNG byte-identical after source overwrite");
+
+                // Bounded queue backpressure: submit more than MAX_PENDING_SHOT_ENCODES jobs in a burst.
+                src.put(0, srcBytes);
+                int burst = RenderpearlWorldBridge.MAX_PENDING_SHOT_ENCODES + 4;
+                for (int i = 0; i < burst; i++) {
+                    q.add(new RenderpearlWorldBridge.ScreenshotReq(100L + i, 0, 0, w, h));
+                }
+                var burstJobs = RenderpearlWorldBridge.captureScreenshotJobs(q, src, w, h, dir, null);
+                for (var job : burstJobs) {
+                    check(bridge.enqueueScreenshotEncode(job), "i3454: burst job accepted " + job.seq());
+                }
+                check(bridge.awaitScreenshotEncodes(10_000L), "i3454: burst encodes drained");
+                for (int i = 0; i < burst; i++) {
+                    check(java.util.Arrays.equals(expectedFull, Files.readAllBytes(dir.resolve("shot_" + (100 + i) + ".png"))),
+                        "i3454: burst PNG " + i + " intact");
+                }
+            }
+
+            // close() stops the worker thread cleanly; post-close enqueue writes a 0-byte sentinel.
+            check(!closedRef.isScreenshotEncoderAlive(), "i3454: worker stopped after close()");
+            var late = new RenderpearlWorldBridge.ScreenshotEncodeJob(999L, 1, 1, new byte[5], dir, null);
+            check(!closedRef.enqueueScreenshotEncode(late), "i3454: post-close enqueue rejected");
+            check(!closedRef.isScreenshotEncoderAlive(), "i3454: post-close does not restart worker");
+            check(Files.exists(dir.resolve("shot_999.png")) && Files.size(dir.resolve("shot_999.png")) == 0L,
+                "i3454: post-close writes 0-byte sentinel");
+        } finally {
+            try (var st = Files.walk(tmp)) {
+                for (Path p : st.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                    Files.deleteIfExists(p);
+                }
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testBlendPresetMultiplyAndAudit();
@@ -6680,6 +6750,7 @@ public final class RenderpearlWorldBridgeTest {
         testIssue2201BloodstreamV32Shadow();
         testIssue2932PerAxisRepeatSamplers();
         testIssue2935R8TextureCreateWriteAndBudget();
+        testIssue3454AsyncScreenshotEncodeAndShutdown();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

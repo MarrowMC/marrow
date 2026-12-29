@@ -433,6 +433,17 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private GpuFormat heldStepColorFmt;
     private final ConcurrentLinkedQueue<ScreenshotReq> pendingWorldScreenshots = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<ScreenshotReq> pendingUiScreenshots = new ConcurrentLinkedQueue<>();
+    static final int MAX_PENDING_SHOT_ENCODES = 4;
+    static final long MAX_PENDING_SHOT_BYTES = 64L * 1024L * 1024L;
+    private static final long SHOT_ENQUEUE_WAIT_MS = 5_000L;
+    private static final long SHOT_SHUTDOWN_JOIN_MS = 1_000L;
+    private final Object shotEncodeLock = new Object();
+    private final java.util.ArrayDeque<ScreenshotEncodeJob> shotEncodeQueue =
+        new java.util.ArrayDeque<>(MAX_PENDING_SHOT_ENCODES);
+    private long shotEncodeQueuedBytes;
+    private boolean shotEncodeActive;
+    private boolean shotEncoderClosed;
+    private Thread shotEncodeThread;
     private final AtomicLong nextHandle = new AtomicLong(FIRST_USER_HANDLE);
     private final long startNanos = System.nanoTime();
 
@@ -1603,6 +1614,179 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         }
     }
 
+    record ScreenshotEncodeJob(
+        long seq, int rw, int rh, byte[] rawScanlines, java.nio.file.Path dir, HostCoreRuntime runtime
+    ) {}
+
+    private static void writeShotFailSentinel(java.nio.file.Path dir, long seq) {
+        if (dir == null) return;
+        try {
+            java.nio.file.Files.createDirectories(dir);
+            writeShotAtomic(dir, seq, new byte[0]);
+        } catch (Throwable ignored) {
+            // Runtime deadline will return screenshot_timeout if the sentinel cannot be written.
+        }
+    }
+
+    /**
+     * Drains {@code queue} and copies each requested crop from the mapped bottom-up RGBA8 buffer
+     * into an owned top-down PNG scanline array (filter byte 0 per row) so the caller can unmap
+     * the GPU readback buffer immediately before PNG compression and file publication.
+     */
+    static java.util.List<ScreenshotEncodeJob> captureScreenshotJobs(
+        ConcurrentLinkedQueue<ScreenshotReq> queue,
+        ByteBuffer src,
+        int w,
+        int h,
+        java.nio.file.Path dir,
+        HostCoreRuntime runtime
+    ) {
+        java.util.ArrayList<ScreenshotEncodeJob> jobs = new java.util.ArrayList<>(2);
+        ScreenshotReq req;
+        while ((req = queue.poll()) != null) {
+            int rx = Math.max(0, Math.min(w - 1, req.rx()));
+            int ry = Math.max(0, Math.min(h - 1, req.ry()));
+            int rw = Math.max(1, Math.min(w - rx, req.rw()));
+            int rh = Math.max(1, Math.min(h - ry, req.rh()));
+            byte[] raw = copyPngScanlinesBottomUp(src, w, h, rx, ry, rw, rh);
+            jobs.add(new ScreenshotEncodeJob(req.seq(), rw, rh, raw, dir, runtime));
+        }
+        return jobs;
+    }
+
+    /** Enqueues a captured screenshot for FIFO off-thread PNG encoding and atomic publication. */
+    boolean enqueueScreenshotEncode(ScreenshotEncodeJob job) {
+        long deadlineNs = System.nanoTime() + SHOT_ENQUEUE_WAIT_MS * 1_000_000L;
+        boolean interrupted = false;
+        boolean accepted = false;
+        boolean closed;
+        synchronized (shotEncodeLock) {
+            while (!shotEncoderClosed
+                && (shotEncodeQueue.size() >= MAX_PENDING_SHOT_ENCODES
+                    || (!shotEncodeQueue.isEmpty()
+                        && shotEncodeQueuedBytes + job.rawScanlines().length > MAX_PENDING_SHOT_BYTES))) {
+                long remNs = deadlineNs - System.nanoTime();
+                if (remNs <= 0L) {
+                    break;
+                }
+                long waitMs = Math.max(1L, remNs / 1_000_000L);
+                try {
+                    shotEncodeLock.wait(waitMs);
+                } catch (InterruptedException ie) {
+                    interrupted = true;
+                    break;
+                }
+            }
+            closed = shotEncoderClosed;
+            if (!closed && !interrupted
+                && shotEncodeQueue.size() < MAX_PENDING_SHOT_ENCODES
+                && (shotEncodeQueue.isEmpty()
+                    || shotEncodeQueuedBytes + job.rawScanlines().length <= MAX_PENDING_SHOT_BYTES)) {
+                shotEncodeQueue.addLast(job);
+                shotEncodeQueuedBytes += job.rawScanlines().length;
+                if (shotEncodeThread == null || !shotEncodeThread.isAlive()) {
+                    Thread worker = new Thread(this::runShotEncodeLoop, "marrow-shot-png");
+                    worker.setDaemon(true);
+                    shotEncodeThread = worker;
+                    worker.start();
+                }
+                shotEncodeLock.notifyAll();
+                accepted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        if (!accepted) {
+            if (!closed && job.runtime() != null) {
+                job.runtime().diagnostics().warn(
+                    "MRHI_SHOT_FAIL", "Renderpearl screenshot encode queue full for seq=" + job.seq());
+            }
+            writeShotFailSentinel(job.dir(), job.seq());
+        }
+        return accepted;
+    }
+
+    private void runShotEncodeLoop() {
+        while (true) {
+            final ScreenshotEncodeJob job;
+            synchronized (shotEncodeLock) {
+                while (shotEncodeQueue.isEmpty() && !shotEncoderClosed) {
+                    try {
+                        shotEncodeLock.wait();
+                    } catch (InterruptedException ie) {
+                        if (shotEncoderClosed) {
+                            return;
+                        }
+                    }
+                }
+                if (shotEncoderClosed) {
+                    return;
+                }
+                job = shotEncodeQueue.pollFirst();
+                shotEncodeQueuedBytes -= job.rawScanlines().length;
+                shotEncodeActive = true;
+                shotEncodeLock.notifyAll();
+            }
+            try {
+                byte[] png = encodePngRgba8FromScanlines(job.rawScanlines(), job.rw(), job.rh());
+                java.nio.file.Files.createDirectories(job.dir());
+                writeShotAtomic(job.dir(), job.seq(), png);
+            } catch (Throwable t) {
+                if (job.runtime() != null) {
+                    job.runtime().diagnostics().warn(
+                        "MRHI_SHOT_FAIL", "Renderpearl screenshot encode failed: " + t.getMessage());
+                }
+                writeShotFailSentinel(job.dir(), job.seq());
+            } finally {
+                synchronized (shotEncodeLock) {
+                    shotEncodeActive = false;
+                    shotEncodeLock.notifyAll();
+                }
+            }
+        }
+    }
+
+    boolean awaitScreenshotEncodes(long timeoutMs) throws InterruptedException {
+        long deadlineNs = System.nanoTime() + Math.max(0L, timeoutMs) * 1_000_000L;
+        synchronized (shotEncodeLock) {
+            while (!shotEncodeQueue.isEmpty() || shotEncodeActive) {
+                long remNs = deadlineNs - System.nanoTime();
+                if (remNs <= 0L) {
+                    return false;
+                }
+                shotEncodeLock.wait(Math.max(1L, remNs / 1_000_000L));
+            }
+            return true;
+        }
+    }
+
+    boolean isScreenshotEncoderAlive() {
+        synchronized (shotEncodeLock) {
+            return shotEncodeThread != null && shotEncodeThread.isAlive();
+        }
+    }
+
+    private void shutdownScreenshotEncoder() {
+        Thread worker;
+        synchronized (shotEncodeLock) {
+            shotEncoderClosed = true;
+            shotEncodeQueue.clear();
+            shotEncodeQueuedBytes = 0L;
+            worker = shotEncodeThread;
+            shotEncodeThread = null;
+            shotEncodeLock.notifyAll();
+        }
+        if (worker != null && worker != Thread.currentThread()) {
+            worker.interrupt();
+            try {
+                worker.join(SHOT_SHUTDOWN_JOIN_MS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     private void serviceScreenshots(
         ConcurrentLinkedQueue<ScreenshotReq> queue,
         GpuDevice device, GpuTexture colorTex, int w, int h, HostCoreRuntime runtime
@@ -1613,6 +1797,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         }
         long totalBytes = (long) w * (long) h * 4L;
         if (totalBytes > 64L * 1024L * 1024L) { failScreenshots(queue, runtime.gameDir()); return; }
+        java.util.List<ScreenshotEncodeJob> jobs = null;
         GpuBuffer rb = device.createBuffer(() -> "marrow_shot_rb", GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, totalBytes);
         try {
             CommandEncoder enc = device.createCommandEncoder();
@@ -1624,20 +1809,25 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             try { ok = fence.awaitCompletion(5_000_000_000L); } finally { fence.close(); }
             if (!ok) { failScreenshots(queue, runtime.gameDir()); return; }
             java.nio.file.Path dir = runtime.gameDir().resolve(".marrow");
-            java.nio.file.Files.createDirectories(dir);
             try (var mv = rb.slice().map(true, false)) {
-                writeScreenshotQueue(queue, mv.data(), w, h, dir);
+                jobs = captureScreenshotJobs(queue, mv.data(), w, h, dir, runtime);
             }
         } catch (Throwable t) {
             runtime.diagnostics().warn("MRHI_SHOT_FAIL", "Renderpearl screenshot readback failed: " + t.getMessage());
             failScreenshots(queue, runtime.gameDir());
+            return;
         } finally {
             rb.close();
         }
+        if (jobs != null) {
+            for (int i = 0; i < jobs.size(); i++) {
+                enqueueScreenshotEncode(jobs.get(i));
+            }
+        }
     }
 
-    /** Zero-AWT RGBA8 PNG encoder (safe on macOS {@code -XstartOnFirstThread}); flips bottom-up rows to top-down. */
-    static byte[] encodePngRgba8BottomUp(ByteBuffer src, int srcW, int srcH, int rx, int ry, int rw, int rh) {
+    /** Copies and vertically flips a cropped RGBA8 region into PNG filter-0 scanlines (alpha unchanged). */
+    static byte[] copyPngScanlinesBottomUp(ByteBuffer src, int srcW, int srcH, int rx, int ry, int rw, int rh) {
         int rowBytes = rw * 4;
         byte[] raw = new byte[(rowBytes + 1) * rh];
         int srcStride = srcW * 4;
@@ -1647,8 +1837,23 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             raw[dstOff] = 0; // PNG filter type 0 (None)
             int srcOff = srcY * srcStride + rx * 4;
             src.get(srcOff, raw, dstOff + 1, rowBytes);
+        }
+        return raw;
+    }
+
+    /** Zero-AWT RGBA8 PNG encoder (safe on macOS {@code -XstartOnFirstThread}); flips bottom-up rows to top-down. */
+    static byte[] encodePngRgba8BottomUp(ByteBuffer src, int srcW, int srcH, int rx, int ry, int rw, int rh) {
+        return encodePngRgba8FromScanlines(copyPngScanlinesBottomUp(src, srcW, srcH, rx, ry, rw, rh), rw, rh);
+    }
+
+    /** Forces opaque alpha on owned filter-0 RGBA8 scanlines and encodes a complete PNG image. */
+    static byte[] encodePngRgba8FromScanlines(byte[] raw, int rw, int rh) {
+        int rowBytes = rw * 4;
+        int stride = rowBytes + 1;
+        for (int y = 0; y < rh; y++) {
+            int rowStart = y * stride + 1;
             // Force opaque alpha to match framebuffer presentation.
-            for (int x = 3; x < rowBytes; x += 4) raw[dstOff + 1 + x] = (byte) 0xFF;
+            for (int x = 3; x < rowBytes; x += 4) raw[rowStart + x] = (byte) 0xFF;
         }
         java.util.zip.Deflater def = new java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED);
         java.io.ByteArrayOutputStream idat = new java.io.ByteArrayOutputStream(Math.max(1024, raw.length / 4));
@@ -4544,6 +4749,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         pendingScreenshots.clear();
         pendingWorldScreenshots.clear();
         pendingUiScreenshots.clear();
+        shutdownScreenshotEncoder();
         releaseHeldStepColor();
         iconBaker.close();
         Mc264TooltipBridge.closePostGuiRenderer();
