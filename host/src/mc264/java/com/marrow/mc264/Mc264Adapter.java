@@ -715,6 +715,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private boolean warnedPortSyncOverflow;
     private int mirrorTick;
     private final HashMap<MenuType<?>, Long> menuTypeHashes = new HashMap<>();
+    private AbstractContainerMenu cachedMenuTypeOwner;
+    private long cachedMenuTypeHash;
     private final ConcurrentHashMap<Item, Long> itemHashes = new ConcurrentHashMap<>();
     private final WeakHashMap<AbstractContainerMenu, ArrayList<DataSlot>> menuDataSlots = new WeakHashMap<>();
     /** Server-thread-only {@link DataSlot} table keyed by server {@link AbstractContainerMenu}. */
@@ -1570,6 +1572,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264GameRules.reset();
         runtime.clearMenuActionRing();
         lastMenuInstance = null;
+        cachedMenuTypeOwner = null;
+        cachedMenuTypeHash = 0L;
         marrowScreenOpen = false;
         activeMarrowScreenId = 0;
         forgetServerScreen();
@@ -8141,6 +8145,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         mobEffectHashes.clear();
         itemHashes.clear();
         menuTypeHashes.clear();
+        cachedMenuTypeOwner = null;
+        cachedMenuTypeHash = 0L;
         damageTypeByHash = null;
         itemByHash = null;
         itemById28 = null;
@@ -8236,6 +8242,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         localCrosshair = CrosshairSnapshot.NONE;
         localView = Mc264EntityInspect.LocalViewSnapshot.NONE;
         lastMenuInstance = null;
+        cachedMenuTypeOwner = null;
+        cachedMenuTypeHash = 0L;
         if (!runtime.isDedicatedServer()) {
             stopActiveSoundVoices();
             audio.onWorldClosed();
@@ -9745,23 +9753,31 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     private long menuTypeHash(AbstractContainerMenu menu) {
-        MenuType<?> type;
+        if (menu == null) {
+            return 0L;
+        }
+        if (menu == cachedMenuTypeOwner) {
+            return cachedMenuTypeHash;
+        }
+        MenuType<?> type = null;
         try {
             type = menu.getType();
         } catch (UnsupportedOperationException ignored) {
             // Vanilla InventoryMenu and other unregistered menus leave menuType null.
-            return 0L;
         }
-        if (type == null) {
-            return 0L;
+        long h = 0L;
+        if (type != null) {
+            Long cached = menuTypeHashes.get(type);
+            if (cached != null) {
+                h = cached.longValue();
+            } else {
+                Identifier key = BuiltInRegistries.MENU.getKey(type);
+                h = key != null ? Xxh64.hash(key.toString()) : 0L;
+                menuTypeHashes.put(type, Long.valueOf(h));
+            }
         }
-        Long cached = menuTypeHashes.get(type);
-        if (cached != null) {
-            return cached.longValue();
-        }
-        Identifier key = BuiltInRegistries.MENU.getKey(type);
-        long h = key != null ? Xxh64.hash(key.toString()) : 0L;
-        menuTypeHashes.put(type, Long.valueOf(h));
+        cachedMenuTypeOwner = menu;
+        cachedMenuTypeHash = h;
         return h;
     }
 
@@ -10527,6 +10543,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
+        ad.cachedMenuTypeOwner = null;
+        ad.cachedMenuTypeHash = 0L;
         ad.releaseClientMenuSlotMeta();
         if (ad.clientRecipes != null) {
             ad.clientRecipes.clear(ad.runtime);
@@ -10817,6 +10835,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         pruneMenuDataSlots(menu, invMenu);
         if (menu == null) {
             lastMenuInstance = null;
+            cachedMenuTypeOwner = null;
+            cachedMenuTypeHash = 0L;
             releaseClientMenuSlotMeta();
             if (lastMenuOpen) {
                 java.util.Arrays.fill(menuSnapBuf, 0, MMN1_HEADER_BYTES, (byte) 0);
@@ -11153,6 +11173,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.runtime.clearHudMirror();
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
+        ad.cachedMenuTypeOwner = null;
+        ad.cachedMenuTypeHash = 0L;
         ad.releaseClientMenuSlotMeta();
         ad.releaseClientPlayerInvMeta();
         ad.resetClientWorldMetaLocal();
@@ -11371,6 +11393,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         ad.runtime.clearMenuActionRing();
         ad.lastMenuInstance = null;
+        ad.cachedMenuTypeOwner = null;
+        ad.cachedMenuTypeHash = 0L;
         ad.releaseClientMenuSlotMeta();
         ad.releaseClientPlayerInvMeta();
         ad.cachedClientConn = null;
@@ -14104,6 +14128,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264ContainerScreen.reset();
                 Mc264ItemTooltips.reset();
                 ad.lastMenuInstance = null;
+                ad.cachedMenuTypeOwner = null;
+                ad.cachedMenuTypeHash = 0L;
                 ad.runtime.onDisconnect();
                 ad.chunkIngestQueue.unloadAllTracked();
                 ad.chunkMirrorOverflow.resetEpisode(ad.chunkIngestQueue);
