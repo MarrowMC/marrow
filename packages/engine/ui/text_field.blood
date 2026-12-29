@@ -2370,11 +2370,8 @@ priv fn draw_text_field_impl(
     }
 
     let cur_text: str = input.TextEditController.text(ctx.text_fields.entries[idx].controller)
-    let cursor: u64 = prim.utf8_clamp_boundary(
-        ctx.text_fields.entries[idx].controller.buf.view_of(),
-        ctx.text_fields.entries[idx].controller.cursor,
-    )
-    let (sel_lo, sel_hi): (u64, u64) = input.TextEditController.selection_range(ctx.text_fields.entries[idx].controller)
+    let (cursor, sel_lo, sel_hi): (u64, u64, u64) =
+        input.TextEditController.cursor_and_selection(ctx.text_fields.entries[idx].controller)
     let scroll_x_px: i32 = ctx.text_fields.entries[idx].controller.scroll_x_px
     let is_highlighted: bool = highlight_arg || ctx.text_fields.entries[idx].highlight
 

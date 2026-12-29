@@ -100,9 +100,19 @@ priv fn te_is_utf8_cont(b: u8) -> bool {
     (b & 0xC0u8) == 0x80u8
 }
 
-/// Clamps `pos` down to the nearest valid UTF-8 codepoint boundary `<= min(pos, b.len())`.
+/// Clamps `pos` down to the nearest UTF-8 codepoint boundary `<= min(pos, b.len())`
+/// in O(1) on `TextEditController`'s already-validated UTF-8 buffer (at most 3 continuation bytes).
+@budget(max_heap_allocs: 0)
 priv fn te_clamp_boundary(b: [u8], pos: u64) -> u64 {
-    prim.utf8_clamp_boundary(b, pos)
+    let n: u64 = b.len()
+    let at: u64 = if pos < n { pos } else { n }
+    if at == n {
+        return at
+    }
+    while at > 0u64 && te_is_utf8_cont(b[at]) {
+        at -= 1u64
+    }
+    at
 }
 
 /// Returns `true` when `pos <= b.len()` and `pos` sits on a UTF-8 codepoint boundary.
@@ -599,11 +609,22 @@ pub fn TextEditController.is_char_boundary(t: TextEditController, byte_offset: u
     te_is_boundary(t.buf, byte_offset)
 }
 
-/// Returns the ordered, clamped, UTF-8-aligned byte range `(lo, hi)` of the active selection.
-pub fn TextEditController.selection_range(t: TextEditController) -> (u64, u64) {
+/// Returns the clamped, UTF-8-aligned `(cursor, sel_lo, sel_hi)` byte offsets in one O(1) pass.
+@budget(max_heap_allocs: 0)
+pub fn TextEditController.cursor_and_selection(t: TextEditController) -> (u64, u64, u64) {
     let c: u64 = te_clamp_boundary(t.buf, t.cursor)
+    if t.anchor == t.cursor {
+        return (c, c, c)
+    }
     let a: u64 = te_clamp_boundary(t.buf, t.anchor)
-    if c <= a { (c, a) } else { (a, c) }
+    if c <= a { (c, c, a) } else { (c, a, c) }
+}
+
+/// Returns the ordered, clamped, UTF-8-aligned byte range `(lo, hi)` of the active selection.
+@budget(max_heap_allocs: 0)
+pub fn TextEditController.selection_range(t: TextEditController) -> (u64, u64) {
+    let (_c, lo, hi): (u64, u64, u64) = TextEditController.cursor_and_selection(t)
+    (lo, hi)
 }
 
 /// Returns `true` when an active non-empty selection exists.

@@ -995,3 +995,22 @@ test "text_edit_holds_text_matches_set_text_zero_alloc" {
     let (n3, w3, _r3): (u64, u64, u8) = te_sanitize_step(bad, n2, false)
     assert n3 == 6u64 && w3 == 0u64
 }
+
+test "issue_3290_cursor_and_selection_multibyte_and_unaligned" {
+    let t: TextEditController = TextEditController.new()
+    TextEditController.set_text(mut t, "a\u{00E9}\u{1F525}z")
+    assert TextEditController.cursor_and_selection(t) == (8u64, 8u64, 8u64)
+
+    for c in 0u64..12u64 {
+        for a in 0u64..12u64 {
+            t.cursor = c
+            t.anchor = a
+            let wc: u64 = prim.utf8_clamp_boundary(t.buf.view_of(), c)
+            let wa: u64 = prim.utf8_clamp_boundary(t.buf.view_of(), a)
+            let wlo: u64 = if wc <= wa { wc } else { wa }
+            let whi: u64 = if wc <= wa { wa } else { wc }
+            assert TextEditController.cursor_and_selection(t) == (wc, wlo, whi)
+            assert TextEditController.selection_range(t) == (wlo, whi)
+        }
+    }
+}
