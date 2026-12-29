@@ -52,6 +52,7 @@ priv struct InspectKeySpec {
 priv struct InspectBindingConflict {
     pub kind: str
     pub active_collision: bool
+    pub exact_modifiers: bool
     pub source_id: str
     pub id: str
     pub mapping_name: str
@@ -64,6 +65,8 @@ priv struct InspectBindingConflict {
     pub sdk_key: i32
     pub native_key: str
     pub mod_mask: u16
+    pub other_mod_mask: u16
+    pub combined_mod_mask: u16
     pub context: u8
     pub other_context: u8
     pub requires_key: str
@@ -73,6 +76,7 @@ priv struct InspectBindingConflict {
 priv struct InspectKeyMatch {
     pub kind: str
     pub active_collision: bool
+    pub exact_modifiers: bool
     pub source_id: str
     pub id: str
     pub mapping_name: str
@@ -989,6 +993,14 @@ priv fn ib_is_active_kind(kind: str) -> bool {
     kind == "direct" || kind == "direct_menu"
 }
 
+/// Matches `Mc264Keybinds` gameplay eligibility: a binding with `required` modifiers
+/// can activate whenever all required modifier bits are held (extra held modifiers
+/// do not suppress it; vanilla bindings have `required == 0`).
+@budget(max_heap_allocs: 0)
+priv fn ib_mods_satisfied(held: u16, required: u16) -> bool {
+    required == 0u16 || (held & required) == required
+}
+
 priv fn ib_push_conflict(
     mut out: Vec<InspectBindingConflict>,
     mut truncated: bool,
@@ -1005,6 +1017,7 @@ priv fn ib_push_conflict(
     out.push(InspectBindingConflict {
         kind: kind.clone()
         active_collision: ib_is_active_kind(kind)
+        exact_modifiers: a.mod_mask == b.mod_mask
         source_id: a.source_id.clone()
         id: a.id.clone()
         mapping_name: a.mapping_name.clone()
@@ -1017,6 +1030,8 @@ priv fn ib_push_conflict(
         sdk_key: a.sdk_key
         native_key: a.native_key.clone()
         mod_mask: a.mod_mask
+        other_mod_mask: b.mod_mask
+        combined_mod_mask: a.mod_mask | b.mod_mask
         context: a.context
         other_context: b.context
         requires_key: move req_k
@@ -1042,7 +1057,7 @@ priv fn ib_match_key_against(
         "other_context"
     } else if e.activation == "debug_chord" {
         "debug_chord"
-    } else if e.mod_mask != spec.mod_mask {
+    } else if !ib_mods_satisfied(spec.mod_mask, e.mod_mask) {
         "modifier_mismatch"
     } else {
         e.activation.clone()
@@ -1051,6 +1066,7 @@ priv fn ib_match_key_against(
     out.push(InspectKeyMatch {
         kind: kind.clone()
         active_collision: ib_is_active_kind(kind)
+        exact_modifiers: e.mod_mask == spec.mod_mask
         source_id: e.source_id.clone()
         id: e.id.clone()
         mapping_name: e.mapping_name.clone()
@@ -1136,14 +1152,14 @@ priv fn ib_build_report(
             let j: u64 = i + 1u64
             while j < mods.len() {
                 if !mods[j].unbound
-                    && mods[i].mod_mask == mods[j].mod_mask
                     && ib_contexts_overlap(mods[i].context, mods[j].context)
                     && ib_same_physical_key(
                         mods[i].key_type, mods[i].native_key_code, mods[i].sdk_key, mods[i].native_key,
                         mods[j].key_type, mods[j].native_key_code, mods[j].sdk_key, mods[j].native_key,
                     )
                 {
-                    ib_push_conflict(mut conflicts, mut truncated, mods[i], mods[j], "direct", debug_mod)
+                    let ckind: str = if mods[i].mod_mask == mods[j].mod_mask { "direct" } else { "modifier_coactivation" }
+                    ib_push_conflict(mut conflicts, mut truncated, mods[i], mods[j], ckind, debug_mod)
                 }
                 j += 1u64
             }
@@ -1157,9 +1173,15 @@ priv fn ib_build_report(
                         vanilla[v].key_type, vanilla[v].native_key_code, vanilla[v].sdk_key, vanilla[v].native_key,
                     )
                 {
-                    if vanilla[v].activation == "debug_chord" || mods[i].mod_mask == vanilla[v].mod_mask {
-                        ib_push_conflict(mut conflicts, mut truncated, mods[i], vanilla[v], vanilla[v].activation, debug_mod)
+                    let vkind: str = if vanilla[v].activation == "debug_chord"
+                        || vanilla[v].activation == "optional_action"
+                        || mods[i].mod_mask == vanilla[v].mod_mask
+                    {
+                        vanilla[v].activation.clone()
+                    } else {
+                        "modifier_coactivation"
                     }
+                    ib_push_conflict(mut conflicts, mut truncated, mods[i], vanilla[v], vkind, debug_mod)
                 }
                 v += 1u64
             }
@@ -1167,7 +1189,6 @@ priv fn ib_build_report(
             let u: u64 = 0u64
             while u < unknown.len() {
                 if !unknown[u].unbound
-                    && mods[i].mod_mask == unknown[u].mod_mask
                     && ib_same_physical_key(
                         mods[i].key_type, mods[i].native_key_code, mods[i].sdk_key, mods[i].native_key,
                         unknown[u].key_type, unknown[u].native_key_code, unknown[u].sdk_key, unknown[u].native_key,
@@ -1306,6 +1327,7 @@ priv fn ib_format_report_json(r: InspectBindingsReport) -> str {
         w.begin_obj()
         w.key("kind"); w.str_val(c.kind)
         w.key("active_collision"); w.bool_val(c.active_collision)
+        w.key("exact_modifiers"); w.bool_val(c.exact_modifiers)
         w.key("source_id"); w.str_val(c.source_id)
         w.key("id"); w.str_val(c.id)
         w.key("mapping_name"); w.str_val(c.mapping_name)
@@ -1320,6 +1342,10 @@ priv fn ib_format_report_json(r: InspectBindingsReport) -> str {
         w.key("native_key"); w.str_val(c.native_key)
         w.key("mod_mask"); w.u64_val(c.mod_mask.to_u64())
         w.key("modifiers"); ib_push_mods_json(mut w, c.mod_mask)
+        w.key("other_mod_mask"); w.u64_val(c.other_mod_mask.to_u64())
+        w.key("other_modifiers"); ib_push_mods_json(mut w, c.other_mod_mask)
+        w.key("combined_mod_mask"); w.u64_val(c.combined_mod_mask.to_u64())
+        w.key("combined_modifiers"); ib_push_mods_json(mut w, c.combined_mod_mask)
         w.key("context"); w.str_val(ib_context_name(c.context))
         w.key("other_context"); w.str_val(ib_context_name(c.other_context))
         if c.requires_key.len() > 0u64 {
@@ -1362,6 +1388,7 @@ priv fn ib_format_report_json(r: InspectBindingsReport) -> str {
             w.begin_obj()
             w.key("kind"); w.str_val(m.kind)
             w.key("active_collision"); w.bool_val(m.active_collision)
+            w.key("exact_modifiers"); w.bool_val(m.exact_modifiers)
             w.key("source_id"); w.str_val(m.source_id)
             w.key("id"); w.str_val(m.id)
             w.key("mapping_name"); w.str_val(m.mapping_name)
@@ -1547,7 +1574,8 @@ test "issue_3779_inspect_bindings_manifest_clot_baseline_and_overrides" {
         let saw_i_dbg: bool = false
         let saw_g_opt: bool = false
         let saw_j_mod: bool = false
-        let saw_j_alt: bool = false
+        let saw_j_alt_direct: bool = false
+        let saw_j_alt_coact: bool = false
         let ci: u64 = 0u64
         while ci < rep.conflicts.len() {
             let c: view InspectBindingConflict = rep.conflicts[ci]
@@ -1563,12 +1591,15 @@ test "issue_3779_inspect_bindings_manifest_clot_baseline_and_overrides" {
             if c.id == "helm:open/map" && c.other_id == "trim:site" && c.kind == "direct" && c.active_collision {
                 saw_j_mod = true
             }
-            if c.other_id == "trim:alt" {
-                saw_j_alt = true
+            if c.other_id == "trim:alt" && c.kind == "direct" {
+                saw_j_alt_direct = true
+            }
+            if c.id == "helm:open/map" && c.other_id == "trim:alt" && c.kind == "modifier_coactivation" && !c.active_collision && !c.exact_modifiers && c.combined_mod_mask == content.KEYMOD_ALT {
+                saw_j_alt_coact = true
             }
             ci += 1u64
         }
-        assert saw_o_menu && saw_i_dbg && saw_g_opt && saw_j_mod && !saw_j_alt
+        assert saw_o_menu && saw_i_dbg && saw_g_opt && saw_j_mod && !saw_j_alt_direct && saw_j_alt_coact
 
         // Candidate raw key Y hits only helm:editor (GUI) as other_context (not active in-game).
         let ky: view InspectKeyCheck = rep.key_checks[1u64]
@@ -1627,5 +1658,142 @@ test "issue_3779_inspect_bindings_manifest_clot_baseline_and_overrides" {
         tampered[last_i] = tampered[last_i] ^ 0x01u8
         assert fs_write_bytes(bad_clot, tampered.view_of())
         assert ib_build_report(bad_clot, [], [], "26.4.1", "") is .Err
+    }
+}
+
+test "issue_3836_inspect_bindings_modifier_subset_and_coactivation" {
+    // Exhaustively verify ib_mods_satisfied against the host predicate across all 16x16 masks.
+    let h: u16 = 0u16
+    while h < 16u16 {
+        let r: u16 = 0u16
+        while r < 16u16 {
+            let want: bool = r == 0u16 || (h & r) == r
+            assert ib_mods_satisfied(h, r) == want
+            r += 1u16
+        }
+        h += 1u16
+    }
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir: str = pjoin(std.sys.temp_dir(), "marrow-i3836-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(dir)
+        defer { fs_remove_tree_quiet(dir) }
+        assert fs_mkdir_all(dir)
+        let man: str = pjoin(dir, "marrow.blood")
+        let src: str = """
+            Mod {
+                id: "helm"
+                version: "1.0.0"
+                side: .Client
+                mc: ["26.4.1"]
+                caps: [.Input]
+                hooks: []
+                keybinds: [
+                    Keybind { id: "helm:open", category: "helm:flight", default_key: 74 },
+                    Keybind { id: "helm:hold", category: "helm:flight", default_key: 74, mods: [.Shift] },
+                    Keybind { id: "helm:alt", category: "helm:flight", default_key: 74, mods: [.Alt] },
+                    Keybind { id: "helm:shift_o", category: "helm:flight", default_key: 79, mods: [.Shift] }
+                ]
+            }
+            """
+        assert fs_write_text(man, src)
+
+        // Build all 16 modifier combinations for J, plus shift+o.
+        let keys: Vec<str> = Vec.with_capacity<str>(17u64)
+        let m: u16 = 0u16
+        while m < 16u16 {
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            if (m & content.KEYMOD_SHIFT) != 0u16 { b.push_str("shift+") }
+            if (m & content.KEYMOD_CTRL) != 0u16 { b.push_str("ctrl+") }
+            if (m & content.KEYMOD_ALT) != 0u16 { b.push_str("alt+") }
+            if (m & content.KEYMOD_SUPER) != 0u16 { b.push_str("super+") }
+            b.push_byte('j')
+            keys.push(bytes_to_str_lossy(b))
+            m += 1u16
+        }
+        keys.push("shift+o")
+
+        let .Ok(rep) = ib_build_report(man, [], keys.view_of(), "26.4.1", "") else {
+            assert false
+            return
+        }
+        assert rep.key_checks.len() == 17u64
+
+        // For every held mask 0..16, active matches on J equal the host-eligible subset.
+        let reqs: [u16; 3] = [0u16, content.KEYMOD_SHIFT, content.KEYMOD_ALT]
+        let mi: u16 = 0u16
+        while mi < 16u16 {
+            let kc: view InspectKeyCheck = rep.key_checks[mi.to_u64()]
+            assert kc.spec.mod_mask == mi
+            assert kc.matches.len() == 3u64
+            let active_n: u64 = 0u64
+            let want_n: u64 = 0u64
+            let ri: u64 = 0u64
+            while ri < 3u64 {
+                let km: view InspectKeyMatch = kc.matches[ri]
+                let elig: bool = ib_mods_satisfied(mi, reqs[ri])
+                if elig {
+                    want_n += 1u64
+                    assert km.kind == "direct" && km.active_collision
+                    assert km.exact_modifiers == (mi == reqs[ri])
+                } else {
+                    assert km.kind == "modifier_mismatch" && !km.active_collision && !km.exact_modifiers
+                }
+                if km.active_collision { active_n += 1u64 }
+                ri += 1u64
+            }
+            assert active_n == want_n
+            if mi == 0u16 { assert active_n == 1u64 }
+            if mi == 1u16 { assert active_n == 2u64 }
+            if mi == 4u16 { assert active_n == 2u64 }
+            if mi == 5u16 { assert active_n == 3u64 }
+            mi += 1u16
+        }
+
+        // shift+o activates both helm:shift_o (exact) and vanilla key.friends (extra Shift held).
+        let ko: view InspectKeyCheck = rep.key_checks[16u64]
+        let saw_so_exact: bool = false
+        let saw_friends_extra: bool = false
+        let oi: u64 = 0u64
+        while oi < ko.matches.len() {
+            let km: view InspectKeyMatch = ko.matches[oi]
+            if km.id == "helm:shift_o" && km.kind == "direct" && km.active_collision && km.exact_modifiers {
+                saw_so_exact = true
+            }
+            if km.mapping_name == "key.friends" && km.kind == "direct_menu" && km.active_collision && !km.exact_modifiers {
+                saw_friends_extra = true
+            }
+            oi += 1u64
+        }
+        assert saw_so_exact && saw_friends_extra
+
+        // Conflicts distinguish modifier_coactivation (with minimum combined_mod_mask) from exact direct conflicts.
+        let saw_open_hold: bool = false
+        let saw_open_alt: bool = false
+        let saw_hold_alt: bool = false
+        let saw_so_friends: bool = false
+        let ci: u64 = 0u64
+        while ci < rep.conflicts.len() {
+            let c: view InspectBindingConflict = rep.conflicts[ci]
+            if c.id == "helm:open" && c.other_id == "helm:hold" && c.kind == "modifier_coactivation" && !c.active_collision && !c.exact_modifiers && c.combined_mod_mask == content.KEYMOD_SHIFT {
+                saw_open_hold = true
+            }
+            if c.id == "helm:open" && c.other_id == "helm:alt" && c.kind == "modifier_coactivation" && !c.active_collision && !c.exact_modifiers && c.combined_mod_mask == content.KEYMOD_ALT {
+                saw_open_alt = true
+            }
+            if c.id == "helm:hold" && c.other_id == "helm:alt" && c.kind == "modifier_coactivation" && !c.active_collision && !c.exact_modifiers && c.combined_mod_mask == (content.KEYMOD_SHIFT | content.KEYMOD_ALT) {
+                saw_hold_alt = true
+            }
+            if c.id == "helm:shift_o" && c.other_mapping_name == "key.friends" && c.kind == "modifier_coactivation" && !c.active_collision && !c.exact_modifiers && c.combined_mod_mask == content.KEYMOD_SHIFT {
+                saw_so_friends = true
+            }
+            ci += 1u64
+        }
+        assert saw_open_hold && saw_open_alt && saw_hold_alt && saw_so_friends
+
+        let js: str = ib_format_report_json(rep)
+        assert is_valid_json_text(js)
+        assert js.contains("\"exact_modifiers\":false")
+        assert js.contains("\"combined_modifiers\":[\"shift\",\"alt\"]")
     }
 }
