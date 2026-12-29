@@ -107,6 +107,7 @@ public final class Mc264Hooks {
     public static final String IFACE_REGISTRY_RESET = "com/marrow/bridge/MarrowRegistryReset";
     public static final String IFACE_ID_MAPPER_RESET = "com/marrow/bridge/MarrowIdMapperReset";
     public static final String IFACE_LIST_RESET = "com/marrow/bridge/MarrowListReset";
+    public static final String IFACE_COMPONENT_BIND_TRACKED = "com/marrow/bridge/MarrowComponentBindTracked";
     public static final String IFACE_STAT_TYPE_RESET = "com/marrow/bridge/MarrowStatTypeReset";
     public static final String CREATIVE_RESET = "com/marrow/bridge/MarrowCreativeReset";
     public static final String PLAYER_OPS = "com/marrow/mc264/Mc264PlayerOps";
@@ -187,6 +188,7 @@ public final class Mc264Hooks {
     public static final String CLS_BOOTSTRAP = "net/minecraft/server/Bootstrap";
     public static final String CLS_REGISTRY_BUILDER = "net/minecraft/core/registries/BuiltinRegistryBuilder";
     public static final String CLS_MAPPED_REGISTRY = "net/minecraft/core/MappedRegistry";
+    public static final String CLS_HOLDER_REFERENCE = "net/minecraft/core/Holder$Reference";
     public static final String CLS_ID_MAPPER = "net/minecraft/core/IdMapper";
     public static final String CLS_DATA_COMPONENT_INITIALIZERS =
         "net/minecraft/core/component/DataComponentInitializers";
@@ -6804,6 +6806,7 @@ public final class Mc264Hooks {
         java.util.Set<String> srv = new java.util.LinkedHashSet<>(COMMON_HOOKS.keySet());
         srv.add(CLS_PACK_REPOSITORY);
         srv.add(CLS_MAPPED_REGISTRY);
+        srv.add(CLS_HOLDER_REFERENCE);
         srv.add(CLS_ID_MAPPER);
         srv.add(CLS_DATA_COMPONENT_INITIALIZERS);
         srv.add(CLS_STAT_TYPE);
@@ -6981,6 +6984,9 @@ public final class Mc264Hooks {
         }
         if (CLS_MAPPED_REGISTRY.equals(internalName)) {
             return patchMappedRegistry(classBytes, resolver);
+        }
+        if (CLS_HOLDER_REFERENCE.equals(internalName)) {
+            return patchHolderReference(classBytes, resolver);
         }
         if (CLS_ID_MAPPER.equals(internalName)) {
             return patchIdMapper(classBytes, resolver);
@@ -10296,6 +10302,33 @@ public final class Mc264Hooks {
         );
         return ClassFileHooker.apply(
             classBytes, List.of(), List.of(), List.of(IFACE_LIST_RESET), methods,
+            ClassFileHooker.offlineResolver(resolver));
+    }
+
+    /**
+     * Marks {@code net.minecraft.core.Holder$Reference} with {@code MarrowComponentBindTracked}
+     * and notifies {@link com.marrow.bridge.MarrowBridge#onHolderComponentsBound()} at the tail of
+     * {@code bindComponents(DataComponentMap)} so item-component readiness checks stay O(1) while
+     * unbound.
+     */
+    static byte[] patchHolderReference(byte[] classBytes, ClassHierarchyResolver resolver) {
+        java.lang.classfile.ClassModel model = parseAndRequireFields(
+            classBytes, resolver,
+            "components", "Lnet/minecraft/core/component/DataComponentMap;"
+        );
+        String desc = "(Lnet/minecraft/core/component/DataComponentMap;)V";
+        boolean hasIface = model.interfaces().stream()
+            .anyMatch(ie -> IFACE_COMPONENT_BIND_TRACKED.equals(ie.asInternalName()));
+        boolean hasHook = methodCalls(classBytes, "bindComponents", desc, BRIDGE, "onHolderComponentsBound");
+        if (hasIface && hasHook) {
+            return null;
+        }
+        List<Hook> hooks = hasHook
+            ? List.of()
+            : List.of(Hook.tail("bindComponents", desc, BRIDGE, "onHolderComponentsBound", "()V"));
+        List<String> ifaces = hasIface ? List.of() : List.of(IFACE_COMPONENT_BIND_TRACKED);
+        return ClassFileHooker.apply(
+            classBytes, hooks, List.of(), ifaces, List.of(),
             ClassFileHooker.offlineResolver(resolver));
     }
 

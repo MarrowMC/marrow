@@ -10410,7 +10410,7 @@ public final class Mc264HooksTest {
     }
 
     private static void checkServerTargetDeclarations(Set<String> serverTargets) {
-        check(serverTargets.size() == 208, "expected 207 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 209, "expected 209 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, true), "i1927: server targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, false, false, false), "i1927: client targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
@@ -10744,6 +10744,7 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_ORE_FEATURE.equals(internal)
                         || Mc264Hooks.CLS_WORLD_DIMENSIONS.equals(internal)
                         || Mc264Hooks.CLS_MAPPED_REGISTRY.equals(internal)
+                        || Mc264Hooks.CLS_HOLDER_REFERENCE.equals(internal)
                         || Mc264Hooks.CLS_ID_MAPPER.equals(internal)
                         || Mc264Hooks.CLS_DATA_COMPONENT_INITIALIZERS.equals(internal)
                         || Mc264Hooks.CLS_STAT_TYPE.equals(internal)
@@ -11017,13 +11018,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 340,
-            "expected 340 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 341,
+            "expected 341 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 341,
-            "expected 341 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 342,
+            "expected 342 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 342, "expected 342 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 343, "expected 343 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, true), "dedicated server skips SoundManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEATH_SCREEN, false, false, false), "base client targets DeathScreen");
@@ -11396,6 +11397,7 @@ public final class Mc264HooksTest {
             "Options has no duplicate <init> keybind hook");
         for (String swapCls : List.of(
             Mc264Hooks.CLS_MAPPED_REGISTRY,
+            Mc264Hooks.CLS_HOLDER_REFERENCE,
             Mc264Hooks.CLS_ID_MAPPER,
             Mc264Hooks.CLS_DATA_COMPONENT_INITIALIZERS,
             Mc264Hooks.CLS_STAT_TYPE,
@@ -14528,6 +14530,16 @@ public final class Mc264HooksTest {
             }
             check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
                 "MappedRegistry patch is idempotent");
+        } else if (Mc264Hooks.CLS_HOLDER_REFERENCE.equals(internal)) {
+            ClassModel cm = ClassFile.of().parse(patched);
+            check(cm.interfaces().stream().anyMatch(
+                    ie -> Mc264Hooks.IFACE_COMPONENT_BIND_TRACKED.equals(ie.asInternalName())),
+                "patched Holder$Reference implements MarrowComponentBindTracked");
+            check(methodInvokes(patched, "bindComponents", "(Lnet/minecraft/core/component/DataComponentMap;)V")
+                    .contains(Mc264Hooks.BRIDGE + ".onHolderComponentsBound"),
+                "patched Holder$Reference.bindComponents notifies MarrowBridge.onHolderComponentsBound");
+            check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                "Holder$Reference patch is idempotent");
         } else if (Mc264Hooks.CLS_ID_MAPPER.equals(internal)) {
             ClassModel cm = ClassFile.of().parse(patched);
             check(cm.interfaces().stream().anyMatch(

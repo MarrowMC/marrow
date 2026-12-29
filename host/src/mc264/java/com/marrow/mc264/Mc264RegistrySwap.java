@@ -486,6 +486,9 @@ public final class Mc264RegistrySwap {
         }
         requireRegistryReset(registry).marrow$revertAndUnfreeze(
             snap.count(), snap.intrusive(), snap.lifecycle(), snap.frozenTagKeys());
+        if (registry == BuiltInRegistries.ITEM) {
+            Mc264BlockOps.invalidateItemComponentsBoundCache();
+        }
     }
 
     /** Binds all {@code frozenTags} entries to empty and freezes {@code registry}. */
@@ -672,6 +675,9 @@ public final class Mc264RegistrySwap {
     ) {
         runRollbackStep(primary, () -> {
             requireRegistryReset(registry).marrow$revertAndUnfreeze(preCount, intrusive, preLifecycle, preFrozenTags);
+            if (registry == BuiltInRegistries.ITEM) {
+                Mc264BlockOps.invalidateItemComponentsBoundCache();
+            }
             freezeAfterAppend(registry, savedTags);
         });
         runRollbackStep(primary, () -> {

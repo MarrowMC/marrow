@@ -73,6 +73,17 @@ public final class MarrowBridge {
     public static volatile boolean chunkEntityUploadActive = false;
 
     private static final AtomicLong ERROR_COUNT = new AtomicLong();
+    private static final AtomicLong HOLDER_COMPONENTS_GENERATION = new AtomicLong();
+
+    /** Advances the monotonic generation counter after any {@code Holder$Reference.bindComponents} call. */
+    public static void onHolderComponentsBound() {
+        HOLDER_COMPONENTS_GENERATION.incrementAndGet();
+    }
+
+    /** Returns the monotonic generation counter bumped by {@link #onHolderComponentsBound()}. */
+    public static long holderComponentsGeneration() {
+        return HOLDER_COMPONENTS_GENERATION.get();
+    }
     private static volatile Throwable lastError;
 
     private static volatile double[][] shapeBoxes = new double[0][];

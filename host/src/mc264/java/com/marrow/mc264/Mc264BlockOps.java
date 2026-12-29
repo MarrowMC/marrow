@@ -1,5 +1,7 @@
 package com.marrow.mc264;
 
+import com.marrow.bridge.MarrowBridge;
+import com.marrow.bridge.MarrowComponentBindTracked;
 import com.marrow.hostcore.ComponentInternBridge;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCallCodec;
@@ -25,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongPredicate;
 import java.util.function.Supplier;
@@ -1068,12 +1071,79 @@ public final class Mc264BlockOps {
     // MBX1 v1 snapshot builder (block meta, plant facts, BlockItem map)
     // -----------------------------------------------------------------------
 
+    private record ItemComponentsSnapshot(Registry<Item> registry, long generation, int size, boolean bound) {}
+
+    private static volatile ItemComponentsSnapshot itemComponentsSnapshot;
+    private static final AtomicLong ITEM_COMPONENTS_SCAN_COUNT = new AtomicLong();
+
+    /** Invalidates the cached {@link #areItemComponentsBound()} result across registry resets or swaps. */
+    static void invalidateItemComponentsBoundCache() {
+        MarrowBridge.onHolderComponentsBound();
+        itemComponentsSnapshot = null;
+    }
+
+    /** Returns the number of registry scans performed by {@link #areItemComponentsBound()}. */
+    static long itemComponentsScanCount() {
+        return ITEM_COMPONENTS_SCAN_COUNT.get();
+    }
+
     static boolean areItemComponentsBound() {
+        return areItemComponentsBound(BuiltInRegistries.ITEM, false);
+    }
+
+    static boolean areItemComponentsBound(Registry<Item> reg, boolean forceTracked) {
         try {
-            return BuiltInRegistries.ITEM.listElements().anyMatch(ref -> ref.isBound() && ref.areComponentsBound());
+            if (reg == null) {
+                return false;
+            }
+            int size = reg.size();
+            if (size <= 0) {
+                return false;
+            }
+            ItemComponentsSnapshot snap = itemComponentsSnapshot;
+            long gen = MarrowBridge.holderComponentsGeneration();
+            if (snap != null && snap.registry() == reg && snap.generation() == gen && snap.size() == size) {
+                return snap.bound();
+            }
+            return scanAndCacheItemComponentsBound(reg, size, gen, forceTracked);
         } catch (RuntimeException ex) {
             return false;
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean scanAndCacheItemComponentsBound(
+        Registry<Item> reg,
+        int size,
+        long genBefore,
+        boolean forceTracked
+    ) {
+        ITEM_COMPONENTS_SCAN_COUNT.incrementAndGet();
+        boolean tracked = forceTracked;
+        boolean checkedTracked = forceTracked;
+        boolean bound = false;
+        for (int i = 0; i < size; i++) {
+            Item item = reg.byId(i);
+            if (item == null) {
+                continue;
+            }
+            Holder.Reference<Item> ref = item.builtInRegistryHolder();
+            if (ref == null) {
+                continue;
+            }
+            if (!checkedTracked) {
+                tracked = ref instanceof MarrowComponentBindTracked;
+                checkedTracked = true;
+            }
+            if (ref.isBound() && ref.areComponentsBound()) {
+                bound = true;
+                break;
+            }
+        }
+        if (tracked && MarrowBridge.holderComponentsGeneration() == genBefore && reg.size() == size) {
+            itemComponentsSnapshot = new ItemComponentsSnapshot(reg, genBefore, size, bound);
+        }
+        return bound;
     }
 
     /** Per-build direct-mapped cache size for reusing identical {@link MbxStateEntry} tuples. */

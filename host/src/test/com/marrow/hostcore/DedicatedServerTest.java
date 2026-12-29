@@ -309,6 +309,7 @@ public final class DedicatedServerTest {
         }
         for (String swapCls : List.of(
             Mc264Hooks.CLS_MAPPED_REGISTRY,
+            Mc264Hooks.CLS_HOLDER_REFERENCE,
             Mc264Hooks.CLS_ID_MAPPER,
             Mc264Hooks.CLS_DATA_COMPONENT_INITIALIZERS,
             Mc264Hooks.CLS_STAT_TYPE,
