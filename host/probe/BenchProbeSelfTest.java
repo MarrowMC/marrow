@@ -67,6 +67,7 @@ public final class BenchProbeSelfTest {
             testV2Sdl3MetricsFlightAndFormats(tmp);
             testReviewFixesSpectatorGatingAndFlight(tmp);
             testIssue3967EffectiveOptionsAtSamplingStart(tmp);
+            testIssue3968DurationAndMinFrames(tmp);
             System.out.println("[BenchProbeSelfTest] ALL " + passed + " CHECKS PASSED");
         } finally {
             try (var s = Files.walk(tmp)) {
@@ -4873,6 +4874,82 @@ public final class BenchProbeSelfTest {
         } finally {
             FakeMcOpts264.INST = null;
             BenchProbeAgent.Hook.setMc(null, null);
+            clearProbeProps();
+        }
+    }
+    private static void testIssue3968DurationAndMinFrames(Path tmp) throws Exception {
+        clearProbeProps();
+        try {
+            FakeSurface surf = new FakeSurface(640, 360);
+            var fDeadline = BenchProbeAgent.Hook.class.getDeclaredField("sampleDeadlineNs");
+            fDeadline.setAccessible(true);
+
+            // 1. Slow renderer (below frames when 10s deadline expires): keeps sampling until frames=5.
+            Path outSlow = tmp.resolve("i3968-slow.json");
+            System.setProperty("bench.probe.waitWorld", "false");
+            System.setProperty("bench.probe.settle", "1");
+            System.setProperty("bench.probe.settleMs", "0");
+            System.setProperty("bench.probe.warmup", "0");
+            System.setProperty("bench.probe.frames", "5");
+            System.setProperty("bench.probe.durationMs", "10000");
+            System.setProperty("bench.probe.out", outSlow.toString());
+            System.setProperty("bench.probe.quit", "false");
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.onRenderpearl(surf); // enters sampling (state 6)
+            check(BenchProbeAgent.Hook.state == 6, "i3968 slow: entered state=6");
+            BenchProbeAgent.Hook.onRenderpearl(surf); // 1
+            BenchProbeAgent.Hook.onRenderpearl(surf); // 2
+            fDeadline.setLong(null, System.nanoTime() - 1_000_000L); // simulate 10s window elapsed
+            BenchProbeAgent.Hook.onRenderpearl(surf); // 3 < 5 -> must keep sampling
+            check(BenchProbeAgent.Hook.state == 6, "i3968 slow: stays sampling at 3/5 past deadline");
+            BenchProbeAgent.Hook.onRenderpearl(surf); // 4 < 5 -> must keep sampling
+            check(BenchProbeAgent.Hook.state == 6, "i3968 slow: stays sampling at 4/5 past deadline");
+            BenchProbeAgent.Hook.onRenderpearl(surf); // 5 == 5 -> finishes
+            check(BenchProbeAgent.Hook.state == 5, "i3968 slow: finishes at 5/5 past deadline");
+            String jsSlow = Files.readString(outSlow);
+            check(jsSlow.contains("\"measured_frames\":5") && jsSlow.contains("\"duration_ms\":10000"), "i3968 slow json: " + jsSlow);
+
+            // 2. Fast renderer (reaches frames=3 before 10s deadline): keeps sampling until deadline expires.
+            Path outFast = tmp.resolve("i3968-fast.json");
+            System.setProperty("bench.probe.frames", "3");
+            System.setProperty("bench.probe.durationMs", "10000");
+            System.setProperty("bench.probe.out", outFast.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.onRenderpearl(surf); // enters state 6
+            for (int k = 0; k < 5; k++) BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(BenchProbeAgent.Hook.state == 6, "i3968 fast: stays sampling at 5/3 before deadline");
+            fDeadline.setLong(null, System.nanoTime() - 1_000_000L);
+            BenchProbeAgent.Hook.onRenderpearl(surf); // 6 >= 3 and past deadline -> finishes
+            check(BenchProbeAgent.Hook.state == 5, "i3968 fast: finishes once deadline expires");
+            String jsFast = Files.readString(outFast);
+            check(jsFast.contains("\"measured_frames\":6") && jsFast.contains("\"duration_ms\":10000"), "i3968 fast json: " + jsFast);
+
+            // 3. Fixed-count mode (durationMs=0, frames=4): stops at exact 4 frames.
+            Path outFix = tmp.resolve("i3968-fixed.json");
+            System.setProperty("bench.probe.frames", "4");
+            System.setProperty("bench.probe.durationMs", "0");
+            System.setProperty("bench.probe.out", outFix.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.onRenderpearl(surf); // enters state 6
+            for (int k = 0; k < 3; k++) BenchProbeAgent.Hook.onRenderpearl(surf);
+            check(BenchProbeAgent.Hook.state == 6, "i3968 fixed: stays sampling at 3/4");
+            BenchProbeAgent.Hook.onRenderpearl(surf); // 4 == 4 -> finishes
+            check(BenchProbeAgent.Hook.state == 5, "i3968 fixed: finishes at 4/4");
+            String jsFix = Files.readString(outFix);
+            check(jsFix.contains("\"measured_frames\":4") && jsFix.contains("\"duration_ms\":0"), "i3968 fixed json: " + jsFix);
+
+            // 4. Standalone durationMs without explicit bench.probe.frames still finishes on deadline after >= 1 frame.
+            Path outTimeOnly = tmp.resolve("i3968-time-only.json");
+            System.clearProperty("bench.probe.frames");
+            System.setProperty("bench.probe.durationMs", "10000");
+            System.setProperty("bench.probe.out", outTimeOnly.toString());
+            BenchProbeAgent.Hook.init();
+            BenchProbeAgent.Hook.onRenderpearl(surf); // enters state 6
+            fDeadline.setLong(null, System.nanoTime() - 1_000_000L);
+            BenchProbeAgent.Hook.onRenderpearl(surf); // 1 frame past deadline -> finishes
+            check(BenchProbeAgent.Hook.state == 5, "i3968 time-only: finishes at deadline with 1 frame");
+            System.out.println("[BenchProbeSelfTest] OK issue 3968 durationMs and minFrames");
+        } finally {
             clearProbeProps();
         }
     }

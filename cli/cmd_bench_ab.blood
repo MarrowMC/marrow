@@ -67,8 +67,12 @@ pub const BENCH_AB_DEFAULT_FRAMES: u32 = 300u32
 /// warmup on both Probe and Marrow arms so initial chunk compilation completes before timing.
 pub const BENCH_AB_DEFAULT_SETTLE_MS: u32 = 4000u32
 
-/// Default wall-clock sampling window in milliseconds passed via `-Dbench.probe.durationMs`.
+/// Default minimum wall-clock sampling window in milliseconds passed via `-Dbench.probe.durationMs`.
+/// Pass `0` (`--duration-ms 0`) for exact fixed-count collection stopping at `--frames`.
 pub const BENCH_AB_DEFAULT_DURATION_MS: u32 = 10000u32
+
+/// Maximum wall-clock sampling window in milliseconds accepted by `--duration-ms` (matches `BenchProbeAgent.MAX_DURATION_MS`).
+pub const BENCH_AB_MAX_DURATION_MS: u32 = 600000u32
 
 /// Default interleaved trials per (arm, resolution, shader pack) cell.
 pub const BENCH_AB_DEFAULT_RUNS: u32 = 3u32
@@ -383,8 +387,10 @@ pub struct BenchAbPlanOptions {
     pub simulation_distance: u32
     /// Warmup frame count.
     pub warmup_frames: u32
-    /// Measured frame count.
+    /// Minimum measured frame count (exact when `duration_ms == 0`).
     pub measured_frames: u32
+    /// Minimum wall-clock sampling window in ms (`0` = exact fixed-count).
+    pub duration_ms: u32
     /// JVM heap size in MiB.
     pub heap_mb: u32
     /// Optional explicit fullscreen override.
@@ -463,8 +469,10 @@ pub struct BenchAbLaunchPlan {
     pub simulation_distance: u32
     /// Warmup frame count.
     pub warmup_frames: u32
-    /// Measured frame count.
+    /// Minimum measured frame count (exact when `duration_ms == 0`).
     pub measured_frames: u32
+    /// Minimum wall-clock sampling window in ms (`0` = exact fixed-count).
+    pub duration_ms: u32
     /// Heap size in MiB.
     pub heap_mb: u32
     /// GC mode.
@@ -851,6 +859,8 @@ pub struct BenchAbProtocol {
     pub display_scale: Option<u32>
     /// Optional cloud-rendering toggle (`false` when `renderClouds` is locked off).
     pub allow_clouds: Option<bool>
+    /// Optional minimum wall-clock sampling window in ms (`0` = exact fixed-count; omitted in historical receipts, which default to `10000`).
+    pub duration_ms: Option<u32>
     /// Sorted unique conflicting low-CPU processes ignored during `--run` idle checks (omitted in JSON when empty).
     pub ignored_processes: Vec<str>
 }
@@ -981,8 +991,10 @@ pub struct BenchAbOptions {
     pub rd: u32
     /// Warmup frame count (`--warmup`).
     pub warmup: u32
-    /// Measured frame count (`--frames`).
+    /// Minimum measured frame count (`--frames`; exact when `--duration-ms 0`).
     pub frames: u32
+    /// Minimum wall-clock sampling window in ms (`--duration-ms`; `0` = exact fixed-count).
+    pub duration_ms: u32
     /// Runs per cell (`--runs`).
     pub runs: u32
     /// JVM heap size in MiB (`--heap-mb`).
@@ -5058,7 +5070,7 @@ pub fn bench_ab_build_launch_plan(opts: BenchAbPlanOptions) -> Result<BenchAbLau
     jvm_args.push("-Dbench.probe.waitChunks=true")
     jvm_args.push("-Dbench.probe.warmup=${opts.warmup_frames}")
     jvm_args.push("-Dbench.probe.frames=${opts.measured_frames}")
-    jvm_args.push("-Dbench.probe.durationMs=${BENCH_AB_DEFAULT_DURATION_MS}")
+    jvm_args.push("-Dbench.probe.durationMs=${opts.duration_ms}")
     if opts.hide_hud {
         jvm_args.push("-Dbench.probe.hideHud=true")
     }
@@ -5291,6 +5303,7 @@ pub fn bench_ab_build_launch_plan(opts: BenchAbPlanOptions) -> Result<BenchAbLau
         simulation_distance: opts.simulation_distance
         warmup_frames: opts.warmup_frames
         measured_frames: opts.measured_frames
+        duration_ms: opts.duration_ms
         heap_mb: opts.heap_mb
         gc: arm.gc
         world_name: move world_name
@@ -7290,6 +7303,24 @@ pub fn validate_bench_receipt(raw_json: str) -> Vec<str> {
             if !ac_ok {
                 errors.push("protocol.allow_clouds must be a boolean when present.")
             }
+            let dm_ok: bool = try {
+                match p.get_field("duration_ms")? {
+                    .Some(fc) => {
+                        if fc.kind()? == std.json.Kind.Number {
+                            let dmv: u64 = fc.as_u64()?
+                            dmv <= BENCH_AB_MAX_DURATION_MS.to_u64()
+                        } else {
+                            false
+                        }
+                    },
+                    .None => true,
+                }
+            } catch {
+                std.json.Bad { .. } => false,
+            }
+            if !dm_ok {
+                errors.push("protocol.duration_ms must be an integer 0..=${BENCH_AB_MAX_DURATION_MS} when present.")
+            }
             let ig_ok: bool = try {
                 match p.get_field("ignored_processes")? {
                     .Some(fc) => {
@@ -8075,6 +8106,10 @@ priv fn bab_format_receipt_json_with_worlds(
         },
         .None => (),
     }
+    match r.protocol.duration_ms {
+        .Some(dm) => b.push_str(",\n    \"duration_ms\": ${dm}"),
+        .None => (),
+    }
     if r.protocol.ignored_processes.len() > 0u64 {
         b.push_str(",\n    \"ignored_processes\": ")
         bab_json_push_str_array(mut b, r.protocol.ignored_processes, "      ", "    ")
@@ -8313,6 +8348,7 @@ pub fn bench_ab_build_initial_receipt(repo_head: str, generated_at: str) -> Benc
             gc: "g1"
             display_scale: .None
             allow_clouds: .None
+            duration_ms: .None
             ignored_processes: Vec.new<str>()
         }
         host: BenchAbHostInfo {
@@ -8580,6 +8616,7 @@ priv fn bab_parse_receipt_for_summary(raw_json: str) -> Result<BenchAbReceipt, s
         gc: "g1"
         display_scale: .None
         allow_clouds: .None
+        duration_ms: .None
         ignored_processes: Vec.new<str>()
     }
     let _ok_p: bool = try {
@@ -8604,6 +8641,10 @@ priv fn bab_parse_receipt_for_summary(raw_json: str) -> Result<BenchAbReceipt, s
                         .None => .None,
                     }
                     prot.allow_clouds = bab_cur_opt_bool(pc, "allow_clouds")
+                    prot.duration_ms = match bab_cur_opt_u64(pc, "duration_ms") {
+                        .Some(v) => .Some(v.to_u32()),
+                        .None => .None,
+                    }
                     match pc.get_field("ignored_processes")? {
                         .Some(ic) => {
                             if ic.kind()? == std.json.Kind.Array {
@@ -10313,6 +10354,7 @@ priv fn bab_run_single_trial_pinned(
         simulation_distance: opts.rd
         warmup_frames: opts.warmup
         measured_frames: opts.frames
+        duration_ms: opts.duration_ms
         heap_mb: opts.heap_mb
         fullscreen: opts.fullscreen
         shader_pack: bab_clone_opt_str(item.shader_pack)
@@ -10702,7 +10744,8 @@ priv fn bab_run_single_trial_pinned(
                                         let hs: str = bab_opt_bool_label(tr.hand_hidden)
                                         let hud_sfx: str = if opts.hide_hud { ", hud_hidden=${hds}" } else { "" }
                                         let hand_sfx: str = if arm.driver == BenchAbDriver.Probe && opts.hide_hand { ", hand_hidden=${hs}" } else { "" }
-                                        tr.error = .Some("Validation failed (res=${ar}, native=${ns}, frames=${stats.count}${hud_sfx}${hand_sfx})")
+                                        let fr_sfx: str = if stats.count < opts.frames.to_u64() { "/${opts.frames}" } else { "" }
+                                        tr.error = .Some("Validation failed (res=${ar}, native=${ns}, frames=${stats.count}${fr_sfx}${hud_sfx}${hand_sfx})")
                                     }
                                 },
                                 .Err(se) => { fail_err = .Some(move se) },
@@ -11386,6 +11429,52 @@ priv fn bab_read_protocol_u64(raw_json: str, key: str) -> Option<u64> {
     }
 }
 
+priv fn bab_check_resume_duration_ms(raw_json: str, expected_duration_ms: u32) -> Result<(), str> {
+    let raw: [u8] = raw_json
+    let root: std.json.Cursor = std.json.Cursor.new(raw)
+    let state: Result<Option<u64>, ()> = try {
+        match root.get_field("protocol")? {
+            .Some(pc) => {
+                if pc.kind()? != std.json.Kind.Object {
+                    .Err(())
+                } else {
+                    match pc.get_field("duration_ms")? {
+                        .Some(fc) => {
+                            if fc.kind()? == std.json.Kind.Number {
+                                let v: u64 = fc.as_u64()?
+                                if v <= BENCH_AB_MAX_DURATION_MS.to_u64() { .Ok(.Some(v)) } else { .Err(()) }
+                            } else {
+                                .Err(())
+                            }
+                        },
+                        .None => .Ok(.None),
+                    }
+                }
+            },
+            .None => .Err(()),
+        }
+    } catch {
+        std.json.Bad { .. } => .Err(()),
+    }
+    match state {
+        .Err(()) => .Err("Resume checkpoint protocol.duration_ms must be an integer 0..=${BENCH_AB_MAX_DURATION_MS} when present."),
+        .Ok(.Some(got)) => {
+            if got != expected_duration_ms.to_u64() {
+                .Err("Resume checkpoint --duration-ms mismatch: checkpoint is ${got}, expected ${expected_duration_ms}.")
+            } else {
+                .Ok(())
+            }
+        },
+        .Ok(.None) => {
+            if expected_duration_ms != BENCH_AB_DEFAULT_DURATION_MS {
+                .Err("Resume checkpoint omitted protocol.duration_ms (default ${BENCH_AB_DEFAULT_DURATION_MS}), cannot resume with --duration-ms ${expected_duration_ms}.")
+            } else {
+                .Ok(())
+            }
+        },
+    }
+}
+
 priv fn bab_check_resume_protocol_settings(
     raw_json: str,
     warmup_frames: u32,
@@ -12060,6 +12149,7 @@ priv fn bab_build_run_receipt(
             gc: if all_zgc { "zgc" } else { "g1" }
             display_scale: .Some(display_scale)
             allow_clouds: .Some(opts.allow_clouds)
+            duration_ms: .Some(opts.duration_ms)
             ignored_processes: bab_sorted_unique_str(ignored_processes)
         }
         host: host_info.clone()
@@ -12259,6 +12349,13 @@ priv fn bab_execute_run_with(
                 hide_hud: opts.hide_hud
                 hide_hand: opts.hide_hand
                 arm_b_clot_sha256: bab_clone_opt_str(pinned_arm_b_clot)
+            }
+            match bab_check_resume_duration_ms(raw_partial, opts.duration_ms) {
+                .Ok(()) => (),
+                .Err(e) => {
+                    err_line("Error: ${e}")
+                    return 2i32
+                },
             }
             let has_marrow_pin: bool = pinned_marrow_clot is .Some(_)
             let rstate: BenchAbResumeState = match bab_load_resume_checkpoint_with_protocol(
@@ -12753,6 +12850,7 @@ pub fn parse_bench_ab_args(args: [str]) -> Result<BenchAbOptions, str> {
         rd: BENCH_AB_DEFAULT_RD
         warmup: BENCH_AB_DEFAULT_WARMUP
         frames: BENCH_AB_DEFAULT_FRAMES
+        duration_ms: BENCH_AB_DEFAULT_DURATION_MS
         runs: BENCH_AB_DEFAULT_RUNS
         heap_mb: BENCH_AB_DEFAULT_HEAP_MB
         fullscreen: .None
@@ -12891,6 +12989,15 @@ pub fn parse_bench_ab_args(args: [str]) -> Result<BenchAbOptions, str> {
                     opts.frames = n
                 },
                 .None => return .Err("Invalid --frames: ${v}"),
+            }
+        } else if a == "--duration-ms" {
+            let v: str = match bab_next_arg(args, mut i, a) { .Ok(s) => s, .Err(e) => return .Err(e) }
+            match parse_u32_dec_opt(v) {
+                .Some(n) => {
+                    if n > BENCH_AB_MAX_DURATION_MS { return .Err("Invalid --duration-ms: ${v} (expected 0..=${BENCH_AB_MAX_DURATION_MS})") }
+                    opts.duration_ms = n
+                },
+                .None => return .Err("Invalid --duration-ms: ${v}"),
             }
         } else if a == "--runs" {
             let v: str = match bab_next_arg(args, mut i, a) { .Ok(s) => s, .Err(e) => return .Err(e) }
@@ -13105,7 +13212,8 @@ priv fn bab_print_usage() needs { std.sys.Stdio } {
     out_line("Protocol and timing:")
     out_line("  --rd <n>                      render and simulation distance in 1..=64 (default: 12)")
     out_line("  --warmup <n>                  warmup frames discarded before timing (default: 120)")
-    out_line("  --frames <n>                  measured frames per trial, >= 1 (default: 300)")
+    out_line("  --frames <n>                  minimum measured frames per trial (exact when --duration-ms 0), >= 1 (default: 300)")
+    out_line("  --duration-ms <ms>            minimum sampling window in ms, 0..=600000; 0 = fixed-count (default: 10000)")
     out_line("  --runs <n>                    interleaved trials per cell in 1..=100 (default: 3)")
     out_line("  --heap-mb <n>                 JVM -Xms/-Xmx heap in MiB, >= 256 (default: 4096)")
     out_line("  --pack <name>                 filter to a single shader pack name")
@@ -13242,6 +13350,7 @@ priv fn bab_format_plan_json(p: BenchAbLaunchPlan) -> str {
     b.push_str(",\n  \"simulationDistance\": ${p.simulation_distance}")
     b.push_str(",\n  \"warmupFrames\": ${p.warmup_frames}")
     b.push_str(",\n  \"measuredFrames\": ${p.measured_frames}")
+    b.push_str(",\n  \"durationMs\": ${p.duration_ms}")
     b.push_str(",\n  \"heapMb\": ${p.heap_mb}")
     b.push_str(",\n  \"gc\": ")
     json_push_str(mut b, bench_ab_gc_name(p.gc))
@@ -13380,7 +13489,7 @@ priv fn bab_print_dry_run(p: BenchAbLaunchPlan, java_override: Option<str>, runs
     out_line("Loader:         ${p.loader} (LWJGL ${p.lwjgl_version}, ${java_label})")
     out_line("Resolution:     ${p.width}x${p.height}${scale_note} (fullscreen=${fs_s})")
     out_line("Heap / GC:      -Xms${p.heap_mb}M -Xmx${p.heap_mb}M (${bench_ab_gc_name(p.gc)})")
-    out_line("Protocol:       rd=${p.render_distance}, sd=${p.simulation_distance}, warmup=${p.warmup_frames}, frames=${p.measured_frames}, runs=${runs} (interleaved)")
+    out_line("Protocol:       rd=${p.render_distance}, sd=${p.simulation_distance}, warmup=${p.warmup_frames}, frames=${p.measured_frames}, duration_ms=${p.duration_ms}, runs=${runs} (interleaved)")
     out_line("Camera / Time:  [${fmt_f64_n(BENCH_AB_CAM_X, 1u8)}, ${fmt_f64_n(BENCH_AB_CAM_Y, 1u8)}, ${fmt_f64_n(BENCH_AB_CAM_Z, 1u8)}, ${fmt_f64_n(BENCH_AB_CAM_YAW, 1u8)}, ${fmt_f64_n(BENCH_AB_CAM_PITCH, 1u8)}], time=${BENCH_AB_WORLD_TIME_TICKS}")
     out_line("Shader Pack:    ${sp_s}")
     out_line("Native Active:  ${nat_s}")
@@ -13667,6 +13776,7 @@ pub fn cmd_bench_ab(args: [str]) -> i32 needs {
                     simulation_distance: opts.rd
                     warmup_frames: opts.warmup
                     measured_frames: opts.frames
+                    duration_ms: opts.duration_ms
                     heap_mb: opts.heap_mb
                     fullscreen: opts.fullscreen
                     shader_pack: bab_clone_opt_str(opts.pack_filter)

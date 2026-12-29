@@ -42,6 +42,7 @@ priv fn bab_test_default_plan_opts(machine: BenchAbMachine, arm: BenchAbArm) -> 
         simulation_distance: BENCH_AB_DEFAULT_RD
         warmup_frames: BENCH_AB_DEFAULT_WARMUP
         measured_frames: BENCH_AB_DEFAULT_FRAMES
+        duration_ms: BENCH_AB_DEFAULT_DURATION_MS
         heap_mb: BENCH_AB_DEFAULT_HEAP_MB
         fullscreen: .None
         shader_pack: .None
@@ -723,7 +724,7 @@ test "bench_ab_receipt_validation_and_cli_smoke" {
                 interleaved: true, audio_driver: "null", hide_hud: true, hide_hand: true
                 heap_mb: 4096u32, gc: "g1"
                 display_scale: .Some(1u32)
-                allow_clouds: .Some(false)
+                allow_clouds: .Some(false), duration_ms: .None
                 ignored_processes: Vec.new<str>()
             }
             host: BenchAbHostInfo {
@@ -1449,7 +1450,7 @@ test "bench_ab_resume_validation_and_mismatch_rejection" {
                 world_time_ticks: 4500u32, render_distance: 12u32, simulation_distance: 12u32
                 warmup_frames: 120u32, measured_frames: 300u32, runs_per_cell: 2u32
                 interleaved: true, audio_driver: "null", hide_hud: false, hide_hand: false
-                heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), ignored_processes: Vec.new<str>()
+                heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), duration_ms: .None, ignored_processes: Vec.new<str>()
             }
             host: BenchAbHostInfo {
                 machine: "adais", os: .Some("Windows"), gpu: .Some("GPU"), gl_version: .Some("4.6"), java_version: .Some("21")
@@ -1534,7 +1535,7 @@ test "bench_ab_resume_validation_and_mismatch_rejection" {
                 world_time_ticks: 4500u32, render_distance: 12u32, simulation_distance: 12u32
                 warmup_frames: 120u32, measured_frames: 300u32, runs_per_cell: 1u32
                 interleaved: true, audio_driver: "null", hide_hud: false, hide_hand: false
-                heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), ignored_processes: Vec.new<str>()
+                heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), duration_ms: .None, ignored_processes: Vec.new<str>()
             }
             host: BenchAbHostInfo {
                 machine: "adais", os: .Some("Windows"), gpu: .Some("GPU"), gl_version: .Some("4.6"), java_version: .Some("25")
@@ -2228,7 +2229,7 @@ test "bench_ab_review_clot_abs_resume_digest_thermal_and_min_ms" {
                 world_time_ticks: 4500u32, render_distance: 12u32, simulation_distance: 12u32
                 warmup_frames: 120u32, measured_frames: 300u32, runs_per_cell: 2u32
                 interleaved: true, audio_driver: "null", hide_hud: true, hide_hand: false
-                heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), ignored_processes: Vec.new<str>()
+                heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), duration_ms: .None, ignored_processes: Vec.new<str>()
             }
             host: BenchAbHostInfo {
                 machine: "adais", os: .Some("Windows"), gpu: .Some("GPU"), gl_version: .Some("4.6"), java_version: .Some("25")
@@ -2480,7 +2481,7 @@ priv fn bab_test_make_marrow_arm_receipt(
             world_time_ticks: 4500u32, render_distance: 12u32, simulation_distance: 12u32
             warmup_frames: 120u32, measured_frames: 300u32, runs_per_cell: runs_per_cell
             interleaved: true, audio_driver: "null", hide_hud: false, hide_hand: false
-            heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), ignored_processes: Vec.new<str>()
+            heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), duration_ms: .None, ignored_processes: Vec.new<str>()
         }
         host: BenchAbHostInfo {
             machine: "adais", os: .Some("Windows"), gpu: .Some("GPU"), gl_version: .Some("4.6"), java_version: .Some("25")
@@ -4641,7 +4642,7 @@ priv fn bab_test_make_partial_single_arm(
             world_time_ticks: 4500u32, render_distance: 12u32, simulation_distance: 12u32
             warmup_frames: warmup, measured_frames: frames, runs_per_cell: runs
             interleaved: true, audio_driver: "null", hide_hud: false, hide_hand: false
-            heap_mb: heap_mb, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false)
+            heap_mb: heap_mb, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), duration_ms: .None
             ignored_processes: Vec.new<str>()
         }
         host: BenchAbHostInfo {
@@ -5112,7 +5113,7 @@ test "bench_ab_resume_rejects_visible_hand_and_hud_trials" {
             world_time_ticks: 4500u32, render_distance: 12u32, simulation_distance: 12u32
             warmup_frames: 120u32, measured_frames: 300u32, runs_per_cell: 2u32
             interleaved: true, audio_driver: "null", hide_hud: false, hide_hand: true
-            heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false)
+            heap_mb: 4096u32, gc: "g1", display_scale: .Some(1u32), allow_clouds: .Some(false), duration_ms: .None
             ignored_processes: Vec.new<str>()
         }
         host: BenchAbHostInfo {
@@ -7160,4 +7161,88 @@ test "issue_3967_bench_ab_mc264_graphics_preset_and_effective_options" {
     assert bab_verify_effective_options_264(legacy_probe, .None, 5u32, 5u32, false) is .Err(_)
     let rewritten_bad: str = "version:5141\r\ngraphicsPreset:\"fancy\"\r\nrenderDistance:16\r\nsimulationDistance:12\r\nrenderClouds:\"true\"\r\n"
     assert bab_verify_effective_options_264(legacy_probe, .Some(rewritten_bad), 5u32, 5u32, false) is .Err(_)
+}
+
+test "issue_3968_bench_ab_duration_ms_and_resume_contract" {
+    // 1. CLI flag parsing and bounds (0 = fixed-count, default = 10000, max = 600000).
+    let .Ok(o_def) = parse_bench_ab_args(["--dry-run", "--arm", "L"]) else { assert false; return }
+    assert o_def.duration_ms == BENCH_AB_DEFAULT_DURATION_MS
+    assert o_def.duration_ms == 10000u32
+    let .Ok(o_zero) = parse_bench_ab_args(["--dry-run", "--arm", "L", "--frames", "20", "--duration-ms", "0"]) else { assert false; return }
+    assert o_zero.duration_ms == 0u32 && o_zero.frames == 20u32
+    let .Ok(o_max) = parse_bench_ab_args(["--dry-run", "--arm", "L", "--duration-ms", "600000"]) else { assert false; return }
+    assert o_max.duration_ms == 600000u32
+    assert parse_bench_ab_args(["--dry-run", "--arm", "L", "--duration-ms", "600001"]) is .Err(_)
+    assert parse_bench_ab_args(["--dry-run", "--arm", "L", "--duration-ms", "abc"]) is .Err(_)
+
+    // 2. Launch plan and dry-run JSON propagate durationMs for both default and fixed-count local runs.
+    let cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer std.sync.Shared.release_mutex(move cap)
+    provide { BabCaptureStdio(cap), std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+        let arms: [BenchAbArm; 2] = [BenchAbArm.L, BenchAbArm.M]
+        let ai: u64 = 0u64
+        while ai < 2u64 {
+            let po: BenchAbPlanOptions = bab_test_default_plan_opts(BenchAbMachine.Local, arms[ai])
+            po.clot_path = .Some("dist/vessel.clot")
+            po.measured_frames = 20u32
+            po.duration_ms = 0u32
+            let .Ok(pl) = bench_ab_build_launch_plan(po) else { assert false; return }
+            assert pl.duration_ms == 0u32 && pl.measured_frames == 20u32
+            assert str_vec_contains(pl.jvm_args, "-Dbench.probe.frames=20")
+            assert str_vec_contains(pl.jvm_args, "-Dbench.probe.durationMs=0")
+            assert !str_vec_contains(pl.jvm_args, "-Dbench.probe.durationMs=10000")
+            ai += 1u64
+        }
+        assert cmd_bench_ab(["--dry-run", "--arm", "L", "--machine", "local", "--frames", "20", "--duration-ms", "0", "--json"]) == 0i32
+        let dj: str = bab_test_take(cap)
+        assert dj.contains("\"measuredFrames\": 20")
+        assert dj.contains("\"durationMs\": 0")
+        assert dj.contains("-Dbench.probe.durationMs=0")
+
+    // 3. Receipt serialization, validation, and resume checks (including historical omitted duration_ms).
+    let r_hist: BenchAbReceipt = bench_ab_build_initial_receipt("abc1234", "2026-12-29T00:00:00Z")
+    let j_hist: str = bench_ab_format_receipt_json(r_hist)
+    assert !j_hist.contains("\"duration_ms\"")
+    assert validate_bench_receipt(j_hist).len() == 0u64
+    assert bab_check_resume_duration_ms(j_hist, 10000u32) is .Ok(())
+    assert bab_check_resume_duration_ms(j_hist, 0u32) is .Err(_)
+    assert bab_check_resume_duration_ms(j_hist, 5000u32) is .Err(_)
+
+    let r_fix: BenchAbReceipt = bench_ab_build_initial_receipt("abc1234", "2026-12-29T00:00:00Z")
+    r_fix.protocol.duration_ms = .Some(0u32)
+    let j_fix: str = bench_ab_format_receipt_json(r_fix)
+    assert j_fix.contains("\"duration_ms\": 0")
+    assert validate_bench_receipt(j_fix).len() == 0u64
+    assert bab_check_resume_duration_ms(j_fix, 0u32) is .Ok(())
+    assert bab_check_resume_duration_ms(j_fix, 10000u32) is .Err(_)
+
+    let r_win: BenchAbReceipt = bench_ab_build_initial_receipt("abc1234", "2026-12-29T00:00:00Z")
+    r_win.protocol.duration_ms = .Some(10000u32)
+    let j_win: str = bench_ab_format_receipt_json(r_win)
+    assert j_win.contains("\"duration_ms\": 10000")
+    assert validate_bench_receipt(j_win).len() == 0u64
+    assert bab_check_resume_duration_ms(j_win, 10000u32) is .Ok(())
+    assert bab_check_resume_duration_ms(j_win, 0u32) is .Err(_)
+
+    let j_over: str = bab_replace_str(j_win, "\"duration_ms\": 10000", "\"duration_ms\": 600001")
+    let j_frac: str = bab_replace_str(j_win, "\"duration_ms\": 10000", "\"duration_ms\": 10.5")
+    let j_str: str = bab_replace_str(j_win, "\"duration_ms\": 10000", "\"duration_ms\": \"0\"")
+    let j_neg: str = bab_replace_str(j_win, "\"duration_ms\": 10000", "\"duration_ms\": -1")
+    assert validate_bench_receipt(j_over).len() > 0u64
+    assert validate_bench_receipt(j_frac).len() > 0u64
+    assert validate_bench_receipt(j_str).len() > 0u64
+    assert validate_bench_receipt(j_neg).len() > 0u64
+    assert bab_check_resume_duration_ms(j_over, 10000u32) is .Err(_)
+    assert bab_check_resume_duration_ms(j_frac, 10000u32) is .Err(_)
+    assert bab_check_resume_duration_ms(j_str, 0u32) is .Err(_)
+    assert bab_check_resume_duration_ms(j_neg, 0u32) is .Err(_)
+    }
+
+    // 4. Insufficient frame counts remain invalid; exact and above-minimum counts pass.
+    assert !bab_trial_stats_valid(BenchAbDriver.Marrow, true, "640x360", 300u64, false, false, .Some("640x360"), .Some(true), .None, .None, 28u64)
+    assert !bab_trial_stats_valid(BenchAbDriver.Marrow, true, "640x360", 300u64, false, false, .Some("640x360"), .Some(true), .None, .None, 77u64)
+    assert !bab_trial_stats_valid(BenchAbDriver.Marrow, true, "640x360", 20u64, false, false, .Some("640x360"), .Some(true), .None, .None, 19u64)
+    assert bab_trial_stats_valid(BenchAbDriver.Marrow, true, "640x360", 20u64, false, false, .Some("640x360"), .Some(true), .None, .None, 20u64)
+    assert bab_trial_stats_valid(BenchAbDriver.Marrow, true, "640x360", 300u64, false, false, .Some("640x360"), .Some(true), .None, .None, 300u64)
+    assert bab_trial_stats_valid(BenchAbDriver.Marrow, true, "640x360", 300u64, false, false, .Some("640x360"), .Some(true), .None, .None, 500u64)
 }

@@ -1087,7 +1087,7 @@ public final class BenchProbeAgent {
         private static final int SERVER_MAX_RETRIES = 15;
         private static final int STATE_BUSY = 8;
 
-        private static int kind, warmLeft, warmCfg, reqW, reqH, reqRd, glW, glH, startGlW, startGlH, finalEndGlW, finalEndGlH, delay, settleNeed, settleCur, boot, mcState, mcInspectRetries, glInfoState;
+        private static int kind, warmLeft, warmCfg, minFrames, reqW, reqH, reqRd, glW, glH, startGlW, startGlH, finalEndGlW, finalEndGlH, delay, settleNeed, settleCur, boot, mcState, mcInspectRetries, glInfoState;
         private static long warnMask;
         private static int minChunks, loadedChunks, renderedSections, lastQuietLoadedChunks, effRenderDistance, effSimulationDistance;
         private static int t0Kind, serverOverrideAttempts, flightLastCx, flightLastCz, chunksCrossed, irisSwapPhase;
@@ -1146,6 +1146,7 @@ public final class BenchProbeAgent {
             sampleDurationNs = durationMsCfg * 1_000_000L;
             sampleDeadlineNs = 0L;
             int reqFrames = pInt("frames", 300, 1);
+            minFrames = (durationMsCfg > 0L && System.getProperty("bench.probe.frames") == null) ? 1 : reqFrames;
             samples = new long[durationMsCfg > 0L ? Math.max(reqFrames, DURATION_SAMPLE_CAP) : reqFrames];
             reqW = pInt("width", 0, 0); reqH = pInt("height", 0, 0); delay = pInt("delayFrames", 0, 0); settleNeed = pInt("settle", 5, 1);
             strictSize = Boolean.parseBoolean(System.getProperty("bench.probe.strictSize", "false"));
@@ -1647,7 +1648,7 @@ public final class BenchProbeAgent {
                 buf[i++] = d > 0L ? d : 1L;
                 count = i;
                 long dl = sampleDeadlineNs;
-                if (i == buf.length || (dl != 0L && now - dl >= 0L)) finish();
+                if (i == buf.length || (dl != 0L && now - dl >= 0L && i >= minFrames)) finish();
                 else if (reqFlight != null) stepFlight(now);
                 else if (motionActive) stepCameraMotion(now);
             }
