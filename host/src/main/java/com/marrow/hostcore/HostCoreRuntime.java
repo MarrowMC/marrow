@@ -25739,7 +25739,9 @@ public final class HostCoreRuntime {
 
         List<long[]> flatSlots = new ArrayList<long[]>();
         List<Integer> flatSlotIndex = new ArrayList<Integer>();
-        List<Long> flatAtoms = new ArrayList<Long>();
+        long[] flatAtoms = new long[0];
+        int flatAtomCount = 0;
+        LongSlotSeenSet slotSeen = null;
         List<int[]> flatShaped = new ArrayList<int[]>();
 
         Map<Long, List<Integer>> outCsr = new HashMap<Long, List<Integer>>();
@@ -25756,18 +25758,30 @@ public final class HostCoreRuntime {
                     remap[si] = MRCP2_NO_PATTERN;
                     continue;
                 }
-                int aOff = flatAtoms.size();
+                int aOff = flatAtomCount;
                 int aLen = 0;
+                boolean useSet = atoms.length > 8;
+                if (useSet) {
+                    if (slotSeen == null) {
+                        slotSeen = new LongSlotSeenSet();
+                    }
+                    slotSeen.beginSlot(atoms.length);
+                }
                 for (int ai = 0; ai < atoms.length && aLen < 65535; ai++) {
                     long ah = atoms[ai];
                     if (ah == 0L) {
                         continue;
                     }
-                    boolean dup = false;
-                    for (int prev = 0; prev < aLen; prev++) {
-                        if (flatAtoms.get(aOff + prev).longValue() == ah) {
-                            dup = true;
-                            break;
+                    boolean dup;
+                    if (useSet) {
+                        dup = !slotSeen.add(ah);
+                    } else {
+                        dup = false;
+                        for (int prev = 0; prev < aLen; prev++) {
+                            if (flatAtoms[aOff + prev] == ah) {
+                                dup = true;
+                                break;
+                            }
                         }
                     }
                     if (!dup) {
@@ -25775,7 +25789,11 @@ public final class HostCoreRuntime {
                         if (runningBytes > budget) {
                             return new byte[0];
                         }
-                        flatAtoms.add(Long.valueOf(ah));
+                        if (flatAtomCount == flatAtoms.length) {
+                            int nextCap = flatAtoms.length == 0 ? 64 : flatAtoms.length << 1;
+                            flatAtoms = Arrays.copyOf(flatAtoms, nextCap);
+                        }
+                        flatAtoms[flatAtomCount++] = ah;
                         runningBytes += addCsrEdge(inCsr, ah, ri);
                         if (runningBytes > budget) {
                             return new byte[0];
@@ -25831,7 +25849,7 @@ public final class HostCoreRuntime {
         int ien = countCsrEdges(inCsr, ikKeys);
 
         int sln = flatSlots.size();
-        int an = flatAtoms.size();
+        int an = flatAtomCount;
         int on = rn;
         int shn = flatShaped.size();
 
@@ -25896,7 +25914,7 @@ public final class HostCoreRuntime {
             out[p++] = (byte) 0;
         }
         for (int ai = 0; ai < an; ai++) {
-            putLe64(out, p, flatAtoms.get(ai).longValue()); p += 8;
+            putLe64(out, p, flatAtoms[ai]); p += 8;
             out[p++] = (byte) MRCP2_COMPACT_ATOM_ITEM;
             out[p++] = (byte) 0;
             putU16Le(out, p, 0); p += 2;
@@ -25922,6 +25940,58 @@ public final class HostCoreRuntime {
         p = writeCsr(out, p, okKeys, outCsr);
         writeCsr(out, p, ikKeys, inCsr);
         return out;
+    }
+
+    /**
+     * Reusable, generation-stamped, open-addressed primitive {@code long} set for deduplicating
+     * wide {@code MRC2} ingredient slots in O(1) amortized time with O(1) per-slot reset.
+     */
+    static final class LongSlotSeenSet {
+        private long[] keys = new long[0];
+        private int[] stamps = new int[0];
+        private int mask;
+        private int stamp;
+        long probes;
+
+        void beginSlot(int expectedMax) {
+            int clamped = Math.min(Math.max(1, expectedMax), 65_535);
+            int need = Integer.highestOneBit((clamped << 1) - 1) << 1;
+            if (need < 32) {
+                need = 32;
+            }
+            if (keys.length < need) {
+                keys = new long[need];
+                stamps = new int[need];
+                mask = need - 1;
+                stamp = 1;
+                return;
+            }
+            if (stamp == Integer.MAX_VALUE) {
+                Arrays.fill(stamps, 0);
+                stamp = 1;
+            } else {
+                stamp++;
+            }
+        }
+
+        /** Returns {@code true} if {@code key} was absent in the current slot and is now inserted. */
+        boolean add(long key) {
+            long h = key * 0x9E3779B97F4A7C15L;
+            int idx = (int) (h ^ (h >>> 32)) & mask;
+            int cur = stamp;
+            while (true) {
+                probes++;
+                if (stamps[idx] != cur) {
+                    stamps[idx] = cur;
+                    keys[idx] = key;
+                    return true;
+                }
+                if (keys[idx] == key) {
+                    return false;
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
     }
 
     /** Adds {@code (key, recIdx)} if absent and returns the serialized CSR byte delta (0, 4, or 16). */

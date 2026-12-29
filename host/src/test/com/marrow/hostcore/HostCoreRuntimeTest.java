@@ -20407,6 +20407,63 @@ public final class HostCoreRuntimeTest {
             check(uncapped.length > HostCoreRuntime.MAX_VANILLA_RECIPES_MRC2_BYTES,
                 "i3609: 2-arg default keeps 64 MiB budget");
         }
+
+        // #3610: wide-slot deduplication preserves first-seen order, zero-skipping, shaped remap,
+        // and linear probe count across 1, 8, 9, 64, 256, and 300 alternatives.
+        {
+            long shapelessH = Xxh64.hash("minecraft:crafting_shapeless");
+            long shapedH = Xxh64.hash("minecraft:crafting_shaped");
+            for (int n : new int[] { 1, 8, 9, 64, 256, 300 }) {
+                long[] unique = new long[n];
+                long[] noisy = new long[n * 2 + 3];
+                int np = 0;
+                noisy[np++] = 0L;
+                for (int i = 0; i < n; i++) {
+                    unique[i] = Xxh64.hash("marrow:alt_" + i);
+                    noisy[np++] = unique[i];
+                    noisy[np++] = unique[i / 2]; // duplicate of earlier (or self)
+                }
+                noisy[np++] = 0L;
+                noisy[np++] = unique[0];
+
+                var rClean = new HostCoreRuntime.ExportedRecipe(
+                    1L, shapelessH, 1, 0, 0, 0, 0f,
+                    new long[][] { unique, unique }, null, 999L, 1);
+                var rNoisy = new HostCoreRuntime.ExportedRecipe(
+                    1L, shapelessH, 1, 0, 0, 0, 0f,
+                    new long[][] { noisy, noisy }, null, 999L, 1);
+                byte[] bClean = HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(rClean));
+                byte[] bNoisy = HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(rNoisy));
+                check(Arrays.equals(bClean, bNoisy), "i3610: shapeless exact parity n=" + n);
+                checkEq(n * 2, HostCallCodec.getLe32(bNoisy, 16), "i3610: atom count n=" + n);
+
+                // Shaped recipe with an all-zero slot between two wide slots (verifies remap).
+                var sClean = new HostCoreRuntime.ExportedRecipe(
+                    2L, shapedH, 0, 3, 1, 0, 0f,
+                    new long[][] { unique, new long[0], unique }, new int[] { 0, 1, 2 }, 888L, 1);
+                var sNoisy = new HostCoreRuntime.ExportedRecipe(
+                    2L, shapedH, 0, 3, 1, 0, 0f,
+                    new long[][] { noisy, new long[] { 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L }, noisy },
+                    new int[] { 0, 1, 2 }, 888L, 1);
+                check(Arrays.equals(
+                    HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(sClean)),
+                    HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(sNoisy))),
+                    "i3610: shaped exact parity n=" + n);
+            }
+
+            // Linear probe count check: 32 recipes x 3 slots x 256 distinct choices (24,576 atoms).
+            HostCoreRuntime.LongSlotSeenSet seen = new HostCoreRuntime.LongSlotSeenSet();
+            long[] opts = new long[256];
+            for (int i = 0; i < 256; i++) opts[i] = Xxh64.hash("marrow:plank_" + i);
+            for (int s = 0; s < 32 * 3; s++) {
+                seen.beginSlot(opts.length);
+                for (long h : opts) {
+                    check(seen.add(h), "i3610: distinct insert");
+                }
+            }
+            check(seen.probes < 24_576L * 3L, "i3610: probes linear, got " + seen.probes);
+            System.out.println("[i3610] summary: 32x3x256 probes=" + seen.probes + " (vs 3133440 linear)");
+        }
         check(VersionPolicy.checkClotCompat("prev-840.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5341F88D34A36249L, 0L, 5141, "0.3.15"),
             HostAbi.MC_26_4_1, true).ok(), "i1417: prior 840-op SDK_SCHEMA_HASH stays compatible");
