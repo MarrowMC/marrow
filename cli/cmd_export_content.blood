@@ -1955,6 +1955,10 @@ priv fn cmd_inspect_marrow(path: str, as_json: bool, show_members: bool) -> u8 n
         cli_err_out(as_json, "failed to reopen validated .marrow archive '${path}'")
         return 1u8
     }
+    if validate_marrow_archive_path_deps(raw, arch) is .Err { error } {
+        cli_err_out(as_json, "invalid .marrow archive: ${error}")
+        return 1u8
+    }
     let b3_hex: str = fmt_hex_bytes(std.hash.blake3(raw))
     let all_ok: bool = true
     let jb: std.bytes.Bytes = std.bytes.Bytes.new()

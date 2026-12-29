@@ -3355,3 +3355,148 @@ test "update_repairs_missing_and_incompatible_clot_layers_issue_970" {
         assert (fs_read_text(pjoin_os(inst_tamp, STORE_LOCK_FILENAME)) ?? "") == tamp_before
     }
 }
+
+test "issue_3658_pack_and_inspect_reject_missing_local_path_deps" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-pack-3658") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        let man_txt: str = "Mod { id: \"beacon\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n"
+        let root_pkg: str = "Package {\n    name: \"beacon\"\n    caps: []\n    deps: [\n        Dep { name: \"marrow\", caps: [] },\n        Dep { name: \"signal\", source: .Path { path: \"vendor/signal\" }, caps: [] },\n    ]\n}\n"
+
+        // 1. Missing direct .Path dependency fails before creating out_dir or overwriting prior output.
+        let src: str = pjoin_os(root, "beacon")
+        assert fs_write_text(pjoin_os(src, "marrow.blood"), man_txt)
+        assert fs_write_text(pjoin_os(src, "package.blood"), root_pkg)
+        assert fs_write_text(pjoin_os(src, "lib.blood"), "namespace beacon\n")
+
+        let out_miss: str = pjoin_os(root, "out-miss")
+        match pack_mod_layers(src, out_miss) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("package.blood:")
+                assert error.contains("vendor/signal")
+                assert error.contains("vendor/signal/package.blood")
+            },
+        }
+        assert !fs_exists(out_miss)
+
+        let out_prev: str = pjoin_os(root, "out-prev")
+        let prev_file: str = pjoin_os(out_prev, "beacon-0.1.0.marrow")
+        assert fs_write_text(prev_file, "PREV")
+        assert pack_mod_layers(src, out_prev) is .Err
+        assert (fs_read_text(prev_file) ?? "") == "PREV"
+
+        // 2. Missing transitive .Path dependency (vendor/signal -> wave) fails naming both paths.
+        let sig_pkg: str = "Package { name: \"signal\", caps: [], deps: [Dep { name: \"wave\", source: .Path { path: \"wave\" }, caps: [] }] }\n"
+        assert fs_write_text(pjoin_os(src, "vendor/signal/package.blood"), sig_pkg)
+        assert fs_write_text(pjoin_os(src, "vendor/signal/lib.blood"), "namespace signal\npub fn flash() -> bool { true }\n")
+        let out_trans: str = pjoin_os(root, "out-trans")
+        match pack_mod_layers(src, out_trans) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("vendor/signal/package.blood:")
+                assert error.contains("'wave'")
+                assert error.contains("vendor/signal/wave/package.blood")
+            },
+        }
+        assert !fs_exists(out_trans)
+
+        // 3. Complete direct + transitive + sibling `../` + cycle succeeds in pack and inspect.
+        assert fs_write_text(
+            pjoin_os(src, "vendor/signal/wave/package.blood"),
+            "Package { name: \"wave\", caps: [], deps: [Dep { name: \"shared\", source: .Path(\"../../shared\"), caps: [] }, Dep { name: \"signal\", path: \"..\", caps: [] }] }\n",
+        )
+        assert fs_write_text(pjoin_os(src, "vendor/signal/wave/lib.blood"), "namespace wave\n")
+        assert fs_write_text(pjoin_os(src, "vendor/shared/package.blood"), "Package { name: \"shared\", caps: [], deps: [] }\n")
+        assert fs_write_text(pjoin_os(src, "vendor/shared/lib.blood"), "namespace shared\n")
+
+        let out_ok: str = pjoin_os(root, "out-ok")
+        let .Ok(layers) = pack_mod_layers(src, out_ok) else { assert false; return }
+        assert layers.len() == 1u64
+        assert cmd_inspect(["inspect", layers[0u64].path.clone(), "--json"]) == 0u8
+        let ok_json: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ok_json.trim()) && ok_json.contains("\"ok\":true")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        // 4. Escaping, absolute, drive-prefixed, and excluded-dir (even if present on disk) fail.
+        let bad_cases: [str; 4] = ["../outside", "/abs/pkg", "C:/abs/pkg", "build/gen"]
+        let bi: u64 = 0u64
+        while bi < bad_cases.len() {
+            let bdir: str = pjoin_os(root, "bad_${bi}")
+            assert fs_write_text(pjoin_os(bdir, "marrow.blood"), man_txt)
+            assert fs_write_text(
+                pjoin_os(bdir, "package.blood"),
+                "Package { name: \"beacon\", caps: [], deps: [Dep { name: \"x\", source: .Path { path: \"${bad_cases[bi]}\" }, caps: [] }] }\n",
+            )
+            assert fs_write_text(pjoin_os(bdir, "lib.blood"), "namespace beacon\n")
+            if bad_cases[bi] == "build/gen" {
+                assert fs_write_text(pjoin_os(bdir, "build/gen/package.blood"), "Package { name: \"x\", caps: [] }\n")
+            }
+            let bout: str = pjoin_os(root, "bad_out_${bi}")
+            assert pack_mod_layers(bdir, bout) is .Err
+            assert !fs_exists(bout)
+            bi += 1u64
+        }
+
+        // 5. Multi-mod Pack member missing a local .Path dependency is rejected.
+        let pdir: str = pjoin_os(root, "suite")
+        assert fs_write_text(pjoin_os(pdir, "marrow.blood"), "Pack { id: \"suite\", version: \"0.1.0\", mc: [\"26.4.1\"], deps: [\"a\"] }\n")
+        assert fs_write_text(pjoin_os(pdir, "mods/a/marrow.blood"), "Mod { id: \"a\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(
+            pjoin_os(pdir, "mods/a/package.blood"),
+            "Package { name: \"a\", caps: [], deps: [Dep { name: \"helper\", source: .Path { path: \"helper\" }, caps: [] }] }\n",
+        )
+        assert fs_write_text(pjoin_os(pdir, "mods/a/lib.blood"), "namespace a\n")
+        match pack_mod_layers(pdir, pjoin_os(root, "suite-out")) {
+            .Ok { .. } => assert false,
+            .Err { error } => {
+                assert error.contains("mods/a/package.blood:")
+                assert error.contains("mods/a/helper/package.blood")
+            },
+        }
+
+        // 6. Hand-built .marrow archives with missing direct or transitive .Path deps fail inspect.
+        let w_dir: zip.ZipWriter = zip.ZipWriter.new()
+        w_dir.add_file("marrow.blood", man_txt, true)?
+        w_dir.add_file("package.blood", root_pkg, true)?
+        w_dir.add_file("lib.blood", "namespace beacon\n", true)?
+        let z_dir: str = pjoin_os(root, "direct.marrow")
+        assert fs_write_bytes(z_dir, w_dir.finish().view_of())
+        assert cmd_inspect(["inspect", z_dir, "--json"]) == 1u8
+        let dj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(dj.trim()) && dj.contains("\"ok\":false")
+        assert dj.contains("package.blood:") && dj.contains("vendor/signal/package.blood")
+
+        let w_tr: zip.ZipWriter = zip.ZipWriter.new()
+        w_tr.add_file("marrow.blood", man_txt, true)?
+        w_tr.add_file("package.blood", root_pkg, true)?
+        w_tr.add_file("lib.blood", "namespace beacon\n", true)?
+        w_tr.add_file("vendor/signal/package.blood", sig_pkg, true)?
+        w_tr.add_file("vendor/signal/lib.blood", "namespace signal\n", true)?
+        let z_tr: str = pjoin_os(root, "trans.marrow")
+        assert fs_write_bytes(z_tr, w_tr.finish().view_of())
+        assert cmd_inspect(["inspect", z_tr, "--json"]) == 1u8
+        let tj: str = install_capture_take(out_cap)
+        assert is_valid_json_text(tj.trim()) && tj.contains("\"ok\":false")
+        assert tj.contains("vendor/signal/package.blood:") && tj.contains("vendor/signal/wave/package.blood")
+    }
+}

@@ -3695,6 +3695,135 @@ priv fn package_blood_policy_error(src: str) -> Option<str> {
     .None
 }
 
+/// Resolves a local `.Path` / `path:` dependency `raw_path` declared in `owner_rel`
+/// (a `package.blood` entry inside a `.marrow` code layer) to its expected
+/// `package.blood` archive entry path, reusing the staging path-safety helpers.
+priv fn resolve_code_layer_path_dep(owner_rel: str, raw_path: str) -> Result<str, str> {
+    if raw_path.len() == 0u64 || stage_is_abs_or_drive_path(raw_path) {
+        return .Err("${owner_rel}: path dependency '${raw_path}' must be a relative path (absolute, UNC, drive-prefixed, and control-character paths are not allowed)")
+    }
+    let at: str = pparent(owner_rel)
+    let norm: str = doc_normalize_path(raw_path)
+    let joined: str = if at.len() == 0u64 { norm } else { "${at}/${norm}" }
+    let parts: Vec<str> = Vec.new<str>()
+    for seg in joined.split("/") {
+        if seg == ".." {
+            if parts.len() == 0u64 {
+                return .Err("${owner_rel}: path dependency '${raw_path}' escapes the code layer root")
+            }
+            parts.truncate(parts.len() - 1u64)
+        } else if seg.len() > 0u64 && seg != "." {
+            parts.push(seg.clone())
+        }
+    }
+    if parts.is_empty() {
+        return .Ok("package.blood")
+    }
+    let rel: str = std.text.join(parts, "/")
+    if !is_confined_rel_file_path(rel) {
+        return .Err("${owner_rel}: path dependency '${raw_path}' is not a safe relative path")
+    }
+    if stage_is_excluded_inner_rel(rel) {
+        return .Err("${owner_rel}: path dependency '${raw_path}' points inside an excluded directory ('${rel}'); dot-prefixed, build/, dist/, and target/ directories are not packed")
+    }
+    .Ok("${rel}/package.blood")
+}
+
+/// Validates that every local `.Path` / `path:` dependency declared by any `package.blood`
+/// in a `.marrow` code layer resolves (recursively, starting from root `package.blood` when
+/// present) to an exact `package.blood` entry included in `code_set`.
+priv fn validate_code_layer_path_deps(
+    pkg_rels: [str],
+    pkg_srcs: Map<str, str>,
+    code_set: Set<str>,
+) -> Result<(), str> {
+    let queue: Vec<str> = Vec.with_capacity<str>(pkg_rels.len())
+    let visited: Set<str> = Set.new<str>()
+    if pkg_srcs.lookup("package.blood") is .Some(_) {
+        queue.push("package.blood")
+    }
+    let seed_idx: u64 = 0u64
+    let qi: u64 = 0u64
+    while qi < queue.len() || seed_idx < pkg_rels.len() {
+        let owner_rel: str = if qi < queue.len() {
+            let cur: str = queue[qi].clone()
+            qi += 1u64
+            move cur
+        } else {
+            let cur: str = pkg_rels[seed_idx].clone()
+            seed_idx += 1u64
+            move cur
+        }
+        if visited.contains(owner_rel) {
+            continue
+        }
+        let _ins: bool = visited.insert(owner_rel.clone())
+        let .Some(src) = pkg_srcs.lookup(owner_rel) else {
+            continue
+        }
+        let parsed: ParsedPkg = parse_package_blood(src)
+        for raw_path in parsed.path_deps {
+            let target: str = match resolve_code_layer_path_dep(owner_rel, raw_path) {
+                .Ok { value } => move value,
+                .Err { error } => return .Err(move error),
+            }
+            if !code_set.contains(target) {
+                return .Err("${owner_rel}: path dependency '${raw_path}' has no package.blood (missing '${target}' in code layer)")
+            }
+            if !visited.contains(target) {
+                queue.push(move target)
+            }
+        }
+    }
+    .Ok(())
+}
+
+/// Validates all local `.Path` / `path:` dependencies inside an already-validated `.marrow`
+/// ZIP archive without extracting to disk or compiling.
+priv fn validate_marrow_archive_path_deps(raw: [u8], arch: zip.ZipArchive) -> Result<(), str> {
+    let code_set: Set<str> = Set.new<str>()
+    let pkg_rels: Vec<str> = Vec.new<str>()
+    let pkg_srcs: Map<str, str> = Map.new<str, str>()
+    let total_pkg_bytes: u64 = 0u64
+    let i: u64 = 0u64
+    while i < arch.entries.len() {
+        let e: zip.ZipEntry = arch.entries[i]
+        i += 1u64
+        if e.is_dir {
+            continue
+        }
+        let nraw: [u8] = zip.entry_name(raw, e)
+        let rel: str = std.text.from_utf8_lossy(nraw)
+        let _ins: bool = code_set.insert(rel.clone())
+        if prim.ascii_to_lower(pbase(rel)) == "package.blood" {
+            if e.uncomp_size > manifest.MAX_MANIFEST_BYTES {
+                return .Err("'${rel}' exceeds ${manifest.MAX_MANIFEST_BYTES} byte manifest limit (${e.uncomp_size} bytes)")
+            }
+            if e.uncomp_size > manifest.MAX_ARCHIVE_BYTES - total_pkg_bytes {
+                return .Err("total package.blood size exceeds ${manifest.MAX_ARCHIVE_BYTES} byte archive limit")
+            }
+            let ratio: u32 = if e.uncomp_size <= manifest.ARCHIVE_RATIO_FLOOR_BYTES {
+                SANDBOX_SMALL_ENTRY_READ_RATIO
+            } else {
+                manifest.MAX_ARCHIVE_RATIO
+            }
+            let .Ok { value: data } = (try zip.read_entry(raw, e, manifest.MAX_MANIFEST_BYTES, ratio)) else {
+                return .Err("could not read '${rel}' from archive (CRC, size, or ratio check)")
+            }
+            total_pkg_bytes += data.len()
+            let src: str = try {
+                std.text.from_utf8_slice(data.view_of())?.clone()
+            } catch {
+                std.Malformed { .. } => return .Err("'${rel}' is not valid UTF-8"),
+            }
+            pkg_rels.push(rel.clone())
+            pkg_srcs.insert(move rel, move src)
+        }
+    }
+    pkg_rels.sort()
+    validate_code_layer_path_deps(pkg_rels.view_of(), pkg_srcs, code_set)
+}
+
 priv const PACK_ASSET_MAX_DEPTH: u32 = 64u32
 priv const PACK_ASSET_WARN_CAP: u64 = 16u64
 priv const PACK_ASSET_WARN_PCT: u64 = 80u64
@@ -4400,6 +4529,8 @@ priv fn pack_mod_layers_with_exports(
 
     let code_files: Vec<str> = Vec.new<str>()
     let asset_files: Vec<str> = Vec.new<str>()
+    let pkg_rels: Vec<str> = Vec.new<str>()
+    let pkg_srcs: Map<str, str> = Map.new<str, str>()
     let i: u64 = 0u64
     while i < all.len() {
         let rel: str = all[i].replace("\\", "/")
@@ -4453,6 +4584,8 @@ priv fn pack_mod_layers_with_exports(
                 if package_blood_policy_error(pkg_src) is .Some(reason) {
                     return .Err("refusing '${pkg_path}': ${reason}")
                 }
+                pkg_rels.push(rel.clone())
+                pkg_srcs.insert(rel.clone(), move pkg_src)
             }
             if manifest.is_content_mcnt_entry_path(rel) {
                 if find_pack_mcnt_override(mcnt_overrides, rel) is .Some(oidx) {
@@ -4503,6 +4636,16 @@ priv fn pack_mod_layers_with_exports(
         oi += 1u64
     }
     code_files.sort()
+    if !pkg_rels.is_empty() {
+        let code_set: Set<str> = Set.new<str>()
+        for cf in code_files {
+            let _ins: bool = code_set.insert(cf.clone())
+        }
+        pkg_rels.sort()
+        if validate_code_layer_path_deps(pkg_rels.view_of(), pkg_srcs, code_set) is .Err { error } {
+            return .Err(move error)
+        }
+    }
 
     let code_bytes: Vec<u8> = match write_zip_layer_with_overrides(mod_dir, code_files.view_of(), mcnt_overrides) {
         .Ok { value } => move value,
