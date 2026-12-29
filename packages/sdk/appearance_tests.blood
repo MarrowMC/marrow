@@ -312,3 +312,59 @@ test "issue_362_bmod_world_read_appearance_layer" {
     }
     std.sync.Shared.release_mutex<Ba362MockState>(move ms)
 }
+
+
+test "issue_2795_sim_appearance_and_player_skin_reject_server_domain" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_appearance_epoch(s, 73u64)
+    let a: BlockAppearance = block_appearance_empty()
+    a.face_rgba[0u64] = 0x1234_56FFu32
+    sim_set_block_appearance(s, 7u32, a)
+    let t: BiomeTint = biome_tint_empty()
+    t.biome_id = 6u32
+    t.water_rgb = 0x11_2233u32
+    sim_set_biome_tint(s, 6u32, t)
+    sim_add_player_skin(s, 8u64, 9u64, PLAYER_SKIN_SLIM, [12u8, 13u8, 14u8, 255u8])
+
+    let sentinel_a: BlockAppearance = block_appearance_empty()
+    sentinel_a.face_rgba[0u64] = 0xDEAD_BEEFu32
+    let sentinel_t: BiomeTint = biome_tint_empty()
+    sentinel_t.water_rgb = 0xAA_BBCCu32
+
+    let blocks_small: [BlockAppearance; 2] = [sentinel_a; 2]
+    let blocks_large: [BlockAppearance; 9] = [sentinel_a; 9]
+    let tints_small: [BiomeTint; 2] = [sentinel_t; 2]
+    let tints_large: [BiomeTint; 17] = [sentinel_t; 17]
+    let pixels: Vec<u8> = Vec.filled<u8>(PLAYER_SKIN_BYTES, 99u8)
+
+    provide { SimHost(s) } {
+        // Server domain rejects all four client-only reads and leaves output buffers untouched.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldRead.appearance_epoch() == 0u64
+        assert WorldRead.block_appearance([7u32; 2], mut blocks_small) == 0u32
+        assert blocks_small[0u64] == sentinel_a && blocks_small[1u64] == sentinel_a
+        assert WorldRead.block_appearance([7u32; 9], mut blocks_large) == 0u32
+        assert blocks_large[0u64] == sentinel_a && blocks_large[8u64] == sentinel_a
+        assert WorldRead.biome_tints([6u32; 2], mut tints_small) == 0u32
+        assert tints_small[0u64] == sentinel_t && tints_small[1u64] == sentinel_t
+        assert WorldRead.biome_tints([6u32; 17], mut tints_large) == 0u32
+        assert tints_large[0u64] == sentinel_t && tints_large[16u64] == sentinel_t
+        assert Ui.player_skin(8u64, 9u64, mut pixels.view_of_mut()) == PLAYER_SKIN_NONE
+        assert pixels[0u64] == 99u8 && pixels[PLAYER_SKIN_BYTES - 1u64] == 99u8
+
+        // Client domain succeeds for both small (stack) and large (heap) batches.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.appearance_epoch() == 73u64
+        assert WorldRead.block_appearance([7u32; 2], mut blocks_small) == 2u32
+        assert blocks_small[1u64] == a
+        assert WorldRead.block_appearance([7u32; 9], mut blocks_large) == 9u32
+        assert blocks_large[8u64] == a
+        assert WorldRead.biome_tints([6u32; 2], mut tints_small) == 2u32
+        assert tints_small[1u64] == t
+        assert WorldRead.biome_tints([6u32; 17], mut tints_large) == 17u32
+        assert tints_large[16u64] == t
+        assert Ui.player_skin(8u64, 9u64, mut pixels.view_of_mut()) == PLAYER_SKIN_SLIM
+        assert pixels[0u64] == 12u8 && pixels[PLAYER_SKIN_BYTES - 1u64] == 255u8
+    }
+}

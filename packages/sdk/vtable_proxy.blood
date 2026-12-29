@@ -7136,7 +7136,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn appearance_epoch() -> u64 {
         std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER {
                 return 0u64
             }
             sim_appearance_epoch_locked(st)
@@ -7153,7 +7153,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 s,
                 |mut st: SimState| -> (u32, [BlockAppearance; 8]) {
                     let buf: [BlockAppearance; 8] = [block_appearance_empty(); 8]
-                    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER {
                         return (0u32, buf)
                     }
                     let c: u32 = sim_block_appearance_locked(st, states[0u64..n], mut buf[0u64..n])
@@ -7171,7 +7171,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         let (cnt, tmp): (u32, Vec<BlockAppearance>) = std.sync.Shared.with_mutex<SimState, (u32, Vec<BlockAppearance>)>(
             s,
             |mut st: SimState| -> (u32, Vec<BlockAppearance>) {
-                if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER {
                     return (0u32, Vec.new<BlockAppearance>())
                 }
                 let buf: Vec<BlockAppearance> = Vec.filled<BlockAppearance>(n, block_appearance_empty())
@@ -7198,7 +7198,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 s,
                 |mut st: SimState| -> (u32, [BiomeTint; 16]) {
                     let buf: [BiomeTint; 16] = [biome_tint_empty(); 16]
-                    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                    if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER {
                         return (0u32, buf)
                     }
                     let c: u32 = sim_biome_tints_locked(st, biome_ids[0u64..n], mut buf[0u64..n])
@@ -7216,7 +7216,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         let (cnt, tmp): (u32, Vec<BiomeTint>) = std.sync.Shared.with_mutex<SimState, (u32, Vec<BiomeTint>)>(
             s,
             |mut st: SimState| -> (u32, Vec<BiomeTint>) {
-                if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER {
                     return (0u32, Vec.new<BiomeTint>())
                 }
                 let buf: Vec<BiomeTint> = Vec.filled<BiomeTint>(n, biome_tint_empty())
@@ -10857,7 +10857,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn player_skin(uuid_hi: u64, uuid_lo: u64, mut rgba: [u8]) -> u8 {
         if rgba.len() < PLAYER_SKIN_BYTES { return PLAYER_SKIN_NONE }
         let (model, data): (u8, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (u8, Vec<u8>)>(s, |mut st: SimState| -> (u8, Vec<u8>) {
-            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return (PLAYER_SKIN_NONE, Vec.new<u8>()) }
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 || st.active_state_domain == STATE_DOMAIN_SERVER { return (PLAYER_SKIN_NONE, Vec.new<u8>()) }
             let tmp: Vec<u8> = Vec.filled<u8>(PLAYER_SKIN_BYTES, 0u8)
             let m: u8 = sim_player_skin_read(st, uuid_hi, uuid_lo, mut tmp.view_of_mut())
             (m, move tmp)
