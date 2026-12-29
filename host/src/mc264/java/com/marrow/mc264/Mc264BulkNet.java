@@ -75,6 +75,12 @@ public final class Mc264BulkNet {
                 return Mc264BulkNet.this.runtime.tryPushBulkNetRx(record, true);
             }
         };
+        this.runtime.setBulkNetActivatedHook(() -> {
+            serverScheduler.flushRx(rxSink);
+            if (clientScheduler != null) {
+                clientScheduler.flushRx(rxSink);
+            }
+        });
     }
 
     /** Tail hook on {@code Connection.channelActive(ChannelHandlerContext)}. */
@@ -239,9 +245,7 @@ public final class Mc264BulkNet {
             return;
         }
         syncServerPolicyAndEpoch();
-        if (netActive) {
-            runtime.ensureBulkNetRings();
-        }
+
         if (runtime.isBulkNetAllocated()) {
             drainTxRing();
         }
@@ -311,9 +315,7 @@ public final class Mc264BulkNet {
             pendingClientMarrowServer = false;
             clientScheduler.onMarrowPeerReady(BulkNetScheduler.SERVER_PEER_ID, clientConn.isMemoryConnection());
         }
-        if (netActive) {
-            runtime.ensureBulkNetRings();
-        }
+
         if (runtime.isBulkNetAllocated()) {
             drainTxRing();
         }

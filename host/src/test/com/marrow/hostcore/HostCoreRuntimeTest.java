@@ -3381,6 +3381,34 @@ public final class HostCoreRuntimeTest {
             check(rt.init(0L), "i476: dedicated init");
             check(!rt.hasActiveExtHooks(), "i476: no ext hooks initially");
             check(!rt.beginEntityEventHit(), "i476: beginEntityEventHit false when unsubscribed");
+            // #3326: bulk and lossy sideband rings stay independent and invoke activation hooks once ensured.
+            {
+                HostCoreRuntime nrt = new HostCoreRuntime(
+                    new FfmNativeBackend(), tmp.resolve("i3326-net"), HostAbi.MC_26_4_1, true, false, true);
+                try {
+                    int[] hooks = new int[2];
+                    nrt.setBulkNetActivatedHook(() -> hooks[0]++);
+                    nrt.setLossyNetActivatedHook(() -> hooks[1]++);
+                    byte[] req = new byte[4];
+                    byte[] out = new byte[32];
+                    check(!nrt.isBulkNetAllocated() && !nrt.isLossyNetAllocated(), "i3326: both lazy initially");
+                    PlayerOpsCodec.putLe32(req, 0, HostQueryCodec.SIDEBAND_KIND_BULK_NET);
+                    checkEq(32L, nrt.handleEnsureSidebandRingQuery(req, out), "i3326: bulk ensure ok");
+                    check(nrt.isBulkNetAllocated() && !nrt.isLossyNetAllocated(), "i3326: bulk only");
+                    checkEq(1, hooks[0], "i3326: bulk hook fired");
+                    checkEq(0, hooks[1], "i3326: lossy hook untouched");
+                    checkEq(8_388_800L, java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(8), "i3326: bulk tx len");
+                    checkEq(8_388_800L, java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(24), "i3326: bulk rx len");
+                    PlayerOpsCodec.putLe32(req, 0, HostQueryCodec.SIDEBAND_KIND_LOSSY_NET);
+                    checkEq(32L, nrt.handleEnsureSidebandRingQuery(req, out), "i3326: lossy ensure ok");
+                    check(nrt.isLossyNetAllocated(), "i3326: lossy allocated");
+                    checkEq(1, hooks[1], "i3326: lossy hook fired");
+                    checkEq(524_480L, java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(8), "i3326: lossy tx len");
+                    checkEq(524_480L, java.nio.ByteBuffer.wrap(out).order(java.nio.ByteOrder.LITTLE_ENDIAN).getLong(24), "i3326: lossy rx len");
+                } finally {
+                    nrt.shutdown();
+                }
+            }
             // #3325: OP_ENSURE_SIDEBAND_RING lazily allocates MWQ1 rings on first demand, stays idempotent,
             // and rejects malformed requests/unknown kinds without allocating.
             {

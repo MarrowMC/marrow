@@ -536,6 +536,17 @@ priv fn ln_dispatch_in(
     out_ptr: u64,
     out_cap: u32,
 ) -> i32 needs { sys.SysC } {
+    if st.tx_ring_addr == 0u64 || st.rx_ring_addr == 0u64 {
+        let (ta, tl, ra, rl) = rt_ensure_sideband_ring(SIDEBAND_KIND_LOSSY_NET)
+        if ta != 0u64 && tl != 0u64 && st.tx_ring_addr == 0u64 {
+            st.tx_ring_addr = ta
+            st.tx_ring_len = tl
+        }
+        if ra != 0u64 && rl != 0u64 && st.rx_ring_addr == 0u64 {
+            st.rx_ring_addr = ra
+            st.rx_ring_len = rl
+        }
+    }
     if st.rx_ring_addr != 0u64 {
         let _dr: u32 = ln_drain_rx_in(mut st, diag_ring_addr)
     }
@@ -626,6 +637,18 @@ pub fn svc_dispatch_net_lossy(
     if in_sim {
         if op == marrow.OP_NET_SEND_LOSSY_SERVER || op == marrow.OP_NET_SEND_LOSSY_PLAYER {
             rt_sim_sink_note_suppressed(sl_b[0u64].sim_sink_handle)
+        }
+    }
+    if !in_sim && sl_b[0u64].lossy_net is .None {
+        let (ta, tl, ra, rl) = rt_ensure_sideband_ring(SIDEBAND_KIND_LOSSY_NET)
+        if ta != 0u64 && tl != 0u64 && ra != 0u64 && rl != 0u64 {
+            let bx0: std.Box<LossyNetState> = ln_ensure_box(mut sl_b[0u64])
+            let sl0: [LossyNetState] = std.Box.view_of_mut<LossyNetState>(mut bx0)
+            sl0[0u64].tx_ring_addr = ta
+            sl0[0u64].tx_ring_len = tl
+            sl0[0u64].rx_ring_addr = ra
+            sl0[0u64].rx_ring_len = rl
+            sl_b[0u64].lossy_net = .Some(move bx0)
         }
     }
     if in_sim || sl_b[0u64].lossy_net is .None {

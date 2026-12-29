@@ -1602,6 +1602,17 @@ priv fn bn_dispatch_with_state(
     out_ptr: u64,
     out_cap: u32,
 ) -> i32 needs { sys.SysC } {
+    if st.tx_ring_addr == 0u64 || st.rx_ring_addr == 0u64 {
+        let (ta, tl, ra, rl) = rt_ensure_sideband_ring(SIDEBAND_KIND_BULK_NET)
+        if ta != 0u64 && tl != 0u64 && st.tx_ring_addr == 0u64 {
+            st.tx_ring_addr = ta
+            st.tx_ring_len = tl
+        }
+        if ra != 0u64 && rl != 0u64 && st.rx_ring_addr == 0u64 {
+            st.rx_ring_addr = ra
+            st.rx_ring_len = rl
+        }
+    }
     if st.rx_ring_addr != 0u64 {
         let _dr: u32 = bn_drain_rx_in(mut st, diag_ring_addr)
     }

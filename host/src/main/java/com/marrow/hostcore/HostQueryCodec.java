@@ -200,6 +200,10 @@ public final class HostQueryCodec {
     public static final int ENSURE_SIDEBAND_REPLY_BYTES = 32;
     /** {@link #OP_ENSURE_SIDEBAND_RING} kind: {@code MWQ1} async world-query req/resp rings. */
     public static final int SIDEBAND_KIND_WORLD_QUERY = 1;
+    /** {@link #OP_ENSURE_SIDEBAND_RING} kind: {@code MBN1} bulk-net tx/rx rings. */
+    public static final int SIDEBAND_KIND_BULK_NET = 2;
+    /** {@link #OP_ENSURE_SIDEBAND_RING} kind: {@code MLN1} lossy-net tx/rx rings. */
+    public static final int SIDEBAND_KIND_LOSSY_NET = 3;
 
     /** Fixed request header byte size for {@link #OP_SET_TAB_PING_TEXT}: {@code owner_slot: u32, uuid_hi: u64, uuid_lo: u64, rgba: u32, flags: u32}. */
     public static final int SET_TAB_PING_TEXT_REQ_HDR_BYTES = 28;

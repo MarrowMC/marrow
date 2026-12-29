@@ -2697,6 +2697,18 @@ public final class HostCoreRuntime {
             | EV_FLAG_ITEM_STACK_ON_ME | EV_FLAG_ITEM_STACK_ON_OTHER | EV_FLAG_ITEM_CRAFTED
             | EV_FLAG_ITEM_BROKEN | EV_FLAG_ITEM_BEFORE_FINISH;
     private volatile HostQueryCodec.Handler hostQueryHandler;
+    private volatile Runnable bulkNetActivatedHook;
+    private volatile Runnable lossyNetActivatedHook;
+
+    /** Registers a callback invoked right after {@code MBN1} rings are allocated on demand to flush queued RX state. */
+    public void setBulkNetActivatedHook(Runnable hook) {
+        this.bulkNetActivatedHook = hook;
+    }
+
+    /** Registers a callback invoked right after {@code MLN1} rings are allocated on demand to flush queued RX state. */
+    public void setLossyNetActivatedHook(Runnable hook) {
+        this.lossyNetActivatedHook = hook;
+    }
     private volatile boolean hostQueryPublished;
     /** EventRecord.mods bit 5 (after face:3 | hand:1 | sneaking:1) for creative-mode EV_BLOCK_BREAK. */
     static final int EV_MOD_CREATIVE = 1 << 5;
@@ -14380,6 +14392,28 @@ public final class HostCoreRuntime {
                 r1 = worldQueryResp.ensure();
                 if (r0 == null || r1 == null) {
                     return HostQueryCodec.ERR_NOT_FOUND;
+                }
+            }
+            case HostQueryCodec.SIDEBAND_KIND_BULK_NET -> {
+                r0 = bulkNetTx.ensure();
+                r1 = bulkNetRx.ensure();
+                if (r0 == null || r1 == null) {
+                    return HostQueryCodec.ERR_NOT_FOUND;
+                }
+                Runnable hook = this.bulkNetActivatedHook;
+                if (hook != null) {
+                    hook.run();
+                }
+            }
+            case HostQueryCodec.SIDEBAND_KIND_LOSSY_NET -> {
+                r0 = lossyNetTx.ensure();
+                r1 = lossyNetRx.ensure();
+                if (r0 == null || r1 == null) {
+                    return HostQueryCodec.ERR_NOT_FOUND;
+                }
+                Runnable hook = this.lossyNetActivatedHook;
+                if (hook != null) {
+                    hook.run();
                 }
             }
             default -> {

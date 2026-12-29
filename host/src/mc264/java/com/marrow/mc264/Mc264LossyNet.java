@@ -62,6 +62,12 @@ public final class Mc264LossyNet {
                 LossyNetTransport.Policy.defaults(),
                 msg -> this.runtime.diagnostics().warn("LOSSY_NET", msg));
         this.rxSink = (rec, len, isData) -> this.runtime.tryPushLossyNetRx(rec, len, isData);
+        this.runtime.setLossyNetActivatedHook(() -> {
+            serverTransport.flushRx(rxSink);
+            if (clientTransport != null) {
+                clientTransport.flushRx(rxSink);
+            }
+        });
     }
 
     private static CustomPacketPayload.Type<MarrowPayload> payloadType() {
@@ -154,9 +160,7 @@ public final class Mc264LossyNet {
             return;
         }
         syncServerPolicyAndSocket(srv, netActive);
-        if (netActive) {
-            runtime.ensureLossyNetRings();
-        }
+
         if (runtime.isLossyNetAllocated()) {
             drainTxRing(serverTxScratch);
         }
@@ -235,9 +239,7 @@ public final class Mc264LossyNet {
             lastClientResetEpoch = epoch;
             clientTransport.markTransportsDirty();
         }
-        if (netActive && inWorld) {
-            runtime.ensureLossyNetRings();
-        }
+
         if (runtime.isLossyNetAllocated()) {
             drainTxRing(clientTxScratch);
         }

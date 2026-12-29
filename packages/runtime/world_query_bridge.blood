@@ -417,6 +417,10 @@ priv fn wq_drop_pending_reqs_for_slot(mut st: WorldQueryState, mod_slot: u32) {
 pub const HQ_ENSURE_SIDEBAND_RING: u32 = 60u32
 /// `HostQueryCodec.SIDEBAND_KIND_WORLD_QUERY = 1`.
 pub const SIDEBAND_KIND_WORLD_QUERY: u32 = 1u32
+/// `HostQueryCodec.SIDEBAND_KIND_BULK_NET = 2`.
+pub const SIDEBAND_KIND_BULK_NET: u32 = 2u32
+/// `HostQueryCodec.SIDEBAND_KIND_LOSSY_NET = 3`.
+pub const SIDEBAND_KIND_LOSSY_NET: u32 = 3u32
 
 /// Synchronously asks the host to lazily allocate a sideband ring (or pair) on first use,
 /// returning `(addr0, len0, addr1, len1)` or all zeros when no host query handler is bound.
