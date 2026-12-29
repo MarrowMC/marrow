@@ -484,14 +484,17 @@ public final class ClassFileHooker {
                 if (updateIfaces && ce instanceof Interfaces) {
                     return;
                 }
-                if (!hookList.isEmpty() && ce instanceof MethodModel mm && mm.code().isPresent()) {
-                    String mName = mm.methodName().stringValue();
-                    String mDesc = mm.methodType().stringValue();
+                if (!hookList.isEmpty() && ce instanceof MethodModel mm) {
+                    var mName = mm.methodName();
                     List<Integer> indices = null;
                     for (int i = 0; i < hookList.size(); i++) {
                         Hook h = hookList.get(i);
-                        if (h.methodName().equals(mName) && h.methodDesc().equals(mDesc)) {
+                        if (mName.equalsString(h.methodName())
+                            && mm.methodType().equalsString(h.methodDesc())) {
                             if (indices == null) {
+                                if (mm.code().isEmpty()) {
+                                    break;
+                                }
                                 indices = new ArrayList<>();
                             }
                             indices.add(i);

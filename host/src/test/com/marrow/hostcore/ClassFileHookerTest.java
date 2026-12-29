@@ -476,6 +476,40 @@ public final class ClassFileHookerTest {
         }
         check(threwRequired, "i3556: hook-only required miss still throws");
 
+        // Issue #3596: deferred Code lookup skips abstract/native methods with matching names/descriptors
+        // while still hooking a concrete overload of the same name.
+        byte[] absBytes = ClassFile.of().build(ClassDesc.of("com.marrow.hostcore.I3596Abstract"), cb -> {
+            cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT);
+            cb.withMethod("work", java.lang.constant.MethodTypeDesc.of(ConstantDescs.CD_void),
+                ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT, mb -> {});
+            cb.withMethod("nat", java.lang.constant.MethodTypeDesc.of(ConstantDescs.CD_void),
+                ClassFile.ACC_PUBLIC | ClassFile.ACC_NATIVE, mb -> {});
+            cb.withMethodBody("work",
+                java.lang.constant.MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_int),
+                ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, b -> b.return_());
+        });
+        check(ClassFileHooker.apply(absBytes, List.of(
+            Hook.head("work", "()V", "test/Noop", "x", "()V").asOptional(),
+            Hook.head("nat", "()V", "test/Noop", "x", "()V").asOptional())) == null,
+            "i3596: optional hooks on abstract/native methods return null");
+        for (String bodyless : List.of("work", "nat")) {
+            boolean threwBodyless = false;
+            try {
+                ClassFileHooker.apply(absBytes, List.of(
+                    Hook.head(bodyless, "()V", "test/Noop", "x", "()V")));
+            } catch (IllegalArgumentException expected) {
+                threwBodyless = expected.getMessage().contains("Required hook did not match");
+            }
+            check(threwBodyless, "i3596: required hook on " + bodyless + " still throws");
+        }
+        String selfInternal = ClassFileHookerTest.class.getName().replace('.', '/');
+        byte[] absHooked = ClassFileHooker.apply(absBytes, List.of(
+            Hook.head("work", "()V", selfInternal, "onTail", "(I)V", Arg.iconst(1)).asOptional(),
+            Hook.head("work", "(I)V", selfInternal, "onTail", "(I)V", Arg.iconst(10)),
+            Hook.head("work", "(I)V", selfInternal, "onTail", "(I)V", Arg.iconst(20))));
+        check(absHooked != null && ClassFileHooker.verify(absHooked, resolver).isEmpty(),
+            "i3596: concrete overload with multiple hooks verifies cleanly");
+
         System.out.println("[ClassFileHookerTest] PASS (" + checks + " checks)");
     }
 }
