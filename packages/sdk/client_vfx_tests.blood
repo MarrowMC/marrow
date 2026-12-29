@@ -408,6 +408,55 @@ test "issue_3132_sim_heightmap_y_per_domain_overrides" {
     }
 }
 
+test "issue_3307_sim_heightmap_climate_tint_and_attr_exact_keys" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let x: i32 = 28_410_000i32
+    let z: i32 = -28_410_000i32
+    let surface: u8 = HEIGHTMAP_WORLD_SURFACE
+    let floor: u8 = HEIGHTMAP_OCEAN_FLOOR
+
+    provide { SimHost(s) } {
+        // (dim=0, kind=0) and (dim=1, kind=1) must not alias (shared or per-domain).
+        sim_set_heightmap_y(s, 0i32, surface, x, z, 92i32)
+        assert WorldRead.heightmap_y(0i32, surface, x, z) == .Some(92i32)
+        assert WorldRead.heightmap_y(1i32, floor, x, z) is .None
+        sim_set_heightmap_y(s, 1i32, floor, x, z, 47i32)
+        assert WorldRead.heightmap_y(0i32, surface, x, z) == .Some(92i32)
+        assert WorldRead.heightmap_y(1i32, floor, x, z) == .Some(47i32)
+
+        sim_set_heightmap_y_in_domain(s, 0i32, surface, x, z, STATE_DOMAIN_CLIENT, .None)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.heightmap_y(0i32, surface, x, z) is .None
+        assert WorldRead.heightmap_y(1i32, floor, x, z) == .Some(47i32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SHARED)
+
+        // (dim=0, x=0) and (dim=1, x=1) must not alias for biome_climate_at or block_tint_at.
+        let snow: BiomeClimate = BiomeClimate {
+            precipitation: PRECIP_SNOW,
+            flags: 0u8,
+            base_temp: -0.4f32,
+            sea_level: 63i32,
+            water_rgb: 0u32,
+            foliage_rgb: 0u32,
+            grass_rgb: 0u32,
+            dry_foliage_rgb: 0u32,
+            biome_hash: 21u64,
+        }
+        sim_set_biome_climate(s, 0i32, 0i32, 90i32, 0i32, snow)
+        sim_set_block_tint(s, 0i32, 7u32, 0i32, 90i32, 0i32, 0u8, 0x66_AA22u32)
+        assert WorldRead.biome_climate_at(1i32, 1i32, 90i32, 0i32) is .None
+        assert WorldRead.biome_climate_at(0i32, 0i32, 90i32, 0i32).is_some()
+        assert WorldRead.block_tint_at(1i32, 7u32, 1i32, 90i32, 0i32, 0u8) is .None
+        assert WorldRead.block_tint_at(0i32, 7u32, 0i32, 90i32, 0i32, 0u8) == .Some(0x66_AA22u32)
+
+        // (item_hash=2, meta_id=2) and (item_hash=3, meta_id=3) must not alias for item_attribute_modifier.
+        sim_set_item_attribute_modifier(s, 2u64, 2u32, 99u64, ENTITY_HAND_MAIN, 6.0f64)
+        assert WorldRead.item_attribute_modifier(3u64, 3u32, 99u64, ENTITY_HAND_MAIN) is .None
+        assert WorldRead.item_attribute_modifier(2u64, 2u32, 99u64, ENTITY_HAND_MAIN) == .Some(6.0f64)
+    }
+}
+
 test "issue_1070_entity_age_ticks_and_lifetime_constants_sim_host" {
     assert ITEM_ENTITY_LIFETIME_TICKS == 6000i32
     assert ITEM_ENTITY_INFINITE_LIFETIME == -32768i32

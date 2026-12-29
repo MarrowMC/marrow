@@ -2136,11 +2136,12 @@ pub fn sim_set_biome_locked(
     let pk: u64 = pack_block_pos(x, y, z)
     let prev: u32 = st.dims[idx].biomes.lookup(pk) ?? 0u32
     st.dims[idx].biomes.insert(pk, raw_id)
-    let cvk: u64 = cv_pos_key(dim, x, y, z)
-    if st.client_vfx.climates.lookup(cvk) is .Some(c) {
+    let cvek: CvPosKey = CvPosKey { dim, x, y, z }
+    if st.client_vfx.climates_exact.lookup(cvek) is .Some(c) {
         let updated: BiomeClimate = c
         updated.biome_hash = biome_hash
-        st.client_vfx.climates.insert(cvk, updated)
+        st.client_vfx.climates_exact.insert(cvek, updated)
+        st.client_vfx.climates.insert(cv_pos_key(dim, x, y, z), updated)
     }
     if prev != raw_id {
         let g: u32 = sim_chunk_gen_bump(mut st, dim, ck)

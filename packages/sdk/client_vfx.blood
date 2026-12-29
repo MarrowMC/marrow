@@ -953,18 +953,22 @@ pub struct SimClientVfxState {
     pub filters: Map<u32, SimParticleFilter>
     /// Simulated heightmap Y values keyed by mixed `(dim, kind, x, z)`.
     pub heightmaps: Map<u64, i32>
-    priv client_heightmaps: Map<u64, Option<i32>>
-    priv server_heightmaps: Map<u64, Option<i32>>
+    priv heightmaps_exact: Map<CvHmKey, i32>
+    priv client_heightmaps: Map<CvHmKey, Option<i32>>
+    priv server_heightmaps: Map<CvHmKey, Option<i32>>
     /// Simulated `BiomeClimate` values keyed by mixed `(dim, x, y, z)`.
     pub climates: Map<u64, BiomeClimate>
+    priv climates_exact: Map<CvPosKey, BiomeClimate>
     /// Simulated `block_tint_at` values keyed by mixed `(dim, state_id, x, y, z, tint_index)`.
     pub block_tints: Map<u64, u32>
+    priv block_tints_exact: Map<CvTintKey, u32>
     /// Simulated `EntityVisualMeta` values keyed by `EntityId.bits`.
     pub entity_meta: Map<u64, EntityVisualMeta>
     /// Simulated `WorldRead.entity_age_ticks` (`ItemEntity.getAge()`) values keyed by `EntityId.bits`.
     pub entity_ages: Map<u64, i32>
     /// Simulated `item_attribute_modifier` values keyed by mixed `(item_hash, meta_id, attr_hash, slot)`.
     pub item_attrs: Map<u64, f64>
+    priv item_attrs_exact: Map<CvAttrKey, f64>
     /// Bounded simulated `ClientDamageEvent` ring (up to 128 entries).
     pub damage_events: Vec<ClientDamageEvent>
     /// Retained `DamageSource.getSourcePosition()` parallel to `damage_events`.
@@ -1051,6 +1055,40 @@ pub struct SimClientVfxState {
     pub animated_block_samples: Vec<SimAnimatedBlockSample>
 }
 
+@derive(Copy, Eq, Hash)
+priv struct CvHmKey {
+    priv dim: i32
+    priv kind: u8
+    priv x: i32
+    priv z: i32
+}
+
+@derive(Copy, Eq, Hash)
+priv struct CvPosKey {
+    priv dim: i32
+    priv x: i32
+    priv y: i32
+    priv z: i32
+}
+
+@derive(Copy, Eq, Hash)
+priv struct CvTintKey {
+    priv dim: i32
+    priv state_id: u32
+    priv x: i32
+    priv y: i32
+    priv z: i32
+    priv tint_index: u8
+}
+
+@derive(Copy, Eq, Hash)
+priv struct CvAttrKey {
+    priv item_hash: u64
+    priv meta_id: u32
+    priv attr_hash: u64
+    priv slot: u8
+}
+
 /// Constructs an empty `SimClientVfxState`.
 pub fn sim_client_vfx_state_new() -> SimClientVfxState {
     SimClientVfxState {
@@ -1058,13 +1096,17 @@ pub fn sim_client_vfx_state_new() -> SimClientVfxState {
         spawned_this_tick: 0u32,
         filters: Map.new<u32, SimParticleFilter>(),
         heightmaps: Map.new<u64, i32>(),
-        client_heightmaps: Map.new<u64, Option<i32>>(),
-        server_heightmaps: Map.new<u64, Option<i32>>(),
+        heightmaps_exact: Map.new<CvHmKey, i32>(),
+        client_heightmaps: Map.new<CvHmKey, Option<i32>>(),
+        server_heightmaps: Map.new<CvHmKey, Option<i32>>(),
         climates: Map.new<u64, BiomeClimate>(),
+        climates_exact: Map.new<CvPosKey, BiomeClimate>(),
         block_tints: Map.new<u64, u32>(),
+        block_tints_exact: Map.new<CvTintKey, u32>(),
         entity_meta: Map.new<u64, EntityVisualMeta>(),
         entity_ages: Map.new<u64, i32>(),
         item_attrs: Map.new<u64, f64>(),
+        item_attrs_exact: Map.new<CvAttrKey, f64>(),
         damage_events: Vec.new<ClientDamageEvent>(),
         damage_source_pos: Vec.new<Option<Vec3d>>(),
         next_dmg_seq: 1u64,
@@ -1126,12 +1168,14 @@ priv fn cv_i32_bits(v: i32) -> u64 {
 
 @budget(max_heap_allocs: 0)
 priv fn cv_hm_key(dim: i32, kind: u8, x: i32, z: i32) -> u64 {
-    cv_mix(cv_mix(cv_mix(cv_i32_bits(dim), kind.to_u64()), cv_i32_bits(x)), cv_i32_bits(z))
+    let h0: u64 = cv_mix(0xCBF2_9CE4_8422_2325u64, cv_i32_bits(dim))
+    cv_mix(cv_mix(cv_mix(h0, kind.to_u64()), cv_i32_bits(x)), cv_i32_bits(z))
 }
 
 @budget(max_heap_allocs: 0)
 priv fn cv_pos_key(dim: i32, x: i32, y: i32, z: i32) -> u64 {
-    cv_mix(cv_mix(cv_mix(cv_i32_bits(dim), cv_i32_bits(x)), cv_i32_bits(y)), cv_i32_bits(z))
+    let h0: u64 = cv_mix(0xCBF2_9CE4_8422_2325u64, cv_i32_bits(dim))
+    cv_mix(cv_mix(cv_mix(h0, cv_i32_bits(x)), cv_i32_bits(y)), cv_i32_bits(z))
 }
 
 @budget(max_heap_allocs: 0)
@@ -1141,7 +1185,8 @@ priv fn cv_tint_key(dim: i32, state_id: u32, x: i32, y: i32, z: i32, tint_index:
 
 @budget(max_heap_allocs: 0)
 priv fn cv_attr_key(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> u64 {
-    cv_mix(cv_mix(cv_mix(item_hash, meta_id.to_u64()), attr_hash), slot.to_u64())
+    let h0: u64 = cv_mix(0xCBF2_9CE4_8422_2325u64, item_hash)
+    cv_mix(cv_mix(cv_mix(h0, meta_id.to_u64()), attr_hash), slot.to_u64())
 }
 
 /// Returns a copy of all `Gpu.spawn_client_particle` calls recorded on `SimHost`.
@@ -1184,12 +1229,14 @@ pub fn sim_push_intercepted_particle(s: std.sync.Shared<std.sync.Mutex<SimState>
 pub fn sim_set_heightmap_y(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, kind: u8, x: i32, z: i32, y: i32) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.client_vfx.heightmaps.insert(cv_hm_key(dim, kind, x, z), y)
+        st.client_vfx.heightmaps_exact.insert(CvHmKey { dim, kind, x, z }, y)
     })
 }
 
 @budget(max_heap_allocs: 0)
 priv fn sim_clear_heightmaps_locked(mut cv: SimClientVfxState) {
     cv.heightmaps.clear()
+    cv.heightmaps_exact.clear()
     cv.client_heightmaps.clear()
     cv.server_heightmaps.clear()
 }
@@ -1210,16 +1257,23 @@ pub fn sim_set_heightmap_y_in_domain(
     domain: u32,
     value: Option<i32>,
 ) {
+    let ek: CvHmKey = CvHmKey { dim, kind, x, z }
     let key: u64 = cv_hm_key(dim, kind, x, z)
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         if domain == STATE_DOMAIN_CLIENT {
-            st.client_vfx.client_heightmaps.insert(key, value)
+            st.client_vfx.client_heightmaps.insert(ek, value)
         } else if domain == STATE_DOMAIN_SERVER {
-            st.client_vfx.server_heightmaps.insert(key, value)
+            st.client_vfx.server_heightmaps.insert(ek, value)
         } else if domain == STATE_DOMAIN_SHARED {
             match value {
-                .Some(y) => { st.client_vfx.heightmaps.insert(key, y) },
-                .None => { let _ = st.client_vfx.heightmaps.remove(key) },
+                .Some(y) => {
+                    st.client_vfx.heightmaps.insert(key, y)
+                    st.client_vfx.heightmaps_exact.insert(ek, y)
+                },
+                .None => {
+                    let _ = st.client_vfx.heightmaps.remove(key)
+                    let _ = st.client_vfx.heightmaps_exact.remove(ek)
+                },
             }
         }
     })
@@ -1236,14 +1290,16 @@ pub fn sim_clear_heightmap_y_in_domain(
     z: i32,
     domain: u32,
 ) {
+    let ek: CvHmKey = CvHmKey { dim, kind, x, z }
     let key: u64 = cv_hm_key(dim, kind, x, z)
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         if domain == STATE_DOMAIN_CLIENT {
-            let _ = st.client_vfx.client_heightmaps.remove(key)
+            let _ = st.client_vfx.client_heightmaps.remove(ek)
         } else if domain == STATE_DOMAIN_SERVER {
-            let _ = st.client_vfx.server_heightmaps.remove(key)
+            let _ = st.client_vfx.server_heightmaps.remove(ek)
         } else if domain == STATE_DOMAIN_SHARED {
             let _ = st.client_vfx.heightmaps.remove(key)
+            let _ = st.client_vfx.heightmaps_exact.remove(ek)
         }
     })
 }
@@ -1259,6 +1315,7 @@ pub fn sim_clear_heightmaps(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
 pub fn sim_set_biome_climate(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, x: i32, y: i32, z: i32, c: BiomeClimate) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.client_vfx.climates.insert(cv_pos_key(dim, x, y, z), c)
+        st.client_vfx.climates_exact.insert(CvPosKey { dim, x, y, z }, c)
     })
 }
 
@@ -1266,6 +1323,7 @@ pub fn sim_set_biome_climate(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: 
 pub fn sim_set_block_tint(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, state_id: u32, x: i32, y: i32, z: i32, tint_index: u8, color: u32) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.client_vfx.block_tints.insert(cv_tint_key(dim, state_id, x, y, z, tint_index), color)
+        st.client_vfx.block_tints_exact.insert(CvTintKey { dim, state_id, x, y, z, tint_index }, color)
     })
 }
 
@@ -1304,6 +1362,7 @@ pub fn sim_clear_entity_age_ticks(s: std.sync.Shared<std.sync.Mutex<SimState>>, 
 pub fn sim_set_item_attribute_modifier(s: std.sync.Shared<std.sync.Mutex<SimState>>, item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8, val: f64) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.client_vfx.item_attrs.insert(cv_attr_key(item_hash, meta_id, attr_hash, slot), val)
+        st.client_vfx.item_attrs_exact.insert(CvAttrKey { item_hash, meta_id, attr_hash, slot }, val)
     })
 }
 
@@ -1513,17 +1572,18 @@ pub fn sim_heightmap_y_locked(st: SimState, dim: i32, kind: u8, x: i32, z: i32) 
     if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 || kind > HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES {
         return .None
     }
-    let key: u64 = cv_hm_key(dim, kind, x, z)
+    let ek: CvHmKey = CvHmKey { dim, kind, x, z }
     if st.active_state_domain == STATE_DOMAIN_CLIENT {
-        if st.client_vfx.client_heightmaps.lookup(key) is .Some(ov) {
+        if st.client_vfx.client_heightmaps.lookup(ek) is .Some(ov) {
             return ov
         }
     } else if st.active_state_domain == STATE_DOMAIN_SERVER {
-        if st.client_vfx.server_heightmaps.lookup(key) is .Some(ov) {
+        if st.client_vfx.server_heightmaps.lookup(ek) is .Some(ov) {
             return ov
         }
     }
-    st.client_vfx.heightmaps.lookup(key)
+    if st.client_vfx.heightmaps.len() == 0u64 { return .None }
+    st.client_vfx.heightmaps_exact.lookup(ek)
 }
 
 /// Locked `SimState` implementation of `WorldRead.biome_climate_at`.
@@ -1531,7 +1591,8 @@ pub fn sim_biome_climate_at_locked(st: SimState, dim: i32, x: i32, y: i32, z: i3
     if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
         return .None
     }
-    st.client_vfx.climates.lookup(cv_pos_key(dim, x, y, z))
+    if st.client_vfx.climates.len() == 0u64 { return .None }
+    st.client_vfx.climates_exact.lookup(CvPosKey { dim, x, y, z })
 }
 
 /// Locked `SimState` implementation of `WorldRead.block_tint_at`.
@@ -1539,7 +1600,8 @@ pub fn sim_block_tint_at_locked(st: SimState, dim: i32, state_id: u32, x: i32, y
     if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 || state_id == 0u32 {
         return .None
     }
-    st.client_vfx.block_tints.lookup(cv_tint_key(dim, state_id, x, y, z, tint_index))
+    if st.client_vfx.block_tints.len() == 0u64 { return .None }
+    st.client_vfx.block_tints_exact.lookup(CvTintKey { dim, state_id, x, y, z, tint_index })
 }
 
 /// Locked `SimState` implementation of `WorldRead.entity_visual_meta`.
@@ -1570,7 +1632,8 @@ pub fn sim_item_attribute_modifier_locked(st: SimState, item_hash: u64, meta_id:
     {
         return .None
     }
-    st.client_vfx.item_attrs.lookup(cv_attr_key(item_hash, meta_id, attr_hash, slot))
+    if st.client_vfx.item_attrs.len() == 0u64 { return .None }
+    st.client_vfx.item_attrs_exact.lookup(CvAttrKey { item_hash, meta_id, attr_hash, slot })
 }
 
 /// Locked `SimState` implementation of `WorldRead.client_damage_events`.
