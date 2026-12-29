@@ -45,6 +45,10 @@ pub struct GpuStreamBridgeState {
     pub pending_terrain_clear_all: bool,
     /// Deduplicated destroyed `tex_id` handles awaiting `SYNC_OP_CANVAS_TEX_DESTROYED`.
     pub pending_canvas_tex_destroys: Vec<u32>,
+    /// Per-`ubo_id` count of entries currently queued in `pending_ubo_creates` + `pending_ubo_writes`.
+    priv pending_ubo_local_counts: Map<u32, u32>,
+    /// Per-MRHI-handle (`MRHI_NS_UBO | ubo_id`) count of live entries in `HostBridge.mrhi_uploads`.
+    priv pending_ubo_mrhi_counts: Map<u32, u32>,
 }
 
 /// Creates an empty `GpuStreamBridgeState`.
@@ -59,6 +63,8 @@ pub fn rt_gpu_stream_state_new() -> GpuStreamBridgeState {
         pending_terrain_syncs: Vec.new<(u32, u64)>(),
         pending_terrain_clear_all: false,
         pending_canvas_tex_destroys: Vec.new<u32>(),
+        pending_ubo_local_counts: Map.new<u32, u32>(),
+        pending_ubo_mrhi_counts: Map.new<u32, u32>(),
     }
 }
 
@@ -193,23 +199,34 @@ priv fn rt_gpu_stream_has_pending_tex_upload(b: HostBridge, tex_id: u32) -> bool
     false
 }
 
+priv fn rt_ubo_count_inc(mut counts: Map<u32, u32>, key: u32) {
+    let cur: u32 = counts.lookup(key) ?? 0u32
+    let _ = counts.insert(key, std.u32.saturating_add(cur, 1u32))
+}
+
+priv fn rt_ubo_count_dec(mut counts: Map<u32, u32>, key: u32) {
+    let cur: u32 = counts.lookup(key) ?? 0u32
+    if cur <= 1u32 {
+        let _ = counts.remove(key)
+    } else {
+        let _ = counts.insert(key, cur - 1u32)
+    }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn rt_gpu_stream_has_pending_ubo_op(st: GpuStreamBridgeState, ubo_id: u32) -> bool {
-    let ci: u64 = 0u64
-    while ci < st.pending_ubo_creates.len() {
-        if st.pending_ubo_creates[ci].0 == ubo_id {
-            return true
-        }
-        ci += 1u64
+    if st.pending_ubo_creates.is_empty() && st.pending_ubo_writes.is_empty() {
+        return false
     }
-    let wi: u64 = 0u64
-    while wi < st.pending_ubo_writes.len() {
-        if st.pending_ubo_writes[wi].ubo_id == ubo_id {
-            return true
-        }
-        wi += 1u64
+    (st.pending_ubo_local_counts.lookup(ubo_id) ?? 0u32) > 0u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrhi_has_pending_ubo_upload(b: HostBridge, handle: u32) -> bool {
+    if b.mrhi_uploads.len() <= b.mrhi_uploads_head || b.gpu_stream.pending_ubo_mrhi_counts.is_empty() {
+        return false
     }
-    false
+    (b.gpu_stream.pending_ubo_mrhi_counts.lookup(handle) ?? 0u32) > 0u32
 }
 
 // Removes all queued sub-rectangle writes for `tex_id` while preserving FIFO order of other textures.
@@ -275,6 +292,7 @@ priv fn rt_gpu_stream_drop_ubo_pending(mut st: GpuStreamBridgeState, ubo_id: u32
         }
         st.pending_ubo_writes = move kept
     }
+    let _ = st.pending_ubo_local_counts.remove(ubo_id)
     had_create
 }
 
@@ -423,6 +441,7 @@ pub fn rt_gpu_stream_clear_all(mut b: HostBridge, emit_host_deletes: bool) {
     b.gpu_stream.r8_tex_ids.clear()
     b.gpu_stream.pending_ubo_creates.clear()
     b.gpu_stream.pending_ubo_writes.clear()
+    b.gpu_stream.pending_ubo_local_counts.clear()
     b.gpu_stream.ready_ubos.clear()
     b.gpu_stream.pending_terrain_syncs.clear()
     if emit_host_deletes {
@@ -630,6 +649,7 @@ pub fn rt_svc_dispatch_gpu_stream(
         let (id, aligned): (u32, u32) = marrow.SimGpuStreamState.create_ubo(mut b_sl[0u64].sim.gpu_stream, mod_slot, size_bytes, false)
         if id != 0u32 {
             b_sl[0u64].gpu_stream.pending_ubo_creates.push((id, aligned))
+            rt_ubo_count_inc(mut b_sl[0u64].gpu_stream.pending_ubo_local_counts, id)
         }
         svc_reply_u32(out_ptr, out_cap, id)
     } else if op == marrow.OP_GPU_UBO_WRITE {
@@ -646,7 +666,7 @@ pub fn rt_svc_dispatch_gpu_stream(
         let direct_ok: bool = if rt_ensure_mrhi_arena_locked(mut b_sl[0u64])
             && b_sl[0u64].gpu_stream.ready_ubos.contains(uh)
             && !rt_gpu_stream_has_pending_ubo_op(b_sl[0u64].gpu_stream, ubo_id)
-            && !mrhi_has_pending_upload(b_sl[0u64], uh)
+            && !mrhi_has_pending_ubo_upload(b_sl[0u64], uh)
         {
             let wh: [u8; 16] = [0u8; 16]
             wire.put_u32_le(mut wh, 0u64, MRHI_RES_WRITE_BUFFER)
@@ -665,6 +685,7 @@ pub fn rt_svc_dispatch_gpu_stream(
                 offset: offset,
                 data: move copied,
             })
+            rt_ubo_count_inc(mut b_sl[0u64].gpu_stream.pending_ubo_local_counts, ubo_id)
         }
         svc_reply_bool(out_ptr, out_cap, true)
     } else if op == marrow.OP_GPU_UBO_DESTROY {

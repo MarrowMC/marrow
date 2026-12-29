@@ -556,6 +556,9 @@ priv fn mrhi_cancel_uploads(mut b: HostBridge, handle: u32) -> (bool, bool) {
     }
     b.mrhi_uploads = move kept
     b.mrhi_uploads_head = 0u64
+    if (handle & 0xF000_0000u32) == rhi.MRHI_NS_UBO {
+        let _ = b.gpu_stream.pending_ubo_mrhi_counts.remove(handle)
+    }
     (true, had_live)
 }
 
@@ -658,6 +661,9 @@ priv fn mrhi_queue_buf_create(mut b: HostBridge, handle: u32, usage: u32, size_b
         created: false, replaces_live: was_ready || prev_live, cursor: 0u64,
         mesh_id: 0u32, mesh_ic: 0u32, data: Vec.new<u8>(),
     })
+    if (handle & 0xF000_0000u32) == rhi.MRHI_NS_UBO {
+        rt_ubo_count_inc(mut b.gpu_stream.pending_ubo_mrhi_counts, handle)
+    }
 }
 
 priv fn mrhi_queue_buf_write(mut b: HostBridge, handle: u32, dst_off: u32, move data: Vec<u8>) {
@@ -668,6 +674,9 @@ priv fn mrhi_queue_buf_write(mut b: HostBridge, handle: u32, dst_off: u32, move 
         created: true, replaces_live: false, cursor: 0u64,
         mesh_id: 0u32, mesh_ic: 0u32, data: move data,
     })
+    if (handle & 0xF000_0000u32) == rhi.MRHI_NS_UBO {
+        rt_ubo_count_inc(mut b.gpu_stream.pending_ubo_mrhi_counts, handle)
+    }
 }
 
 // Returns the maximum body bytes (8-byte-alignment-safe) that fit in the active arena slab
@@ -997,7 +1006,19 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
         if done >= qlen {
             b.mrhi_uploads = Vec.new<MrhiPendingUpload>()
             b.mrhi_uploads_head = 0u64
-        } else if done >= qlen - done {
+            b.gpu_stream.pending_ubo_mrhi_counts.clear()
+        } else {
+            if !b.gpu_stream.pending_ubo_mrhi_counts.is_empty() {
+                let ui_c: u64 = head
+                while ui_c < done {
+                    let rh: u32 = b.mrhi_uploads[ui_c].handle
+                    if (rh & 0xF000_0000u32) == rhi.MRHI_NS_UBO {
+                        rt_ubo_count_dec(mut b.gpu_stream.pending_ubo_mrhi_counts, rh)
+                    }
+                    ui_c += 1u64
+                }
+            }
+            if done >= qlen - done {
             let old: Vec<MrhiPendingUpload> = std.mem.replace<Vec<MrhiPendingUpload>>(mut b.mrhi_uploads, Vec.new<MrhiPendingUpload>())
             let rem_v: Vec<MrhiPendingUpload> = Vec.with_capacity<MrhiPendingUpload>(qlen - done)
             let ri: u64 = done
@@ -1020,6 +1041,7 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
                 di += 1u64
             }
             b.mrhi_uploads_head = done
+            }
         }
     }
 }
@@ -3836,6 +3858,9 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
             mrhi_queue_buf_write(mut b, uh, uws[uwi].offset, move d)
             uwi += 1u64
         }
+    }
+    if !b.gpu_stream.pending_ubo_local_counts.is_empty() {
+        b.gpu_stream.pending_ubo_local_counts.clear()
     }
 
     let mu_d: u64 = 0u64

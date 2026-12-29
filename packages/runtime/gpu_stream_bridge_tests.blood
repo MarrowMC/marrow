@@ -1134,3 +1134,110 @@ test "issue_3686_fresh_v32_mesh_append_replace_and_pending_route_set" {
         q += 1u32
     }
 }
+
+test "issue_3687_ubo_pending_counts_track_local_and_mrhi_backlogs" {
+    provide { sys.SysC, RtC } {
+        let cc: u64 = lt_alloc_ring(65_536u64)
+        let slab: u64 = 262_144u64
+        let arena: u64 = RtC.mrt_alloc_zero(rhi.MRHI_ARENA_HEADER_BYTES + rhi.MRHI_ARENA_SLABS.to_u64() * slab)
+        let p_in: u64 = RtC.mrt_alloc_zero(256u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(64u64)
+        assert cc != 0u64 && arena != 0u64 && p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(arena)
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.ring_routes.is_dual = true
+        b0.ring_routes.client_cmd = 0u64 // start unbound so creates/writes queue
+        b0.frame_index = 1u64
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        // Create 3 UBOs (256 B each) -> all 3 have local pending counts.
+        let creq: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut creq, 0u64, 256u32)
+        let (rc1, u1): (i32, u32) = gsb_call_u32(bh, 1u32, marrow.OP_GPU_UBO_CREATE, creq, p_in, p_out)
+        let (rc2, u2): (i32, u32) = gsb_call_u32(bh, 1u32, marrow.OP_GPU_UBO_CREATE, creq, p_in, p_out)
+        let (rc3, u3): (i32, u32) = gsb_call_u32(bh, 1u32, marrow.OP_GPU_UBO_CREATE, creq, p_in, p_out)
+        assert rc1 == 4i32 && rc2 == 4i32 && rc3 == 4i32 && u1 != 0u32 && u2 != 0u32 && u3 != 0u32
+
+        // Stage & drain all 3 creates so they are ready on the host.
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u1)
+            assert rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u2)
+            assert rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u3)
+            b.ring_routes.client_cmd = cc
+            mrhi_stage_and_drain_resources(mut b)
+            assert !rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u1)
+            assert !mrhi_has_pending_ubo_upload(b, rt_mrhi_ubo_handle(u1))
+            assert b.gpu_stream.pending_ubo_local_counts.is_empty()
+            assert b.gpu_stream.pending_ubo_mrhi_counts.is_empty()
+            // Stage 16 MRHI writes for u1 (no ring), plus leave u2 with local writes below.
+            b.ring_routes.client_cmd = 0u64
+            let k: u64 = 0u64
+            while k < 16u64 {
+                mrhi_queue_buf_write(mut b, rt_mrhi_ubo_handle(u1), 0u32, Vec.filled<u8>(64u64, 0x11u8))
+                k += 1u64
+            }
+            assert mrhi_has_pending_ubo_upload(b, rt_mrhi_ubo_handle(u1))
+            assert !mrhi_has_pending_ubo_upload(b, rt_mrhi_ubo_handle(u2))
+            assert !mrhi_has_pending_ubo_upload(b, rt_mrhi_ubo_handle(u3))
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        // Queue 16 local writes for u2 (no arena yet).
+        let wreq: [u8; 76] = [0u8; 76] // 12 B hdr + 64 B payload
+        wire.put_u32_le(mut wreq, 4u64, 0u32)
+        wire.put_u32_le(mut wreq, 8u64, 64u32)
+        wire.put_u32_le(mut wreq, 0u64, u2)
+        let wi: u64 = 0u64
+        while wi < 16u64 {
+            assert gsb_call_bool(bh, 1u32, marrow.OP_GPU_UBO_WRITE, wreq, p_in, p_out) == (1i32, true)
+            wi += 1u64
+        }
+
+        // Attach ring + arena: u3 goes direct (no backlog), while u1 (MRHI backlog) and u2 (local backlog) queue for FIFO.
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            b.ring_routes.client_cmd = cc
+            b.mrhi_arena_addr = arena
+            b.mrhi_arena_slab_bytes = slab
+            b.mrhi_arena_slot = 0u32
+            b.mrhi_arena_cursor = 0u64
+            b.mrhi_arena_frame = 1u64
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+        wire.put_u32_le(mut wreq, 0u64, u3)
+        assert gsb_call_bool(bh, 1u32, marrow.OP_GPU_UBO_WRITE, wreq, p_in, p_out) == (1i32, true)
+        wire.put_u32_le(mut wreq, 0u64, u1)
+        assert gsb_call_bool(bh, 1u32, marrow.OP_GPU_UBO_WRITE, wreq, p_in, p_out) == (1i32, true)
+        wire.put_u32_le(mut wreq, 0u64, u2)
+        assert gsb_call_bool(bh, 1u32, marrow.OP_GPU_UBO_WRITE, wreq, p_in, p_out) == (1i32, true)
+
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            // u3 was submitted directly; u1 (+1) and u2 (16+1) were queued = 18 local writes.
+            assert b.gpu_stream.pending_ubo_writes.len() == 18u64
+            assert !rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u3)
+            assert rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u1)
+            assert rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u2)
+
+            // Deleting u1 clears both local and MRHI counts for u1 without affecting u2.
+            rt_gpu_stream_queue_ubo_delete(mut b, u1)
+            assert !rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u1)
+            assert !mrhi_has_pending_ubo_upload(b, rt_mrhi_ubo_handle(u1))
+            assert rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u2)
+
+            // Stage & drain remaining u2 writes -> all counts return to 0.
+            mrhi_stage_and_drain_resources(mut b)
+            assert b.gpu_stream.pending_ubo_local_counts.is_empty()
+            assert b.gpu_stream.pending_ubo_mrhi_counts.is_empty()
+            assert !rt_gpu_stream_has_pending_ubo_op(b.gpu_stream, u2)
+            assert !mrhi_has_pending_ubo_upload(b, rt_mrhi_ubo_handle(u2))
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+    }
+}
