@@ -7764,13 +7764,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn structure_find(dim: i32, x: i32, z: i32, target_hash: u64, radius_chunks: u32, skip_known: bool) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return 0u32 }
-            sim_structure_find_locked(mut st.worldgen, 0u32, dim, x, z, target_hash, radius_chunks, skip_known)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_structure_find_locked(mut st.worldgen, slot, dim, x, z, target_hash, radius_chunks, skip_known)
         })
     }
     fn structure_find_poll(req_id: u32) -> StructureFindResult {
         std.sync.Shared.with_mutex<SimState, StructureFindResult>(s, |mut st: SimState| -> StructureFindResult {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return structure_find_result_none() }
-            sim_structure_find_poll_locked(mut st.worldgen, 0u32, req_id)
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_structure_find_poll_locked(mut st.worldgen, slot, req_id)
         })
     }
     fn player_stat(player_id: u32, stat_type: u8, target_hash: u64) -> i32 {

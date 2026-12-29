@@ -2455,6 +2455,43 @@ test "issue_1970_sim_host_player_stat_shares_award_stat" {
     std.sync.Shared.release_mutex<SimState>(move st)
 }
 
+test "issue_2945_sim_structure_find_isolates_mod_slots" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pyramid: u64 = std.hash.xxh64("minecraft:desert_pyramid", 0u64)
+    let igloo: u64 = std.hash.xxh64("minecraft:igloo", 0u64)
+    sim_add_structure_find_target(s, 0i32, 8i32, 72i32, -4i32, pyramid, 0u64, false)
+    sim_add_structure_find_target(s, 0i32, -16i32, 68i32, 12i32, igloo, 0u64, false)
+    sim_set_structure_find_hold(s, true)
+
+    provide { SimHost(s) } {
+        sim_set_active_mod_slot(s, 7u16)
+        let id7: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, pyramid, 8u32, false)
+        assert id7 != 0u32
+        assert WorldRead.structure_find_poll(id7).status == STRUCTURE_FIND_PENDING
+        // Same slot is still capped at one pending request.
+        assert WorldRead.structure_find(0i32, 0i32, 0i32, igloo, 8u32, false) == 0u32
+
+        // Slot 8 cannot observe slot 7's pending job and can start its own search.
+        sim_set_active_mod_slot(s, 8u16)
+        assert WorldRead.structure_find_poll(id7).status == STRUCTURE_FIND_NONE
+        let id8: u32 = WorldRead.structure_find(0i32, 0i32, 0i32, igloo, 8u32, false)
+        assert id8 != 0u32 && id8 != id7
+        assert WorldRead.structure_find_poll(id8).status == STRUCTURE_FIND_PENDING
+
+        // After completion, slot 8 still cannot see or consume slot 7's result.
+        sim_complete_structure_finds(s)
+        assert WorldRead.structure_find_poll(id7).status == STRUCTURE_FIND_NONE
+        let r8: StructureFindResult = WorldRead.structure_find_poll(id8)
+        assert r8.status == STRUCTURE_FIND_FOUND && r8.x == -16i32 && r8.z == 12i32 && r8.structure_hash == igloo
+
+        sim_set_active_mod_slot(s, 7u16)
+        let r7: StructureFindResult = WorldRead.structure_find_poll(id7)
+        assert r7.status == STRUCTURE_FIND_FOUND && r7.x == 8i32 && r7.z == -4i32 && r7.structure_hash == pyramid
+        assert WorldRead.structure_find_poll(id7).status == STRUCTURE_FIND_NONE
+    }
+}
+
 test "issue_1968_sim_host_structure_find_and_poll" {
     assert OP_WR_STRUCTURE_FIND == 0x07F0u32
     assert OP_WR_STRUCTURE_FIND_POLL == 0x07F1u32
