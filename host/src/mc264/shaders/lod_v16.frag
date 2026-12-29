@@ -14,6 +14,8 @@ layout(location = 3) in float vEmissive;
 layout(location = 4) flat in float vFade;
 #ifdef LOD_SEAM
 layout(location = 5) in vec3 vSeamRel;
+#endif
+#if defined(LOD_SEAM) || defined(LOD_DITHER)
 layout(location = 6) flat in uint vInstFlags;
 #endif
 
@@ -93,8 +95,12 @@ float bayer4x4(ivec2 p) {
 
 void main() {
 #ifdef LOD_DITHER
-    if (vFade < 0.999 && vFade <= bayer4x4(ivec2(gl_FragCoord.xy))) {
-        discard;
+    if (vFade < 0.999) {
+        float threshold = bayer4x4(ivec2(gl_FragCoord.xy));
+        bool invertDither = (vInstFlags & 8u) != 0u;
+        if (invertDither ? (threshold < 1.0 - vFade) : (vFade <= threshold)) {
+            discard;
+        }
     }
     float outAlpha = vColor.a;
 #else

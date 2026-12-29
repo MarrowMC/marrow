@@ -65,10 +65,14 @@ bool isSeamMasked(vec3 seamRel) {
 }
 
 void main() {
-    if (vFade < 0.999 && vFade <= bayer4x4(ivec2(gl_FragCoord.xy))) {
-        discard;
-    }
     uint instFlags = vPackedMeta & 0xFFu;
+    if (vFade < 0.999) {
+        float threshold = bayer4x4(ivec2(gl_FragCoord.xy));
+        bool invertDither = (instFlags & 8u) != 0u;
+        if (invertDither ? (threshold < 1.0 - vFade) : (vFade <= threshold)) {
+            discard;
+        }
+    }
     if ((instFlags & 2u) != 0u && isSeamMasked(vSeamRel)) {
         discard;
     }

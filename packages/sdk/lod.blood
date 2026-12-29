@@ -19,8 +19,11 @@ pub const LOD_FLAG_HIDDEN: u8 = 1u8
 pub const LOD_FLAG_AUTO_SEAM_MASK: u8 = 2u8
 /// Region flag: disable backface culling for this region.
 pub const LOD_FLAG_DOUBLE_SIDED: u8 = 4u8
+/// Uses the complementary 4x4 Bayer screen-door dither mask on fading opaque regions (`threshold >= 1.0 - fade`)
+/// so an incoming mesh at fade `t` and an outgoing mesh at fade `1.0 - t` crossfade without background gaps.
+pub const LOD_FLAG_DITHER_INVERT: u8 = 8u8
 /// Bitmask of all recognized `LodRegionDesc.flags` bits.
-pub const LOD_FLAG_VALID_MASK: u8 = LOD_FLAG_HIDDEN | LOD_FLAG_AUTO_SEAM_MASK | LOD_FLAG_DOUBLE_SIDED
+pub const LOD_FLAG_VALID_MASK: u8 = LOD_FLAG_HIDDEN | LOD_FLAG_AUTO_SEAM_MASK | LOD_FLAG_DOUBLE_SIDED | LOD_FLAG_DITHER_INVERT
 
 /// `Gpu.lod_upsert` status: region accepted and queued for upload.
 pub const LOD_OK: u32 = 0u32
@@ -99,7 +102,7 @@ pub struct LodRegionDesc {
     pub format: u8
     /// Detail level tag (`0..=255`, forwarded to the shader as `f32`).
     pub lod_level: u8
-    /// Bitmask of `LOD_FLAG_*` bits (`1=HIDDEN`, `2=AUTO_SEAM_MASK`, `4=DOUBLE_SIDED`).
+    /// Bitmask of `LOD_FLAG_*` bits (`1=HIDDEN`, `2=AUTO_SEAM_MASK`, `4=DOUBLE_SIDED`, `8=DITHER_INVERT`).
     pub flags: u8
     /// World-space region origin X in blocks (`f64`).
     pub origin_x: f64

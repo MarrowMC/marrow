@@ -150,7 +150,7 @@ test "lod wire codecs and validation edge cases" {
     assert !lod_region_desc_valid(bad)
     bad = d0; bad.format = 2u8
     assert !lod_region_desc_valid(bad)
-    bad = d0; bad.flags = 8u8
+    bad = d0; bad.flags = 16u8
     assert !lod_region_desc_valid(bad)
     bad = d0; bad.scale_xz = 0.0f32
     assert !lod_region_desc_valid(bad)
@@ -648,4 +648,60 @@ test "issue_3432_sim_transition_world_clears_lod_regions_and_keeps_budget" {
         lod_3432_clear_all_zero_alloc(mut st.lod)
         assert st.lod.regions.len() == 0u64 && st.lod.used_bytes == 0u64
     })
+}
+
+
+test "issue_3422_lod_flag_dither_invert_complementary_bayer_coverage" {
+    assert LOD_FLAG_DITHER_INVERT == 8u8
+    assert (LOD_FLAG_VALID_MASK & LOD_FLAG_DITHER_INVERT) == LOD_FLAG_DITHER_INVERT
+    let d: LodRegionDesc = lod_test_desc(99u64, LOD_FMT_QUAD_V16)
+    d.flags = LOD_FLAG_DITHER_INVERT | LOD_FLAG_DOUBLE_SIDED
+    assert lod_region_desc_valid(d)
+    let buf: [u8; 80] = [0u8; 80]
+    assert encode_lod_region_desc(mut buf, d)
+    assert decode_lod_region_desc(buf) == .Some(d)
+
+    let step: u32 = 0u32
+    while step <= 16u32 {
+        let t: f32 = step.to_f32() / 16.0f32
+        let out_fade: f32 = 1.0f32 - t
+        let i: u32 = 0u32
+        while i < 16u32 {
+            let th: f32 = (i.to_f32() + 0.5f32) * (1.0f32 / 16.0f32)
+            let out_keep: bool = out_fade > 0.0f32 && (out_fade >= 0.999f32 || !(out_fade <= th))
+            let in_keep: bool = t > 0.0f32 && (t >= 0.999f32 || !(th < 1.0f32 - t))
+            assert out_keep != in_keep
+            i += 1u32
+        }
+        step += 1u32
+    }
+    let tie: u32 = 0u32
+    while tie < 16u32 {
+        let t: f32 = (tie.to_f32() + 0.5f32) * (1.0f32 / 16.0f32)
+        let out_fade: f32 = 1.0f32 - t
+        let i: u32 = 0u32
+        while i < 16u32 {
+            let th: f32 = (i.to_f32() + 0.5f32) * (1.0f32 / 16.0f32)
+            let out_keep: bool = out_fade >= 0.999f32 || !(out_fade <= th)
+            let in_keep: bool = t >= 0.999f32 || !(th < 1.0f32 - t)
+            assert out_keep != in_keep
+            i += 1u32
+        }
+        tie += 1u32
+    }
+    let edges: [f32; 2] = [0.0005f32, 0.9995f32]
+    let ei: u64 = 0u64
+    while ei < 2u64 {
+        let t: f32 = edges[ei]
+        let out_fade: f32 = 1.0f32 - t
+        let i: u32 = 0u32
+        while i < 16u32 {
+            let th: f32 = (i.to_f32() + 0.5f32) * (1.0f32 / 16.0f32)
+            let out_keep: bool = out_fade >= 0.999f32 || !(out_fade <= th)
+            let in_keep: bool = t >= 0.999f32 || !(th < 1.0f32 - t)
+            assert out_keep != in_keep
+            i += 1u32
+        }
+        ei += 1u64
+    }
 }

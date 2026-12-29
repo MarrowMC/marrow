@@ -12540,8 +12540,14 @@ public final class HostCoreRuntimeTest {
             0L, 0, 0, LodBridgeCodec.FMT_TRI_V16, 0, 0, 0, 0, 0, 1f, 1f, 0, 0, 0, 1, 1, 1, 0f, 0f);
         check(LodBridgeCodec.isValidUpsert(dTri, 48), "i359: id=0 tri 48 B valid");
         check(!LodBridgeCodec.isValidUpsert(dTri, 64), "i359: tri 64 B rejected");
+        LodBridgeCodec.RegionDesc dInv = new LodBridgeCodec.RegionDesc(
+            0L, 0, 0, 0, 0, LodBridgeCodec.FLAG_DITHER_INVERT, 0, 0, 0, 1f, 1f, 0, 0, 0, 1, 1, 1, 0f, 0f);
+        check(LodBridgeCodec.isValidUpsert(dInv, 64), "i3422: FLAG_DITHER_INVERT accepted");
+        LodBridgeCodec.RegionDesc dBadFlag = new LodBridgeCodec.RegionDesc(
+            0L, 0, 0, 0, 0, 16, 0, 0, 0, 1f, 1f, 0, 0, 0, 1, 1, 1, 0f, 0f);
+        check(!LodBridgeCodec.isValidUpsert(dBadFlag, 64), "i3422: unknown flag 16 rejected");
         LodBridgeCodec.RegionDesc dBad = new LodBridgeCodec.RegionDesc(
-            0L, 0, 0, 0, 0, 8, Double.NaN, 0, 0, 1f, 1f, 0, 0, 0, 1, 1, 1, 0f, 0f);
+            0L, 0, 0, 0, 0, 16, Double.NaN, 0, 0, 1f, 1f, 0, 0, 0, 1, 1, 1, 0f, 0f);
         check(!LodBridgeCodec.isValidUpsert(dBad, 64), "i359: bad flag/NaN rejected");
         checkEq(-1, LodBridgeCodec.encodeUpsert(new byte[159], 0, 0, d, verts, 0, 64), "i359: short dst");
 

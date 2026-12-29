@@ -314,8 +314,10 @@ public final class LodBridgeCodec {
     public static final int FLAG_AUTO_SEAM_MASK = 2;
     /** Region flag: disable backface culling. */
     public static final int FLAG_DOUBLE_SIDED = 4;
+    /** Region flag: use the complementary 4x4 Bayer dither mask on fading opaque regions ({@code threshold >= 1 - fade}). */
+    public static final int FLAG_DITHER_INVERT = 8;
     /** Bitmask of all recognized {@code LodRegionDesc.flags} bits. */
-    public static final int FLAG_VALID_MASK = FLAG_HIDDEN | FLAG_AUTO_SEAM_MASK | FLAG_DOUBLE_SIDED;
+    public static final int FLAG_VALID_MASK = FLAG_HIDDEN | FLAG_AUTO_SEAM_MASK | FLAG_DOUBLE_SIDED | FLAG_DITHER_INVERT;
 
     /** {@code Gpu.lod_upsert} status codes. */
     public static final int STATUS_OK = 0;
