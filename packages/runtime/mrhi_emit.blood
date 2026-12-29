@@ -860,8 +860,10 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
                     wire.put_u32_le(mut rec, 4u64, handle)
                     wire.put_u32_le(mut rec, 8u64, dst_off)
                     wire.put_u32_le(mut rec, 12u64, take.to_u32())
-                    let i: u64 = 0u64
-                    while i < take { rec[16u64 + i] = data_tmp[off + i]; i += 1u64 }
+                    {
+                        let dst: [u8] = rec.view_of_mut()
+                        let _: u64 = std.slice.copy_bytes(mut dst[16u64..(16u64 + take)], data_tmp.view_of()[off..(off + take)])
+                    }
                     if !mrhi_try_push_upload(b, rec.view_of()) { full = true; break }
                 }
                 b.mrhi_uploads[done].cursor = off + take
@@ -921,8 +923,10 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
                     wire.put_u32_le(mut rec, 12u64, dst_y + y.to_u32())
                     wire.put_u32_le(mut rec, 16u64, aux0)
                     wire.put_u32_le(mut rec, 20u64, rows.to_u32())
-                    let i: u64 = 0u64
-                    while i < nb { rec[24u64 + i] = data_tmp[so + i]; i += 1u64 }
+                    {
+                        let dst: [u8] = rec.view_of_mut()
+                        let _: u64 = std.slice.copy_bytes(mut dst[24u64..(24u64 + nb)], data_tmp.view_of()[so..(so + nb)])
+                    }
                     if !mrhi_try_push_upload(b, rec.view_of()) { full = true; break }
                 }
                 b.mrhi_uploads[done].cursor = y + rows
@@ -963,8 +967,10 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
                     wire.put_u32_le(mut rec, 4u64, handle)
                     wire.put_u32_le(mut rec, 8u64, y.to_u32())
                     wire.put_u32_le(mut rec, 12u64, rows.to_u32())
-                    let i: u64 = 0u64
-                    while i < nb { rec[16u64 + i] = data_tmp[so + i]; i += 1u64 }
+                    {
+                        let dst: [u8] = rec.view_of_mut()
+                        let _: u64 = std.slice.copy_bytes(mut dst[16u64..(16u64 + nb)], data_tmp.view_of()[so..(so + nb)])
+                    }
                     if !mrhi_try_push_upload(b, rec.view_of()) { full = true; break }
                 }
                 b.mrhi_uploads[done].cursor = y + rows

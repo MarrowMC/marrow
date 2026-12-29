@@ -6043,3 +6043,106 @@ test "issue_3623_mrhi_mesh_staging_fresh_replace_and_partial_pair" {
         assert (b.mrhi_mesh_indices.lookup(501u32) ?? 0u32) == 12u32
     }
 }
+
+test "issue_3624_mrhi_inline_drain_bulk_copy_buf_subrect_and_tex" {
+    provide { sys.SysC, RtC } {
+        let cc: u64 = lt_alloc_ring(131_072u64)
+        let tiny: u64 = lt_alloc_ring(1024u64) // below MRHI_UPLOAD_RESERVE_BYTES (4096) -> rejects uploads
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(tiny)
+
+        let b: HostBridge = HostBridge.new()
+        b.ring_routes.is_dual = true
+        b.ring_routes.client_cmd = tiny
+
+        // 1. Buffer spanning 2 inline chunks (MRHI_CHUNK_BYTES + 17), plus kind=5 sub-write starting at cursor=5, base_off=12.
+        let blen: u64 = MRHI_CHUNK_BYTES + 17u64
+        let bdata: Vec<u8> = Vec.filled<u8>(blen, 0u8)
+        let i: u64 = 0u64
+        while i < blen { bdata[i] = ((i * 29u64 + 3u64) & 0xFFu64).to_u8(); i += 1u64 }
+        let vh: u32 = rhi.MRHI_NS_MESH_VBO | 7u32
+        mrhi_queue_buf(mut b, vh, rhi.BUF_USAGE_VERTEX, move bdata, 0u32, 0u32, false)
+
+        let sdata: Vec<u8> = Vec.filled<u8>(20u64, 0u8)
+        let si: u64 = 0u64
+        while si < 20u64 { sdata[si] = (0xC0u64 + si).to_u8(); si += 1u64 }
+        let uh: u32 = rhi.MRHI_NS_UBO | 3u32
+        b.mrhi_uploads.push(MrhiPendingUpload {
+            kind: 5u8, handle: uh, aux0: 12u32, aux1: 0u32,
+            created: true, replaces_live: false, cursor: 5u64,
+            mesh_id: 0u32, mesh_ic: 0u32, data: move sdata,
+        })
+
+        // 2. Texture subrect (kind=2, 2x3 RGBA8 = 24 B at (4, 9)) and texture rows (kind=1, 1024x5 RGBA8 -> 4 rows + 1 row).
+        let th: u32 = rhi.MRHI_NS_TEXTURE | 11u32
+        let sub: Vec<u8> = Vec.filled<u8>(24u64, 0u8)
+        let ti: u64 = 0u64
+        while ti < 24u64 { sub[ti] = (0x30u64 + ti).to_u8(); ti += 1u64 }
+        b.mrhi_uploads.push(MrhiPendingUpload {
+            kind: 2u8, handle: th, aux0: 2u32, aux1: 3u32,
+            created: true, replaces_live: false, cursor: 0u64,
+            mesh_id: 4u32, mesh_ic: 9u32, data: move sub,
+        })
+
+        let th2: u32 = rhi.MRHI_NS_TEXTURE | 12u32
+        let tlen: u64 = 1024u64 * 4u64 * 5u64
+        let tdata: Vec<u8> = Vec.filled<u8>(tlen, 0u8)
+        let ri: u64 = 0u64
+        while ri < tlen { tdata[ri] = ((ri * 17u64 + 11u64) & 0xFFu64).to_u8(); ri += 1u64 }
+        b.mrhi_uploads.push(MrhiPendingUpload {
+            kind: 1u8, handle: th2, aux0: 1024u32, aux1: 5u32,
+            created: true, replaces_live: false, cursor: 0u64,
+            mesh_id: 0u32, mesh_ic: 0u32, data: move tdata,
+        })
+
+        // Ring rejection on tiny ring leaves queue and cursors unchanged.
+        mrhi_drain_uploads(mut b)
+        assert b.mrhi_uploads.len() == 4u64
+        assert b.mrhi_uploads[0u64].cursor == 0u64 && !b.mrhi_uploads[0u64].created
+        assert b.mrhi_uploads[1u64].cursor == 5u64
+
+        // Drain inline onto cc (no arena).
+        b.ring_routes.client_cmd = cc
+        mrhi_drain_uploads(mut b)
+        assert b.mrhi_uploads.is_empty()
+
+        let out: Vec<u8> = Vec.filled<u8>(20000u64, 0u8)
+        // CREATE_BUFFER for vh
+        let .Some((_, _, lc)) = dual_ring_cmd_pop(cc, mut out.view_of_mut()) else { assert false; return }
+        assert lc == 16u32 && wire.get_u32_le(out.view_of(), 4u64) == vh
+        // WRITE_BUFFER chunk 1 (16384 B at offset 0)
+        let .Some((_, _, l1)) = dual_ring_cmd_pop(cc, mut out.view_of_mut()) else { assert false; return }
+        assert l1.to_u64() == 16u64 + MRHI_CHUNK_BYTES
+        assert wire.get_u32_le(out.view_of(), 0u64) == MRHI_RES_WRITE_BUFFER
+        assert wire.get_u32_le(out.view_of(), 8u64) == 0u32
+        assert wire.get_u32_le(out.view_of(), 12u64) == MRHI_CHUNK_BYTES.to_u32()
+        let c1: u64 = 0u64
+        while c1 < MRHI_CHUNK_BYTES { assert out[16u64 + c1] == ((c1 * 29u64 + 3u64) & 0xFFu64).to_u8(); c1 += 1u64 }
+        // WRITE_BUFFER chunk 2 (17 B at offset 16384)
+        let .Some((_, _, l2)) = dual_ring_cmd_pop(cc, mut out.view_of_mut()) else { assert false; return }
+        assert l2 == 33u32 && wire.get_u32_le(out.view_of(), 8u64) == MRHI_CHUNK_BYTES.to_u32()
+        let c2: u64 = 0u64
+        while c2 < 17u64 { assert out[16u64 + c2] == (((MRHI_CHUNK_BYTES + c2) * 29u64 + 3u64) & 0xFFu64).to_u8(); c2 += 1u64 }
+        // WRITE_BUFFER kind=5 (15 B from src offset 5 -> dst_off 12 + 5 = 17)
+        let .Some((_, _, l3)) = dual_ring_cmd_pop(cc, mut out.view_of_mut()) else { assert false; return }
+        assert l3 == 31u32 && wire.get_u32_le(out.view_of(), 4u64) == uh
+        assert wire.get_u32_le(out.view_of(), 8u64) == 17u32 && wire.get_u32_le(out.view_of(), 12u64) == 15u32
+        let c3: u64 = 0u64
+        while c3 < 15u64 { assert out[16u64 + c3] == (0xC0u64 + 5u64 + c3).to_u8(); c3 += 1u64 }
+        // WRITE_TEXTURE_SUBRECT (24 B hdr + 24 B payload)
+        let .Some((_, _, l4)) = dual_ring_cmd_pop(cc, mut out.view_of_mut()) else { assert false; return }
+        assert l4 == 48u32 && wire.get_u32_le(out.view_of(), 0u64) == MRHI_RES_WRITE_TEXTURE_SUBRECT
+        assert wire.get_u32_le(out.view_of(), 8u64) == 4u32 && wire.get_u32_le(out.view_of(), 12u64) == 9u32
+        let c4: u64 = 0u64
+        while c4 < 24u64 { assert out[24u64 + c4] == (0x30u64 + c4).to_u8(); c4 += 1u64 }
+        // WRITE_TEXTURE_ROWS chunk 1 (4 rows = 16384 B) and chunk 2 (1 row = 4096 B)
+        let .Some((_, _, l5)) = dual_ring_cmd_pop(cc, mut out.view_of_mut()) else { assert false; return }
+        assert l5 == (16u32 + 16384u32) && wire.get_u32_le(out.view_of(), 0u64) == MRHI_RES_WRITE_TEXTURE_ROWS
+        assert wire.get_u32_le(out.view_of(), 8u64) == 0u32 && wire.get_u32_le(out.view_of(), 12u64) == 4u32
+        assert out[16u64] == 11u8 && out[16u64 + 16383u64] == ((16383u64 * 17u64 + 11u64) & 0xFFu64).to_u8()
+        let .Some((_, _, l6)) = dual_ring_cmd_pop(cc, mut out.view_of_mut()) else { assert false; return }
+        assert l6 == (16u32 + 4096u32) && wire.get_u32_le(out.view_of(), 8u64) == 4u32 && wire.get_u32_le(out.view_of(), 12u64) == 1u32
+        let c6: u64 = 0u64
+        while c6 < 4096u64 { assert out[16u64 + c6] == (((16384u64 + c6) * 17u64 + 11u64) & 0xFFu64).to_u8(); c6 += 1u64 }
+    }
+}
