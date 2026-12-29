@@ -314,6 +314,12 @@ pub struct SimEntityCombatState {
     pub server_use_states: Vec<(u32, PlayerUseState)>
     /// Simulated symmetric allied entity pairs for `WorldRead.entity_allied`.
     pub allied_pairs: Vec<(u64, u64)>
+    /// Hash index from `ec_allied_key(lo, hi)` to index in `allied_pairs`.
+    priv allied_index: Map<u64, u64>
+    /// `allied_pairs.len()` when `allied_index` was last synchronized.
+    priv allied_index_len: u64
+    /// `true` when two distinct pairs collided on `ec_allied_key` (falls back to linear scan).
+    priv allied_index_collisions: bool
     /// Simulated `potion_list` entries.
     pub potions: Vec<PotionInfo>
     /// Parallel ID strings for `potions`.
@@ -370,6 +376,9 @@ pub fn SimEntityCombatState.new() -> SimEntityCombatState {
         local_use_state: player_use_state_empty()
         server_use_states: Vec.new<(u32, PlayerUseState)>()
         allied_pairs: Vec.new<(u64, u64)>()
+        allied_index: Map.new<u64, u64>()
+        allied_index_len: 0u64
+        allied_index_collisions: false
         potions: Vec.new<PotionInfo>()
         potion_ids: Vec.new<str>()
         last_pickup_consumed: 0u32
@@ -1213,6 +1222,63 @@ pub fn sim_explosions(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimEx
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn ec_allied_key(lo: u64, hi: u64) -> u64 {
+    let raw: [u8; 16] = [0u8; 16]
+    wire.put_u64_le(mut raw, 0u64, lo)
+    wire.put_u64_le(mut raw, 8u64, hi)
+    std.hash.xxh64(raw, 0u64)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn ec_allied_scan(ec: SimEntityCombatState, lo: u64, hi: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < ec.allied_pairs.len() {
+        let (x, y) = ec.allied_pairs[i]
+        if x == lo && y == hi { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn ec_allied_rebuild_index(mut ec: SimEntityCombatState) {
+    ec.allied_index = Map.new<u64, u64>()
+    ec.allied_index_collisions = false
+    let n: u64 = ec.allied_pairs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let (x, y) = ec.allied_pairs[i]
+        let k: u64 = ec_allied_key(x, y)
+        if ec.allied_index.lookup(k) is .Some(prev) {
+            if prev < i && ec.allied_pairs[prev] != (x, y) {
+                ec.allied_index_collisions = true
+            }
+        }
+        let _ = ec.allied_index.insert(k, i)
+        i += 1u64
+    }
+    ec.allied_index_len = n
+}
+
+priv fn ec_allied_find_mut(mut ec: SimEntityCombatState, lo: u64, hi: u64, k: u64) -> Option<u64> {
+    if ec.allied_index_len != ec.allied_pairs.len() {
+        ec_allied_rebuild_index(mut ec)
+    }
+    if ec.allied_index.lookup(k) is .Some(idx) {
+        if idx < ec.allied_pairs.len() && ec.allied_pairs[idx] == (lo, hi) {
+            return .Some(idx)
+        }
+        if !ec.allied_index_collisions {
+            ec_allied_rebuild_index(mut ec)
+        }
+        return ec_allied_scan(ec, lo, hi)
+    }
+    if ec.allied_index_collisions {
+        return ec_allied_scan(ec, lo, hi)
+    }
+    .None
+}
+
 /// Sets or clears a simulated symmetric alliance between `a` and `b` for `WorldRead.entity_allied`.
 pub fn sim_set_entity_allied(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,
@@ -1227,22 +1293,33 @@ pub fn sim_set_entity_allied(
         if ra == 0u64 || rb == 0u64 { return }
         let lo: u64 = if ra <= rb { ra } else { rb }
         let hi: u64 = if ra <= rb { rb } else { ra }
-        let old: Vec<(u64, u64)> = std.mem.replace<Vec<(u64, u64)>>(
-            mut st.entity_combat.allied_pairs, Vec.new<(u64, u64)>()
-        )
-        let keep: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
-        let i: u64 = 0u64
-        while i < old.len() {
-            let (x, y) = old[i]
-            if !(x == lo && y == hi) {
-                keep.push((x, y))
-            }
-            i += 1u64
-        }
+        let k: u64 = ec_allied_key(lo, hi)
+        let existing: Option<u64> = ec_allied_find_mut(mut st.entity_combat, lo, hi, k)
         if allied {
-            keep.push((lo, hi))
+            if existing is .Some(_) { return }
+            let idx: u64 = st.entity_combat.allied_pairs.len()
+            if st.entity_combat.allied_index.lookup(k) is .Some(prev) {
+                if prev < idx && st.entity_combat.allied_pairs[prev] != (lo, hi) {
+                    st.entity_combat.allied_index_collisions = true
+                }
+            }
+            st.entity_combat.allied_pairs.push((lo, hi))
+            let _ = st.entity_combat.allied_index.insert(k, idx)
+            st.entity_combat.allied_index_len = idx + 1u64
+            return
         }
-        st.entity_combat.allied_pairs = move keep
+        let .Some(idx) = existing else { return }
+        let last: u64 = st.entity_combat.allied_pairs.len() - 1u64
+        if st.entity_combat.allied_index.lookup(k) == .Some(idx) {
+            let _ = st.entity_combat.allied_index.remove(k)
+        }
+        try { let _rm = st.entity_combat.allied_pairs.swap_remove(idx)?; () } catch { std.NotFound { .. } => () }
+        if idx < last {
+            let (mx, my) = st.entity_combat.allied_pairs[idx]
+            let mk: u64 = ec_allied_key(mx, my)
+            let _ = st.entity_combat.allied_index.insert(mk, idx)
+        }
+        st.entity_combat.allied_index_len = last
     })
 }
 
@@ -1258,13 +1335,20 @@ pub fn sim_entity_allied_locked(st: SimState, a: ai.EntityId, b: ai.EntityId) ->
     if ra.bits == rb.bits { return true }
     let lo: u64 = if ra.bits <= rb.bits { ra.bits } else { rb.bits }
     let hi: u64 = if ra.bits <= rb.bits { rb.bits } else { ra.bits }
-    let i: u64 = 0u64
-    while i < st.entity_combat.allied_pairs.len() {
-        let (x, y) = st.entity_combat.allied_pairs[i]
-        if x == lo && y == hi { return true }
-        i += 1u64
+    if st.entity_combat.allied_index_len == st.entity_combat.allied_pairs.len()
+        && !st.entity_combat.allied_index_collisions
+    {
+        let k: u64 = ec_allied_key(lo, hi)
+        if st.entity_combat.allied_index.lookup(k) is .Some(idx) {
+            if idx < st.entity_combat.allied_pairs.len() {
+                let (x, y) = st.entity_combat.allied_pairs[idx]
+                if x == lo && y == hi { return true }
+            }
+            return ec_allied_scan(st.entity_combat, lo, hi) is .Some(_)
+        }
+        return false
     }
-    false
+    ec_allied_scan(st.entity_combat, lo, hi) is .Some(_)
 }
 
 // ============================================================================

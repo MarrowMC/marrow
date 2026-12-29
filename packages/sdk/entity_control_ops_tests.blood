@@ -1280,3 +1280,73 @@ test "issue_2433_simhost_clear_slot_preserves_and_restores_no_ai_baseline" {
         assert WorldWrite.entity_move_to(frozen, dest, 1.0f32)
     }
 }
+
+test "issue_2664_sim_entity_allied_indexed_scale_and_semantics" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let n: u64 = 128u64
+    let ids: Vec<ai.EntityId> = Vec.with_capacity<ai.EntityId>(n)
+    let i: u64 = 0u64
+    while i < n {
+        ids.push(sim_add_player(s, i.to_u32() + 1u32, 0i32, Vec3d { x: i.to_f64(), y: 64.0f64, z: 0.0f64 }))
+        i += 1u64
+    }
+    // Two 64-player teams = 2 * (64 * 63 / 2) = 4,032 distinct pairs; previously 40,260 allocs.
+    let before: u64 = std.perf.heap_allocs()
+    i = 0u64
+    while i < n {
+        let j: u64 = 0u64
+        while j < i {
+            if (i & 1u64) == (j & 1u64) {
+                sim_set_entity_allied(s, ids[i], ids[j], true)
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    let allocs: u64 = std.perf.heap_allocs() - before
+    assert allocs < 128u64
+
+    // Duplicate insert and removal of absent pair allocate nothing.
+    let dup_before: u64 = std.perf.heap_allocs()
+    sim_set_entity_allied(s, ids[0u64], ids[2u64], true)
+    sim_set_entity_allied(s, ids[0u64], ids[1u64], false)
+    assert std.perf.heap_allocs() - dup_before == 0u64
+
+    // Verify all ordered pairs, self-alliance, symmetry, and removal/re-add.
+    provide { SimHost(s) } {
+        i = 0u64
+        while i < n {
+            let j: u64 = 0u64
+            while j < n {
+                assert WorldRead.entity_allied(ids[i], ids[j]) == ((i & 1u64) == (j & 1u64))
+                j += 1u64
+            }
+            i += 1u64
+        }
+        sim_set_entity_allied(s, ids[2u64], ids[0u64], false)
+        assert !WorldRead.entity_allied(ids[0u64], ids[2u64])
+        assert !WorldRead.entity_allied(ids[2u64], ids[0u64])
+        // Tail pair swapped into removed slot remains indexed.
+        assert WorldRead.entity_allied(ids[125u64], ids[127u64])
+        assert WorldRead.entity_allied(ids[124u64], ids[126u64])
+        sim_set_entity_allied(s, ids[0u64], ids[2u64], true)
+        assert WorldRead.entity_allied(ids[0u64], ids[2u64])
+    }
+
+    // Direct mutation of pub allied_pairs remains visible to reads and resyncs on next write.
+    let a0: u64 = ids[0u64].bits
+    let b1: u64 = ids[1u64].bits
+    let lo: u64 = if a0 <= b1 { a0 } else { b1 }
+    let hi: u64 = if a0 <= b1 { b1 } else { a0 }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.entity_combat.allied_pairs.push((lo, hi))
+    })
+    provide { SimHost(s) } {
+        assert WorldRead.entity_allied(ids[0u64], ids[1u64])
+    }
+    sim_set_entity_allied(s, ids[0u64], ids[1u64], false)
+    provide { SimHost(s) } {
+        assert !WorldRead.entity_allied(ids[0u64], ids[1u64])
+    }
+}
