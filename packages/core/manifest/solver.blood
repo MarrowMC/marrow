@@ -1241,6 +1241,31 @@ pub fn solve_pack_v2_with_external_deps(
     allowed_caps_default: u64,
     allow_external_deps: bool,
 ) -> Result<ResolvedPackV2, SolveError> {
+    solve_pack_v2_impl(mods, .None, mc_code, allowed_caps_default, allow_external_deps)
+}
+
+/// Resolves `mods` like `solve_pack_v2_with_external_deps`, treating only package
+/// IDs in `root_ids` as required solver roots. Any other package in `mods` (such
+/// as a dependency discovered from an SDK or workspace) is selected only when
+/// reachable from the chosen root releases, so dependencies of rejected candidate
+/// versions are omitted from the resolved pack, lockfile, and capability union.
+pub fn solve_pack_v2_with_roots(
+    mods: Vec<ModManifest>,
+    root_ids: [str],
+    mc_code: str,
+    allowed_caps_default: u64,
+    allow_external_deps: bool,
+) -> Result<ResolvedPackV2, SolveError> {
+    solve_pack_v2_impl(mods, .Some(root_ids), mc_code, allowed_caps_default, allow_external_deps)
+}
+
+priv fn solve_pack_v2_impl(
+    mods: Vec<ModManifest>,
+    explicit_roots: Option<[str]>,
+    mc_code: str,
+    allowed_caps_default: u64,
+    allow_external_deps: bool,
+) -> Result<ResolvedPackV2, SolveError> {
     if !is_supported_mc_version(mc_code) {
         return .Err(SolveError.UnsupportedMcVersion { mc_code: mc_code.clone() })
     }
@@ -1318,11 +1343,27 @@ pub fn solve_pack_v2_with_external_deps(
         k += 1u64
     }
 
+    let has_explicit_roots: bool = false
+    let root_id_set: Set<str> = Set.new<str>()
+    if explicit_roots is .Some(rids) {
+        has_explicit_roots = true
+        let r_i: u64 = 0u64
+        while r_i < rids.len() {
+            let _ins_r: bool = root_id_set.insert(rids[r_i].clone())
+            r_i += 1u64
+        }
+    }
+
     sort_strings_asc(mut all_ids)
+    let root_ids_sorted: Vec<str> = Vec.with_capacity<str>(all_ids.len())
     let ai: u64 = 0u64
     while ai < all_ids.len() {
         let pid: str = all_ids[ai]
-        if !compat_ids.contains(pid) {
+        let is_root: bool = !has_explicit_roots || root_id_set.contains(pid)
+        if is_root {
+            root_ids_sorted.push(pid.clone())
+        }
+        if is_root && !compat_ids.contains(pid) {
             let first_i: u64 = match id_first_idx.lookup(pid) {
                 .Some(idx) => idx.to_u64(),
                 .None => 0u64,
@@ -1422,6 +1463,7 @@ pub fn solve_pack_v2_with_external_deps(
             let is_alias: bool = !is_present_id && alias_to_idx.lookup(raw_target).is_some()
             if allow_external_deps
                 && !is_present_id
+                && !seen_ids.contains(raw_target)
                 && !is_alias
                 && raw_target != m.id
                 && raw_target != "marrow"
@@ -1612,15 +1654,15 @@ pub fn solve_pack_v2_with_external_deps(
         .Ok { value } => move value,
         .Err { error } => return .Err(error),
     }
-    let roots: Vec<semver.DepEdge> = Vec.with_capacity<semver.DepEdge>(all_ids.len())
+    let roots: Vec<semver.DepEdge> = Vec.with_capacity<semver.DepEdge>(root_ids_sorted.len())
     let ri: u64 = 0u64
-    while ri < all_ids.len() {
-        let root_req: semver.VersionReq = match pkg_to_slot.lookup(all_ids[ri]) {
+    while ri < root_ids_sorted.len() {
+        let root_req: semver.VersionReq = match pkg_to_slot.lookup(root_ids_sorted[ri]) {
             .Some(pslot) => root_req_for(pkg_cands[pslot.to_u64()].view_of(), versions, any_req),
             .None => semver.clone_req(any_req),
         }
         roots.push(semver.DepEdge {
-            pkg_name: all_ids[ri].clone()
+            pkg_name: root_ids_sorted[ri].clone()
             req: move root_req
             optional: false
             breaks: false
@@ -1635,10 +1677,10 @@ pub fn solve_pack_v2_with_external_deps(
         // those opted-in prerelease candidates (each consumer's own constraint still applies).
         let widened_any: bool = false
         let wi: u64 = 0u64
-        while wi < all_ids.len() {
-            if pkg_to_slot.lookup(all_ids[wi]) is .Some(pslot) {
+        while wi < root_ids_sorted.len() {
+            if pkg_to_slot.lookup(root_ids_sorted[wi]) is .Some(pslot) {
                 if widen_root_req_for_prerelease(
-                    all_ids[wi],
+                    root_ids_sorted[wi],
                     pkg_cands[pslot.to_u64()].view_of(),
                     versions,
                     catalog.view_of(),

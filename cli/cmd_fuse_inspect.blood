@@ -1459,11 +1459,24 @@ priv fn fuse_resolve_sdk_manifest_deps(
 // why the excluded release was unavailable.
 priv fn fuse_solve_with_sdk_compat(
     mods: Vec<manifest.ModManifest>,
+    initial_mod_count: u64,
     mc_ver: str,
     allowed_caps: u64,
     allow_external_deps: bool,
     sdk_version: str,
 ) -> Result<manifest.ResolvedPackV2, str> {
+    let root_limit: u64 = if initial_mod_count < mods.len() { initial_mod_count } else { mods.len() }
+    let root_ids: Vec<str> = Vec.with_capacity<str>(root_limit)
+    let root_id_set: Set<str> = Set.new<str>()
+    let r_i: u64 = 0u64
+    while r_i < root_limit {
+        let rid: str = mods[r_i].id
+        if !root_id_set.contains(rid) {
+            let _ins_r: bool = root_id_set.insert(rid.clone())
+            root_ids.push(rid.clone())
+        }
+        r_i += 1u64
+    }
     let compat_orig: Vec<u32> = Vec.with_capacity<u32>(mods.len())
     let compat_ids: Set<str> = Set.new<str>()
     let rejected: Vec<(str, str)> = Vec.new<(str, str)>()
@@ -1492,14 +1505,14 @@ priv fn fuse_solve_with_sdk_compat(
                 .Err { error } => return .Err(move error),
             }
         }
-        return match manifest.solve_pack_v2_with_external_deps(mods, mc, allowed_caps, allow_external_deps) {
+        return match manifest.solve_pack_v2_with_roots(mods, root_ids.view_of(), mc, allowed_caps, allow_external_deps) {
             .Ok { value } => .Ok(move value),
             .Err { error } => .Err("pack solve failed: ${manifest.format_solve_error(error)}"),
         }
     }
     let ri: u64 = 0u64
     while ri < rejected.len() {
-        if !compat_ids.contains(rejected[ri].0) {
+        if root_id_set.contains(rejected[ri].0) && !compat_ids.contains(rejected[ri].0) {
             return .Err(rejected[ri].1.clone())
         }
         ri += 1u64
@@ -1518,7 +1531,7 @@ priv fn fuse_solve_with_sdk_compat(
             .Err { error } => return .Err(move error),
         }
     }
-    match manifest.solve_pack_v2_with_external_deps(compat_mods, mc, allowed_caps, allow_external_deps) {
+    match manifest.solve_pack_v2_with_roots(compat_mods, root_ids.view_of(), mc, allowed_caps, allow_external_deps) {
         .Ok { value } => {
             let solved: manifest.ResolvedPackV2 = move value
             let oi: u64 = 0u64
@@ -1688,7 +1701,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
 
     let t_solve0: u64 = std.sys.Clock.now()
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
-    let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, mc_ver, allowed_caps, extra.allow_external_deps, wire.MARROW_VERSION) {
+    let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, initial_mod_count, mc_ver, allowed_caps, extra.allow_external_deps, wire.MARROW_VERSION) {
         .Ok { value } => move value,
         .Err { error } => return empty_fuse_run_err(error),
     }
@@ -10859,7 +10872,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
 
     let t_solve0: u64 = std.sys.Clock.now()
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
-    let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, mc_ver, allowed_caps, extra.allow_external_deps, wire.MARROW_VERSION) {
+    let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, initial_mod_count, mc_ver, allowed_caps, extra.allow_external_deps, wire.MARROW_VERSION) {
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
@@ -11222,6 +11235,7 @@ priv fn compile_mods_to_bmod_with_diag(
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
+    let initial_mod_count: u64 = mods.len()
     match fuse_resolve_sdk_manifest_deps(sdk_root, mut mods, mut mod_dirs) {
         .Ok { .. } => (),
         .Err { error } => return .Err(move error),
@@ -11243,7 +11257,7 @@ priv fn compile_mods_to_bmod_with_diag(
         }
     }
     let allowed_caps: u64 = if allow_host_caps { manifest.CAP_HOST_MASK } else { 0u64 }
-    let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, mc_ver, allowed_caps, allow_external_deps, wire.MARROW_VERSION) {
+    let solved: manifest.ResolvedPackV2 = match fuse_solve_with_sdk_compat(mods, initial_mod_count, mc_ver, allowed_caps, allow_external_deps, wire.MARROW_VERSION) {
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
@@ -19075,6 +19089,65 @@ test "issue_3358_skipped_duplicate_lang_json_omitted_from_mloc2" {
         let ploc: [u8] = pack.section_slice(prec_run.summary.image.view_of(), pack.SECT_LOCALIZATION)
         assert datapack.mloc2_get_exact(ploc, "en_us", "shared") is .Some(pv) && std.bytes.eq(pv, "bad")
         assert datapack.mloc2_get_exact(ploc, "en_us", "clot_only") is .Some(cv) && std.bytes.eq(cv, "yes")
+    }
+}
+
+test "issue_3362_fuse_excludes_kit_from_rejected_candidate" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3362-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let sdk: str = pjoin(base, "sdk")
+        assert fs_write_text(
+            pjoin(sdk, "kits/studio/marrow.blood"),
+            "Kit { id: \"marrow/kits/studio\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [.Hud] hooks: [] deps: [] }\n",
+        )
+        let multi: str = pjoin(base, "multi")
+        let bridge_dir: str = pjoin(multi, "bridge")
+        let older_dir: str = pjoin(multi, "older")
+        let beacon_dir: str = pjoin(multi, "beacon")
+        assert fs_write_text(pjoin(bridge_dir, "marrow.blood"), "Mod { id: \"bridge\" version: \"0.2.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [] }\n")
+        assert fs_write_text(pjoin(older_dir, "marrow.blood"), "Mod { id: \"bridge\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [\"marrow/kits/studio\"] }\n")
+        assert fs_write_text(pjoin(beacon_dir, "marrow.blood"), "Mod { id: \"beacon\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [Dep { id: \"bridge\", req: \"=0.2.0\" }] }\n")
+
+        let kit_run: FuseRunResult = fuse_mods_from_dir_with_opts(multi, sdk, "26.4.1", false, false, fuse_extra_opts_empty())
+        assert kit_run.summary.err.len() == 0u64
+        assert kit_run.summary.mod_count == 2u64
+        assert kit_run.summary.union_caps == 0u64
+        assert kit_run.summary.lock_text.contains("\"0.2.0\"")
+        assert !kit_run.summary.lock_text.contains("marrow/kits/studio")
+
+        // Compiled-clot assembly path also excludes the rejected candidate's kit.
+        let fake_bmod: [u8; 4] = [0x42u8, 0x4Du8, 0x4Fu8, 0x44u8]
+        match assemble_compiled_clot_with_sdk(multi, "26.4.1", sdk, false, false, fake_bmod) {
+            .Ok { value } => {
+                assert value.summary.mod_count == 2u64
+                assert value.summary.union_caps == 0u64
+                assert !value.summary.lock_text.contains("marrow/kits/studio")
+            },
+            .Err { .. } => assert false,
+        }
+
+        // Byte-identical to fusing when the rejected release has no deps or is removed.
+        assert fs_write_text(pjoin(older_dir, "marrow.blood"), "Mod { id: \"bridge\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [] }\n")
+        let edge_run: FuseRunResult = fuse_mods_from_dir_with_opts(multi, sdk, "26.4.1", false, false, fuse_extra_opts_empty())
+        assert edge_run.summary.err.len() == 0u64
+        assert std.bytes.eq(kit_run.summary.image.view_of(), edge_run.summary.image.view_of())
+
+        fs_remove_tree_quiet(older_dir)
+        let clean_run: FuseRunResult = fuse_mods_from_dir_with_opts(multi, sdk, "26.4.1", false, false, fuse_extra_opts_empty())
+        assert clean_run.summary.err.len() == 0u64
+        assert std.bytes.eq(kit_run.summary.image.view_of(), clean_run.summary.image.view_of())
+
+        // Positive control: pinning bridge =0.1.0 selects the kit and its .Hud capability.
+        assert fs_write_text(pjoin(older_dir, "marrow.blood"), "Mod { id: \"bridge\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [\"marrow/kits/studio\"] }\n")
+        assert fs_write_text(pjoin(beacon_dir, "marrow.blood"), "Mod { id: \"beacon\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [Dep { id: \"bridge\", req: \"=0.1.0\" }] }\n")
+        let used_run: FuseRunResult = fuse_mods_from_dir_with_opts(multi, sdk, "26.4.1", false, false, fuse_extra_opts_empty())
+        assert used_run.summary.err.len() == 0u64
+        assert used_run.summary.mod_count == 3u64
+        assert (used_run.summary.union_caps & manifest.CAP_HUD) != 0u64
+        assert used_run.summary.lock_text.contains("marrow/kits/studio")
     }
 }
 
