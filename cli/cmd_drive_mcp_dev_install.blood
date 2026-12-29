@@ -657,6 +657,9 @@ priv const DEV_EVENTS_MAX_BYTES_CAP: u64 = 1_048_576u64
 // + ~96 bytes framing) = ~9.49 MB, plus HTTP headers. 10 MiB holds every valid 512-entry ring.
 priv const LOGS_HTTP_MAX_RESP: u64 = 10_485_760u64
 priv const DEV_EVENTS_HTTP_MAX_RESP: u64 = 2_097_152u64
+// GET /tree response budget for drive tree and mc_tree (4 MiB, exceeding
+// E2E_TEXT_MAX_RESP so full 8,192-node trees (~1.6 MiB) plus HTTP headers fit with headroom).
+priv const TREE_HTTP_MAX_RESP: u64 = 4_194_304u64
 
 priv fn dev_events_decode_name(d: DevEventsDecode) -> str {
     match d {
@@ -1444,6 +1447,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive tree'")
         }
         path = "/tree"
+        max_resp = TREE_HTTP_MAX_RESP
     } else if sub == "bench" {
         if pos.len() > 0u64 {
             return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive bench'")
@@ -6996,6 +7000,7 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
         }
     } else if tname == "mc_tree" {
         path = "/tree"
+        max_resp = TREE_HTTP_MAX_RESP
     } else if tname == "mc_bench" {
         path = match mcp_build_bench_path(args_raw) {
             .Ok { value } => move value,
@@ -11230,6 +11235,15 @@ test "cli_issue_3374_logs_max_resp_covers_worst_case_ring" {
     assert dp.max_resp == LOGS_HTTP_MAX_RESP
     let .Ok { value: mp } = mcp_build_tool_request("mc_logs", "{}") else { assert false; return }
     assert mp.max_resp == LOGS_HTTP_MAX_RESP
+}
+
+test "cli_issue_3550_tree_max_resp_matches_or_exceeds_e2e" {
+    assert TREE_HTTP_MAX_RESP >= E2E_TEXT_MAX_RESP
+    assert TREE_HTTP_MAX_RESP > 1_617_238u64 + 65_536u64
+    let .Ok { value: dp } = parse_drive_args(["drive", "tree"], ".") else { assert false; return }
+    assert dp.path == "/tree" && dp.max_resp == TREE_HTTP_MAX_RESP
+    let .Ok { value: mp } = mcp_build_tool_request("mc_tree", "{}") else { assert false; return }
+    assert mp.path == "/tree" && mp.max_resp == TREE_HTTP_MAX_RESP
 }
 
 test "cli_issue_3378_mc_events_deep_json_preserves_structured_result" {
