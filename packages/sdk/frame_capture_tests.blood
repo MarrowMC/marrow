@@ -94,3 +94,48 @@ test "frame_capture_sim_host_capture_draw_and_sensitivity" {
         assert !Ui.draw_gpu_tex(tid, r, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0xFFFF_FFFFu32, 0u32)
     }
 }
+
+test "issue_2590_sim_capture_poll_and_clear_slot_preserve_fifo_order" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        sim_set_active_mod_slot(sim, 1u16)
+        let a: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        let b: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        assert a != 0u64 && b != 0u64 && a != b
+        sim_set_active_mod_slot(sim, 2u16)
+        let c: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        assert c != 0u64 && b != c
+
+        assert sim_enqueue_capture_rgba8(sim, 1u32, 1u32, [11u8, 0u8, 0u8, 255u8])
+        let pixel: [u8; 12] = [0u8; 12]
+        sim_set_active_mod_slot(sim, 1u16)
+        assert Gpu.capture_world_poll(a, mut pixel) == 12i64 && pixel[8u64] == 11u8
+
+        assert sim_enqueue_capture_rgba8(sim, 1u32, 1u32, [22u8, 0u8, 0u8, 255u8])
+        sim_set_active_mod_slot(sim, 2u16)
+        assert Gpu.capture_world_poll(c, mut pixel) == 0i64
+        sim_set_active_mod_slot(sim, 1u16)
+        assert Gpu.capture_world_poll(b, mut pixel) == 12i64 && pixel[8u64] == 22u8
+
+        assert sim_enqueue_capture_rgba8(sim, 1u32, 1u32, [33u8, 0u8, 0u8, 255u8])
+        sim_set_active_mod_slot(sim, 2u16)
+        assert Gpu.capture_world_poll(c, mut pixel) == 12i64 && pixel[8u64] == 33u8
+
+        // Slot teardown also preserves FIFO order among remaining slots: D (1), E (2), F (3).
+        sim_set_active_mod_slot(sim, 1u16)
+        let _d: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        sim_set_active_mod_slot(sim, 2u16)
+        let e: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        sim_set_active_mod_slot(sim, 3u16)
+        let f: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+            sim_frame_capture_clear_slot_locked(mut st.frame_capture, 1u32)
+        })
+        assert sim_enqueue_capture_rgba8(sim, 1u32, 1u32, [44u8, 0u8, 0u8, 255u8])
+        sim_set_active_mod_slot(sim, 3u16)
+        assert Gpu.capture_world_poll(f, mut pixel) == 0i64
+        sim_set_active_mod_slot(sim, 2u16)
+        assert Gpu.capture_world_poll(e, mut pixel) == 12i64 && pixel[8u64] == 44u8
+    }
+}

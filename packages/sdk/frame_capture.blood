@@ -561,6 +561,23 @@ pub fn sim_capture_world_request_rect_locked(
     sim_capture_world_request_locked(mut fc, slot, stage, CAPTURE_CROP_FULL, max_w, max_h, flags)
 }
 
+priv fn fc_remove_capture_ordered(mut captures: Vec<SimCaptureEntry>, idx: u64) {
+    let n: u64 = captures.len()
+    if idx >= n {
+        return
+    }
+    let i: u64 = idx
+    while i + 1u64 < n {
+        let next: SimCaptureEntry = std.mem.replace<SimCaptureEntry>(
+            mut captures[i + 1u64],
+            SimCaptureEntry { req_id: 0u64, owner_slot: 0u32, crop_mode: 0u32, max_w: 0u32, max_h: 0u32, flags: 0u32, payload: .None },
+        )
+        captures[i] = move next
+        i += 1u64
+    }
+    let _ = try captures.pop()
+}
+
 /// Applies `Gpu.capture_world_poll` into `fc` for `slot`.
 pub fn sim_capture_world_poll_locked(
     mut fc: SimFrameCaptureState,
@@ -597,7 +614,7 @@ pub fn sim_capture_world_poll_locked(
             k += 1u64
         }
     }
-    let _rm: Option<SimCaptureEntry> = try { .Some(fc.captures.swap_remove(idx)?) } catch { NotFound { .. } => .None }
+    fc_remove_capture_ordered(mut fc.captures, idx)
     total.to_i64()
 }
 
@@ -649,7 +666,7 @@ pub fn sim_frame_capture_clear_slot_locked(mut fc: SimFrameCaptureState, slot: u
     let i: u64 = 0u64
     while i < fc.captures.len() {
         if fc.captures[i].owner_slot == slot {
-            let _rm: Option<SimCaptureEntry> = try { .Some(fc.captures.swap_remove(i)?) } catch { NotFound { .. } => .None }
+            fc_remove_capture_ordered(mut fc.captures, i)
         } else {
             i += 1u64
         }
