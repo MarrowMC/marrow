@@ -3088,45 +3088,83 @@ priv fn doc_read_symbols_from(path: str) -> Result<Vec<str>, (u8, str)> needs { 
     .Ok(move out)
 }
 
-priv fn doc_collect_workspace_targets(
+priv fn doc_norm_member_key(member: str) -> str {
+    let s: str = doc_normalize_path(member.trim())
+    while s.starts_with("./") {
+        s = s[2u64..s.len()].clone()
+    }
+    while s.len() > 1u64 && s.ends_with("/") {
+        s = s[0u64..(s.len() - 1u64)].clone()
+    }
+    s
+}
+
+/// Validates and collects workspace member targets strictly (#2969): rejects duplicate
+/// declared members, missing member directories, missing/unreadable/nameless `package.blood`
+/// manifests, and duplicate package names before applying `pkg_filter` or `queries` pruning.
+priv fn doc_collect_workspace_targets_checked(
     ws_root: str,
     members: Vec<str>,
     pkg_filter: str,
     queries: Vec<DocSymQuery>,
     mut targets: Vec<DocTarget>,
     mut pkg_dirs: Map<str, str>,
-) needs { std.sys.Fs } {
+) -> Result<(), str> needs { std.sys.Fs } {
     let sorted: Vec<str> = members.clone()
     sorted.sort()
+    let seen_members: Map<str, bool> = Map.new<str, bool>()
+    let seen_pkgs: Map<str, str> = Map.new<str, str>()
     let valid_members: Vec<str> = Vec.new<str>()
     let valid_disks: Vec<str> = Vec.new<str>()
     let valid_pnames: Vec<str> = Vec.new<str>()
+    let ws_file: str = pjoin(ws_root, "workspace.blood")
     let mi: u64 = 0u64
     while mi < sorted.len() {
         let member: str = sorted[mi].clone()
-        let member_disk: str = pjoin(ws_root, member)
-        if fs_is_dir(member_disk) {
-            let pname: str = ""
-            match fs_read_text(pjoin(member_disk, "package.blood")) {
-                .Some(txt) => {
-                    let parsed: ParsedPkg = parse_package_blood(txt)
-                    pname = parsed.name
-                },
-                .None => (),
-            }
-            if pname.len() > 0u64 {
-                pkg_dirs.insert(pname.clone(), member.clone())
-            }
-            valid_members.push(move member)
-            valid_disks.push(move member_disk)
-            valid_pnames.push(move pname)
+        let mkey: str = doc_norm_member_key(member)
+        if seen_members.contains(mkey) {
+            return .Err("duplicate workspace member '${member}' in ${ws_file}")
         }
+        seen_members.insert(move mkey, true)
+        let member_disk: str = pjoin(ws_root, member)
+        if !fs_is_dir(member_disk) {
+            return .Err("workspace member directory not found: '${member}' (${member_disk})")
+        }
+        let pf: str = pjoin(member_disk, "package.blood")
+        if !fs_exists(pf) || fs_is_dir(pf) {
+            return .Err("workspace member '${member}' missing package.blood (${pf})")
+        }
+        let .Some(txt) = fs_read_text(pf) else {
+            return .Err("cannot read workspace member manifest ${pf}")
+        }
+        let parsed: ParsedPkg = parse_package_blood(txt)
+        let pname: str = parsed.name
+        if pname.len() == 0u64 {
+            return .Err("workspace member '${member}' has invalid package.blood (${pf}): missing package name")
+        }
+        if seen_pkgs.lookup(pname) is .Some(prev) {
+            return .Err("duplicate workspace package '${pname}' in '${member}' (already declared in '${prev}')")
+        }
+        seen_pkgs.insert(pname.clone(), member.clone())
+        pkg_dirs.insert(pname.clone(), member.clone())
+        valid_members.push(move member)
+        valid_disks.push(move member_disk)
+        valid_pnames.push(move pname)
         mi += 1u64
     }
+    doc_collect_validated_members(valid_members, valid_disks, valid_pnames, pkg_filter, queries, pkg_dirs, mut targets)
+    .Ok(())
+}
 
-    // In a Blood workspace, each package's namespace matches its `package.blood` name.
-    // Prune non-matching members only when the target package name is a known workspace member
-    // (and always keep members without a `package.blood` name).
+priv fn doc_collect_validated_members(
+    valid_members: Vec<str>,
+    valid_disks: Vec<str>,
+    valid_pnames: Vec<str>,
+    pkg_filter: str,
+    queries: Vec<DocSymQuery>,
+    pkg_dirs: Map<str, str>,
+    mut targets: Vec<DocTarget>,
+) needs { std.sys.Fs } {
     let restrict_pkg: bool = pkg_filter.len() > 0u64 && pkg_dirs.lookup(pkg_filter) is .Some(_)
     let query_pkgs: Map<str, bool> = Map.new<str, bool>()
     let restrict_queries: bool = queries.len() > 0u64
@@ -3142,7 +3180,6 @@ priv fn doc_collect_workspace_targets(
             qi += 1u64
         }
     }
-
     let vi: u64 = 0u64
     while vi < valid_members.len() {
         let pname: str = valid_pnames[vi].clone()
@@ -3174,6 +3211,50 @@ priv fn doc_collect_workspace_targets(
         }
         vi += 1u64
     }
+}
+
+priv fn doc_collect_workspace_targets(
+    ws_root: str,
+    members: Vec<str>,
+    pkg_filter: str,
+    queries: Vec<DocSymQuery>,
+    mut targets: Vec<DocTarget>,
+    mut pkg_dirs: Map<str, str>,
+) needs { std.sys.Fs } {
+    let sorted: Vec<str> = members.clone()
+    sorted.sort()
+    let seen_members: Map<str, bool> = Map.new<str, bool>()
+    let valid_members: Vec<str> = Vec.new<str>()
+    let valid_disks: Vec<str> = Vec.new<str>()
+    let valid_pnames: Vec<str> = Vec.new<str>()
+    let mi: u64 = 0u64
+    while mi < sorted.len() {
+        let member: str = sorted[mi].clone()
+        let mkey: str = doc_norm_member_key(member)
+        if seen_members.contains(mkey) {
+            mi += 1u64
+            continue
+        }
+        seen_members.insert(move mkey, true)
+        let member_disk: str = pjoin(ws_root, member)
+        if fs_is_dir(member_disk) {
+            match fs_read_text(pjoin(member_disk, "package.blood")) {
+                .Some(txt) => {
+                    let parsed: ParsedPkg = parse_package_blood(txt)
+                    let pname: str = parsed.name
+                    if pname.len() > 0u64 {
+                        pkg_dirs.insert(pname.clone(), member.clone())
+                        valid_members.push(move member)
+                        valid_disks.push(move member_disk)
+                        valid_pnames.push(move pname)
+                    }
+                },
+                .None => (),
+            }
+        }
+        mi += 1u64
+    }
+    doc_collect_validated_members(valid_members, valid_disks, valid_pnames, pkg_filter, queries, pkg_dirs, mut targets)
 }
 
 priv fn doc_item_matches_symbol(item: DocItem, sym: str) -> bool {
@@ -3400,7 +3481,13 @@ priv fn cmd_docs(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
             .Some(ws_src) => {
                 let members: Vec<str> = doc_parse_workspace_members(ws_src)
                 if members.len() > 0u64 {
-                    doc_collect_workspace_targets(root, members, pkg_filter, queries, mut targets, mut pkg_dirs)
+                    match doc_collect_workspace_targets_checked(root, members, pkg_filter, queries, mut targets, mut pkg_dirs) {
+                        .Ok { .. } => (),
+                        .Err { error } => {
+                            cli_err_out(as_json, error)
+                            return 1u8
+                        },
+                    }
                     used_ws = true
                 }
             },
@@ -4688,6 +4775,70 @@ test "docs_preserves_associated_const_member_name" {
         assert cmd_docs(["docs", "--root", base.clone(), "--symbol", "demo.Handle", "--json"]) == 0u8
         let js: str = install_capture_take(out_cap)
         assert is_valid_json_text(js.trim()) && js.contains("\"count\":1") && js.contains("\"kind\":\"struct\"")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}
+
+test "docs_rejects_missing_duplicate_and_manifestless_workspace_members" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2969-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let r0: str = pjoin(base, "mods/reef_0")
+        let r1: str = pjoin(base, "mods/reef_1")
+        let bare: str = pjoin(base, "mods/bare")
+        assert fs_mkdir_all(r0) && fs_mkdir_all(r1) && fs_mkdir_all(bare)
+        assert fs_write_text(pjoin(r0, "package.blood"), "Package { name: \"reef_0\", caps: [], deps: [] }\n")
+        assert fs_write_text(pjoin(r0, "lib.blood"), "namespace reef_0\n/// Zone.\npub fn zone() -> u32 { 0u32 }\n")
+        assert fs_write_text(pjoin(r1, "package.blood"), "Package { name: \"reef_1\", caps: [], deps: [] }\n")
+        assert fs_write_text(pjoin(r1, "lib.blood"), "namespace reef_1\n/// Zone.\npub fn zone() -> u32 { 1u32 }\n")
+        assert fs_write_text(pjoin(bare, "lib.blood"), "namespace bare\n/// Zone.\npub fn zone() -> u32 { 2u32 }\n")
+
+        // 1. Valid two-member workspace succeeds.
+        let exp_ok: str = pjoin(base, "ok.json")
+        assert fs_write_text(pjoin(base, "workspace.blood"), "Workspace { members: [\"mods/reef_0\", \"mods/reef_1\"] }\n")
+        assert cmd_docs(["docs", "--root", base.clone(), "--out", exp_ok.clone(), "--json"]) == 0u8
+        let jok: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jok.trim()) && jok.contains("\"ok\":true") && jok.contains("\"count\":2") && jok.contains("\"package_count\":2")
+        assert fs_exists(exp_ok)
+
+        // 2. Missing member fails closed (exit 1, JSON error, no output file written).
+        let exp_miss: str = pjoin(base, "miss.json")
+        assert fs_write_text(pjoin(base, "workspace.blood"), "Workspace { members: [\"mods/reef_0\", \"mods/missing\"] }\n")
+        assert cmd_docs(["docs", "--root", base.clone(), "--out", exp_miss.clone(), "--json"]) == 1u8
+        let jm: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jm.trim()) && jm.contains("\"ok\":false") && jm.contains("mods/missing")
+        assert !fs_exists(exp_miss)
+        // Also fails even when --symbol or --pkg would prune the missing member.
+        assert cmd_docs(["docs", "--root", base.clone(), "--pkg", "reef_0", "--json"]) == 1u8
+        assert install_capture_take(out_cap).contains("mods/missing")
+
+        // 3. Duplicate member fails closed (exit 1, JSON error, no output file written).
+        let exp_dup: str = pjoin(base, "dup.json")
+        assert fs_write_text(pjoin(base, "workspace.blood"), "Workspace { members: [\"mods/reef_0\", \"mods/reef_0\"] }\n")
+        assert cmd_docs(["docs", "--root", base.clone(), "--out", exp_dup.clone(), "--json"]) == 1u8
+        let jd: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jd.trim()) && jd.contains("\"ok\":false") && jd.contains("duplicate workspace member")
+        assert !fs_exists(exp_dup)
+
+        // 4. Member directory without package.blood fails closed (exit 1, JSON error).
+        let exp_bare: str = pjoin(base, "bare.json")
+        assert fs_write_text(pjoin(base, "workspace.blood"), "Workspace { members: [\"mods/reef_0\", \"mods/bare\"] }\n")
+        assert cmd_docs(["docs", "--root", base.clone(), "--out", exp_bare.clone(), "--json"]) == 1u8
+        let jb: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jb.trim()) && jb.contains("\"ok\":false") && jb.contains("missing package.blood")
+        assert !fs_exists(exp_bare)
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
