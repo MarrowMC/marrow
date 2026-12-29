@@ -1397,10 +1397,41 @@ priv fn biome_bits_may_contain(bits: [u64; 16], biome_id: i32) -> bool {
     (bits[slot >> 6u64] & (1u64 << (slot & 63u64))) != 0u64
 }
 
+@budget(max_heap_allocs: 0)
+priv fn build_tree_state_bloom(trees: [TreeRule]) -> [u64; 4] {
+    let bloom: [u64; 4] = [0u64; 4]
+    let i: u64 = 0u64
+    while i < trees.len() {
+        let ls: u64 = (trees[i].log_state & 255u32).to_u64()
+        let fs: u64 = (trees[i].leaf_state & 255u32).to_u64()
+        bloom[ls >> 6u64] = bloom[ls >> 6u64] | (1u64 << (ls & 63u64))
+        bloom[fs >> 6u64] = bloom[fs >> 6u64] | (1u64 << (fs & 63u64))
+        i += 1u64
+    }
+    bloom
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_any_tree_state(trees: [TreeRule], bloom: [u64; 4], state: u32) -> bool {
+    let slot: u64 = (state & 255u32).to_u64()
+    if (bloom[slot >> 6u64] & (1u64 << (slot & 63u64))) == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < trees.len() {
+        if trees[i].log_state == state || trees[i].leaf_state == state {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
 priv fn decorate_trees(mut work: ChunkWork, cfg: GenConfig) {
     let max_y: i32 = work.min_y.to_i32() + work.height.to_i32() - 1i32
     let has_water: bool = cfg.water_state != cfg.air_state
     let sea_y: i32 = cfg.sea_level.to_i32()
+    let tree_bloom: [u64; 4] = build_tree_state_bloom(cfg.trees.view_of())
     // Build a zero-alloc conservative 1024-bit biome presence filter once per chunk when
     // enough tree rules exist, skipping absent-biome rules before RNG forks or column scans.
     let have_biome_bits: bool = false
@@ -1442,8 +1473,7 @@ priv fn decorate_trees(mut work: ChunkWork, cfg: GenConfig) {
                     let fits: bool = gy + trunk_h + 1i32 <= max_y
                     let ground: u32 = work.get(tx, gy, tz)
                     let valid_ground: bool = ground != cfg.bedrock_state
-                        && ground != rule.log_state
-                        && ground != rule.leaf_state
+                        && !is_any_tree_state(cfg.trees.view_of(), tree_bloom, ground)
                     let ok_biome: bool = rule.biome_filter < 0i32
                         || work.biome_at_block(tx, gy, tz).to_i32() == rule.biome_filter
                     if above_sea && fits && valid_ground && ok_biome {

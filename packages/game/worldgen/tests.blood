@@ -1950,3 +1950,47 @@ test "issue_2999_decorate_trees_absent_biome_filter_is_bit_identical" {
         }
     }
 }
+
+test "issue_3000_mixed_tree_rules_do_not_root_on_other_species_canopy" {
+    let cfg: GenConfig = preset_overworld_demo(719u64)
+    cfg.ores.clear()
+    cfg.trees.clear()
+    cfg.structures.clear()
+    cfg.trees.push(TreeRule {
+        log_state: 8u32, leaf_state: 9u32,
+        min_h: 5u8, max_h: 5u8, count_per_chunk: 12u8,
+        biome_filter: -1i32, salt: 8300u64,
+    })
+    cfg.trees.push(TreeRule {
+        log_state: 46u32, leaf_state: 47u32,
+        min_h: 5u8, max_h: 5u8, count_per_chunk: 12u8,
+        biome_filter: -1i32, salt: 8301u64,
+    })
+    let w: ChunkWork = ChunkWork.new(cfg.min_y, cfg.height)
+    let placed_other: u32 = 0u32
+    for cx in -8i32..8i32 {
+        w.reset(cx, -4i32, 719u64)
+        for x in 0i32..16i32 {
+            for z in 0i32..16i32 {
+                w.set(x, 64i32, z, STATE_GRASS)
+            }
+        }
+        stage_decorate(mut w, cfg)
+        for x in 0i32..16i32 {
+            for z in 0i32..16i32 {
+                for y in 65i32..78i32 {
+                    let cur: u32 = w.get(x, y, z)
+                    let below: u32 = w.get(x, y - 1i32, z)
+                    if cur == 46u32 {
+                        placed_other += 1u32
+                        assert below != 8u32 && below != 9u32 && below != 47u32
+                    }
+                    if cur == 8u32 {
+                        assert below != 9u32 && below != 46u32 && below != 47u32
+                    }
+                }
+            }
+        }
+    }
+    assert placed_other > 0u32
+}
