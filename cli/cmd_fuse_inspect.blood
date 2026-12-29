@@ -1127,6 +1127,77 @@ priv fn fuse_load_mod_dir(
     }
 }
 
+priv const FUSE_SKIPPED_ARCHIVE_SAMPLE_LIMIT: u64 = 5u64
+priv const FUSE_SKIPPED_ARCHIVE_CODE: str = "skipped_marrow_archive"
+priv const FUSE_SKIPPED_ARCHIVE_PREFIX: str = "skipped "
+
+/// Collects sorted top-level `.marrow` archive basenames ignored when discovering a multi-mod directory.
+priv fn fuse_collect_skipped_marrow_archives(mods_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = Vec.new<str>()
+    if !fs_is_dir(mods_dir) || fs_exists(pjoin(mods_dir, "marrow.blood")) {
+        return out
+    }
+    let entries: Vec<std.sys.DirEntry> = fs_list_sorted_entries(mods_dir)
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let e: std.sys.DirEntry = entries[i]
+        if !(e.kind is .Dir) && e.name.len() > 7u64 && e.name.ends_with(".marrow") {
+            out.push(e.name.clone())
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn fuse_skipped_archive_sample(archives: [str]) -> Vec<str> {
+    let n: u64 = std.num.min(archives.len(), FUSE_SKIPPED_ARCHIVE_SAMPLE_LIMIT)
+    let out: Vec<str> = Vec.with_capacity<str>(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(archives[i].clone())
+        i += 1u64
+    }
+    out
+}
+
+priv fn fuse_format_skipped_archives_warning(archives: [str]) -> str {
+    let total: u64 = archives.len()
+    let sample: Vec<str> = fuse_skipped_archive_sample(archives)
+    let shown: str = fuse_join_csv(sample)
+    let extra: str = if total > FUSE_SKIPPED_ARCHIVE_SAMPLE_LIMIT {
+        ", and ${total - FUSE_SKIPPED_ARCHIVE_SAMPLE_LIMIT} more"
+    } else {
+        ""
+    }
+    "skipped ${total} top-level .marrow archive(s) (${shown}${extra}): marrow fuse only reads unpacked source directories containing marrow.blood; extract or stage each archive's source directory (or use 'marrow add' / 'marrow play' for packed mods)"
+}
+
+priv fn fuse_no_manifest_err(mods_dir: str) -> str needs { std.sys.Fs } {
+    let base: str = "no marrow.blood found in ${mods_dir} or its immediate subdirectories"
+    let skipped: Vec<str> = fuse_collect_skipped_marrow_archives(mods_dir)
+    if skipped.len() == 0u64 {
+        return base
+    }
+    "${base}; ${fuse_format_skipped_archives_warning(skipped.view_of())}"
+}
+
+priv fn fuse_inject_skipped_archives_json(json_text: str, archives: [str]) -> str {
+    let n: u64 = json_text.len()
+    if n < 2u64 || json_text.byte(n - 1u64) != '}' {
+        return json_text.clone()
+    }
+    let sample: Vec<str> = fuse_skipped_archive_sample(archives)
+    let jb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 128u64)
+    let raw: [u8] = json_text
+    jb.push_bytes(raw[0u64..n - 1u64])
+    jb.push_str(",\"skipped_marrow_archive_count\":")
+    jb.push_u64(archives.len())
+    jb.push_str(",\"skipped_marrow_archives\":")
+    fuse_json_push_str_array(mut jb, sample)
+    jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
+
 priv fn fuse_load_initial_mods(
     mods_dir: str,
     mut mods: Vec<manifest.ModManifest>,
@@ -1366,7 +1437,7 @@ priv fn fuse_mc_candidates(mods_dir: str, sdk_root: str) -> Result<Vec<str>, str
         .Err { error } => return .Err(move error),
     }
     if mods.len() == 0u64 {
-        return .Err("no marrow.blood found in ${mods_dir} or its immediate subdirectories")
+        return .Err(fuse_no_manifest_err(mods_dir))
     }
     match fuse_check_mod_count(mods.len()) {
         .Ok { .. } => (),
@@ -1470,7 +1541,7 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
     let parse_ns: u64 = std.sys.Clock.now() - t_parse0
 
     if mods.len() == 0u64 {
-        return empty_fuse_run_err("no marrow.blood found in ${mods_dir} or its immediate subdirectories")
+        return empty_fuse_run_err(fuse_no_manifest_err(mods_dir))
     }
     match fuse_check_mod_count(mods.len()) {
         .Ok { .. } => (),
@@ -10376,7 +10447,7 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
     let parse_ns: u64 = std.sys.Clock.now() - t_parse0
 
     if mods.len() == 0u64 {
-        return .Err("no marrow.blood found in ${mods_dir} or its immediate subdirectories")
+        return .Err(fuse_no_manifest_err(mods_dir))
     }
     match fuse_check_mod_count(mods.len()) {
         .Ok { .. } => (),
@@ -10739,7 +10810,7 @@ priv fn compile_mods_to_bmod_with_diag(
         .Err { error } => return .Err(move error),
     }
     if mods.len() == 0u64 {
-        return .Err("no marrow.blood found in ${mods_dir} or its immediate subdirectories")
+        return .Err(fuse_no_manifest_err(mods_dir))
     }
     if require_packable_ids && !sandbox {
         match verify_loaded_mods_packable_ids(mods, mod_dirs) {
@@ -11307,6 +11378,7 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
         let a: str = args[i].clone()
         if a == "-h" || a == "--help" {
             out_line(FUSE_HELP_USAGE)
+            out_line("note: <mod-or-mods-dir> reads unpacked source directories containing marrow.blood; top-level .marrow archives are skipped with a warning.")
             return 0u8
         } else if a == "-o" && i + 1u64 < args.len() {
             i += 1u64
@@ -11612,6 +11684,10 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
     let res: FusedPackSummary = move run.summary
     let c_tag_count: u64 = run.c_tag_count
     let warnings: Vec<str> = move run.warnings
+    let skipped_archives: Vec<str> = if c_tags_only { Vec.new<str>() } else { fuse_collect_skipped_marrow_archives(mods_dir) }
+    if skipped_archives.len() > 0u64 && res.err.len() == 0u64 {
+        warnings.push(fuse_format_skipped_archives_warning(skipped_archives.view_of()))
+    }
     let timings: FuseTimings = run.timings
     let largest_inputs: FuseLargestInputs = move run.largest_inputs
     let upstream_summary: FuseUpstreamSummary = FuseUpstreamSummary {
@@ -11672,7 +11748,12 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
         let fdiags: Vec<CliDiag> = Vec.new<CliDiag>()
         let fwi: u64 = 0u64
         while fwi < warnings.len() {
-            cli_diag_push_dedup(mut fdiags, cli_diag_make("fuse", "marrow", "warning", "", warnings[fwi], "", 0u64, 0u64))
+            let wcode: str = if warnings[fwi].starts_with(FUSE_SKIPPED_ARCHIVE_PREFIX) && warnings[fwi].contains("top-level .marrow archive(s)") {
+                FUSE_SKIPPED_ARCHIVE_CODE
+            } else {
+                ""
+            }
+            cli_diag_push_dedup(mut fdiags, cli_diag_make("fuse", "marrow", "warning", wcode, warnings[fwi], "", 0u64, 0u64))
             fwi += 1u64
         }
         let f_az_metas: Vec<AssetsZipMeta> = Vec.new<AssetsZipMeta>()
@@ -11684,7 +11765,8 @@ priv fn cmd_fuse_with_tasks(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             fzi += 1u64
         }
         let fjs: str = format_fuse_json_full(out_clot, lock_path, dispatch_path, res, c_tag_count, c_tags_only, total_us, total_ms, upstream_summary, warnings, timings, largest_inputs)
-        out_line(cli_diag_inject_json_object(cli_inject_assets_zips_json(fjs, f_az_metas), fdiags))
+        let fjs_arch: str = fuse_inject_skipped_archives_json(cli_inject_assets_zips_json(fjs, f_az_metas), skipped_archives.view_of())
+        out_line(cli_diag_inject_json_object(fjs_arch, fdiags))
     } else {
         let short_b3: str = if res.blake3_hex.len() >= 16u64 { res.blake3_hex[0u64..16u64].clone() } else { res.blake3_hex.clone() }
         let metrics: ClotSectionMetrics = inspect_clot_metrics(res.image.view_of())
@@ -18353,5 +18435,90 @@ test "cli_fuse_stacks_conditional_tag_json_1247" {
             && std.bytes.eq(rl1, t_beta)
         assert pack.lookup_asset(rraw, "marrow_layers/2/data/c/tags/item/stones.json") is .Some(rl2)
             && std.bytes.eq(rl2, t_gamma)
+    }
+}
+
+test "cli_issue_2621_fuse_warns_skipped_marrow_archives" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2621-${std.sys.Clock.now()}")
+        let cleanup: str = base.clone()
+        defer { fs_remove_tree_quiet(cleanup) }
+
+        let alpha_man: str = "Mod {\n    id: \"alpha\"\n    name: \"Alpha\"\n    version: \"1.0.0\"\n    sdk: \"^0.3.20\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n"
+
+        // 1. Clean source collection: no warning, count 0.
+        let clean_dir: str = pjoin(base, "clean")
+        assert fs_mkdir_all(pjoin(clean_dir, "alpha"))
+        assert fs_write_text(pjoin(clean_dir, "alpha/marrow.blood"), alpha_man)
+        let out_clean: str = pjoin(base, "clean.clot")
+        let lock_clean: str = pjoin(base, "clean.lock")
+        assert cmd_fuse(["fuse", clean_dir.clone(), "-o", out_clean.clone(), "--lock", lock_clean.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let jc: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jc.trim())
+        assert jc.contains("\"skipped_marrow_archive_count\":0")
+        assert jc.contains("\"skipped_marrow_archives\":[]")
+        assert !jc.contains("\"code\":\"skipped_marrow_archive\"")
+        let _ = install_capture_take(err_cap)
+
+        // 2. Mixed directory (1 source mod + 7 .marrow archives -> bounded sample of 5 + "and 2 more").
+        let mixed_dir: str = pjoin(base, "mixed")
+        assert fs_mkdir_all(pjoin(mixed_dir, "alpha"))
+        assert fs_write_text(pjoin(mixed_dir, "alpha/marrow.blood"), alpha_man)
+        for n in ["b1", "b2", "b3", "b4", "b5", "b6", "b7"] {
+            assert fs_write_text(pjoin(mixed_dir, "${n}-1.0.0.marrow"), "PK")
+        }
+        // A directory named dir.marrow must not be counted as an archive file.
+        assert fs_mkdir_all(pjoin(mixed_dir, "dir.marrow"))
+
+        let out_mix: str = pjoin(base, "mixed.clot")
+        let lock_mix: str = pjoin(base, "mixed.lock")
+        assert cmd_fuse(["fuse", mixed_dir.clone(), "-o", out_mix.clone(), "--lock", lock_mix.clone(), "--mc", "26.4.1", "--json"]) == 0u8
+        let jm: str = install_capture_take(out_cap)
+        assert is_valid_json_text(jm.trim())
+        assert jm.contains("\"skipped_marrow_archive_count\":7")
+        assert jm.contains("\"skipped_marrow_archives\":[\"b1-1.0.0.marrow\",\"b2-1.0.0.marrow\",\"b3-1.0.0.marrow\",\"b4-1.0.0.marrow\",\"b5-1.0.0.marrow\"]")
+        assert jm.contains("skipped 7 top-level .marrow archive(s)")
+        assert jm.contains("and 2 more")
+        assert jm.contains("\"code\":\"skipped_marrow_archive\"")
+        assert !jm.contains("dir.marrow")
+        let _ = install_capture_take(err_cap)
+
+        // Plain-text mode emits the warning on stderr.
+        assert cmd_fuse(["fuse", mixed_dir.clone(), "-o", out_mix.clone(), "--lock", lock_mix.clone(), "--mc", "26.4.1"]) == 0u8
+        let _ = install_capture_take(out_cap)
+        let em: str = install_capture_take(err_cap)
+        assert em.contains("warning: skipped 7 top-level .marrow archive(s)")
+        assert em.contains("b1-1.0.0.marrow")
+
+        // 3. Archive-only directory: exit 1 with hint in JSON.
+        let arch_dir: str = pjoin(base, "archive")
+        assert fs_mkdir_all(arch_dir)
+        assert fs_write_text(pjoin(arch_dir, "beta-1.0.0.marrow"), "PK")
+        let out_arch: str = pjoin(base, "arch.clot")
+        assert cmd_fuse(["fuse", arch_dir.clone(), "-o", out_arch.clone(), "--mc", "26.4.1", "--json"]) == 1u8
+        let ja: str = install_capture_take(out_cap)
+        assert is_valid_json_text(ja.trim())
+        assert ja.contains("no marrow.blood found")
+        assert ja.contains("beta-1.0.0.marrow")
+        assert ja.contains("skipped 1 top-level .marrow archive(s)")
+        let _ = install_capture_take(err_cap)
+
+        // 4. --help mentions .marrow archives.
+        assert cmd_fuse(["fuse", "--help"]) == 0u8
+        let hh: str = install_capture_take(out_cap)
+        assert hh.contains(".marrow")
     }
 }
