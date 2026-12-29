@@ -1961,6 +1961,55 @@ public final class HostCoreIntegrationTest {
         checkEq(PerfAccelConfig.HOST_ACCEL_WORLDGEN, PerfAccelConfig.scanVesselHostAccels(c2meClot), "v30: scan c2me clot");
         checkEq(0, PerfAccelConfig.scanVesselHostAccels(otherClot), "v30: scan unrelated clot");
 
+        // #3101: 1,024-module table (vessel last, 6-byte distractors), reverse-ordered IDs,
+        // sparse >64 KiB arena, and out-of-range mod-ID entries.
+        String[] many = new String[1024];
+        for (int i = 0; i < many.length - 1; i++) {
+            many[i] = "m" + (10000 + i);
+        }
+        many[many.length - 1] = "vessel";
+        Path manyClot = dir.resolve("many-1024.clot");
+        Files.write(manyClot, buildClotWithModIds(many));
+        checkEq(both, PerfAccelConfig.scanVesselHostAccels(manyClot), "i3101: 1024-mod vessel last");
+
+        // Sparse arena (>64 KiB between perf-sim and c2me) + invalid out-of-bounds entry before c2me.
+        {
+            int count = 3;
+            int arenaOff = (320 + 32 * count + 63) & ~63;
+            int arenaLen = 131_072 + 16;
+            int total = (arenaOff + arenaLen + 63) & ~63;
+            ByteBuffer sb = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN);
+            sb.put("CLOTIMG1".getBytes(StandardCharsets.US_ASCII));
+            sb.putInt(8, 1);
+            sb.putLong(16, total);
+            sb.putInt(24, count);
+            sb.putInt(28, 10);
+            sb.putInt(64, 5);
+            sb.putInt(68, count);
+            sb.putLong(72, 32L * count);
+            sb.putInt(64 + 9 * 16, arenaOff >>> 6);
+            sb.putLong(64 + 9 * 16 + 8, arenaLen);
+            // Entry 0: out-of-range 6-byte ID (must be ignored safely).
+            sb.putInt(320, arenaLen - 2);
+            sb.putShort(324, (short) 6);
+            // Entry 1: c2me at +128 KiB (reverse order relative to entry 2).
+            sb.putInt(352, 131_072);
+            sb.putShort(356, (short) 4);
+            sb.put(arenaOff + 131_072, "c2me".getBytes(StandardCharsets.US_ASCII));
+            // Entry 2: perf-sim at offset 0.
+            sb.putInt(384, 0);
+            sb.putShort(388, (short) 8);
+            sb.put(arenaOff, "perf-sim".getBytes(StandardCharsets.US_ASCII));
+            Path sparseClot = dir.resolve("sparse.clot");
+            Files.write(sparseClot, sb.array());
+            checkEq(both, PerfAccelConfig.scanVesselHostAccels(sparseClot), "i3101: sparse + reverse + oob entry");
+            // Corrupt arena length past EOF -> returns 0 safely.
+            sb.putLong(64 + 9 * 16 + 8, arenaLen + 4096L);
+            Path badArenaClot = dir.resolve("bad-arena.clot");
+            Files.write(badArenaClot, sb.array());
+            checkEq(0, PerfAccelConfig.scanVesselHostAccels(badArenaClot), "i3101: truncated arena rejected");
+        }
+
         try {
             PerfAccelConfig.resetFromSystemProperties();
 

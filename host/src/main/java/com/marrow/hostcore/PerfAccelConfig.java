@@ -60,8 +60,17 @@ public final class PerfAccelConfig {
     private static final int CLOT_HEADER_AND_DIR_BYTES = 320;
     private static final int CLOT_MOD_ENTRY_BYTES = 32;
     private static final int CLOT_MAX_MODS_SCAN = 4096;
+    private static final int CLOT_MAX_MOD_ID_BYTES = 64;
+    private static final int CLOT_MOD_ID_WINDOW_BYTES = 64 * 1024;
     private static final int SECT_DATA_ARENA = 9;
     private static final byte[] CLOT_MAGIC = { 'C', 'L', 'O', 'T', 'I', 'M', 'G', '1' };
+    private static final byte[] ID_VESSEL = "vessel".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ID_PERF_SIM = "perf-sim".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ID_C2ME = "c2me".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ID_PERF_TERRAIN = "perf-terrain".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ID_ENTITYCULL = "entitycull".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ID_HUDCACHE = "hudcache".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] ID_PERF_BATCH = "perf-batch".getBytes(StandardCharsets.US_ASCII);
 
     private static final String[] TRACKED_KEYS = {
         "vessel.enabled",
@@ -379,12 +388,56 @@ public final class PerfAccelConfig {
             if (mods == null) {
                 return 0;
             }
-            int out = 0;
+            ArenaWindow arena = openArenaWindow(ch, hdr, limit);
+            if (arena == null) {
+                return 0;
+            }
             int count = mods.remaining() / CLOT_MOD_ENTRY_BYTES;
+            long minOff = Long.MAX_VALUE;
+            long maxEnd = 0L;
             for (int i = 0; i < count; i++) {
                 int base = i * CLOT_MOD_ENTRY_BYTES;
-                String modId = readModId(ch, hdr, limit, mods, base);
-                out |= vesselOwnedHostAccels(modId);
+                int idLen = mods.getShort(base + 4) & 0xFFFF;
+                if (idLen != 4 && idLen != 6 && idLen != 8) {
+                    continue;
+                }
+                long idOff = Integer.toUnsignedLong(mods.getInt(base));
+                if (idOff > arena.arenaLen || idLen > arena.arenaLen - idOff) {
+                    continue;
+                }
+                if (idOff < minOff) {
+                    minOff = idOff;
+                }
+                long end = idOff + idLen;
+                if (end > maxEnd) {
+                    maxEnd = end;
+                }
+            }
+            if (maxEnd == 0L) {
+                return 0;
+            }
+            arena.setCandidateSpan(minOff, maxEnd);
+            int out = 0;
+            for (int i = 0; i < count; i++) {
+                int base = i * CLOT_MOD_ENTRY_BYTES;
+                int idLen = mods.getShort(base + 4) & 0xFFFF;
+                if (idLen == 4) {
+                    if ((out & HOST_ACCEL_WORLDGEN) != 0) {
+                        continue;
+                    }
+                } else if (idLen == 8) {
+                    if ((out & HOST_ACCEL_LIGHT) != 0) {
+                        continue;
+                    }
+                } else if (idLen != 6) {
+                    continue;
+                }
+                long idOff = Integer.toUnsignedLong(mods.getInt(base));
+                int pos = arena.ensure(idOff, idLen);
+                if (pos < 0) {
+                    continue;
+                }
+                out |= vesselOwnedHostAccels(arena.buf, pos, idLen);
                 if (out == HOST_ACCELS_MASK) {
                     break;
                 }
@@ -437,6 +490,7 @@ public final class PerfAccelConfig {
             if (mods == null) {
                 return false;
             }
+            ArenaWindow arena = effectiveDisabled != 0L ? openArenaWindow(ch, hdr, limit) : null;
             int count = mods.remaining() / CLOT_MOD_ENTRY_BYTES;
             for (int i = 0; i < count; i++) {
                 int base = i * CLOT_MOD_ENTRY_BYTES;
@@ -444,9 +498,8 @@ public final class PerfAccelConfig {
                 if (hooks == 0L) {
                     continue;
                 }
-                if (effectiveDisabled != 0L) {
-                    String modId = readModId(ch, hdr, limit, mods, base);
-                    long owned = vesselOwnedPerfHooks(modId);
+                if (effectiveDisabled != 0L && arena != null) {
+                    long owned = readVesselOwnedPerfHooks(arena, mods, base);
                     hooks &= ~(owned & effectiveDisabled);
                 }
                 if (hooks != 0L) {
@@ -485,16 +538,20 @@ public final class PerfAccelConfig {
             if (mods == null) {
                 return 0L;
             }
+            ArenaWindow arena = openArenaWindow(ch, hdr, limit);
             long out = 0L;
             int count = mods.remaining() / CLOT_MOD_ENTRY_BYTES;
             for (int i = 0; i < count; i++) {
                 int base = i * CLOT_MOD_ENTRY_BYTES;
                 long hooks = mods.getLong(base + 24) & PERF_HOOKS_MASK;
-                if (hooks == 0L) {
+                if ((hooks & ~out) == 0L) {
                     continue;
                 }
-                String modId = readModId(ch, hdr, limit, mods, base);
-                out |= hooks & ~vesselOwnedPerfHooks(modId);
+                long owned = arena != null ? readVesselOwnedPerfHooks(arena, mods, base) : 0L;
+                out |= hooks & ~owned;
+                if (out == PERF_HOOKS_MASK) {
+                    break;
+                }
             }
             return out;
         } catch (IOException | RuntimeException e) {
@@ -558,24 +615,126 @@ public final class PerfAccelConfig {
         return mods;
     }
 
-    private static String readModId(FileChannel ch, ByteBuffer hdr, long limit, ByteBuffer mods, int base)
-        throws IOException {
+    private static int vesselOwnedHostAccels(byte[] buf, int off, int len) {
+        if (len == 6 && matchesAscii(buf, off, ID_VESSEL)) {
+            return HOST_ACCEL_LIGHT | HOST_ACCEL_WORLDGEN;
+        }
+        if (len == 8 && matchesAscii(buf, off, ID_PERF_SIM)) {
+            return HOST_ACCEL_LIGHT;
+        }
+        if (len == 4 && matchesAscii(buf, off, ID_C2ME)) {
+            return HOST_ACCEL_WORLDGEN;
+        }
+        return 0;
+    }
+
+    private static long readVesselOwnedPerfHooks(ArenaWindow arena, ByteBuffer mods, int base) throws IOException {
+        int idLen = mods.getShort(base + 4) & 0xFFFF;
+        if (idLen != 8 && idLen != 10 && idLen != 12) {
+            return 0L;
+        }
+        long idOff = Integer.toUnsignedLong(mods.getInt(base));
+        int pos = arena.ensure(idOff, idLen);
+        if (pos < 0) {
+            return 0L;
+        }
+        if (idLen == 12 && matchesAscii(arena.buf, pos, ID_PERF_TERRAIN)) {
+            return HostAbi.HOOK_TERRAIN_REBUILD | HostAbi.HOOK_TERRAIN_DRAW;
+        }
+        if (idLen == 10) {
+            if (matchesAscii(arena.buf, pos, ID_ENTITYCULL)) {
+                return HostAbi.HOOK_ENTITY_CULL;
+            }
+            if (matchesAscii(arena.buf, pos, ID_PERF_BATCH)) {
+                return HostAbi.HOOK_STATE_DEDUP;
+            }
+        }
+        if (idLen == 8 && matchesAscii(arena.buf, pos, ID_HUDCACHE)) {
+            return HostAbi.HOOK_HUD_CACHE;
+        }
+        return 0L;
+    }
+
+    private static boolean matchesAscii(byte[] buf, int off, byte[] expected) {
+        for (int i = 0; i < expected.length; i++) {
+            if (buf[off + i] != expected[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static ArenaWindow openArenaWindow(FileChannel ch, ByteBuffer hdr, long limit) {
         int arenaDir = CLOT_HEADER_BYTES + SECT_DATA_ARENA * 16;
         long arenaOff = Integer.toUnsignedLong(hdr.getInt(arenaDir)) << 6;
         long arenaLen = hdr.getLong(arenaDir + 8);
         if (arenaLen <= 0L || arenaOff < CLOT_HEADER_AND_DIR_BYTES || arenaOff > limit || arenaLen > limit - arenaOff) {
             return null;
         }
-        long idOff = Integer.toUnsignedLong(mods.getInt(base));
-        int idLen = mods.getShort(base + 4) & 0xFFFF;
-        if (idLen == 0 || idLen > 64 || idOff > arenaLen || idLen > arenaLen - idOff) {
-            return null;
+        return new ArenaWindow(ch, arenaOff, arenaLen);
+    }
+
+    /** Bounded, reusable read window over {@code SECT_DATA_ARENA} that coalesces nearby mod-ID reads. */
+    private static final class ArenaWindow {
+        final FileChannel ch;
+        final long arenaOff;
+        final long arenaLen;
+        byte[] buf;
+        private ByteBuffer bb;
+        private long winStart = -1L;
+        private int winLen;
+        private long spanStart;
+        private long spanEnd;
+
+        ArenaWindow(FileChannel ch, long arenaOff, long arenaLen) {
+            this.ch = ch;
+            this.arenaOff = arenaOff;
+            this.arenaLen = arenaLen;
+            this.spanStart = 0L;
+            this.spanEnd = arenaLen;
         }
-        ByteBuffer idBuf = ByteBuffer.allocate(idLen);
-        if (!readFully(ch, arenaOff + idOff, idBuf)) {
-            return null;
+
+        void setCandidateSpan(long minOff, long maxEnd) {
+            this.spanStart = minOff;
+            this.spanEnd = maxEnd;
         }
-        return new String(idBuf.array(), StandardCharsets.UTF_8);
+
+        int ensure(long idOff, int idLen) throws IOException {
+            if (idLen <= 0 || idLen > CLOT_MAX_MOD_ID_BYTES || idOff < 0L || idOff > arenaLen || idLen > arenaLen - idOff) {
+                return -1;
+            }
+            long idEnd = idOff + idLen;
+            if (winStart >= 0L && idOff >= winStart && idEnd <= winStart + winLen) {
+                return (int) (idOff - winStart);
+            }
+            long start;
+            int readLen;
+            long fullSpan = spanEnd - spanStart;
+            if (fullSpan > 0L && fullSpan <= CLOT_MOD_ID_WINDOW_BYTES && idOff >= spanStart && idEnd <= spanEnd) {
+                start = spanStart;
+                readLen = (int) fullSpan;
+            } else {
+                start = idOff;
+                long avail = Math.min(spanEnd, arenaLen) - start;
+                if (avail < idLen) {
+                    avail = arenaLen - start;
+                }
+                readLen = (int) Math.min(avail, CLOT_MOD_ID_WINDOW_BYTES);
+            }
+            if (buf == null || buf.length < readLen) {
+                buf = new byte[readLen];
+                bb = ByteBuffer.wrap(buf);
+            }
+            bb.clear().limit(readLen);
+            if (!readFully(ch, arenaOff + start, bb)) {
+                winStart = -1L;
+                winLen = 0;
+                return -1;
+            }
+            winStart = start;
+            winLen = readLen;
+            return (int) (idOff - start);
+        }
     }
 
     private static boolean readFully(FileChannel ch, long pos, ByteBuffer dst) throws IOException {
