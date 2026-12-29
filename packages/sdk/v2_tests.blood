@@ -3637,6 +3637,53 @@ test "world_read_block_facts_and_get_blocks_sim_host" {
     std.sync.Shared.release_mutex<SimState>(move s)
 }
 
+test "issue_3733_sim_register_block_state_replace_retires_old_names" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let no_box: [f32; 0] = []
+    let buf: [u8; 128] = [0u8; 128]
+
+    provide { SimHost(s) } {
+        // 1. Replacing a default state retires both its canonical name and bare alias.
+        sim_register_block_state(s, 7u32, "minecraft:redstone_lamp[lit=false]", true, 0u32, 0.3f32, no_box)
+        assert WorldRead.block_state_id("minecraft:redstone_lamp[lit=false]") == .Some(7u32)
+        assert WorldRead.block_state_id("minecraft:redstone_lamp") == .Some(7u32)
+
+        sim_register_block_state(s, 7u32, "minecraft:iron_block", true, 0u32, 5.0f32, no_box)
+        assert WorldRead.block_state_id("minecraft:iron_block") == .Some(7u32)
+        let n: i64 = WorldRead.block_state_name(7u32, mut buf)
+        assert n == 20i64 && std.bytes.eq(buf[0u64..20u64], "minecraft:iron_block")
+        assert WorldRead.block_state_id("minecraft:redstone_lamp[lit=false]") is .None
+        assert WorldRead.block_state_id("minecraft:redstone_lamp") is .None
+
+        // 2. Replacing a state whose bare default alias was reassigned to another ID preserves the newer default.
+        sim_register_block_state(s, 10u32, "minecraft:furnace[lit=false]", true, 0u32, 3.5f32, no_box)
+        sim_register_block_state(s, 11u32, "minecraft:furnace[lit=true]", true, 0u32, 3.5f32, no_box)
+        assert WorldRead.block_state_id("minecraft:furnace") == .Some(11u32)
+        sim_register_block_state(s, 10u32, "minecraft:stone", true, 0u32, 1.5f32, no_box)
+        assert WorldRead.block_state_id("minecraft:furnace[lit=false]") is .None
+        assert WorldRead.block_state_id("minecraft:furnace[lit=true]") == .Some(11u32)
+        assert WorldRead.block_state_id("minecraft:furnace") == .Some(11u32)
+        assert WorldRead.block_state_id("minecraft:stone") == .Some(10u32)
+
+        // 3. Replacing a state whose exact canonical name was reassigned to another ID preserves that mapping.
+        sim_register_block_state(s, 12u32, "minecraft:stone", true, 0u32, 1.5f32, no_box)
+        sim_register_block_state(s, 10u32, "minecraft:dirt", true, 0u32, 0.5f32, no_box)
+        assert WorldRead.block_state_id("minecraft:stone") == .Some(12u32)
+        assert WorldRead.block_state_id("minecraft:dirt") == .Some(10u32)
+
+        // 4. Re-registering the same name with is_default=false drops the bare alias while keeping canonical.
+        sim_register_block_state(s, 11u32, "minecraft:furnace[lit=true]", false, 0u32, 3.5f32, no_box)
+        assert WorldRead.block_state_id("minecraft:furnace[lit=true]") == .Some(11u32)
+        assert WorldRead.block_state_id("minecraft:furnace") is .None
+
+        // 5. Replacing a named state with an empty name clears its previous name and reverse lookup.
+        sim_register_block_state(s, 10u32, "", false, 0u32, 0.5f32, no_box)
+        assert WorldRead.block_state_id("minecraft:dirt") is .None
+        assert WorldRead.block_state_name(10u32, mut buf) < 0i64
+    }
+}
+
 test "issue_830_sim_host_partial_block_state_id" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     let no_box: [f32; 0] = []

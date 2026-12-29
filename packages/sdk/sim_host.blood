@@ -6491,6 +6491,25 @@ pub fn sim_register_block_state(
         })
         let _old_gen: Option<bool> = st.gen_block_state_set.remove(state)
         let _old_outline: Option<(u32, u32)> = st.block_outline_spans.remove(state)
+        if st.block_state_names.remove(state) is .Some(prev_name) {
+            let prev_raw: [u8] = prev_name
+            let plb: u64 = 0u64
+            while plb < prev_raw.len() {
+                if prev_raw[plb] == '[' {
+                    if plb > 0u64 {
+                        let prev_bare: str = prev_name[0u64..plb].clone()
+                        if st.block_state_ids.lookup(prev_bare) is .Some(cur_b) && cur_b == state {
+                            let _rm_b: Option<u32> = st.block_state_ids.remove(prev_bare)
+                        }
+                    }
+                    break
+                }
+                plb += 1u64
+            }
+            if st.block_state_ids.lookup(prev_name) is .Some(cur) && cur == state {
+                let _rm: Option<u32> = st.block_state_ids.remove(prev_name)
+            }
+        }
         if owned_name.len() > 0u64 {
             st.block_state_names.insert(state, owned_name.clone())
             st.block_state_ids.insert(owned_name.clone(), state)
