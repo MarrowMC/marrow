@@ -490,3 +490,39 @@ test "issue_3077_bulk_net_peer_subs_indexed_reset_delta_and_cleanup" {
     bn_side_reset_world(mut st.server)
     assert st.server.peer_subs.is_empty() && st.server.peer_subs_idx.is_empty() && st.server.peer_sub_counts.is_empty()
 }
+
+test "issue_3079_bulk_net_local_subs_indexed_caps_and_cleanup" {
+    let st: BulkNetState = rt_bulk_net_state_new()
+    // Fill 16 mods x 256 channels = 4,096 side-wide cap.
+    let m: u64 = 1u64
+    while m <= 16u64 {
+        let c: u32 = 1u32
+        while c <= 256u32 {
+            assert bn_side_subscribe(mut st.server, m, c, true) == (true, true)
+            c += 1u32
+        }
+        // Per-mod cap rejects 257th channel; duplicate stays (true, false).
+        assert bn_side_subscribe(mut st.server, m, 1u32, true) == (true, false)
+        assert bn_side_subscribe(mut st.server, m, 257u32, true) == (false, false)
+        m += 1u64
+    }
+    // Global side-wide cap rejects a 17th mod.
+    assert bn_side_subscribe(mut st.server, 17u64, 1u32, true) == (false, false)
+    assert bn_side_subscribe(mut st.server, 17u64, 1u32, false) == (true, false)
+
+    // Unsubscribe and re-register keep indices and counts accurate.
+    assert bn_side_subscribe(mut st.server, 1u64, 1u32, false) == (true, true)
+    assert !bn_side_has_local_sub(st.server, 1u64, 1u32)
+    assert bn_side_has_local_sub(st.server, 16u64, 256u32)
+    assert bn_side_subscribe(mut st.server, 17u64, 1u32, true) == (true, true)
+    assert bn_side_has_any_local_sub(st.server, 17u64)
+
+    // Clear mod 1, confirm mod 1 gone and mod 16/17 still indexed; close_all clears all.
+    bn_side_clear_mod(mut st.server, 1u64)
+    assert !bn_side_has_any_local_sub(st.server, 1u64)
+    assert st.server.local_subs.len() == st.server.local_subs_idx.len()
+    assert bn_side_subscribe(mut st.server, 1u64, 1u32, true) == (true, true)
+    assert bn_side_has_local_sub(st.server, 16u64, 256u32)
+    bn_close_all_in(mut st, false)
+    assert st.server.local_subs.is_empty() && st.server.local_subs_idx.is_empty() && st.server.local_sub_counts.is_empty()
+}

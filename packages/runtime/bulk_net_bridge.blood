@@ -97,7 +97,7 @@ pub struct BulkModPolicy {
 }
 
 /// Local subscription `(mod_hash, channel)` on one logical side.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash)
 pub struct BulkSubEntry {
     /// `xxh64(mod_id, 0)`.
     pub mod_hash: u64
@@ -174,6 +174,8 @@ pub struct BulkNetSideState {
     pub mod_policies: Vec<BulkModPolicy>
     /// Local mod subscriptions on this side.
     pub local_subs: Vec<BulkSubEntry>
+    priv local_subs_idx: Map<BulkSubEntry, u64>
+    priv local_sub_counts: Map<u64, u64>
     /// Remote peer subscriptions learned via `MBN1_RX_PEER_SUBS`.
     pub peer_subs: Vec<BulkPeerSubEntry>
     priv peer_subs_idx: Map<BulkPeerSubEntry, u64>
@@ -230,6 +232,8 @@ priv fn bn_side_new() -> BulkNetSideState {
         policy: marrow.bulk_policy_default(),
         mod_policies: Vec.new<BulkModPolicy>(),
         local_subs: Vec.new<BulkSubEntry>(),
+        local_subs_idx: Map.new<BulkSubEntry, u64>(),
+        local_sub_counts: Map.new<u64, u64>(),
         peer_subs: Vec.new<BulkPeerSubEntry>(),
         peer_subs_idx: Map.new<BulkPeerSubEntry, u64>(),
         peer_sub_counts: Map.new<u32, u64>(),
@@ -434,26 +438,14 @@ priv fn bn_flush_ctrl_in(mut st: BulkNetState) -> u64 needs { sys.SysC } {
     sent
 }
 
+@budget(max_heap_allocs: 0)
 priv fn bn_side_has_local_sub(ss: BulkNetSideState, mod_hash: u64, channel: u32) -> bool {
-    let i: u64 = 0u64
-    while i < ss.local_subs.len() {
-        if ss.local_subs[i].mod_hash == mod_hash && ss.local_subs[i].channel == channel {
-            return true
-        }
-        i += 1u64
-    }
-    false
+    ss.local_subs_idx.lookup(BulkSubEntry { mod_hash, channel }) is .Some(_)
 }
 
+@budget(max_heap_allocs: 0)
 priv fn bn_side_has_any_local_sub(ss: BulkNetSideState, mod_hash: u64) -> bool {
-    let i: u64 = 0u64
-    while i < ss.local_subs.len() {
-        if ss.local_subs[i].mod_hash == mod_hash {
-            return true
-        }
-        i += 1u64
-    }
-    false
+    (ss.local_sub_counts.lookup(mod_hash) ?? 0u64) > 0u64
 }
 
 @budget(max_heap_allocs: 0)
@@ -632,20 +624,27 @@ priv fn bn_side_remove_all_active_tx_for_mod(mut ss: BulkNetSideState, mod_hash:
 }
 
 priv fn bn_side_clear_mod(mut ss: BulkNetSideState, mod_hash: u64) {
-    let w: u64 = 0u64
-    let r: u64 = 0u64
-    let n: u64 = ss.local_subs.len()
-    while r < n {
-        if ss.local_subs[r].mod_hash != mod_hash {
-            if w != r {
-                ss.local_subs[w] = ss.local_subs[r]
+    if (ss.local_sub_counts.lookup(mod_hash) ?? 0u64) > 0u64 {
+        let _ = ss.local_sub_counts.remove(mod_hash)
+        let w: u64 = 0u64
+        let r: u64 = 0u64
+        let n: u64 = ss.local_subs.len()
+        while r < n {
+            let cur: BulkSubEntry = ss.local_subs[r]
+            if cur.mod_hash != mod_hash {
+                if w != r {
+                    ss.local_subs[w] = cur
+                    ss.local_subs_idx.insert(cur, w)
+                }
+                w += 1u64
+            } else {
+                let _ = ss.local_subs_idx.remove(cur)
             }
-            w += 1u64
+            r += 1u64
         }
-        r += 1u64
-    }
-    while ss.local_subs.len() > w {
-        let _d: BulkSubEntry = ss.local_subs.pop() ?? BulkSubEntry { mod_hash: 0u64, channel: 0u32 }
+        while ss.local_subs.len() > w {
+            let _d: BulkSubEntry = ss.local_subs.pop() ?? BulkSubEntry { mod_hash: 0u64, channel: 0u32 }
+        }
     }
     let _tx: bool = bn_side_remove_all_active_tx_for_mod(mut ss, mod_hash)
     bn_side_events_linearize(mut ss)
@@ -735,33 +734,38 @@ priv fn bn_side_remove_peer(mut ss: BulkNetSideState, peer_id: u32) {
 }
 
 priv fn bn_side_subscribe(mut ss: BulkNetSideState, mod_hash: u64, channel: u32, accept: bool) -> (bool, bool) {
-    let mod_cnt: u64 = 0u64
-    let i: u64 = 0u64
-    while i < ss.local_subs.len() {
-        let e: BulkSubEntry = ss.local_subs[i]
-        if e.mod_hash == mod_hash {
-            if e.channel == channel {
-                if !accept {
-                    let last: u64 = ss.local_subs.len() - 1u64
-                    if i != last {
-                        ss.local_subs[i] = ss.local_subs[last]
-                    }
-                    let _d: BulkSubEntry = ss.local_subs.pop() ?? BulkSubEntry { mod_hash: 0u64, channel: 0u32 }
-                    return (true, true)
-                }
-                return (true, false)
+    let key: BulkSubEntry = BulkSubEntry { mod_hash, channel }
+    if ss.local_subs_idx.lookup(key) is .Some(i) {
+        if !accept {
+            let _ = ss.local_subs_idx.remove(key)
+            let last: u64 = ss.local_subs.len() - 1u64
+            if i != last {
+                let moved: BulkSubEntry = ss.local_subs[last]
+                ss.local_subs[i] = moved
+                ss.local_subs_idx.insert(moved, i)
             }
-            mod_cnt += 1u64
+            let _d: BulkSubEntry = ss.local_subs.pop() ?? BulkSubEntry { mod_hash: 0u64, channel: 0u32 }
+            let mc: u64 = ss.local_sub_counts.lookup(mod_hash) ?? 0u64
+            if mc <= 1u64 {
+                let _ = ss.local_sub_counts.remove(mod_hash)
+            } else {
+                ss.local_sub_counts.insert(mod_hash, mc - 1u64)
+            }
+            return (true, true)
         }
-        i += 1u64
+        return (true, false)
     }
     if !accept {
         return (true, false)
     }
+    let mod_cnt: u64 = ss.local_sub_counts.lookup(mod_hash) ?? 0u64
     if mod_cnt >= BULK_NET_MAX_SUBS_PER_MOD || ss.local_subs.len() >= BULK_NET_MAX_SUBS_PER_SIDE {
         return (false, false)
     }
-    ss.local_subs.push(BulkSubEntry { mod_hash, channel })
+    let slot: u64 = ss.local_subs.len()
+    ss.local_subs.push(key)
+    ss.local_subs_idx.insert(key, slot)
+    ss.local_sub_counts.insert(mod_hash, mod_cnt + 1u64)
     (true, true)
 }
 
@@ -1273,7 +1277,11 @@ priv fn bn_close_all_in(mut st: BulkNetState, notify_host: bool) {
     bn_side_reset_world(mut st.client)
     bn_side_reset_world(mut st.server)
     st.client.local_subs.clear()
+    st.client.local_subs_idx.clear()
+    st.client.local_sub_counts.clear()
     st.server.local_subs.clear()
+    st.server.local_subs_idx.clear()
+    st.server.local_sub_counts.clear()
     st.player_pos.clear()
     st.slot_hashes.clear()
     st.pending_ctrl.clear()
