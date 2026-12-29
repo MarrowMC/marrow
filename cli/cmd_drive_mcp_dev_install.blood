@@ -149,7 +149,7 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
     } else if verb == "shot" || verb == "screenshot" {
         .Some("usage: marrow drive shot [-o <file.png>] [--stage <final|world|ui>] [--region <x,y,w,h>] [--game-dir <dir>] [--json]")
     } else if verb == "bench" {
-        .Some("usage: marrow drive bench [--game-dir <dir>] [--json]")
+        .Some("usage: marrow drive bench [--frames <n>] [--since <frame>] [--until <frame>] [--game-dir <dir>] [--json]")
     } else if verb == "logs" {
         .Some("usage: marrow drive logs [<since> | --since <seq>] [--mod <id>] [--all] [--game-dir <dir>] [--json]")
     } else if verb == "events" {
@@ -1030,6 +1030,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     let crop_region: str = ""
     let since: str = ""
     let since_seen: bool = false
+    let until_opt: Option<str> = .None
     let mod_filter: str = ""
     let mod_seen: bool = false
     let show_all_logs: bool = false
@@ -1055,6 +1056,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             || a == "--stage"
             || a == "--region"
             || a == "--since"
+            || a == "--until"
             || a == "--mod"
             || a == "--timeout-ms"
             || a == "-o"
@@ -1081,11 +1083,16 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
             } else if a == "--region" {
                 crop_region = move v
             } else if a == "--since" {
-                if sub == "events" && since_seen {
+                if (sub == "events" || sub == "bench") && since_seen {
                     return .Err("duplicate --since flag")
                 }
                 since_seen = true
                 since = move v
+            } else if a == "--until" {
+                if until_opt is .Some {
+                    return .Err("duplicate --until flag")
+                }
+                until_opt = .Some(move v)
             } else if a == "--mod" {
                 if sub == "events" && mod_seen {
                     return .Err("duplicate --mod flag")
@@ -1098,6 +1105,9 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
                 }
                 out_opt = .Some(move v)
             } else if a == "--frames" {
+                if sub == "bench" && frames_opt is .Some {
+                    return .Err("duplicate --frames flag")
+                }
                 frames_opt = .Some(move v)
             } else if a == "--job" {
                 job_opt = .Some(move v)
@@ -1158,8 +1168,11 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
     if out_opt is .Some && !is_shot_verb {
         return .Err("-o/--out is only valid with 'marrow drive shot'")
     }
-    if frames_opt is .Some && sub != "wait" {
-        return .Err("--frames is only valid with 'marrow drive wait'")
+    if frames_opt is .Some && sub != "wait" && sub != "bench" {
+        return .Err("--frames is only valid with 'marrow drive wait' or 'marrow drive bench'")
+    }
+    if until_opt is .Some && sub != "bench" {
+        return .Err("--until is only valid with 'marrow drive bench'")
     }
     if job_opt is .Some && sub != "wait" {
         return .Err("--job is only valid with 'marrow drive wait'")
@@ -1215,11 +1228,41 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
                 .Err { error } => return .Err(move error),
             },
         }
-    } else if sub == "tree" || sub == "bench" {
+    } else if sub == "tree" {
         if pos.len() > 0u64 {
-            return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive ${sub}'")
+            return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive tree'")
         }
-        path = "/${sub}"
+        path = "/tree"
+    } else if sub == "bench" {
+        if pos.len() > 0u64 {
+            return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive bench'")
+        }
+        let frames_u: Option<u64> = match frames_opt {
+            .None => .None,
+            .Some(fs) => match parse_strict_u64_dec(fs) {
+                .Some(fv) => .Some(fv),
+                .None => return .Err("invalid --frames value '${fs}' (expected non-negative integer)"),
+            },
+        }
+        let since_u: Option<u64> = if since_seen {
+            match parse_strict_u64_dec(since) {
+                .Some(sv) => .Some(sv),
+                .None => return .Err("invalid --since value '${since}' (expected non-negative integer)"),
+            }
+        } else {
+            .None
+        }
+        let until_u: Option<u64> = match until_opt {
+            .None => .None,
+            .Some(us) => match parse_strict_u64_dec(us) {
+                .Some(uv) => .Some(uv),
+                .None => return .Err("invalid --until value '${us}' (expected non-negative integer)"),
+            },
+        }
+        path = match build_bench_query_path(frames_u, since_u, until_u) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
     } else if sub == "events" {
         if pos.len() > 0u64 {
             return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive events'")
@@ -5595,7 +5638,7 @@ priv fn mcp_tools_list_json() -> str {
     b.push_str("{\"name\":\"mc_tree\",\"description\":\"Read the live semantic UI tree emitted by Marrow mods (GET /tree).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")
     mcp_push_act_tool_json(mut b)
     mcp_push_wait_tool_json(mut b)
-    b.push_str("{\"name\":\"mc_bench\",\"description\":\"Read live frame-time and per-mod telemetry (GET /bench).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")
+    b.push_str("{\"name\":\"mc_bench\",\"description\":\"Read live frame-time and per-mod telemetry (GET /bench). Optional frames, since (exclusive frame index), and until (inclusive frame index) slice only frame_ns (newest matching samples in ascending order; frames=0 returns frame_ns:[] for a summary-only read). Summary fields (fps, frame_ms, gpu_ms, frame_*_us, server_*_us, and cumulative spike counters) reflect the full profiler ring and session totals, not the selected frame_ns window.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Maximum number of newest frame_ns samples to return from the selected range (0 returns a summary-only response with frame_ns:[]).\"},\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Exclusive lower bound on frame index (keeps frames with id > since).\"},\"until\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive upper bound on frame index (keeps frames with id <= until).\"}}}},")
     b.push_str("{\"name\":\"mc_logs\",\"description\":\"Read host and mod log ring entries (GET /logs). Hides runtime slow_frame entries unless all is true.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional mod id filter (for example a mod id, runtime, or agent).\"},\"all\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Include runtime slow_frame entries (default false).\"}}}},")
     b.push_str("{\"name\":\"mc_events\",\"description\":\"Read bounded, non-streaming Core.dev_emit developer events (GET /dev-events) without exposing control credentials. Returns next_seq, dropped, truncated, decode, and entries (always preserving data_b64).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive starting sequence number.\"},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional emitting mod id filter.\"},\"tag\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4294967295,\"description\":\"Optional u32 event tag filter.\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Max matching events from oldest (default 64, clamped to 1024). Cannot be combined with tail.\"},\"tail\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1024,\"description\":\"Newest N matching events in ascending seq order (clamped to 1024). Cannot be combined with limit.\"},\"decode\":{\"type\":\"string\",\"enum\":[\"base64\",\"utf8\",\"json\"],\"default\":\"base64\",\"description\":\"Payload decoding mode. base64 keeps data_b64 only; utf8/json also adds data_utf8/data_json or decode_error while keeping data_b64.\"},\"max_bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1048576,\"default\":65536,\"description\":\"Max formatted entry bytes returned (default 65536, clamped to 1048576). Sets truncated=true when hit.\"}}}},")
     b.push_str("{\"name\":\"mc_screenshot\",\"description\":\"Capture a PNG framebuffer screenshot without stealing focus (GET /screenshot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"stage\":{\"type\":\"string\",\"enum\":[\"final\",\"world\",\"ui\"],\"description\":\"Capture stage: final (default, after GUI and Gpu.post_pass_final), world (after world and Gpu.post_pass, before hand/GUI/post_pass_final; 503 if no world loaded), or ui (post-GUI on mainRenderTarget before Gpu.post_pass_final)\"},\"region\":{\"type\":\"string\",\"description\":\"Optional x,y,w,h crop region\"}}}}")
@@ -5720,6 +5763,88 @@ priv fn mcp_build_state_path(args_raw: str) -> Result<str, str> {
     }
 }
 
+priv fn parse_strict_u64_dec(s: str) -> Option<u64> {
+    if !is_all_digits(s) {
+        return .None
+    }
+    parse_u64_dec_opt(s)
+}
+
+priv fn build_bench_query_path(
+    frames: Option<u64>,
+    since: Option<u64>,
+    until: Option<u64>,
+) -> Result<str, str> {
+    let pb: std.bytes.Bytes = std.bytes.Bytes.new()
+    pb.push_str("/bench")
+    let has_q: bool = false
+    if frames is .Some(fv) {
+        pb.push_str("?frames=")
+        pb.push_u64(fv)
+        has_q = true
+    }
+    if since is .Some(sv) {
+        pb.push_byte(if has_q { '&' } else { '?' })
+        pb.push_str("since=")
+        pb.push_u64(sv)
+        has_q = true
+    }
+    if until is .Some(uv) {
+        pb.push_byte(if has_q { '&' } else { '?' })
+        pb.push_str("until=")
+        pb.push_u64(uv)
+    }
+    let out: str = bytes_to_str_lossy(pb)
+    if !is_valid_http_target(out) {
+        return .Err("bench query target is invalid or exceeds maximum length")
+    }
+    .Ok(move out)
+}
+
+priv fn mcp_get_opt_u64_arg(ac: std.json.Cursor, name: str) -> Result<Option<u64>, str> {
+    match (try { ac.get_field(name)? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.${name}: malformed JSON") }) {
+        .None => .Ok(.None),
+        .Some(fc) => {
+            let raw: [u8] = try {
+                fc.raw()?
+            } catch {
+                std.json.Bad { .. } => return .Err("Invalid params.arguments.${name}: expected non-negative integer"),
+            }
+            let trimmed: [u8] = trim_ascii_json_ws(raw)
+            let rs: str = slice_to_str_lossy(trimmed)
+            if !is_all_digits(rs) {
+                return .Err("Invalid params.arguments.${name}: expected non-negative integer")
+            }
+            let v: u64 = try {
+                fc.as_u64()?
+            } catch {
+                std.json.Bad { .. } => return .Err("Invalid params.arguments.${name}: expected non-negative integer"),
+            }
+            .Ok(.Some(v))
+        },
+    }
+}
+
+priv fn mcp_build_bench_path(args_raw: str) -> Result<str, str> {
+    let args_bytes: [u8] = args_raw
+    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
+    let frames: Option<u64> = match mcp_get_opt_u64_arg(ac, "frames") {
+        .Ok { value } => value,
+        .Err { error } => return .Err(move error),
+    }
+    let since: Option<u64> = match mcp_get_opt_u64_arg(ac, "since") {
+        .Ok { value } => value,
+        .Err { error } => return .Err(move error),
+    }
+    let until: Option<u64> = match mcp_get_opt_u64_arg(ac, "until") {
+        .Ok { value } => value,
+        .Err { error } => return .Err(move error),
+    }
+    match build_bench_query_path(frames, since, until) {
+        .Ok { value } => .Ok(move value),
+        .Err { error } => .Err("Invalid params.arguments: ${error}"),
+    }
+}
 priv fn mcp_build_logs_path(args_raw: str) -> Result<str, str> {
     let args_bytes: [u8] = args_raw
     let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
@@ -5870,7 +5995,10 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
     } else if tname == "mc_tree" {
         path = "/tree"
     } else if tname == "mc_bench" {
-        path = "/bench"
+        path = match mcp_build_bench_path(args_raw) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
     } else if tname == "mc_act" {
         method = "POST"
         path = "/act"
@@ -9327,4 +9455,177 @@ test "drive_events_format_decode_truncation_and_multipage_no_loss" {
         std.json.Bad { .. } => false,
     }
     assert ok_tail
+}
+
+test "cli_issue_2351_drive_bench_and_mcp_frame_windows" {
+    // 1. Valid `marrow drive bench` query forwarding (including frames=0, u64::MAX, and empty ranges).
+    match parse_drive_args(["drive", "bench"], ".") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/bench",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bench", "--frames", "0"], ".") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/bench?frames=0",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bench", "--frames", "2"], ".") {
+        .Ok { value } => assert value.path == "/bench?frames=2",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bench", "--since", "10"], ".") {
+        .Ok { value } => assert value.path == "/bench?since=10",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bench", "--until", "13"], ".") {
+        .Ok { value } => assert value.path == "/bench?until=13",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bench", "--frames", "3", "--since", "10", "--until", "13"], ".") {
+        .Ok { value } => assert value.path == "/bench?frames=3&since=10&until=13",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bench", "--since", "10", "--until", "10"], ".") {
+        .Ok { value } => assert value.path == "/bench?since=10&until=10",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bench", "--since", "15", "--until", "10"], ".") {
+        .Ok { value } => assert value.path == "/bench?since=15&until=10",
+        .Err { .. } => assert false,
+    }
+    match parse_drive_args(["drive", "bench", "--frames", "18446744073709551615", "--since", "0", "--until", "18446744073709551615"], ".") {
+        .Ok { value } => assert value.path == "/bench?frames=18446744073709551615&since=0&until=18446744073709551615",
+        .Err { .. } => assert false,
+    }
+
+    // 2. Reject invalid, missing, duplicate, extra, and cross-verb flags.
+    for flag in ["--frames", "--since", "--until"] {
+        assert parse_drive_args(["drive", "bench", flag.clone()], ".") is .Err
+        for bad in ["", "-1", "-0", "+2", "1.5", "1.0", "1e2", "abc", " 2 ", "18446744073709551616", "2&x=1"] {
+            assert parse_drive_args(["drive", "bench", flag.clone(), bad.clone()], ".") is .Err
+        }
+        assert parse_drive_args(["drive", "bench", flag.clone(), "1", flag.clone(), "2"], ".") is .Err
+    }
+    assert parse_drive_args(["drive", "bench", "2"], ".") is .Err
+    assert parse_drive_args(["drive", "wait", "--until", "5"], ".") is .Err
+    assert parse_drive_args(["drive", "logs", "--until", "5"], ".") is .Err
+    assert parse_drive_args(["drive", "events", "--until", "5"], ".") is .Err
+    assert parse_drive_args(["drive", "state", "--until", "5"], ".") is .Err
+    assert parse_drive_args(["drive", "state", "--frames", "2"], ".") is .Err
+
+    // 3. `marrow drive bench --help` and exit 2 + pre-scanned `--json` on parse failures.
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.MemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        assert cmd_drive(["drive", "bench", "--help"]) == 0u8
+        let help_txt: str = install_capture_take(out_cap)
+        assert help_txt.contains("usage: marrow drive bench [--frames <n>] [--since <frame>] [--until <frame>] [--game-dir <dir>] [--json]")
+
+        assert cmd_drive(["drive", "bench", "--frames", "-1", "--json"]) == 2u8
+        let j1: str = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        assert_valid_json_str(j1.trim())
+        assert j1.contains("--frames")
+
+        assert cmd_drive(["drive", "bench", "--json", "--until"]) == 2u8
+        let j2: str = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        assert_valid_json_str(j2.trim())
+        assert j2.contains("missing value for --until")
+
+        assert cmd_drive(["drive", "bench", "--since", "1", "--since", "2", "--json"]) == 2u8
+        let j3: str = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        assert_valid_json_str(j3.trim())
+        assert j3.contains("duplicate --since")
+
+        assert cmd_drive(["drive", "bench", "--frames", "--json"]) == 2u8
+        let j4: str = install_capture_take(out_cap)
+        let _ = install_capture_take(err_cap)
+        assert_valid_json_str(j4.trim())
+        assert j4.contains("--frames")
+    }
+
+    // 4. MCP `mc_bench` schema in `tools/list`.
+    let tools_raw: str = mcp_tools_list_json()
+    assert_valid_json_str(tools_raw)
+    let tools_b: [u8] = tools_raw
+    let .Ok { value: doc } = car_parse_json_doc(tools_b) else { assert false; return }
+    let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
+    let .Some(bench_tool) = mcp_test_find_tool(tools_arr, "mc_bench") else { assert false; return }
+    let .Some(bench_desc) = bench_tool.get("description") else { assert false; return }
+    let desc_s: str = bench_desc.as_str() ?? ""
+    assert desc_s.contains("frame_ns") && desc_s.contains("exclusive") && desc_s.contains("inclusive") && desc_s.contains("not the selected")
+    let .Some(bench_schema) = bench_tool.get("inputSchema") else { assert false; return }
+    let .Some(bench_props) = bench_schema.get("properties") else { assert false; return }
+    for pk in ["frames", "since", "until"] {
+        let .Some(prop) = bench_props.get(pk) else { assert false; return }
+        let .Some(pty) = prop.get("type") else { assert false; return }
+        assert (pty.as_str() ?? "") == "integer"
+        let .Some(pmin) = prop.get("minimum") else { assert false; return }
+        assert (pmin.as_u64() ?? 99u64) == 0u64
+    }
+
+    // 5. MCP `mc_bench` request builder parity with `drive bench`.
+    match mcp_build_tool_request("mc_bench", "{}") {
+        .Ok { value } => assert value.method == "GET" && value.path == "/bench",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_tool_request("mc_bench", "{\"frames\":0}") {
+        .Ok { value } => assert value.path == "/bench?frames=0",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_tool_request("mc_bench", "{\"frames\":2,\"since\":10,\"until\":13}") {
+        .Ok { value } => assert value.path == "/bench?frames=2&since=10&until=13",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_tool_request("mc_bench", "{\"since\":15,\"until\":10}") {
+        .Ok { value } => assert value.path == "/bench?since=15&until=10",
+        .Err { .. } => assert false,
+    }
+    match mcp_build_tool_request("mc_bench", "{\"frames\":18446744073709551615}") {
+        .Ok { value } => assert value.path == "/bench?frames=18446744073709551615",
+        .Err { .. } => assert false,
+    }
+
+    // 6. `mcp_handle_tool_call` rejects invalid `mc_bench` arguments with -32602 before `load_control`.
+    provide { std.sys.SystemFs, sys.SysC } {
+        let missing_dir: str = "nonexistent-marrow-game-dir-2351"
+        for field in ["frames", "since", "until"] {
+            for bad_val in ["-1", "-0", "1.5", "1.0", "1e2", "18446744073709551616", "\"2\"", "\"\"", "true", "false", "null", "[]", "{}"] {
+                let resp: str = mcp_handle_tool_call(
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_bench\",\"arguments\":{\"${field}\":${bad_val}}}}",
+                    missing_dir,
+                )
+                assert_valid_json_str(resp)
+                assert resp.contains("-32602") && resp.contains("params.arguments.${field}") && !resp.contains("control.json")
+            }
+        }
+        for non_obj in ["[]", "null", "2", "\"2\""] {
+            let resp: str = mcp_handle_tool_call(
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_bench\",\"arguments\":${non_obj}}}",
+                missing_dir,
+            )
+            assert_valid_json_str(resp)
+            assert resp.contains("-32602") && !resp.contains("control.json")
+        }
+        // Valid calls (including frames=0 and empty range) proceed to control.json lookup.
+        for ok_args in ["{}", "{\"frames\":0}", "{\"frames\":2,\"since\":10,\"until\":13}", "{\"since\":15,\"until\":10}"] {
+            let resp: str = mcp_handle_tool_call(
+                "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_bench\",\"arguments\":${ok_args}}}",
+                missing_dir,
+            )
+            assert_valid_json_str(resp)
+            assert !resp.contains("-32602") && resp.contains("control.json")
+        }
+    }
 }
