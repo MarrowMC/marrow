@@ -84,23 +84,24 @@ final class BloodstreamVoxelLight implements AutoCloseable {
     private final LongArrayList dirtySections = new LongArrayList(32);
     private final LongArrayList dirtyChunks = new LongArrayList(16);
 
-    // Render-thread-only preallocated BFS & upload buffers (zero steady-state allocation).
-    private final byte[] opaque = new byte[VOL];
-    private final byte[] lightR = new byte[VOL];
-    private final byte[] lightG = new byte[VOL];
-    private final byte[] lightB = new byte[VOL];
-    private final byte[] inQueue = new byte[VOL];
-    private final int[] queue = new int[VOL];
-    private final byte[] atlasBytes = new byte[TEX_W * TEX_H * 4];
+    // Render-thread-only BFS & upload buffers, allocated lazily on the first enabled rebuild
+    // (zero cost on clients without an active Bloodstream Look; zero steady-state allocation once active).
+    private byte[] opaque;
+    private byte[] lightR;
+    private byte[] lightG;
+    private byte[] lightB;
+    private byte[] inQueue;
+    private int[] queue;
+    private byte[] atlasBytes;
     private ByteBuffer uploadBuf;
 
-    // Emitters inside the current 64x32x64 volume (world block coordinates).
+    // Emitters inside the current 64x32x64 volume (world block coordinates; lazily allocated with workspace).
     private int emitterCount;
-    private final int[] emX = new int[MAX_VOLUME_EMITTERS];
-    private final int[] emY = new int[MAX_VOLUME_EMITTERS];
-    private final int[] emZ = new int[MAX_VOLUME_EMITTERS];
-    private final int[] emLvl = new int[MAX_VOLUME_EMITTERS];
-    private final int[] emRgb = new int[MAX_VOLUME_EMITTERS];
+    private int[] emX;
+    private int[] emY;
+    private int[] emZ;
+    private int[] emLvl;
+    private int[] emRgb;
 
     // Top-31 selection scratch (world-relative floats).
     private final int[] topIdx = new int[MAX_LIGHTS];
@@ -142,10 +143,18 @@ final class BloodstreamVoxelLight implements AutoCloseable {
     void markChunkDirty(int cx, int cz) {
         long key = (((long) cx) << 32) | (cz & 0xFFFF_FFFFL);
         synchronized (dirtyLock) {
+            if (fullDirty || !hasOrigin) {
+                fullDirty = true;
+                volumeDirty = true;
+                anyDirty = true;
+                return;
+            }
             if (dirtyChunks.size() < 256) {
                 dirtyChunks.add(key);
             } else {
                 fullDirty = true;
+                dirtySections.clear();
+                dirtyChunks.clear();
             }
             if (hasOrigin) {
                 int minX = cx << 4;
@@ -163,10 +172,18 @@ final class BloodstreamVoxelLight implements AutoCloseable {
     void markBlockDirty(int bx, int by, int bz) {
         long secKey = SectionPos.asLong(bx >> 4, by >> 4, bz >> 4);
         synchronized (dirtyLock) {
+            if (fullDirty || !hasOrigin) {
+                fullDirty = true;
+                volumeDirty = true;
+                anyDirty = true;
+                return;
+            }
             if (dirtySections.size() < 512) {
                 dirtySections.add(secKey);
             } else {
                 fullDirty = true;
+                dirtySections.clear();
+                dirtyChunks.clear();
             }
             if (hasOrigin) {
                 int ox = originX;
@@ -297,7 +314,26 @@ final class BloodstreamVoxelLight implements AutoCloseable {
         return rebuild;
     }
 
+    private void ensureWorkspace() {
+        if (opaque != null) {
+            return;
+        }
+        opaque = new byte[VOL];
+        lightR = new byte[VOL];
+        lightG = new byte[VOL];
+        lightB = new byte[VOL];
+        inQueue = new byte[VOL];
+        queue = new int[VOL];
+        atlasBytes = new byte[TEX_W * TEX_H * 4];
+        emX = new int[MAX_VOLUME_EMITTERS];
+        emY = new int[MAX_VOLUME_EMITTERS];
+        emZ = new int[MAX_VOLUME_EMITTERS];
+        emLvl = new int[MAX_VOLUME_EMITTERS];
+        emRgb = new int[MAX_VOLUME_EMITTERS];
+    }
+
     private void rebuildAndUpload(CommandEncoder encoder, ClientLevel level, boolean forceUpload) {
+        ensureWorkspace();
         final int ox = originX;
         final int oy = originY;
         final int oz = originZ;
@@ -900,6 +936,18 @@ final class BloodstreamVoxelLight implements AutoCloseable {
         gpuValid = false;
         gpuIsZero = false;
         emitterCount = 0;
+        opaque = null;
+        lightR = null;
+        lightG = null;
+        lightB = null;
+        inQueue = null;
+        queue = null;
+        atlasBytes = null;
+        emX = null;
+        emY = null;
+        emZ = null;
+        emLvl = null;
+        emRgb = null;
         uploadBuf = null;
     }
 }
