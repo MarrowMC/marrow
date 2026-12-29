@@ -139,3 +139,116 @@ pub fn sim_terrain_subdiv_reset_slot(mut st: SimState, slot: u32) {
         }
     }
 }
+// ---------------------------------------------------------------------------
+// `packedData2.w` (auxBits) v1 strand metadata layout (mirrors TerrainStrandSubdivider.java)
+// ---------------------------------------------------------------------------
+
+/// Canonical `packedData2.w` terrain subdivision strand metadata format version (`1`).
+pub const TERRAIN_SUBDIV_AUX_FORMAT_VERSION: u32 = 1u32
+/// Canonical sprite-pixel grid resolution used by `packedData2.w` v1 (`16`).
+pub const TERRAIN_SUBDIV_AUX_GRID_SIZE: u8 = 16u8
+/// Maximum quantized `center_x` / `center_z` value (`31`, 5 bits).
+pub const TERRAIN_SUBDIV_AUX_MAX_CENTER: u8 = 31u8
+/// Maximum `tangent_idx` value (`7`, 3 bits).
+pub const TERRAIN_SUBDIV_AUX_MAX_TANGENT: u8 = 7u8
+/// Maximum `strand_idx` value (`7`, 3 bits).
+pub const TERRAIN_SUBDIV_AUX_MAX_STRAND_IDX: u8 = 7u8
+
+/// `packedData2.w` v1 flag (bit `28`): strand emitted at least two vertical bend tiers.
+pub const TERRAIN_SUBDIV_AUX_FLAG_SUBDIVIDED_VERT: u32 = 1u32 << 28u32
+/// `packedData2.w` v1 flag (bit `29`): both left and right edges of the strand are transparent.
+pub const TERRAIN_SUBDIV_AUX_FLAG_OPEN_EDGES: u32 = 1u32 << 29u32
+/// `packedData2.w` v1 flag (bit `30`): parent quad was split into at least two horizontal strands.
+pub const TERRAIN_SUBDIV_AUX_FLAG_MULTI_STRAND: u32 = 1u32 << 30u32
+/// `packedData2.w` v1 sentinel (bit `31`): set on every valid Marrow strand metadata word.
+pub const TERRAIN_SUBDIV_AUX_FLAG_HAS_STRAND: u32 = 1u32 << 31u32
+/// Combined mask of caller-supplied `packedData2.w` v1 strand flags (bits `28..30`, excluding `FLAG_HAS_STRAND`).
+pub const TERRAIN_SUBDIV_AUX_FLAGS_MASK: u32 =
+    TERRAIN_SUBDIV_AUX_FLAG_SUBDIVIDED_VERT
+    | TERRAIN_SUBDIV_AUX_FLAG_OPEN_EDGES
+    | TERRAIN_SUBDIV_AUX_FLAG_MULTI_STRAND
+
+/// Checked, decoded representation of a `packedData2.w` v1 terrain subdivision aux word
+/// (matching `com.marrow.mc264.TerrainStrandSubdivider`).
+@derive(Copy, Eq)
+pub struct TerrainSubdivAux {
+    /// Quantized block-local strand center X (`0..=31`, `center_x / 31.0`, bits `0..4`).
+    pub center_x: u8
+    /// Quantized block-local strand center Z (`0..=31`, `center_z / 31.0`, bits `5..9`).
+    pub center_z: u8
+    /// Undirected horizontal tangent angle index (`0..=7`, `tangent_idx * pi / 8` in `[0, pi)`, bits `10..12`).
+    pub tangent_idx: u8
+    /// Strand index ordered along the canonical tangent (`0..=7`, bits `13..15`).
+    pub strand_idx: u8
+    /// Inclusive start column in canonical `16x16` sprite space (`0..=15`, bits `16..19`).
+    pub u_min: u8
+    /// Exclusive end column in canonical `16x16` sprite space (`1..=16`, stored as `u_max - 1` in bits `20..23`; must satisfy `u_min < u_max`).
+    pub u_max: u8
+    /// Topmost opaque row of the strand (`0..=15`, `0` = top of sprite, bits `24..27`).
+    pub top_row: u8
+    /// Bitmask of `TERRAIN_SUBDIV_AUX_FLAG_*` bits in `TERRAIN_SUBDIV_AUX_FLAGS_MASK` (bits `28..30`; excludes `FLAG_HAS_STRAND`).
+    pub flags: u32
+}
+
+/// Returns the strand width `u_max - u_min` in canonical `16x16` sprite columns (`0` if empty or inverted).
+@budget(max_heap_allocs: 0)
+pub fn TerrainSubdivAux.width(a: TerrainSubdivAux) -> u8 {
+    if a.u_max > a.u_min { a.u_max - a.u_min } else { 0u8 }
+}
+
+/// Packs `aux` into a `packedData2.w` v1 word with `TERRAIN_SUBDIV_AUX_FLAG_HAS_STRAND` (bit `31`) set.
+/// Returns `.None` if any field is out of range, `u_min >= u_max`, `u_max > 16`, or `flags` sets any
+/// bit outside `TERRAIN_SUBDIV_AUX_FLAGS_MASK`.
+@budget(max_heap_allocs: 0)
+pub fn terrain_subdiv_aux_pack(aux: TerrainSubdivAux) -> Option<u32> {
+    if aux.center_x > TERRAIN_SUBDIV_AUX_MAX_CENTER
+        || aux.center_z > TERRAIN_SUBDIV_AUX_MAX_CENTER
+        || aux.tangent_idx > TERRAIN_SUBDIV_AUX_MAX_TANGENT
+        || aux.strand_idx > TERRAIN_SUBDIV_AUX_MAX_STRAND_IDX
+        || aux.u_min >= aux.u_max
+        || aux.u_max > TERRAIN_SUBDIV_AUX_GRID_SIZE
+        || aux.top_row >= TERRAIN_SUBDIV_AUX_GRID_SIZE
+        || (aux.flags & (~TERRAIN_SUBDIV_AUX_FLAGS_MASK)) != 0u32
+    {
+        return .None
+    }
+    let u_max_minus_1: u32 = (aux.u_max - 1u8).to_u32()
+    .Some(
+        TERRAIN_SUBDIV_AUX_FLAG_HAS_STRAND
+            | aux.center_x.to_u32()
+            | (aux.center_z.to_u32() << 5u32)
+            | (aux.tangent_idx.to_u32() << 10u32)
+            | (aux.strand_idx.to_u32() << 13u32)
+            | (aux.u_min.to_u32() << 16u32)
+            | (u_max_minus_1 << 20u32)
+            | (aux.top_row.to_u32() << 24u32)
+            | aux.flags,
+    )
+}
+
+/// Unpacks a `packedData2.w` v1 word when terrain subdivision is effectively `enabled`.
+///
+/// Returns `.None` when `enabled` is `false` (disabled passes leave `packedData2.w` untouched, so
+/// stale words must be ignored), when `TERRAIN_SUBDIV_AUX_FLAG_HAS_STRAND` (bit `31`) is clear, or
+/// when the decoded interval `[u_min, u_max)` (with `u_max = u_max_minus_1 + 1`) is empty or inverted.
+@budget(max_heap_allocs: 0)
+pub fn terrain_subdiv_aux_unpack(enabled: bool, raw: u32) -> Option<TerrainSubdivAux> {
+    if !enabled || (raw & TERRAIN_SUBDIV_AUX_FLAG_HAS_STRAND) == 0u32 {
+        return .None
+    }
+    let u_min: u8 = ((raw >> 16u32) & 0x0Fu32).to_u8()
+    let u_max: u8 = (((raw >> 20u32) & 0x0Fu32) + 1u32).to_u8()
+    if u_min >= u_max {
+        return .None
+    }
+    .Some(TerrainSubdivAux {
+        center_x: (raw & 0x1Fu32).to_u8(),
+        center_z: ((raw >> 5u32) & 0x1Fu32).to_u8(),
+        tangent_idx: ((raw >> 10u32) & 0x07u32).to_u8(),
+        strand_idx: ((raw >> 13u32) & 0x07u32).to_u8(),
+        u_min,
+        u_max,
+        top_row: ((raw >> 24u32) & 0x0Fu32).to_u8(),
+        flags: raw & TERRAIN_SUBDIV_AUX_FLAGS_MASK,
+    })
+}

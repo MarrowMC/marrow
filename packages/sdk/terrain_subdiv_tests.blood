@@ -200,3 +200,79 @@ test "issue_2727_sim_host_terrain_subdiv_gates_server_domain_and_gpu_cap" {
         assert st.terrain_subdiv_rebuilds == 1u32
     })
 }
+test "issue_2864_terrain_subdiv_aux_v1_pack_unpack_and_bounds" {
+    assert TERRAIN_SUBDIV_AUX_FORMAT_VERSION == 1u32
+    // All 32 bits are disjoint and cover 0xFFFF_FFFF.
+    let masks: u32 = 0x1Fu32 | (0x1Fu32 << 5u32) | (0x07u32 << 10u32) | (0x07u32 << 13u32)
+        | (0x0Fu32 << 16u32) | (0x0Fu32 << 20u32) | (0x0Fu32 << 24u32)
+        | TERRAIN_SUBDIV_AUX_FLAGS_MASK | TERRAIN_SUBDIV_AUX_FLAG_HAS_STRAND
+    assert masks == 0xFFFF_FFFFu32
+    assert (TERRAIN_SUBDIV_AUX_FLAGS_MASK & TERRAIN_SUBDIV_AUX_FLAG_HAS_STRAND) == 0u32
+
+    // Exact bit-position vector matching TerrainStrandSubdivider.packAux (u_max = 16 -> nibble 15).
+    let sample: TerrainSubdivAux = TerrainSubdivAux {
+        center_x: 0u8,
+        center_z: 31u8,
+        tangent_idx: 2u8,
+        strand_idx: 7u8,
+        u_min: 0u8,
+        u_max: 16u8,
+        top_row: 0u8,
+        flags: TERRAIN_SUBDIV_AUX_FLAGS_MASK,
+    }
+    assert sample.width() == 16u8
+    assert terrain_subdiv_aux_pack(sample) == .Some(0xF0F0_EBE0u32)
+    assert terrain_subdiv_aux_unpack(true, 0xF0F0_EBE0u32) == .Some(sample)
+
+    // Disabled pass ignores stale word; enabled pass rejects missing bit 31 and inverted interval.
+    assert terrain_subdiv_aux_unpack(false, 0xF0F0_EBE0u32) is .None
+    assert terrain_subdiv_aux_unpack(true, 0u32) is .None
+    assert terrain_subdiv_aux_unpack(true, 0x70F0_EBE0u32) is .None
+    assert terrain_subdiv_aux_unpack(true, 0x7FFF_FFFFu32) is .None
+    assert terrain_subdiv_aux_unpack(true, 0x8001_0000u32) is .None
+
+    // 0xFFFF_FFFF decodes to max fields and [15, 16).
+    let .Some(all1) = terrain_subdiv_aux_unpack(true, 0xFFFF_FFFFu32) else { assert false; return }
+    assert all1.center_x == 31u8 && all1.center_z == 31u8 && all1.tangent_idx == 7u8 && all1.strand_idx == 7u8
+    assert all1.u_min == 15u8 && all1.u_max == 16u8 && all1.top_row == 15u8 && all1.width() == 1u8
+    assert terrain_subdiv_aux_pack(all1) == .Some(0xFFFF_FFFFu32)
+
+    // Every out-of-range field is rejected on pack (no silent clamping).
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { center_x: 32u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { center_z: 32u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { tangent_idx: 8u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { strand_idx: 8u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { u_min: 16u8, u_max: 16u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { u_min: 4u8, u_max: 4u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { u_min: 5u8, u_max: 4u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { u_min: 0u8, u_max: 0u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { u_min: 0u8, u_max: 17u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { top_row: 16u8, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { flags: 1u32, ..sample }) is .None
+    assert terrain_subdiv_aux_pack(TerrainSubdivAux { flags: TERRAIN_SUBDIV_AUX_FLAG_HAS_STRAND, ..sample }) is .None
+
+    // Exhaustive sweep of all 256 (u_min, u_max_minus_1) nibble pairs: 136 valid, total width 816.
+    let valid_cnt: u32 = 0u32
+    let width_sum: u32 = 0u32
+    let u0: u32 = 0u32
+    while u0 < 16u32 {
+        let u1m1: u32 = 0u32
+        while u1m1 < 16u32 {
+            let raw: u32 = TERRAIN_SUBDIV_AUX_FLAG_HAS_STRAND | (u0 << 16u32) | (u1m1 << 20u32)
+            match terrain_subdiv_aux_unpack(true, raw) {
+                .Some(d) => {
+                    assert u0 <= u1m1
+                    assert terrain_subdiv_aux_pack(d) == .Some(raw)
+                    valid_cnt += 1u32
+                    width_sum += d.width().to_u32()
+                },
+                .None => {
+                    assert u0 > u1m1
+                },
+            }
+            u1m1 += 1u32
+        }
+        u0 += 1u32
+    }
+    assert valid_cnt == 136u32 && width_sum == 816u32
+}
