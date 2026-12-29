@@ -2420,6 +2420,8 @@ pub struct SimState {
     priv loaded_chunks_cache_now: u64
     priv loaded_chunks_cache_keys: Vec<u64>
     priv set_blocks_remaining: Option<u32>
+    priv ticket_tick: u64
+    priv split_ticket_clock: bool
     /// Simulated bounded unloading chunk-column grace list for `CHUNK_SNAPSHOT_ALLOW_UNLOADING`.
     pub evicting_chunks: Vec<SimEvictingChunk>
     /// Simulated standing, wall, and hanging signs read by `WorldRead.sign_text`.
@@ -3274,6 +3276,8 @@ pub fn SimState.new() -> SimState {
         loaded_chunks_cache_now: 0u64
         loaded_chunks_cache_keys: Vec.new<u64>()
         set_blocks_remaining: .None
+        ticket_tick: 0u64
+        split_ticket_clock: false
         evicting_chunks: Vec.new<SimEvictingChunk>()
         signs: Vec.new<SimSignEntry>()
         entity_extras: Map.new<u64, SimEntityExtras>()
@@ -3322,8 +3326,9 @@ pub fn sim_is_chunk_loaded_locked(st: SimState, dim: i32, cx: i32, cz: i32) -> b
             return true
         }
     }
-    sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz)
-        || sim_is_chunk_ticketed_ticking_locked(st.block_policy, st.frame, dim, cx, cz)
+    let now: u64 = sim_ticket_now_locked(st)
+    sim_is_chunk_ticketed_locked(st.block_policy, now, dim, cx, cz)
+        || sim_is_chunk_ticketed_ticking_locked(st.block_policy, now, dim, cx, cz)
 }
 
 priv fn ensure_dim_idx(mut st: SimState, dim: i32) -> u64 {
@@ -7504,8 +7509,10 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.frame += 1u64
         sim_flush_pending_entities_locked(mut st)
-        let now_frame: u64 = st.frame
-        sim_purge_expired_chunk_tickets_locked(mut st, now_frame)
+        if !st.split_ticket_clock {
+            let now_frame: u64 = st.frame
+            sim_purge_expired_chunk_tickets_locked(mut st, now_frame)
+        }
         if st.dt > 0.0f32 && std.f32.is_finite(st.dt) {
             let step_ns: f64 = st.dt.to_f64() * 1000000000.0f64
             let add_ns: u64 = if step_ns >= SIM_MAX_STEP_NS {
@@ -7610,8 +7617,56 @@ pub fn sim_advance_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.client_vfx.spawned_this_tick = 0u32
         sim_prune_player_inv_sessions_locked(mut st)
         sim_tick_item_cooldowns_locked(mut st)
+        if st.split_ticket_clock {
+            st.ticket_tick = std.u64.saturating_add(st.ticket_tick, 1u64)
+            let tnow: u64 = st.ticket_tick
+            sim_purge_expired_chunk_tickets_locked(mut st, tnow)
+        }
     })
     sim_advance_frame(s)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_ticket_now_locked(st: SimState) -> u64 {
+    if st.split_ticket_clock { st.ticket_tick } else { st.frame }
+}
+
+/// Enables or disables independent server-tick clocking for `SimHost` chunk tickets.
+///
+/// Defaults to `false`, where `sim_advance_frame` advances both render frames and chunk-ticket
+/// deadlines. When `true`, `WorldWrite.chunk_ticket` and `WorldWrite.chunk_ticket_ticking`
+/// deadlines advance and expire only on `sim_advance_tick`, staying stable across any number of
+/// `sim_advance_frame` render steps. Toggling preserves remaining lifetimes on active leases.
+@budget(max_heap_allocs: 0)
+pub fn sim_set_split_ticket_clock(s: std.sync.Shared<std.sync.Mutex<SimState>>, enabled: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if st.split_ticket_clock == enabled {
+            return
+        }
+        if enabled {
+            st.ticket_tick = st.frame
+            st.split_ticket_clock = true
+        } else {
+            let old_now: u64 = st.ticket_tick
+            let new_now: u64 = st.frame
+            let i: u64 = 0u64
+            while i < st.block_policy.chunk_tickets.len() {
+                let exp: u64 = st.block_policy.chunk_tickets[i].expires_at
+                let rem: u64 = if exp > old_now { exp - old_now } else { 0u64 }
+                st.block_policy.chunk_tickets[i].expires_at = std.u64.saturating_add(new_now, rem)
+                i += 1u64
+            }
+            let j: u64 = 0u64
+            while j < st.block_policy.ticking_chunk_tickets.len() {
+                let exp: u64 = st.block_policy.ticking_chunk_tickets[j].expires_at
+                let rem: u64 = if exp > old_now { exp - old_now } else { 0u64 }
+                st.block_policy.ticking_chunk_tickets[j].expires_at = std.u64.saturating_add(new_now, rem)
+                j += 1u64
+            }
+            st.split_ticket_clock = false
+        }
+        st.loaded_chunks_epoch += 1u64
+    })
 }
 
 /// One simulated `(vehicle, rider, seat)` riding link inside `SimState`.

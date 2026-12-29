@@ -1727,14 +1727,14 @@ pub fn sim_is_chunk_ticketed(
     cz: i32,
 ) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-        sim_is_chunk_ticketed_locked(st.block_policy, st.frame, dim, cx, cz)
+        sim_is_chunk_ticketed_locked(st.block_policy, sim_ticket_now_locked(st), dim, cx, cz)
     })
 }
 
 /// Returns the number of unexpired per-slot temporary chunk tickets across all dimensions on `SimHost`.
 pub fn sim_chunk_ticket_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
     std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
-        let now: u64 = st.frame
+        let now: u64 = sim_ticket_now_locked(st)
         let n: u64 = 0u64
         let i: u64 = 0u64
         while i < st.block_policy.chunk_tickets.len() {
@@ -2571,14 +2571,14 @@ pub fn sim_is_chunk_ticketed_ticking(
     cz: i32,
 ) -> bool {
     std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-        sim_is_chunk_ticketed_ticking_locked(st.block_policy, st.frame, dim, cx, cz)
+        sim_is_chunk_ticketed_ticking_locked(st.block_policy, sim_ticket_now_locked(st), dim, cx, cz)
     })
 }
 
 /// Returns the number of unexpired per-slot ticking chunk tickets across all dimensions on `SimHost`.
 pub fn sim_ticking_chunk_ticket_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
     std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
-        let now: u64 = st.frame
+        let now: u64 = sim_ticket_now_locked(st)
         let n: u64 = 0u64
         let i: u64 = 0u64
         while i < st.block_policy.ticking_chunk_tickets.len() {
@@ -2594,7 +2594,7 @@ pub fn sim_ticking_chunk_ticket_count(s: std.sync.Shared<std.sync.Mutex<SimState
 /// Returns the total `(2 * radius + 1)^2` chunk-budget used by unexpired ticking chunk tickets on `SimHost`.
 pub fn sim_ticking_chunk_ticket_chunks(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
     std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
-        let now: u64 = st.frame
+        let now: u64 = sim_ticket_now_locked(st)
         let n: u64 = 0u64
         let i: u64 = 0u64
         while i < st.block_policy.ticking_chunk_tickets.len() {

@@ -1468,7 +1468,7 @@ priv fn sim_loaded_chunks_cached_locked(mut st: SimState, dim: i32, offset: u32,
     if dim_idx.is_none() && total_t == 0u64 {
         return 0u32
     }
-    let now: u64 = st.frame
+    let now: u64 = sim_ticket_now_locked(st)
     if !sim_loaded_chunks_cache_matches(st, dim, now) {
         let (lc_len, fc_len): (u64, u64) = if dim_idx is .Some(idx) {
             (st.dims[idx].loaded_chunks.len(), st.dims[idx].forced_chunks.len())
@@ -1498,7 +1498,7 @@ pub fn sim_loaded_chunks_locked(st: SimState, dim: i32, offset: u32, mut out: [C
     if dim_idx.is_none() && total_t == 0u64 {
         return 0u32
     }
-    let now: u64 = st.frame
+    let now: u64 = sim_ticket_now_locked(st)
     if sim_loaded_chunks_cache_matches(st, dim, now) {
         return sim_fill_loaded_chunks_page(st, dim, st.loaded_chunks_cache_keys.view_of(), offset, mut out)
     }
@@ -1979,7 +1979,7 @@ priv fn sim_apply_chunk_ticket_with_events_locked(
     ticks: u32,
     ticking: bool,
 ) -> bool {
-    let now: u64 = st.frame
+    let now: u64 = sim_ticket_now_locked(st)
     let slot: u32 = st.active_mod_slot.to_u32()
     sim_purge_expired_chunk_tickets_locked(mut st, now)
     if ticks == 0u32 {

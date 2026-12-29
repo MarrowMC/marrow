@@ -999,6 +999,81 @@ test "issue_2428_sim_set_blocks_remaining_prefix_and_retry" {
     }
 }
 
+test "issue_2624_sim_split_ticket_clock_independent_of_render_frames" {
+    // 1. Paused server with 220 render frames preserves both plain and ticking leases in split-clock mode.
+    let s = sim_new()
+    defer sim_close(move s)
+    let info: WorldInfo = world_info_empty()
+    info.min_y = -64i32
+    info.height = 384i32
+    info.game_time = 43i64
+    sim_set_world_info(s, 0i32, info)
+    sim_set_split_ticket_clock(s, true)
+    provide { SimHost(s) } {
+        assert WorldWrite.chunk_ticket(0i32, 9i32, 8i32, 1u8, 220u32)
+        assert WorldWrite.chunk_ticket_ticking(0i32, 32i32, 24i32, 1u8, 20u32)
+        for _ in 0u32..220u32 {
+            sim_advance_frame(s)
+        }
+        let .Some(now) = WorldRead.world_info(0i32) else { assert false; return }
+        assert now.game_time == 43i64
+        assert WorldRead.is_loaded(0i32, 9i32, 8i32)
+        assert WorldRead.is_loaded(0i32, 32i32, 24i32)
+        assert sim_chunk_ticket_count(s) == 1u64
+        assert sim_ticking_chunk_ticket_count(s) == 1u64
+        assert sim_ticking_chunk_ticket_chunks(s) == 9u64
+        // Toggling back to combined mode preserves remaining lifetime (does not abruptly expire).
+        sim_set_split_ticket_clock(s, false)
+        assert WorldRead.is_loaded(0i32, 32i32, 24i32)
+        for _ in 0u32..19u32 { sim_advance_frame(s) }
+        assert WorldRead.is_loaded(0i32, 32i32, 24i32)
+        sim_advance_frame(s)
+        assert !WorldRead.is_loaded(0i32, 32i32, 24i32)
+        assert WorldRead.is_loaded(0i32, 9i32, 8i32)
+    }
+
+    // 2. Identical renewal, loaded coverage, and LOAD/UNLOAD trace with 0, 1, and 8 render frames per tick.
+    let expected_trace: Vec<u32> = Vec.new<u32>()
+    for fpt in [0u32, 1u32, 8u32] {
+        let sf = sim_new()
+        defer sim_close(move sf)
+        sim_set_split_ticket_clock(sf, true)
+        let trace: Vec<u32> = Vec.new<u32>()
+        provide { SimHost(sf) } {
+            let ev: [ChunkEvent; 8] = [chunk_event_empty(); 8]
+            let cursor: u64 = 0u64
+            assert WorldWrite.chunk_ticket(0i32, 1i32, 2i32, 0u8, 2u32)
+            assert WorldWrite.chunk_ticket_ticking(0i32, 5i32, 6i32, 0u8, 3u32)
+            for tick in 0u32..6u32 {
+                for _ in 0u32..fpt { sim_advance_frame(sf) }
+                if tick == 1u32 {
+                    // Renew plain ticket at tick 1 for 3 more ticks (expires at tick 4).
+                    assert WorldWrite.chunk_ticket(0i32, 1i32, 2i32, 0u8, 3u32)
+                }
+                let n: u32 = WorldRead.chunk_events(cursor, mut ev)
+                if n > 0u32 { cursor = ev[(n - 1u32).to_u64()].seq }
+                let bits: u32 = (if WorldRead.is_loaded(0i32, 1i32, 2i32) { 1u32 } else { 0u32 })
+                    | (if WorldRead.is_loaded(0i32, 5i32, 6i32) { 2u32 } else { 0u32 })
+                    | (n << 4u32)
+                trace.push(bits)
+                sim_advance_tick(sf)
+            }
+            assert !WorldRead.is_loaded(0i32, 1i32, 2i32)
+            assert !WorldRead.is_loaded(0i32, 5i32, 6i32)
+        }
+        if fpt == 0u32 {
+            expected_trace = move trace
+        } else {
+            assert trace.len() == expected_trace.len()
+            let k: u64 = 0u64
+            while k < trace.len() {
+                assert trace[k] == expected_trace[k]
+                k += 1u64
+            }
+        }
+    }
+}
+
 test "issue_2099_sim_reserve_event_journals_zero_alloc_block_writes" {
     let s = sim_new()
 
