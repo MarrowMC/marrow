@@ -2826,7 +2826,7 @@ pub fn exclusions(ctx: UiContext) -> layout.ExclusionSet {
         i += 1u64
     }
     let pn: u64 = ctx.prev_excl_count.to_u64()
-    if pn > 0u64 {
+    if pn > 0u64 && out.count < layout.MAX_EXCLUSIONS {
         let cur_owner: u64 = excl_owner_hash(ctx.owner_mod)
         let cur_owners: [u64] = ctx.excl_owners.view_of()
         let prev_cap: u64 = if ctx.prev_excl_rects.len() < ctx.prev_excl_owners.len() {
@@ -2836,7 +2836,7 @@ pub fn exclusions(ctx: UiContext) -> layout.ExclusionSet {
         }
         let lim: u64 = if pn < prev_cap { pn } else { prev_cap }
         let pi: u64 = 0u64
-        while pi < lim {
+        while pi < lim && out.count < layout.MAX_EXCLUSIONS {
             let po: u64 = ctx.prev_excl_owners[pi]
             if po != 0u64 && po != cur_owner && !excl_has_owner(cur_owners, n, po) {
                 let _: bool = layout.ExclusionSet.push(mut out, ctx.prev_excl_rects[pi])

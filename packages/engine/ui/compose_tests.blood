@@ -1520,3 +1520,45 @@ test "issue_3270_scale_rgba8_nn_byte_identical_across_shapes_and_extra_bytes" {
     assert slot >= 0i32 && ctx.item_pending_uploads.len() == 1u64
     assert std.bytes.eq(ctx.item_pending_uploads[0u64].pixels.view_of(), buf64.view_of()[0u64..16384u64])
 }
+
+test "issue_3295_exclusions_stops_when_full_preserving_order" {
+    let ctx: UiContext = UiContext.new()
+    // Frame 1: unnamed owner, calling owner ("caller"), repeated owner ("mod_0"), and 4 distinct prior owners.
+    begin_frame(mut ctx, 640i32, 360i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    set_owner_mod(mut ctx, "")
+    register_exclusion(mut ctx, marrow.rect(100.0f32, 9.0f32, 2.0f32, 2.0f32))
+    set_owner_mod(mut ctx, "caller")
+    register_exclusion(mut ctx, marrow.rect(101.0f32, 9.0f32, 2.0f32, 2.0f32))
+    set_owner_mod(mut ctx, "mod_0")
+    register_exclusion(mut ctx, marrow.rect(102.0f32, 9.0f32, 2.0f32, 2.0f32))
+    for i in 0u64..4u64 {
+        set_owner_mod(mut ctx, "prior_${i}")
+        register_exclusion(mut ctx, marrow.rect((200u64 + i).to_f32(), 2.0f32, 2.0f32, 2.0f32))
+    }
+
+    // Frame 2 with 0 current rects: gets mod_0 + prior_0..3 (5 rects, skipping unnamed and caller).
+    begin_frame(mut ctx, 640i32, 360i32, 1.0f32, 0.0f32, 0.0f32, false, false, 0.0f32)
+    set_owner_mod(mut ctx, "caller")
+    let s0: layout.ExclusionSet = exclusions(ctx)
+    assert layout.ExclusionSet.len(s0) == 5u32
+    assert s0.rects[0u64].x == 102.0f32 && s0.rects[1u64].x == 200.0f32 && s0.rects[4u64].x == 203.0f32
+
+    // Add 63 current rects (mod_0..mod_62): only the first eligible prior rect (prior_0, x=200) fills slot 63.
+    for i in 0u64..63u64 {
+        set_owner_mod(mut ctx, "mod_${i}")
+        register_exclusion(mut ctx, marrow.rect(i.to_f32(), 1.0f32, 1.0f32, 1.0f32))
+    }
+    set_owner_mod(mut ctx, "caller")
+    let s63: layout.ExclusionSet = exclusions(ctx)
+    assert layout.ExclusionSet.len(s63) == layout.MAX_EXCLUSIONS
+    assert s63.rects[62u64].x == 62.0f32 && s63.rects[62u64].y == 1.0f32
+    assert s63.rects[63u64].x == 200.0f32 && s63.rects[63u64].y == 2.0f32
+
+    // Add 64th current rect: output is full of current rects only.
+    set_owner_mod(mut ctx, "mod_63")
+    register_exclusion(mut ctx, marrow.rect(63.0f32, 1.0f32, 1.0f32, 1.0f32))
+    set_owner_mod(mut ctx, "caller")
+    let s64: layout.ExclusionSet = exclusions(ctx)
+    assert layout.ExclusionSet.len(s64) == layout.MAX_EXCLUSIONS
+    assert s64.rects[63u64].x == 63.0f32 && s64.rects[63u64].y == 1.0f32
+}
