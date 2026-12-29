@@ -908,6 +908,19 @@ pub fn find_safe_pad(
         return .None
     }
 
+    // Fast path: a valid pad at the exact preferred coordinate has squared distance 0,
+    // so no other candidate can beat or tie it.
+    if prefer_x < sx && prefer_z < sz && prefer_y >= y_lo && prefer_y <= y_hi {
+        let pref_base_y: u64 = prefer_y.to_u64() * plane
+        let pref_row: u64 = prefer_z.to_u64() * sx64 + prefer_x.to_u64()
+        if solid[pref_base_y - plane + pref_row] != 0u8
+            && solid[pref_base_y + pref_row] == 0u8
+            && solid[pref_base_y + plane + pref_row] == 0u8
+        {
+            return .Some((prefer_x, prefer_y, prefer_z))
+        }
+    }
+
     let found: bool = false
     let best_hi: u64 = 0u64
     let best_lo: u64 = 0u64

@@ -1402,3 +1402,30 @@ test "portal_cache_grid_threshold_weights_probe_and_chain_cost" {
     assert !should_use_spatial_grid(1000u64, 0u64, 1u64, 1u64)
     assert !should_use_spatial_grid(U64_MAX_VAL, 1u64, 1u64, 1u64)
 }
+
+test "find_safe_pad_exact_preferred_fast_path_and_fallbacks" {
+    let sx: u32 = 5u32
+    let sy: u32 = 6u32
+    let sz: u32 = 5u32
+    let solid: Vec<u8> = Vec.filled<u8>((sx * sy * sz).to_u64(), 0u8)
+    // Solid floor at y = 1 (so y = 2 is valid) and at (1, 0, 2) (so (1, 1, 2) is valid).
+    solid[voxel_index_yzx(2u32, 1u32, 2u32, sx, sz)] = 1u8
+    solid[voxel_index_yzx(1u32, 0u32, 2u32, sx, sz)] = 1u8
+
+    // Exact preferred hit returns immediately.
+    assert find_safe_pad(solid.view_of(), sx, sy, sz, 2u32, 2u32, 2u32, 1u32, 4u32) == .Some((2u32, 2u32, 2u32))
+    // Preferred Y outside [min_y_pad, max_y_pad] must not bypass the Y constraint.
+    assert find_safe_pad(solid.view_of(), sx, sy, sz, 2u32, 2u32, 2u32, 1u32, 1u32) == .Some((1u32, 1u32, 2u32))
+    // Blocked headroom falls back to the nearest valid pad.
+    solid[voxel_index_yzx(2u32, 3u32, 2u32, sx, sz)] = 1u8
+    assert find_safe_pad(solid.view_of(), sx, sy, sz, 2u32, 2u32, 2u32, 1u32, 4u32) == .Some((1u32, 1u32, 2u32))
+    // Blocked feet falls back cleanly.
+    solid[voxel_index_yzx(2u32, 3u32, 2u32, sx, sz)] = 0u8
+    solid[voxel_index_yzx(2u32, 2u32, 2u32, sx, sz)] = 1u8
+    assert find_safe_pad(solid.view_of(), sx, sy, sz, 2u32, 2u32, 2u32, 1u32, 4u32) == .Some((2u32, 3u32, 2u32))
+    // Out-of-bounds preferred coordinates still validate cleanly and fall back.
+    assert find_safe_pad(solid.view_of(), sx, sy, sz, 99u32, 0u32, 99u32, 1u32, 4u32).is_some()
+    // Short slice is still rejected even when preferred coordinates look in-range.
+    let short: [u8; 4] = [1u8, 0u8, 0u8, 0u8]
+    assert find_safe_pad(short, sx, sy, sz, 2u32, 2u32, 2u32, 1u32, 4u32).is_none()
+}
