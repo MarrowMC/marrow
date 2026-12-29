@@ -530,11 +530,11 @@ pub fn decode_mesh_upload_v32_req(src: [u8]) -> Option<(u64, Vec<u8>, Vec<u32>, 
     let v_end: u64 = v_start + vb
     let verts: Vec<u8> = copy_slice_to_vec(src[v_start..v_end])
     let r: prim.ByteReader = prim.ByteReader.new(src[v_end..src.len()])
-    let indices: Vec<u32> = Vec.with_capacity<u32>(ic)
+    let indices: Vec<u32> = Vec.filled<u32>(ic, 0u32)
     let i: u64 = 0u64
     while i < ic {
         let .Some(idx) = r.read_u32_le() else { return .None }
-        indices.push(idx)
+        indices[i] = idx
         i += 1u64
     }
     .Some((asset_hash, move verts, move indices, flags))

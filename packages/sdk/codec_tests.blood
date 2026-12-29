@@ -986,3 +986,33 @@ test "upload limits are inclusive" {
     assert !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MIN, 0u64)
     assert !component_intern_args_valid(COMPONENT_BLOOD_META_ID_MIN, COMPONENT_INTERN_MAX_BYTES + 1u64)
 }
+
+test "issue_3878_decode_mesh_upload_v32_req_presized_indices_roundtrip" {
+    let verts: Vec<u8> = Vec.filled<u8>(96u64, 0u8)
+    let vi: u64 = 0u64
+    while vi < 96u64 {
+        verts[vi] = ((vi * 19u64 + 5u64) & 0xFFu64).to_u8()
+        vi += 1u64
+    }
+    let idxs: Vec<u32> = Vec.filled<u32>(300u64, 0u32)
+    let ii: u64 = 0u64
+    while ii < 300u64 {
+        idxs[ii] = if ii == 0u64 { 0u32 } else if ii == 299u64 { 0xDEAD_BEEFu32 } else { (ii * 0x0102_03u64).to_u32() }
+        ii += 1u64
+    }
+    let enc: Vec<u8> = encode_mesh_upload_v32_req(0xCAFE_BABEu64, verts.view_of(), idxs.view_of(), 7u32)
+    let .Some((dh, dv, di, df)) = decode_mesh_upload_v32_req(enc.view_of()) else { assert false; return }
+    assert dh == 0xCAFE_BABEu64 && df == 7u32
+    assert dv == verts && di == idxs
+
+    // Truncated by 1 byte or extended by 1 trailing byte is rejected.
+    assert decode_mesh_upload_v32_req(enc.view_of()[0u64..(enc.len() - 1u64)]) is .None
+    enc.push(0u8)
+    assert decode_mesh_upload_v32_req(enc.view_of()) is .None
+
+    // Empty index slice still decodes cleanly when header matches.
+    let no_idx: [u32; 0] = []
+    let enc0: Vec<u8> = encode_mesh_upload_v32_req(1u64, verts.view_of(), no_idx, 0u32)
+    let .Some((_, _, di0, _)) = decode_mesh_upload_v32_req(enc0.view_of()) else { assert false; return }
+    assert di0.is_empty()
+}
