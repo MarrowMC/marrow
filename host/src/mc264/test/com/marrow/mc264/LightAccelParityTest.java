@@ -1867,10 +1867,74 @@ public final class LightAccelParityTest {
             for (int y = 16; y <= 31; y++) {
                 SectionPos.aroundAndAtBlockPos(15, y, 0, stripExpected::add);
             }
-            LongOpenHashSet stripActual = new LongOpenHashSet();
+            final class CountingAffSet extends LongOpenHashSet {
+                private static final long serialVersionUID = 1L;
+                int adds;
+                @Override public boolean add(long k) { adds++; return super.add(k); }
+            }
+            CountingAffSet stripActual = new CountingAffSet();
             sc.clearCaches();
-            sc.markAffectedStrip(stripActual, SectionPos.asLong(0, 1, 0), 15, 0, 16, 31, true);
-            check(stripActual.equals(stripExpected), "markAffectedStrip edge column matches SectionPos");
+            int stripSlot = LightAccelRuntime.EngineScratch.secSlot(0, 1, 0);
+            long stripSk = SectionPos.asLong(0, 1, 0);
+            sc.secKey[stripSlot] = stripSk;
+            sc.secUsed[sc.secUsedCount++] = (short) stripSlot;
+            sc.markAffectedStrip(stripActual, stripSlot, stripSk, 15, 0, 16, 31, true);
+            check(stripActual.equals(stripExpected) && stripActual.adds == stripExpected.size(),
+                "markAffectedStrip edge column matches SectionPos with zero duplicate adds");
+
+            // #3584: Coalesce repeated strip and single-block markings through secAffMask[s]
+            // across positive/negative sections, partial strips, corners, interleaving, and
+            // multi-pass clearCaches() / slot eviction.
+            for (int[] sec : new int[][] { { 0, 1, 0 }, { -2, -1, -3 } }) {
+                int sx = sec[0], sy = sec[1], sz = sec[2];
+                int bx = sx << 4, by = sy << 4, bz = sz << 4;
+                long sk = SectionPos.asLong(sx, sy, sz);
+                for (int side : new int[] { 1, 14, 16 }) {
+                    int lo = (16 - side) / 2, hi = lo + side;
+                    LongOpenHashSet exp = new LongOpenHashSet();
+                    CountingAffSet act = new CountingAffSet();
+                    sc.clearCaches();
+                    int slot = LightAccelRuntime.EngineScratch.secSlot(sx, sy, sz);
+                    sc.secKey[slot] = sk;
+                    sc.secUsed[sc.secUsedCount++] = (short) slot;
+                    for (int lz = lo; lz < hi; lz++) {
+                        for (int lx = lo; lx < hi; lx++) {
+                            boolean edge = lx == 0 || lx == 15 || lz == 0 || lz == 15;
+                            sc.markAffectedStrip(act, slot, sk, bx + lx, bz + lz, by, by + 15, edge);
+                            SectionPos.aroundAndAtBlockPos(bx + lx, by, bz + lz, exp::add);
+                            SectionPos.aroundAndAtBlockPos(bx + lx, by + 15, bz + lz, exp::add);
+                        }
+                    }
+                    int want = side == 16 ? 27 : 3;
+                    check(act.equals(exp) && act.size() == want && act.adds == want,
+                        "strip coalesce side=" + side + " sec=(" + sx + "," + sy + "," + sz + ") adds=" + act.adds);
+                }
+                // Partial strips interleaved with single-block markAffected on the same slot.
+                LongOpenHashSet pExp = new LongOpenHashSet();
+                CountingAffSet pAct = new CountingAffSet();
+                sc.clearCaches();
+                int slot = LightAccelRuntime.EngineScratch.secSlot(sx, sy, sz);
+                sc.secKey[slot] = sk;
+                sc.secUsed[sc.secUsedCount++] = (short) slot;
+                int[][] spans = { { 5, 5, 3, 10 }, { 5, 5, 0, 5 }, { 0, 5, 12, 15 }, { 15, 15, 0, 0 }, { 0, 15, 15, 15 } };
+                for (int[] sp : spans) {
+                    int x = bx + sp[0], z = bz + sp[1], yLo = by + sp[2], yHi = by + sp[3];
+                    boolean edge = sp[0] == 0 || sp[0] == 15 || sp[1] == 0 || sp[1] == 15;
+                    sc.markAffectedStrip(pAct, slot, sk, x, z, yLo, yHi, edge);
+                    sc.markAffected(pAct, slot, sk, x, yLo, z);
+                    sc.markAffected(pAct, slot, sk, x, yHi, z);
+                    for (int y = yLo; y <= yHi; y++) {
+                        SectionPos.aroundAndAtBlockPos(x, y, z, pExp::add);
+                    }
+                }
+                check(pAct.equals(pExp) && pAct.adds == pExp.size(),
+                    "partial strips + markAffected parity with zero duplicate adds");
+                // Simulated eviction resets secAffMask[slot] and re-populates a fresh set.
+                sc.secAffMask[slot] = 0;
+                CountingAffSet afterEvict = new CountingAffSet();
+                sc.markAffectedStrip(afterEvict, slot, sk, bx + 5, bz + 5, by, by + 15, false);
+                check(afterEvict.size() == 3 && afterEvict.adds == 3, "evicted slot re-adds all 3 neighbors");
+            }
 
             // #3097: scanBlockEmitBits packed-word scan matches voxel-by-voxel order for 5..8 bits,
             // skips unused trailing lanes in the final word, and handles emissive palette entry 0.

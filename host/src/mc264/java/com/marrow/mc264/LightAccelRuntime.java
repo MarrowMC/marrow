@@ -1483,13 +1483,6 @@ public final class LightAccelRuntime {
         private int nodesTrimGrace;
         private int skyColsTrimGrace;
         private int fifoLowOccStreak;
-        long lastAffectedSec = Long.MIN_VALUE;
-        int lastBx0 = Integer.MIN_VALUE;
-        int lastBx1;
-        int lastBy0;
-        int lastBy1;
-        int lastBz0;
-        int lastBz1;
 
         LongOpenHashSet updatedSkyCols;
         int[] skyPropHeights;
@@ -1540,8 +1533,6 @@ public final class LightAccelRuntime {
                     occVal[s] = 0;
                 }
             }
-            lastAffectedSec = Long.MIN_VALUE;
-            lastBx0 = Integer.MIN_VALUE;
             decH = 0;
             decT = 0;
             incH = 0;
@@ -2103,24 +2094,32 @@ public final class LightAccelRuntime {
             return c.getBlockState(pos.set(x, y, z));
         }
 
-        private void addAroundBlockPos(LongSet affected, int x, int y, int z) {
-            int sx0 = (x - 1) >> 4, sx1 = (x + 1) >> 4;
-            int sy0 = (y - 1) >> 4, sy1 = (y + 1) >> 4;
-            int sz0 = (z - 1) >> 4, sz1 = (z + 1) >> 4;
-            if (sx0 == lastBx0 && sx1 == lastBx1 && sy0 == lastBy0 && sy1 == lastBy1
-                && sz0 == lastBz0 && sz1 == lastBz1) {
-                return;
-            }
-            lastBx0 = sx0; lastBx1 = sx1;
-            lastBy0 = sy0; lastBy1 = sy1;
-            lastBz0 = sz0; lastBz1 = sz1;
-            for (int sy = sy0; sy <= sy1; sy++) {
-                for (int sz = sz0; sz <= sz1; sz++) {
-                    for (int sx = sx0; sx <= sx1; sx++) {
-                        affected.add(SectionPos.asLong(sx, sy, sz));
+        /**
+         * Inserts every unmarked neighbor section in {@code [x0..x1] x [y0..y1] x [z0..z1]}
+         * (where {@code 0/1/2} represent offsets {@code -1/0/+1} from {@code (sx, sy, sz)}) into
+         * {@code affected} and records each inserted offset in {@link #secAffMask}{@code [s]}.
+         * Because every caller's box contains {@code (1, 1, 1)}, {@code secAffMask[s]} stays
+         * downward-closed toward the center bit {@code 13}, so testing the extreme offset bit(s)
+         * suffices to prove all enclosed neighbors are already present.
+         */
+        private void addAffectedBox(
+            LongSet affected, int s, int sx, int sy, int sz,
+            int x0, int x1, int y0, int y1, int z0, int z1, int mask
+        ) {
+            for (int ix = x0; ix <= x1; ix++) {
+                int bx = ix * 9;
+                for (int iy = y0; iy <= y1; iy++) {
+                    int bxy = bx + iy * 3;
+                    for (int iz = z0; iz <= z1; iz++) {
+                        int bit = 1 << (bxy + iz);
+                        if ((mask & bit) == 0) {
+                            mask |= bit;
+                            affected.add(SectionPos.asLong(sx + ix - 1, sy + iy - 1, sz + iz - 1));
+                        }
                     }
                 }
             }
+            secAffMask[s] = mask;
         }
 
         void markAffected(LongSet affected, int s, long k, int x, int y, int z) {
@@ -2135,29 +2134,44 @@ public final class LightAccelRuntime {
         }
 
         private void markAffectedMiss(LongSet affected, int s, long k, int x, int y, int z, int bit) {
-            secAffMask[s] |= bit;
             if (bit == (1 << 13)) {
+                secAffMask[s] |= bit;
                 affected.add(k);
-                lastAffectedSec = k;
-            } else {
-                addAroundBlockPos(affected, x, y, z);
-                lastAffectedSec = k;
+                return;
             }
+            int lx = x & 15, ly = y & 15, lz = z & 15;
+            addAffectedBox(
+                affected, s, x >> 4, y >> 4, z >> 4,
+                (lx == 0) ? 0 : 1, (lx == 15) ? 2 : 1,
+                (ly == 0) ? 0 : 1, (ly == 15) ? 2 : 1,
+                (lz == 0) ? 0 : 1, (lz == 15) ? 2 : 1,
+                secAffMask[s]);
         }
 
-        void markAffectedStrip(LongSet affected, long sk, int x, int z, int yLo, int yHi, boolean onEdgeXZ) {
-            if (!onEdgeXZ && (yLo & 15) > 0 && (yHi & 15) < 15) {
-                if (sk != lastAffectedSec) {
+        void markAffectedStrip(
+            LongSet affected, int s, long sk, int x, int z, int yLo, int yHi, boolean onEdgeXZ
+        ) {
+            int mask = secAffMask[s];
+            int y0 = ((yLo & 15) == 0) ? 0 : 1;
+            int y1 = ((yHi & 15) == 15) ? 2 : 1;
+            if (!onEdgeXZ && y0 == 1 && y1 == 1) {
+                if ((mask & (1 << 13)) == 0) {
+                    secAffMask[s] = mask | (1 << 13);
                     affected.add(sk);
-                    lastAffectedSec = sk;
                 }
-            } else {
-                addAroundBlockPos(affected, x, yLo, z);
-                if (yHi != yLo) {
-                    addAroundBlockPos(affected, x, yHi, z);
-                }
-                lastAffectedSec = sk;
+                return;
             }
+            int lx = x & 15, lz = z & 15;
+            int x0 = (lx == 0) ? 0 : 1, x1 = (lx == 15) ? 2 : 1;
+            int z0 = (lz == 0) ? 0 : 1, z1 = (lz == 15) ? 2 : 1;
+            int cx = (x0 == 0) ? 0 : x1;
+            int cz = (z0 == 0) ? 0 : z1;
+            int base = cx * 9 + cz;
+            int need = (1 << (base + y0 * 3)) | (1 << (base + y1 * 3));
+            if ((mask & need) == need) {
+                return;
+            }
+            addAffectedBox(affected, s, x >> 4, yLo >> 4, z >> 4, x0, x1, y0, y1, z0, z1, mask);
         }
     }
 
@@ -3398,7 +3412,7 @@ public final class LightAccelRuntime {
                     for (int ry = yTop; ry >= secBot; ry--) {
                         int val = (wb != null) ? getNibble(wb, lx, ry & 15, lz) : rdl.get(lx, ry & 15, lz);
                         if (val != 15) {
-                            if (touched) sc.markAffectedStrip(affected, rsk, x, z, ry + 1, yTop, onEdgeXZ);
+                            if (touched) sc.markAffectedStrip(affected, rs, rsk, x, z, ry + 1, yTop, onEdgeXZ);
                             break remLoop;
                         }
                         if (wb == null) wb = sc.ensureWritable(updMap, cow, changed, rs, rsk);
@@ -3407,7 +3421,7 @@ public final class LightAccelRuntime {
                         sc.pushDec(BlockPos.asLong(x, ry, z),
                             (ry == startY) ? BfsConstants.REMOVE_TOP_SKY_SOURCE_ENTRY : BfsConstants.REMOVE_SKY_SOURCE_ENTRY);
                     }
-                    if (touched) sc.markAffectedStrip(affected, rsk, x, z, secBot, yTop, onEdgeXZ);
+                    if (touched) sc.markAffectedStrip(affected, rs, rsk, x, z, secBot, yTop, onEdgeXZ);
                 }
                 rsy--;
             }
@@ -3450,7 +3464,7 @@ public final class LightAccelRuntime {
                             ? 0
                             : (wb != null ? getNibble(wb, lx, ay & 15, lz) : adl.get(lx, ay & 15, lz));
                         if (val == 15) {
-                            if (touched) sc.markAffectedStrip(affected, ask, x, z, yStart, ay - 1, onEdgeXZ);
+                            if (touched) sc.markAffectedStrip(affected, as, ask, x, z, yStart, ay - 1, onEdgeXZ);
                             break addLoop;
                         }
                         if (wb == null) wb = sc.ensureWritable(updMap, cow, changed, as, ask);
@@ -3460,7 +3474,7 @@ public final class LightAccelRuntime {
                             sc.pushInc(BlockPos.asLong(x, ay, z), BfsConstants.ADD_SKY_SOURCE_ENTRY);
                         }
                     }
-                    if (touched) sc.markAffectedStrip(affected, ask, x, z, yStart, secTop, onEdgeXZ);
+                    if (touched) sc.markAffectedStrip(affected, as, ask, x, z, yStart, secTop, onEdgeXZ);
                 }
                 asy++;
             }
@@ -3776,7 +3790,7 @@ public final class LightAccelRuntime {
                     else sc.pushDec(BlockPos.asLong(nx, y0 + ly, nz), qEntry);
                 }
             }
-            sc.markAffectedStrip(affected, sk, nx, nz, y0, y0 + 15, onEdgeXZ);
+            sc.markAffectedStrip(affected, s, sk, nx, nz, y0, y0 + 15, onEdgeXZ);
         }
     }
 }
