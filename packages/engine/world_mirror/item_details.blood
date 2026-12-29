@@ -389,41 +389,12 @@ pub fn item_details_clear_owner(mut store: ItemDetailsStore, owner_id: u64, slot
 /// Strict RFC 3629 UTF-8 validator (rejects truncated sequences, overlongs, surrogates, and `> U+10FFFF`).
 @budget(max_heap_allocs: 0)
 pub fn mid1_is_valid_utf8(bytes: [u8]) -> bool {
-    let n: u64 = bytes.len()
-    let i: u64 = 0u64
-    while i < n {
-        let b0: u8 = bytes[i]
-        if b0 < 0x80u8 {
-            i += 1u64
-        } else if b0 >= 0xC2u8 && b0 <= 0xDFu8 {
-            if i + 1u64 >= n { return false }
-            let b1: u8 = bytes[i + 1u64]
-            if (b1 & 0xC0u8) != 0x80u8 { return false }
-            i += 2u64
-        } else if b0 >= 0xE0u8 && b0 <= 0xEFu8 {
-            if i + 2u64 >= n { return false }
-            let b1: u8 = bytes[i + 1u64]
-            let b2: u8 = bytes[i + 2u64]
-            if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 { return false }
-            if b0 == 0xE0u8 && b1 < 0xA0u8 { return false }
-            if b0 == 0xEDu8 && b1 >= 0xA0u8 { return false }
-            i += 3u64
-        } else if b0 >= 0xF0u8 && b0 <= 0xF4u8 {
-            if i + 3u64 >= n { return false }
-            let b1: u8 = bytes[i + 1u64]
-            let b2: u8 = bytes[i + 2u64]
-            let b3: u8 = bytes[i + 3u64]
-            if (b1 & 0xC0u8) != 0x80u8 || (b2 & 0xC0u8) != 0x80u8 || (b3 & 0xC0u8) != 0x80u8 {
-                return false
-            }
-            if b0 == 0xF0u8 && b1 < 0x90u8 { return false }
-            if b0 == 0xF4u8 && b1 >= 0x90u8 { return false }
-            i += 4u64
-        } else {
-            return false
-        }
+    try {
+        std.bytes.validate_utf8(bytes)?
+        true
+    } catch {
+        std.Malformed { .. } => false,
     }
-    true
 }
 
 @budget(max_heap_allocs: 0)
@@ -928,4 +899,56 @@ pub fn encode_mid1_set(
         p3 += 1u64
     }
     .Some(std.bytes.Bytes.into_vec(move b))
+}
+
+test "issue_2981_mid1_utf8_boundaries_and_split_segments" {
+    assert mid1_is_valid_utf8([])
+    assert mid1_is_valid_utf8([0x00u8, 0x41u8, 0x7Fu8])
+    let ascii: Vec<u8> = Vec.filled<u8>(32768u64, 0x61u8)
+    assert mid1_is_valid_utf8(ascii.view_of())
+    ascii[32767u64] = 0x80u8
+    assert !mid1_is_valid_utf8(ascii.view_of())
+
+    // Valid RFC 3629 boundary scalars: U+0080, U+07FF, U+0800, U+D7FF, U+E000, U+FFFF, U+10000, U+10FFFF.
+    assert mid1_is_valid_utf8([0xC2u8, 0x80u8])
+    assert mid1_is_valid_utf8([0xDFu8, 0xBFu8])
+    assert mid1_is_valid_utf8([0xE0u8, 0xA0u8, 0x80u8])
+    assert mid1_is_valid_utf8([0xEDu8, 0x9Fu8, 0xBFu8])
+    assert mid1_is_valid_utf8([0xEEu8, 0x80u8, 0x80u8])
+    assert mid1_is_valid_utf8([0xEFu8, 0xBFu8, 0xBFu8])
+    assert mid1_is_valid_utf8([0xF0u8, 0x90u8, 0x80u8, 0x80u8])
+    assert mid1_is_valid_utf8([0xF4u8, 0x8Fu8, 0xBFu8, 0xBFu8])
+    assert mid1_is_valid_utf8([0x61u8, 0xC3u8, 0xA9u8, 0xE2u8, 0x9Cu8, 0x93u8, 0xF0u8, 0x9Fu8, 0x98u8, 0x80u8, 0x7Au8])
+
+    // Lone/bad continuations, overlongs, surrogates, > U+10FFFF, and truncated sequences.
+    assert !mid1_is_valid_utf8([0x80u8])
+    assert !mid1_is_valid_utf8([0xBFu8])
+    assert !mid1_is_valid_utf8([0xC0u8, 0x80u8])
+    assert !mid1_is_valid_utf8([0xC1u8, 0xBFu8])
+    assert !mid1_is_valid_utf8([0xC2u8])
+    assert !mid1_is_valid_utf8([0xC2u8, 0x20u8])
+    assert !mid1_is_valid_utf8([0xE0u8, 0x80u8, 0x80u8])
+    assert !mid1_is_valid_utf8([0xE0u8, 0x9Fu8, 0xBFu8])
+    assert !mid1_is_valid_utf8([0xE2u8, 0x82u8])
+    assert !mid1_is_valid_utf8([0xE2u8, 0x28u8, 0xA1u8])
+    assert !mid1_is_valid_utf8([0xEDu8, 0xA0u8, 0x80u8])
+    assert !mid1_is_valid_utf8([0xEDu8, 0xBFu8, 0xBFu8])
+    assert !mid1_is_valid_utf8([0xF0u8, 0x80u8, 0x80u8, 0x80u8])
+    assert !mid1_is_valid_utf8([0xF0u8, 0x8Fu8, 0xBFu8, 0xBFu8])
+    assert !mid1_is_valid_utf8([0xF0u8, 0x90u8, 0x80u8])
+    assert !mid1_is_valid_utf8([0xF4u8, 0x90u8, 0x80u8, 0x80u8])
+    assert !mid1_is_valid_utf8([0xF5u8, 0x80u8, 0x80u8, 0x80u8])
+    assert !mid1_is_valid_utf8([0xFFu8])
+
+    // A valid 2-byte code point (U+00E9 = C3 A9) split across display_name and custom_name is rejected.
+    let .Some(rec) = encode_mid1_set(1u64, 0u32, 1u32, 0u32, 0u32, 0u32, 0u64, [], "a", "b", "", "", [], []) else {
+        assert false
+        return
+    }
+    let text_at: u64 = MID1_HEADER_BYTES + MID1_SET_FIXED_BYTES
+    rec[text_at] = 0xC3u8
+    rec[text_at + 1u64] = 0xA9u8
+    let st: ItemDetailsStore = ItemDetailsStore.new(4u64, 4096u64)
+    assert !item_details_apply_mid1(mut st, rec.view_of(), 1u32, false, true, 1u64)
+    assert item_details_len(st) == 0u64
 }
