@@ -746,6 +746,30 @@ priv fn rec_parse_sweep_endpoint(
     .Ok(ep)
 }
 
+priv fn rec_parse_sweep_mode(obj: std.json.Cursor, has_pos: bool, ctx: str) -> Result<RecordSweepMode, str> {
+    let mode: RecordSweepMode = if has_pos { .Teleport } else { .Look }
+    match e2e_opt_str_field(obj, "mode", ctx) {
+        .Ok(.Some(m)) => {
+            if m == "look" {
+                if has_pos {
+                    return .Err("${ctx}.mode: 'look' cannot interpolate position; use 'teleport' or omit mode")
+                }
+                mode = .Look
+            } else if m == "teleport" || m == "tp" {
+                if !has_pos {
+                    return .Err("${ctx}.mode: '${m}' requires start and end position")
+                }
+                mode = .Teleport
+            } else {
+                return .Err("${ctx}.mode: expected 'look' or 'teleport' (got '${m}')")
+            }
+        },
+        .Ok(.None) => (),
+        .Err(msg) => return .Err(msg.clone()),
+    }
+    .Ok(mode)
+}
+
 priv fn rec_parse_camera_sweep(
     obj: std.json.Cursor,
     timeout_ms: u64,
@@ -857,24 +881,8 @@ priv fn rec_parse_camera_sweep(
         return .Err("${ctx}: camera_sweep requires at least one of yaw, pitch, or pos")
     }
 
-    let mode: RecordSweepMode = if start_ep.has_pos { .Teleport } else { .Look }
-    match e2e_opt_str_field(obj, "mode", ctx) {
-        .Ok(.Some(m)) => {
-            if m == "look" {
-                if start_ep.has_pos {
-                    return .Err("${ctx}.mode: 'look' cannot interpolate position; use 'teleport' or omit mode")
-                }
-                mode = .Look
-            } else if m == "teleport" || m == "tp" {
-                if !start_ep.has_pos {
-                    return .Err("${ctx}.mode: '${m}' requires start and end position")
-                }
-                mode = .Teleport
-            } else {
-                return .Err("${ctx}.mode: expected 'look' or 'teleport' (got '${m}')")
-            }
-        },
-        .Ok(.None) => (),
+    let mode: RecordSweepMode = match rec_parse_sweep_mode(obj, start_ep.has_pos, ctx) {
+        .Ok(m) => m,
         .Err(msg) => return .Err(msg.clone()),
     }
 
@@ -1421,6 +1429,10 @@ priv fn rec_parse_keyframes_into(
     }
     if eps.len() < 2u64 {
         return .Err("${ctx}.keyframes: requires at least 2 keyframes")
+    }
+    let _mode: RecordSweepMode = match rec_parse_sweep_mode(obj, eps[0u64].has_pos, ctx) {
+        .Ok(m) => m,
+        .Err(msg) => return .Err(msg.clone()),
     }
     let segs: u64 = eps.len() - 1u64
     let parent_f: u64 = 0u64
@@ -4043,4 +4055,29 @@ test "issue_2543_record_preserves_source_step_index_after_keyframes" {
         },
         .Ok(_) => assert false,
     }
+}
+
+test "issue_2561_record_keyframe_sweep_validates_mode" {
+    let keymove: str = "{\"steps\":[{\"type\":\"camera_sweep\",\"mode\":\"look\",\"frames\":5,\"keyframes\":[{\"pos\":[1,64,1],\"yaw\":10},{\"pos\":[3,64,1],\"yaw\":30}]}]}"
+    match parse_record_scenario_json(keymove) {
+        .Err(msg) => assert msg.contains("scenario.steps[0].mode") && msg.contains("cannot interpolate position"),
+        .Ok(_) => assert false,
+    }
+    let badmode: str = "{\"steps\":[{\"type\":\"camera_sweep\",\"mode\":\"teleport\",\"frames\":5,\"keyframes\":[{\"yaw\":10},{\"yaw\":30}]}]}"
+    match parse_record_scenario_json(badmode) {
+        .Err(msg) => assert msg.contains("scenario.steps[0].mode") && msg.contains("requires start and end position"),
+        .Ok(_) => assert false,
+    }
+    let badtp: str = "{\"steps\":[{\"type\":\"camera_sweep\",\"mode\":\"tp\",\"frames\":5,\"keyframes\":[{\"yaw\":10},{\"yaw\":30}]}]}"
+    assert parse_record_scenario_json(badtp) is .Err
+    let bogus: str = "{\"steps\":[{\"type\":\"camera_sweep\",\"mode\":\"fly\",\"frames\":5,\"keyframes\":[{\"yaw\":10},{\"yaw\":30}]}]}"
+    assert parse_record_scenario_json(bogus) is .Err
+
+    let keylook: str = "{\"steps\":[{\"type\":\"camera_sweep\",\"mode\":\"look\",\"frames\":5,\"keyframes\":[{\"yaw\":10},{\"yaw\":30}]}]}"
+    let .Ok(sc_l) = parse_record_scenario_json(keylook) else { assert false; return }
+    assert sc_l.steps[0u64].sweep.mode == .Look
+
+    let keytp: str = "{\"steps\":[{\"type\":\"camera_sweep\",\"mode\":\"teleport\",\"frames\":5,\"keyframes\":[{\"pos\":[1,64,1]},{\"pos\":[3,64,1]}]}]}"
+    let .Ok(sc_t) = parse_record_scenario_json(keytp) else { assert false; return }
+    assert sc_t.steps[0u64].sweep.mode == .Teleport
 }
