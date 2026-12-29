@@ -1574,3 +1574,25 @@ test "decorate_ores_triangle_peak_is_symmetric" {
     assert h3[4u64] >= 1800u64 && h3[4u64] <= 2200u64
     assert h3[5u64] >= 800u64 && h3[5u64] <= 1200u64
 }
+
+test "issue_2566_write_mchk_header_rejects_unreadable_heights_without_mutating_out" {
+    let ok_w: ChunkWork = ChunkWork.new(-64i16, 384u16)
+    ok_w.set(0i32, 319i32, 0i32, 7u32)
+    let ok_out: [u8; 256] = [0xA5u8; 256]
+    assert ok_w.write_mchk_header(wire.MC_26_4_1, 0u32, mut ok_out)
+    let .Some(hdr) = read_mchk_header(ok_out) else { assert false; return }
+    assert hdr.height == 384u32 && hdr.section_non_empty[23u64] == 1u16
+
+    for h in [385u16, 400u16, 512u16, 1024u16] {
+        let w: ChunkWork = ChunkWork.new(-64i16, h)
+        w.set(0i32, h.to_i32() - 65i32, 0i32, 7u32)
+        assert w.get(0i32, h.to_i32() - 65i32, 0i32) == 7u32
+        let out: [u8; 256] = [0xA5u8; 256]
+        assert !w.write_mchk_header(wire.MC_26_4_1, 0u32, mut out)
+        let i: u64 = 0u64
+        while i < 256u64 {
+            assert out[i] == 0xA5u8
+            i += 1u64
+        }
+    }
+}

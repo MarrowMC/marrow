@@ -583,16 +583,41 @@ pub fn ChunkWork.section_non_empty_counts(w: ChunkWork) -> [u16; 24] {
     counts
 }
 
+@budget(max_heap_allocs: 0)
+priv fn mchk_header_bounds_ok(
+    min_y: i32,
+    height: u32,
+    overflow_len: u64,
+    be_len: u64,
+    spawn_len: u64,
+) -> bool {
+    height.to_u64() <= MAX_SECTIONS * SECTION_HEIGHT
+        && min_y.to_i64() + height.to_i64() <= 2147483647i64
+        && overflow_len <= MAX_OVERFLOW_VOXELS
+        && be_len <= MAX_BLOCK_ENTITY_STAMPS
+        && spawn_len <= MAX_SPAWN_STAMPS
+}
+
 /// Serializes the 256-byte little-endian `MCHK` header for `w` into `out[0..256]`.
 ///
-/// Returns `false` if `out.len() < MCHK_HEADER_BYTES`. Performs zero heap allocations.
+/// Returns `false` without modifying `out` if `out.len() < MCHK_HEADER_BYTES` or if `w` exceeds
+/// the `MCHK` v1 bounds enforced by `read_mchk_header` (`height <= 384`, `min_y + height <= i32.MAX`,
+/// `overflow <= 2048`, `block_entities <= 512`, `spawn_stamps <= 880`). Performs zero heap allocations.
 pub fn ChunkWork.write_mchk_header(
     w: ChunkWork,
     mc_version_id: u32,
     worker_slot: u32,
     mut out: [u8],
 ) -> bool {
-    if out.len() < MCHK_HEADER_BYTES {
+    if out.len() < MCHK_HEADER_BYTES
+        || !mchk_header_bounds_ok(
+            w.min_y.to_i32(),
+            w.height.to_u32(),
+            w.overflow.len(),
+            w.block_entities.len(),
+            w.spawn_stamps.len(),
+        )
+    {
         return false
     }
     let z: u64 = 0u64
@@ -645,12 +670,7 @@ pub fn read_mchk_header(src: [u8]) -> Option<MchkHeader> {
     let overflow_count: u16 = wire.get_u16_le(src, MCHK_OFF_OVERFLOW_COUNT)
     let be_count: u16 = wire.get_u16_le(src, MCHK_OFF_BE_COUNT)
     let spawn_count: u16 = wire.get_u16_le(src, MCHK_OFF_SPAWN_COUNT)
-    if height.to_u64() > MAX_SECTIONS * SECTION_HEIGHT
-        || min_y.to_i64() + height.to_i64() > 2147483647i64
-        || overflow_count.to_u64() > MAX_OVERFLOW_VOXELS
-        || be_count.to_u64() > MAX_BLOCK_ENTITY_STAMPS
-        || spawn_count.to_u64() > MAX_SPAWN_STAMPS
-    {
+    if !mchk_header_bounds_ok(min_y, height, overflow_count.to_u64(), be_count.to_u64(), spawn_count.to_u64()) {
         return .None
     }
     let h_u64: u64 = height.to_u64()
