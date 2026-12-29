@@ -136,7 +136,7 @@ priv fn cli_build_command_catalog() -> Vec<CatCmd> {
         forwards_args: "",
         positionals: [cp("root", false, false)],
         subcommands: [],
-        flags: [cfx("--blood", "", [], false, "bool", [], false, [], ["--names"]), cfx("--names", "", [], false, "bool", [], false, [], ["--blood"]), cfv("--db", "path"), cfb("--clean"), cfb("--strict-wiring"), cfb("--check-textures"), cfvr("--assets-dir", "path"), cfb("--sandbox"), cfx("--allow-input-write", "", [], false, "bool", [], false, ["--sandbox"], []), cfx("--allow-files", "", [], false, "bool", [], false, ["--sandbox"], []), cfx("--exclude-tests", "", [], false, "bool", [], false, ["--sandbox"], []), cf_json(), cf_help()],
+        flags: [cfx("--blood", "", [], false, "bool", [], false, [], ["--names"]), cfx("--names", "", [], false, "bool", [], false, [], ["--blood"]), cfv("--db", "path"), cfb("--clean"), cfb("--strict-wiring"), cfb("--check-textures"), cfb("--check-animations"), cfvr("--assets-dir", "path"), cfb("--sandbox"), cfx("--allow-input-write", "", [], false, "bool", [], false, ["--sandbox"], []), cfx("--allow-files", "", [], false, "bool", [], false, ["--sandbox"], []), cfx("--exclude-tests", "", [], false, "bool", [], false, ["--sandbox"], []), cf_json(), cf_help()],
         source_files: ["cli/cmd_new_check.blood"],
     })
     out.push(CatCmd {

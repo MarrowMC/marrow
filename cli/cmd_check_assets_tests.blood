@@ -2242,3 +2242,65 @@ test "issue_2500_check_textures_validates_animation_mcmeta" {
         assert r_tall.error_count == 0u64 && r_tall.warning_count == 0u64
     }
 }
+
+test "check_animations_validates_bedrock_clip_opt_in" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i2468-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let mod_dir: str = pjoin(base, "studio-lab")
+        let anim_dir: str = pjoin(mod_dir, "assets/studio-lab/animations")
+        assert fs_mkdir_all(anim_dir)
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod {\n    id: \"studio-lab\"\n    name: \"Studio Lab\"\n    version: \"0.1.0\"\n    sdk: \"^0.3.23\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package {\n    name: \"studio_lab\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: []\n}\n")
+        let clip_path: str = pjoin(anim_dir, "iris.animation.json")
+        let bad_clip: str = "{\"format_version\":\"1.8.0\",\"animations\":{\"animation.iris.spin\":{\"bones\":{\"iris\":{\"scale\":\"oops\"}}}}}"
+        assert fs_write_text(clip_path, bad_clip)
+
+        // Default check stays compatible with arbitrary animation JSON.
+        assert cmd_check(["check", mod_dir.clone(), "--json"]) == 0u8
+        let j_def: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j_def.trim()) && j_def.contains("\"ok\":true")
+
+        // Opt-in --check-animations rejects the invalid scale with path, error_kind, and byte_offset.
+        assert cmd_check(["check", mod_dir.clone(), "--check-animations", "--json"]) == 1u8
+        let j_bad: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j_bad.trim())
+        assert j_bad.contains("\"ok\":false")
+        assert j_bad.contains("\"rule\":\"invalid_animation\"")
+        assert j_bad.contains("\"path\":\"assets/studio-lab/animations/iris.animation.json\"")
+        assert j_bad.contains("\"error_kind\":\"")
+        assert j_bad.contains("\"byte_offset\":")
+        assert j_bad.contains("\"code\":\"invalid_animation\"")
+
+        // Changing only the animation file to numeric 1 flips the result to pass.
+        let ok_clip: str = "{\"format_version\":\"1.8.0\",\"animations\":{\"animation.iris.spin\":{\"bones\":{\"iris\":{\"scale\":1}}}}}"
+        assert fs_write_text(clip_path, ok_clip)
+        assert cmd_check(["check", mod_dir.clone(), "--check-animations", "--json"]) == 0u8
+        let j_ok: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j_ok.trim()) && j_ok.contains("\"ok\":true") && j_ok.contains("\"diagnostics\":[]")
+
+        // Overlay --assets-dir animation clip is also validated.
+        let ov: str = pjoin(base, "ov")
+        let ov_anim: str = pjoin(ov, "assets/studio-lab/animations")
+        assert fs_mkdir_all(ov_anim)
+        assert fs_write_text(pjoin(ov_anim, "extra.animation.json"), bad_clip)
+        assert cmd_check(["check", mod_dir.clone(), "--assets-dir", ov, "--check-animations", "--json"]) == 1u8
+        let j_ov: str = install_capture_take(out_cap)
+        assert is_valid_json_text(j_ov.trim()) && j_ov.contains("extra.animation.json")
+        assert install_capture_take(err_cap).len() == 0u64
+    }
+}

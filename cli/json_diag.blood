@@ -867,7 +867,8 @@ priv fn cli_diag_collect_check_static(
     let ai: u64 = 0u64
     while ai < asset_report.items.len() {
         if asset_report.items[ai].is_error {
-            cli_diag_push_dedup(mut out, cli_diag_make("assets", "marrow", "error", "asset_ref", asset_report.items[ai].message, asset_report.items[ai].path, 0u64, 0u64))
+            let acode: str = if asset_report.items[ai].rule.len() > 0u64 { asset_report.items[ai].rule } else { "asset_ref" }
+            cli_diag_push_dedup(mut out, cli_diag_make("assets", "marrow", "error", acode, asset_report.items[ai].message, asset_report.items[ai].path, 0u64, 0u64))
         }
         ai += 1u64
     }

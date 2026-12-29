@@ -33,6 +33,10 @@ pub struct AssetRefItem {
     pub target: str
     /// Concise human-readable explanation of the diagnostic.
     pub message: str
+    /// Optional parser error kind (for example `invalid_type` on `invalid_animation`).
+    pub error_kind: str = ""
+    /// Optional 0-based byte offset within the parsed asset file when reported by the parser.
+    pub byte_offset: Option<u64> = .None
 }
 
 /// Aggregated asset and data reference report across all mods scanned by `marrow check`.
@@ -84,6 +88,14 @@ pub fn asset_ref_push_json_field(mut jb: std.bytes.Bytes, report: AssetRefReport
         json_push_str(mut jb, report.items[i].target)
         jb.push_str(",\"message\":")
         json_push_str(mut jb, report.items[i].message)
+        if report.items[i].error_kind.len() > 0u64 {
+            jb.push_str(",\"error_kind\":")
+            json_push_str(mut jb, report.items[i].error_kind)
+        }
+        if report.items[i].byte_offset is .Some(bo) {
+            jb.push_str(",\"byte_offset\":")
+            jb.push_u64(bo)
+        }
         jb.push_byte('}')
         i += 1u64
     }
@@ -211,6 +223,7 @@ priv struct CarCtx {
     pub disk_files: Map<str, str>
     pub clot_json: Map<str, Vec<u8>>
     pub check_textures: bool
+    pub check_animations: bool
     pub clot_png_files: Map<str, str>
     pub tex_ref_source: Map<str, str>
     pub merged_index: Map<str, u64>
@@ -267,6 +280,7 @@ priv fn car_ctx_new(mod_dir: str, mod_id: str, pkg_name: str, path_prefix: str) 
         disk_files: Map.new<str, str>()
         clot_json: Map.new<str, Vec<u8>>()
         check_textures: false
+        check_animations: false
         clot_png_files: Map.new<str, str>()
         tex_ref_source: Map.new<str, str>()
         merged_index: Map.new<str, u64>()
@@ -5428,6 +5442,89 @@ pub fn check_mod_dir_asset_refs(
     check_mod_dir_asset_refs_opts(mod_dir, pkg_name, path_prefix, assets_dirs, false, mut report)
 }
 
+priv const CAR_MAX_ANIM_JSON_BYTES: u64 = 16_777_216u64
+
+priv fn car_is_bedrock_anim_path(pp: str) -> bool {
+    if !pp.starts_with("assets/") || !pp.ends_with(".json") {
+        return false
+    }
+    let rest: str = pp[7u64..pp.len()]
+    let slash: u64 = 0u64
+    while slash < rest.len() && rest.byte(slash) != '/' {
+        slash += 1u64
+    }
+    if slash == 0u64 || slash + 1u64 >= rest.len() {
+        return false
+    }
+    let sub: str = rest[(slash + 1u64)..rest.len()]
+    sub.starts_with("animations/") && sub.len() > 11u64
+}
+
+priv fn car_push_anim_err(
+    mut report: AssetRefReport,
+    prefix: str,
+    pack_path: str,
+    kind: str,
+    offset: Option<u64>,
+    message: str,
+) {
+    report.error_count += 1u64
+    report.items.push(AssetRefItem {
+        is_error: true
+        rule: "invalid_animation"
+        path: car_display_path(prefix, pack_path)
+        target: kind.clone()
+        message: message.clone()
+        error_kind: kind.clone()
+        byte_offset: offset
+    })
+}
+
+/// Validates every resolved `assets/<ns>/animations/**/*.json` file using the shipped
+/// `anim.parse_bedrock_animations` parser (#2468).
+priv fn car_validate_animations(ctx: CarCtx, mut report: AssetRefReport) needs { std.sys.Fs } {
+    let prefix: str = ctx.path_prefix.clone()
+    let i: u64 = 0u64
+    while i < ctx.source_files.len() {
+        let pp: str = ctx.source_files[i].clone()
+        i += 1u64
+        if !car_is_bedrock_anim_path(pp) {
+            continue
+        }
+        let .Some(raw) = car_read_bytes(ctx, pp) else {
+            car_push_anim_err(mut report, prefix, pp, "unreadable", .None, "could not read animation JSON")
+            continue
+        }
+        if raw.len() > CAR_MAX_ANIM_JSON_BYTES {
+            car_push_anim_err(mut report, prefix, pp, "limit_exceeded", .None, "animation JSON exceeds ${CAR_MAX_ANIM_JSON_BYTES} byte limit (${raw.len()} bytes)")
+            continue
+        }
+        let txt_res: Result<str, std.Malformed> = try std.text.from_utf8_slice(raw.view_of())
+        let .Ok { value: txt } = txt_res else {
+            car_push_anim_err(mut report, prefix, pp, "invalid_utf8", .None, "animation JSON is not valid UTF-8")
+            continue
+        }
+        let parse_res: Result<Vec<anim.AnimClip>, anim.AnimError> = try anim.parse_bedrock_animations(txt)
+        match parse_res {
+            .Ok { .. } => (),
+            .Err { error } => {
+                match error {
+                    anim.AnimError.InvalidJson { offset } =>
+                        car_push_anim_err(mut report, prefix, pp, "invalid_json", .Some(offset), "invalid Bedrock animation JSON (invalid_json at byte offset ${offset})"),
+                    anim.AnimError.MissingField { offset } =>
+                        car_push_anim_err(mut report, prefix, pp, "missing_field", .Some(offset), "invalid Bedrock animation JSON (missing_field at byte offset ${offset})"),
+                    anim.AnimError.InvalidType { offset } =>
+                        car_push_anim_err(mut report, prefix, pp, "invalid_type", .Some(offset), "invalid Bedrock animation JSON (invalid_type at byte offset ${offset})"),
+                    anim.AnimError.InvalidValue { offset } =>
+                        car_push_anim_err(mut report, prefix, pp, "invalid_value", .Some(offset), "invalid Bedrock animation JSON (invalid_value at byte offset ${offset})"),
+                    anim.AnimError.LimitExceeded =>
+                        car_push_anim_err(mut report, prefix, pp, "limit_exceeded", .None, "invalid Bedrock animation JSON (limit_exceeded)"),
+                }
+            },
+        }
+    }
+}
+
 /// Same as `check_mod_dir_asset_refs`, optionally decoding each unique resolved
 /// referenced PNG texture once (`check_textures: true`) using the bounded `diff-png`
 /// decoder and `marrow fuse` first-wins overlay precedence.
@@ -5439,9 +5536,24 @@ pub fn check_mod_dir_asset_refs_opts(
     check_textures: bool,
     mut report: AssetRefReport,
 ) needs { std.sys.Fs } {
+    check_mod_dir_asset_refs_full(mod_dir, pkg_name, path_prefix, assets_dirs, check_textures, false, mut report)
+}
+
+/// Same as `check_mod_dir_asset_refs_opts`, also optionally validating
+/// `assets/<ns>/animations/**/*.json` with `anim.parse_bedrock_animations`.
+pub fn check_mod_dir_asset_refs_full(
+    mod_dir: str,
+    pkg_name: str,
+    path_prefix: str,
+    assets_dirs: Vec<str>,
+    check_textures: bool,
+    check_animations: bool,
+    mut report: AssetRefReport,
+) needs { std.sys.Fs } {
     let mod_id: str = resolve_mod_id_from_dir(mod_dir)
     let ctx: CarCtx = car_ctx_new(mod_dir, mod_id, pkg_name, path_prefix)
     ctx.check_textures = check_textures
+    ctx.check_animations = check_animations
     car_add_own_ns(mut ctx, ctx.mod_id.clone())
     let mod_id_under: str = ctx.mod_id.replace("-", "_")
     if mod_id_under != ctx.mod_id {
@@ -5753,6 +5865,11 @@ pub fn check_mod_dir_asset_refs_opts(
     // 6b. Optional bounded PNG decode pass over unique resolved referenced textures (#2403).
     if ctx.check_textures {
         car_validate_referenced_pngs(mut ctx, mut report)
+    }
+
+    // 6c. Optional Bedrock animation JSON validation via the shipped anim parser (#2468).
+    if ctx.check_animations {
+        car_validate_animations(ctx, mut report)
     }
 
     // 7. Unreferenced own-namespace models, block/item textures, and `.ogg` sounds.
