@@ -1847,6 +1847,10 @@ pub struct SimState {
     priv inbox_head: u64
     /// Monotonic pop counter bumped whenever a frame is removed from `inbox` (invalidates prior `NetPeekMeta.seq`).
     pub inbox_pop_gen: u64
+    priv net_head_channel: u64
+    priv net_head_since_ns: u64
+    priv net_unread_auto_expire: bool
+    priv net_unread_under_pressure: bool
     /// Next non-zero `PlayerOpenMenu.session_gen` assigned by `SimHost` (`1..=0x7FFF_FFFF`).
     pub next_open_menu_gen: u32
     /// When `true`, `Host.send_*` also echoes packets into `inbox` with sender ID `0`.
@@ -3010,6 +3014,10 @@ pub fn SimState.new() -> SimState {
         inbox: Vec.new<(u64, u32, Vec<u8>)>()
         inbox_head: 0u64
         inbox_pop_gen: 0u64
+        net_head_channel: 0u64
+        net_head_since_ns: 0u64
+        net_unread_auto_expire: false
+        net_unread_under_pressure: false
         next_open_menu_gen: 1u32
         loopback: false
         config: Map.new<str, str>()
@@ -4954,7 +4962,11 @@ priv fn sim_recv_locked(mut st: SimState, channel: u64) -> Option<(u32, Vec<u8>)
         }
         i += 1u64
     }
-    sim_inbox_remove_at_locked(mut st, found)
+    let got: Option<(u32, Vec<u8>)> = sim_inbox_remove_at_locked(mut st, found)
+    if got.is_some() && st.net_head_channel == channel {
+        st.net_head_since_ns = st.time_ns
+    }
+    got
 }
 
 priv fn effective_key_mods(st: SimState) -> u8 {
@@ -5222,6 +5234,108 @@ pub fn sim_push_packet(s: std.sync.Shared<std.sync.Mutex<SimState>>, channel: u6
             st.inbox_head = 0u64
         }
         st.inbox.push((channel, sender_id, move copy))
+    })
+}
+
+/// Default simulated unread-head timeout in nanoseconds for `sim_net_drop_unread` (30 seconds,
+/// matching `runtime.NET_UNREAD_DROP_NS`).
+pub const SIM_NET_UNREAD_DROP_NS: u64 = 30_000_000_000u64
+
+/// Shorter simulated unread-head timeout in nanoseconds when `under_pressure` is `true`
+/// (2 seconds, matching `runtime.NET_UNREAD_DROP_FULL_NS`).
+pub const SIM_NET_UNREAD_DROP_FULL_NS: u64 = 2_000_000_000u64
+
+/// Evaluates the live runtime's unread-head reliable channel expiry rule (`rt_net_drop_unread`)
+/// against `st.inbox` at explicit simulated timestamp `now_ns`.
+///
+/// Tracks the channel of the oldest unconsumed packet, resetting its observation time when the
+/// head channel changes, when `now_ns` moves backward, or when `Net.recv` consumes a packet from
+/// that channel (`Net.peek` does not reset it). Once `now_ns - since_ns >= limit`
+/// (`SIM_NET_UNREAD_DROP_FULL_NS` when `under_pressure`, else `SIM_NET_UNREAD_DROP_NS`), removes
+/// all queued packets on that head channel while preserving FIFO order of unrelated channels,
+/// bumps `inbox_pop_gen`, and returns the dropped count.
+pub fn sim_net_drop_unread_at_locked(mut st: SimState, now_ns: u64, under_pressure: bool) -> u32 {
+    let head: u64 = sim_inbox_head_of(st)
+    let n: u64 = st.inbox.len()
+    if head >= n {
+        st.net_head_channel = 0u64
+        return 0u32
+    }
+    let channel: u64 = st.inbox[head].0
+    if channel != st.net_head_channel || now_ns < st.net_head_since_ns {
+        st.net_head_channel = channel
+        st.net_head_since_ns = now_ns
+        return 0u32
+    }
+    let age: u64 = now_ns - st.net_head_since_ns
+    let limit: u64 = if under_pressure { SIM_NET_UNREAD_DROP_FULL_NS } else { SIM_NET_UNREAD_DROP_NS }
+    if age < limit {
+        return 0u32
+    }
+    let old: Vec<(u64, u32, Vec<u8>)> = std.mem.replace<Vec<(u64, u32, Vec<u8>)>>(
+        mut st.inbox,
+        Vec.new<(u64, u32, Vec<u8>)>(),
+    )
+    let keep: Vec<(u64, u32, Vec<u8>)> = Vec.with_capacity<(u64, u32, Vec<u8>)>(n - head)
+    let dropped: u32 = 0u32
+    let i: u64 = head
+    while i < n {
+        let pkt: (u64, u32, Vec<u8>) = std.mem.replace<(u64, u32, Vec<u8>)>(
+            mut old[i],
+            (0u64, 0u32, Vec.new<u8>()),
+        )
+        if pkt.0 == channel {
+            dropped += 1u32
+        } else {
+            keep.push(move pkt)
+        }
+        i += 1u64
+    }
+    st.inbox = move keep
+    st.inbox_head = 0u64
+    st.net_head_channel = 0u64
+    if dropped > 0u32 {
+        st.inbox_pop_gen = if st.inbox_pop_gen == std.u64.MAX { 0u64 } else { st.inbox_pop_gen + 1u64 }
+    }
+    dropped
+}
+
+/// Runs `sim_net_drop_unread_at_locked` on `s` at explicit simulated timestamp `now_ns`.
+pub fn sim_net_drop_unread_at(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    now_ns: u64,
+    under_pressure: bool,
+) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        sim_net_drop_unread_at_locked(mut st, now_ns, under_pressure)
+    })
+}
+
+/// Runs `sim_net_drop_unread_at_locked` on `s` using the current `SimState.time_ns`.
+pub fn sim_net_drop_unread(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    under_pressure: bool,
+) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        let now_ns: u64 = st.time_ns
+        sim_net_drop_unread_at_locked(mut st, now_ns, under_pressure)
+    })
+}
+
+/// Enables or disables automatic unread-head reliable channel expiry inside `sim_advance_frame`
+/// (disabled by default so existing fixtures retain unread packets indefinitely).
+pub fn sim_set_net_unread_expiry(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    enabled: bool,
+    under_pressure: bool,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.net_unread_auto_expire = enabled
+        st.net_unread_under_pressure = under_pressure
+        if !enabled {
+            st.net_head_channel = 0u64
+            st.net_head_since_ns = 0u64
+        }
     })
 }
 
@@ -7621,6 +7735,11 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
                 step_ns.to_u64()
             }
             st.time_ns = if add_ns >= std.u64.MAX - st.time_ns { std.u64.MAX } else { st.time_ns + add_ns }
+        }
+        if st.net_unread_auto_expire {
+            let now_ns: u64 = st.time_ns
+            let press: bool = st.net_unread_under_pressure
+            let _dropped: u32 = sim_net_drop_unread_at_locked(mut st, now_ns, press)
         }
         st.prev_keys_down = st.keys_down
         st.keys_tapped = [0u64; 8]

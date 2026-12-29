@@ -1143,3 +1143,68 @@ test "issue_2815_sim_host_input_write_gates_hold_click_and_turn" {
     assert sim_action_clicks(s) == (1u32 << ACTION_ATTACK)
     assert sim_pending_turn(s) == (12.0f32, 4.0f32)
 }
+
+test "issue_2599_sim_net_unread_channel_expiry" {
+    // 1. Default off: unread channel stays intact past 31 simulated seconds.
+    let s_def = sim_new()
+    defer sim_close(move s_def)
+    sim_push_packet(s_def, 71u64, 19u32, [1u8])
+    provide { SimHost(s_def) } {
+        for _i in 0u32..1860u32 { sim_advance_frame(s_def) }
+        let out: [u8; 1] = [0u8; 1]
+        assert Net.recv(71u64, mut out) == .Some((19u32, 1u32)) && out[0u64] == 1u8
+    }
+
+    // 2. Explicit clock: exact 30s boundary, peek does not reset, unrelated channel preserved, new packet arrives.
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_push_packet(s, 71u64, 19u32, [1u8])
+    sim_push_packet(s, 72u64, 5u32, [9u8])
+    sim_push_packet(s, 71u64, 19u32, [2u8])
+    let t0: u64 = 1_000u64
+    assert sim_net_drop_unread_at(s, t0, false) == 0u32
+    provide { SimHost(s) } {
+        let pbuf: [u8; 1] = [0u8; 1]
+        assert Net.peek(71u64, mut pbuf) is .Some(_)
+        assert sim_net_drop_unread_at(s, t0 + SIM_NET_UNREAD_DROP_NS - 1u64, false) == 0u32
+        assert sim_net_drop_unread_at(s, t0 + SIM_NET_UNREAD_DROP_NS, false) == 2u32
+        assert Net.peek(71u64, mut pbuf) is .None
+        assert Net.recv(72u64, mut pbuf) == .Some((5u32, 1u32)) && pbuf[0u64] == 9u8
+        sim_push_packet(s, 71u64, 20u32, [3u8])
+        assert Net.recv(71u64, mut pbuf) == .Some((20u32, 1u32)) && pbuf[0u64] == 3u8
+    }
+
+    // 3. Successful intervening Net.recv on the head channel resets its timer; pressure uses 2s.
+    let s2 = sim_new()
+    defer sim_close(move s2)
+    sim_push_packet(s2, 71u64, 1u32, [10u8])
+    sim_push_packet(s2, 71u64, 2u32, [20u8])
+    std.sync.Shared.with_mutex<SimState, ()>(s2, |mut st: SimState| { st.time_ns = 100u64 })
+    assert sim_net_drop_unread(s2, false) == 0u32
+    std.sync.Shared.with_mutex<SimState, ()>(s2, |mut st: SimState| { st.time_ns = 20_000_000_100u64 })
+    provide { SimHost(s2) } {
+        let out: [u8; 1] = [0u8; 1]
+        assert Net.recv(71u64, mut out) == .Some((1u32, 1u32)) && out[0u64] == 10u8
+    }
+    assert sim_net_drop_unread_at(s2, 40_000_000_100u64, false) == 0u32
+    assert sim_net_drop_unread_at(s2, 20_000_000_100u64 + SIM_NET_UNREAD_DROP_FULL_NS - 1u64, true) == 0u32
+    assert sim_net_drop_unread_at(s2, 20_000_000_100u64 + SIM_NET_UNREAD_DROP_FULL_NS, true) == 1u32
+
+    // 4. Opt-in automatic expiry inside sim_advance_frame while an unrelated heartbeat channel runs.
+    let s3 = sim_new()
+    defer sim_close(move s3)
+    sim_set_net_unread_expiry(s3, true, false)
+    sim_push_packet(s3, 71u64, 19u32, [1u8])
+    provide { SimHost(s3) } {
+        let out: [u8; 1] = [0u8; 1]
+        for f in 0u32..1860u32 {
+            if (f % 60u32) == 0u32 {
+                sim_push_packet(s3, 72u64, 99u32, [7u8])
+                assert Net.recv(72u64, mut out) == .Some((99u32, 1u32))
+            }
+            sim_advance_frame(s3)
+        }
+        sim_push_packet(s3, 71u64, 20u32, [2u8])
+        assert Net.recv(71u64, mut out) == .Some((20u32, 1u32)) && out[0u64] == 2u8
+    }
+}
