@@ -705,3 +705,33 @@ test "issue_2444_sim_player_offhand_and_equip_share_inventory_slot" {
         assert WorldRead.player_slot_get(7u32, 0u16).key.bits == gold_h
     }
 }
+
+test "issue_2523_sim_apply_damage_uses_effective_armor_modifiers" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let armor: u64 = std.hash.xxh64("minecraft:armor", 0u64)
+    let tough: u64 = std.hash.xxh64("minecraft:armor_toughness", 0u64)
+    sim_set_entity_attr_base(s, p, armor, 0.0f64)
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_attr_modifier_set(p, armor, "duel:guard", 20.0f64, ATTR_OP_ADD_VALUE, false)
+        assert WorldRead.entity_attr_value(p, armor) == .Some(20.0f64)
+        let expected: combat.MitigationResult = combat.mitigate_damage(10.0f32, 20.0f32, 0.0f32, 0u32, 0u32, 0u64, 0u64, 0.0f32, false, false, false)
+        assert expected.final_hp_dmg == 4.0f32
+        let hit: DamageEvent = WorldWrite.apply_damage(p, 0u64, 10.0f32, ai.ENTITY_NULL)
+        assert hit.final_damage == 4.0f32 && hit.mitigated == 6.0f32
+
+        // Toughness modifier also applies even without an explicit attr base (falls back to SimPlayer.toughness = 0).
+        assert WorldWrite.entity_attr_modifier_set(p, tough, "duel:plate", 8.0f64, ATTR_OP_ADD_VALUE, false)
+        let exp_t: combat.MitigationResult = combat.mitigate_damage(10.0f32, 20.0f32, 8.0f32, 0u32, 0u32, 0u64, 0u64, 0.0f32, false, false, false)
+        let hit_t: DamageEvent = WorldWrite.apply_damage(p, 0u64, 10.0f32, ai.ENTITY_NULL)
+        assert hit_t.final_damage == exp_t.final_hp_dmg
+
+        // Removing the modifiers restores unmitigated damage.
+        assert WorldWrite.entity_attr_modifier_remove(p, armor, "duel:guard")
+        assert WorldWrite.entity_attr_modifier_remove(p, tough, "duel:plate")
+        assert WorldRead.entity_attr_value(p, armor) == .Some(0.0f64)
+        let hit_raw: DamageEvent = WorldWrite.apply_damage(p, 0u64, 10.0f32, ai.ENTITY_NULL)
+        assert hit_raw.final_damage == 10.0f32 && hit_raw.mitigated == 0.0f32
+    }
+}

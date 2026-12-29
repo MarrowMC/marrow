@@ -9277,10 +9277,42 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             while pi < st.players.len() {
                 if st.players[pi].entity_id.bits == hit.bits {
                     let res_lvl: u32 = combat.amp_to_level(combat.EffectMap.get_amp(st.players[pi].effects, combat.EFFECT_RESISTANCE))
+                    let armor_hash: u64 = std.hash.xxh64("minecraft:armor", 0u64)
+                    let tough_hash: u64 = std.hash.xxh64("minecraft:armor_toughness", 0u64)
+                    let eff_armor: f32 = match sim_entity_attr_value_locked(st, hit, armor_hash) {
+                        .Some(v) => {
+                            let c: f64 = if !std.f64.is_finite(v) { if v > 0.0f64 { 30.0f64 } else { 0.0f64 } } else if v < 0.0f64 { 0.0f64 } else if v > 30.0f64 { 30.0f64 } else { v }
+                            c.to_f32()
+                        },
+                        .None => {
+                            let (v, had): (f64, bool) = sim_apply_attr_mods_locked(st, hit.bits, armor_hash, st.players[pi].armor.to_f64())
+                            if !had {
+                                st.players[pi].armor
+                            } else {
+                                let c: f64 = if !std.f64.is_finite(v) { if v > 0.0f64 { 30.0f64 } else { 0.0f64 } } else if v < 0.0f64 { 0.0f64 } else if v > 30.0f64 { 30.0f64 } else { v }
+                                c.to_f32()
+                            }
+                        },
+                    }
+                    let eff_tough: f32 = match sim_entity_attr_value_locked(st, hit, tough_hash) {
+                        .Some(v) => {
+                            let c: f64 = if !std.f64.is_finite(v) { if v > 0.0f64 { 20.0f64 } else { 0.0f64 } } else if v < 0.0f64 { 0.0f64 } else if v > 20.0f64 { 20.0f64 } else { v }
+                            c.to_f32()
+                        },
+                        .None => {
+                            let (v, had): (f64, bool) = sim_apply_attr_mods_locked(st, hit.bits, tough_hash, st.players[pi].toughness.to_f64())
+                            if !had {
+                                st.players[pi].toughness
+                            } else {
+                                let c: f64 = if !std.f64.is_finite(v) { if v > 0.0f64 { 20.0f64 } else { 0.0f64 } } else if v < 0.0f64 { 0.0f64 } else if v > 20.0f64 { 20.0f64 } else { v }
+                                c.to_f32()
+                            }
+                        },
+                    }
                     let mit: combat.MitigationResult = combat.mitigate_damage(
                         safe_in,
-                        st.players[pi].armor,
-                        st.players[pi].toughness,
+                        eff_armor,
+                        eff_tough,
                         0u32,
                         res_lvl,
                         0u64,
