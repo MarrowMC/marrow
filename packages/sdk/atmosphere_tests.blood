@@ -369,6 +369,60 @@ priv fn atmo_t_query_zero_alloc(
     sim_atmo_rendered_sections(mut st, ocx, ocz, sx, sz, mut out)
 }
 
+test "issue_3188_sim_rendered_sections_indexed_small_read_and_9x9_zero_alloc" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let r: i32 = 63i32
+    let meta: RenderedSectionsMeta = RenderedSectionsMeta {
+        epoch: 41u64,
+        dim: 0i32,
+        center_cx: -512i32,
+        center_cz: -65536i32,
+        min_section_y: -4i16,
+        section_count: 24u16,
+        radius: 63u16,
+        written: 0u16,
+    }
+    let cols: Vec<SimRenderedColumn> = Vec.with_capacity<SimRenderedColumn>(16131u64)
+    // Duplicate entry at (-512, -65536): first entry (mask 0) must win over later 65536.
+    cols.push(SimRenderedColumn { cx: -512i32, cz: -65536i32, mask: 0u64 })
+    for dz in -r..(r + 1i32) {
+        for dx in -r..(r + 1i32) {
+            cols.push(SimRenderedColumn { cx: meta.center_cx + dx, cz: meta.center_cz + dz, mask: 65536u64 })
+        }
+    }
+    // Out-of-radius column must be clipped to 0.
+    cols.push(SimRenderedColumn { cx: meta.center_cx + r + 1i32, cz: meta.center_cz, mask: 999u64 })
+    sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+    sim_set_rendered_sections(s, meta, cols.view_of())
+
+    let out: [u64; 81] = [0u64; 81]
+    provide { SimHost(s) } {
+        // 1,024 2x2 reads against a 16,131-entry snapshot.
+        let b2: u64 = std.perf.heap_allocs()
+        for _i in 0u32..1024u32 {
+            let m2: RenderedSectionsMeta = Gpu.rendered_sections(-512i32, -65536i32, 2u32, 2u32, mut out[0u64..4u64])
+            assert m2.epoch == 41u64 && m2.written == 4u16
+            assert out[0u64] == 0u64 && out[1u64] == 65536u64 && out[2u64] == 65536u64 && out[3u64] == 65536u64
+        }
+        assert std.perf.heap_allocs() == b2
+
+        // 1,024 9x9 (81-column) reads: zero heap allocations after fix.
+        let b9: u64 = std.perf.heap_allocs()
+        for _i in 0u32..1024u32 {
+            let m9: RenderedSectionsMeta = Gpu.rendered_sections(-516i32, -65540i32, 9u32, 9u32, mut out)
+            assert m9.epoch == 41u64 && m9.written == 81u16
+            assert out[0u64] == 65536u64 && out[40u64] == 0u64 && out[80u64] == 65536u64
+        }
+        assert std.perf.heap_allocs() - b9 == 0u64
+
+        // Radius clipping on indexed path.
+        let edge: [u64; 2] = [1u64, 1u64]
+        let me: RenderedSectionsMeta = Gpu.rendered_sections(meta.center_cx + r, meta.center_cz, 2u32, 1u32, mut edge)
+        assert me.written == 2u16 && edge[0u64] == 65536u64 && edge[1u64] == 0u64
+    }
+}
+
 test "issue_2113_sim_atmo_rendered_sections_linear_parity_and_zero_alloc" {
     // 1. Full 127x127 (radius 63) row-major snapshot: 16,129 columns, exact parity, zero heap allocs.
     let st: SimAtmosphereState = sim_atmo_state_new()

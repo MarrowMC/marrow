@@ -3825,6 +3825,8 @@ pub fn sim_transition_world_locked(mut st: SimState, next_identity: WorldIdentit
     sim_clear_heightmaps_locked(mut st.client_vfx)
     st.lod.atmo.sections_meta = rendered_sections_meta_empty()
     st.lod.atmo.sections.clear()
+    st.lod.atmo.sections_index.clear()
+    st.lod.atmo.sections_indexed_len = 0u64
     st.lod.atmo.sections_queried = false
     st.dim_names.clear()
     st.world_info.clear()

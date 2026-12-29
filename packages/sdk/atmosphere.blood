@@ -569,6 +569,8 @@ pub struct SimAtmosphereState {
     pub sections_meta: RenderedSectionsMeta
     /// Sparse list of simulated non-zero compiled-section column masks.
     pub sections: Vec<SimRenderedColumn>
+    priv sections_index: Map<u64, u64>
+    priv sections_indexed_len: u64
     /// `true` once any simulated mod calls `Gpu.rendered_sections`.
     pub sections_queried: bool
 }
@@ -587,6 +589,8 @@ pub fn sim_atmo_state_new() -> SimAtmosphereState {
         cloud_ranges: Vec.new<(u32, u32)>(),
         sections_meta: rendered_sections_meta_empty(),
         sections: Vec.new<SimRenderedColumn>(),
+        sections_index: Map.new<u64, u64>(),
+        sections_indexed_len: 0u64,
         sections_queried: false,
     }
 }
@@ -759,6 +763,30 @@ pub fn sim_atmo_rendered_sections(
         let rad: i64 = meta.radius.to_i64()
         let ccx: i64 = meta.center_cx.to_i64()
         let ccz: i64 = meta.center_cz.to_i64()
+        if st.sections_indexed_len == st.sections.len() && count < st.sections.len() {
+            let oi: u64 = 0u64
+            while oi < count {
+                let dx: u64 = oi % sx64
+                let dz: u64 = oi / sx64
+                let cx64: i64 = ocx + dx.to_i64()
+                let cz64: i64 = ocz + dz.to_i64()
+                if cx64 >= -2_147_483_648i64 && cx64 <= 2_147_483_647i64
+                    && cz64 >= -2_147_483_648i64 && cz64 <= 2_147_483_647i64
+                {
+                    let rdx: i64 = cx64 - ccx
+                    let rdz: i64 = cz64 - ccz
+                    if rdx >= -rad && rdx <= rad && rdz >= -rad && rdz <= rad {
+                        let key: u64 = pack_chunk_pos(cx64.to_i32(), cz64.to_i32())
+                        if st.sections_index.lookup(key) is .Some(mask) {
+                            out[oi] = mask
+                        }
+                    }
+                }
+                oi += 1u64
+            }
+            meta.written = count.to_u16()
+            return meta
+        }
         // Walk in reverse so the earliest entry for any duplicate (cx, cz) wins,
         // matching the prior forward-scan break even when the first mask is 0.
         let j: u64 = st.sections.len()
@@ -814,11 +842,18 @@ pub fn sim_set_rendered_sections(
         m.written = 0u16
         st.lod.atmo.sections_meta = m
         st.lod.atmo.sections.clear()
+        st.lod.atmo.sections_index.clear()
         let i: u64 = 0u64
         while i < cols.len() {
-            st.lod.atmo.sections.push(cols[i])
+            let col: SimRenderedColumn = cols[i]
+            st.lod.atmo.sections.push(col)
+            let key: u64 = pack_chunk_pos(col.cx, col.cz)
+            if !st.lod.atmo.sections_index.contains(key) {
+                st.lod.atmo.sections_index.insert(key, col.mask)
+            }
             i += 1u64
         }
+        st.lod.atmo.sections_indexed_len = st.lod.atmo.sections.len()
     })
 }
 

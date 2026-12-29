@@ -5184,6 +5184,23 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
             return meta
         }
+        if count <= 256u64 {
+            let (tmp, meta): ([u64; 256], RenderedSectionsMeta) = std.sync.Shared.with_mutex<SimState, ([u64; 256], RenderedSectionsMeta)>(
+                s,
+                |mut st: SimState| -> ([u64; 256], RenderedSectionsMeta) {
+                    let buf: [u64; 256] = [0u64; 256]
+                    let m: RenderedSectionsMeta = sim_atmo_rendered_sections(mut st.lod.atmo, origin_cx, origin_cz, sx, sz, mut buf[0u64..count])
+                    (buf, m)
+                },
+            )
+            let n: u64 = meta.written.to_u64()
+            let i: u64 = 0u64
+            while i < n {
+                out[i] = tmp[i]
+                i += 1u64
+            }
+            return meta
+        }
         let (tmp, meta): (Vec<u64>, RenderedSectionsMeta) = std.sync.Shared.with_mutex<SimState, (Vec<u64>, RenderedSectionsMeta)>(
             s,
             |mut st: SimState| -> (Vec<u64>, RenderedSectionsMeta) {
