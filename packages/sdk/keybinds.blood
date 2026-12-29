@@ -575,8 +575,50 @@ pub fn sim_recompute_keybind_flags(mut entries: Vec<SimKeybindEntry>) {
     }
 }
 
-/// Replaces the simulated keybind catalog, recomputes flags, and bumps `revision` (at least `1`).
+/// Replaces the simulated keybind catalog, prunes `down` and `just_pressed` state for removed
+/// entries and aliases (preserving direct test IDs that were never in the prior catalog),
+/// recomputes flags, and bumps `revision` (at least `1`).
 pub fn sim_set_keybinds(mut st: SimState, move entries: Vec<SimKeybindEntry>) {
+    if !st.keybinds.entries.is_empty()
+        && (!st.keybinds.down.is_empty()
+            || !st.keybinds.just_pressed.is_empty()
+            || !st.keybinds.ct_pending_just_pressed.is_empty()
+            || !st.keybinds.ct_latched_just_pressed.is_empty())
+    {
+        let keep_ids: Set<u64> = Set.new<u64>()
+        let keep_aliases: Set<u64> = Set.new<u64>()
+        let i: u64 = 0u64
+        while i < entries.len() {
+            let nid: u64 = entries[i].info.id_hash
+            let ndef: u64 = entries[i].def_id_hash
+            if nid != 0u64 {
+                let _ = keep_ids.insert(nid)
+            }
+            if ndef != 0u64 {
+                let _ = keep_aliases.insert(ndef)
+            }
+            i += 1u64
+        }
+        i = 0u64
+        while i < st.keybinds.entries.len() {
+            let oid: u64 = st.keybinds.entries[i].info.id_hash
+            let odef: u64 = st.keybinds.entries[i].def_id_hash
+            let removed_entry: bool = oid != 0u64 && !keep_ids.contains(oid)
+            if removed_entry {
+                let _ = st.keybinds.down.remove(oid)
+                let _ = st.keybinds.just_pressed.remove(oid)
+                let _ = st.keybinds.ct_pending_just_pressed.remove(oid)
+                let _ = st.keybinds.ct_latched_just_pressed.remove(oid)
+            }
+            if odef != 0u64 && (removed_entry || (!keep_aliases.contains(odef) && !keep_ids.contains(odef))) {
+                let _ = st.keybinds.down.remove(odef)
+                let _ = st.keybinds.just_pressed.remove(odef)
+                let _ = st.keybinds.ct_pending_just_pressed.remove(odef)
+                let _ = st.keybinds.ct_latched_just_pressed.remove(odef)
+            }
+            i += 1u64
+        }
+    }
     st.keybinds.entries = move entries
     sim_recompute_keybind_flags(mut st.keybinds.entries)
     st.keybinds.revision = if st.keybinds.revision == 0u64 { 1u64 } else { st.keybinds.revision + 1u64 }

@@ -569,3 +569,80 @@ test "issue_2594_sim_client_tick_input_edges_independent_of_frames" {
         sim_end_client_tick(s)
     }
 }
+
+priv fn i2821_mk_entry(id_h: u64, def_h: u64, code: i32) -> SimKeybindEntry {
+    let info: KeybindInfo = keybind_info_empty()
+    info.id_hash = id_h
+    info.category_hash = prim.id_hash_full("key.category.test")
+    info.flags = KEYBIND_FLAG_MOD
+    info.key_code = code
+    info.default_key_code = code
+    info.context = KEYBIND_CTX_INGAME
+    SimKeybindEntry {
+        info: info,
+        def_id_hash: def_h,
+        name_key: "key.test.x",
+        display_name: "X",
+        category_key: "key.category.test",
+        category_label: "Test",
+        key_name: "key.keyboard.x",
+        key_label: "X",
+        default_key_name: "key.keyboard.x",
+        default_key_label: "X",
+    }
+}
+
+test "issue_2821_sim_set_keybinds_prunes_removed_ids_and_aliases" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let k_drop: u64 = prim.id_hash_full("key.test.drop_me")
+    let a_drop: u64 = prim.id_hash_full("test:drop_me")
+    let k_keep: u64 = prim.id_hash_full("key.test.keep_me")
+    let a_keep: u64 = prim.id_hash_full("test:keep_me")
+    let k_raw: u64 = prim.id_hash_full("test:uncataloged")
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_set_keybinds(mut st, [i2821_mk_entry(k_drop, a_drop, 6i32), i2821_mk_entry(k_keep, a_keep, 7i32)])
+        sim_set_keybind(mut st, a_drop, true)
+        sim_set_keybind(mut st, a_keep, true)
+        sim_set_keybind(mut st, k_raw, true)
+    })
+    provide { SimHost(s) } {
+        assert Input.keybind_down(k_drop) && Input.keybind_down(a_drop)
+        assert Input.keybind_just_pressed(k_drop) && Input.keybind_just_pressed(a_drop)
+
+        // Remove drop_me while keeping keep_me; uncataloged direct ID stays untouched.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            sim_set_keybinds(mut st, [i2821_mk_entry(k_keep, a_keep, 7i32)])
+        })
+        assert !Input.keybind_down(k_drop) && !Input.keybind_down(a_drop)
+        assert !Input.keybind_just_pressed(k_drop) && !Input.keybind_just_pressed(a_drop)
+        assert Input.keybind_down(k_keep) && Input.keybind_down(a_keep)
+        assert Input.keybind_down(k_raw)
+
+        // Pending ClientTick edge for the removed alias is also pruned.
+        sim_begin_client_tick(s)
+        assert !Input.keybind_just_pressed(k_drop) && !Input.keybind_just_pressed(a_drop)
+        assert Input.keybind_just_pressed(k_keep)
+        sim_end_client_tick(s)
+
+        // Re-registering drop_me later must not resurrect the old hold.
+        sim_advance_frame(s)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            sim_set_keybinds(mut st, [i2821_mk_entry(k_drop, a_drop, 6i32), i2821_mk_entry(k_keep, 0u64, 7i32)])
+        })
+        assert !Input.keybind_down(k_drop) && !Input.keybind_down(a_drop)
+        assert !Input.keybind_just_pressed(k_drop) && !Input.keybind_just_pressed(a_drop)
+        // Dropped alias on a retained entry is also pruned.
+        assert !Input.keybind_down(a_keep)
+        assert Input.keybind_down(k_raw)
+
+        // Clearing the catalog removes canonical IDs held directly as well.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            sim_set_keybind(mut st, k_drop, true)
+            sim_set_keybinds(mut st, Vec.new<SimKeybindEntry>())
+        })
+        assert !Input.keybind_down(k_drop) && !Input.keybind_just_pressed(k_drop)
+        assert Input.keybind_down(k_raw)
+    }
+}
