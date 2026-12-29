@@ -2171,3 +2171,61 @@ test "only extracting endpoints plan routes and a disabled sink drops out before
     assert ChannelRouter.set_endpoint(mut router, sink, make_ep(2u32, DIR_WEST, 0u8, MODE_IN, 0i16, false, false, false))
     assert ChannelRouter.plan_routes(mut router, source, mut targets) == 1u32 && targets[0u64] == other
 }
+
+@budget(max_heap_allocs: 0)
+priv fn g2867_check_no_alloc(mut r: ChannelRouter, src: u32, primary: u32, a: u32, b: u32) {
+    let wide: [u32; 2] = [0u32; 2]
+    let narrow: [u32; 1] = [0u32; 1]
+    // Both odd-period (wide, narrow, narrow) and even-period (wide, narrow) alternate a and b.
+    let ca: u32 = 0u32
+    let cb: u32 = 0u32
+    for _i in 0u32..100u32 {
+        assert ChannelRouter.plan_routes(mut r, src, mut wide) == 2u32
+        assert wide[0u64] == primary
+        if wide[1u64] == a { ca += 1u32 } else if wide[1u64] == b { cb += 1u32 } else { assert false }
+        assert ChannelRouter.plan_routes(mut r, src, mut narrow) == 1u32 && narrow[0u64] == primary
+        assert ChannelRouter.plan_routes(mut r, src, mut narrow) == 1u32 && narrow[0u64] == primary
+    }
+    assert ca == 50u32 && cb == 50u32
+
+    let ca2: u32 = 0u32
+    let cb2: u32 = 0u32
+    for _i in 0u32..100u32 {
+        assert ChannelRouter.plan_routes(mut r, src, mut wide) == 2u32
+        if wide[1u64] == a { ca2 += 1u32 } else if wide[1u64] == b { cb2 += 1u32 } else { assert false }
+        assert ChannelRouter.plan_routes(mut r, src, mut narrow) == 1u32 && narrow[0u64] == primary
+    }
+    assert ca2 == 50u32 && cb2 == 50u32
+}
+
+test "issue_2867_channel_router_preserves_fallback_fairness_across_varying_budgets" {
+    let r: ChannelRouter = ChannelRouter.new()
+    let src: u32 = ChannelRouter.add_endpoint(mut r, make_ep(0u32, DIR_DOWN, 0u8, MODE_OUT, 0i16, true, false, true))
+    let primary: u32 = ChannelRouter.add_endpoint(mut r, make_ep(1u32, DIR_DOWN, 0u8, MODE_IN, 1i16, true, false, true))
+    let a: u32 = ChannelRouter.add_endpoint(mut r, make_ep(2u32, DIR_DOWN, 0u8, MODE_IN, 0i16, true, false, true))
+    let b: u32 = ChannelRouter.add_endpoint(mut r, make_ep(3u32, DIR_DOWN, 0u8, MODE_IN, 0i16, true, false, true))
+    ChannelRouter.rebuild(mut r)
+    g2867_check_no_alloc(mut r, src, primary, a, b)
+
+    // Multi-tier (size 2 primary, size 3 fallback): narrow (1) must not reduce cursor mod 2 and starve f2.
+    let r2: ChannelRouter = ChannelRouter.new()
+    let s2: u32 = ChannelRouter.add_endpoint(mut r2, make_ep(0u32, DIR_DOWN, 0u8, MODE_OUT, 0i16, true, false, true))
+    let _p0: u32 = ChannelRouter.add_endpoint(mut r2, make_ep(1u32, DIR_DOWN, 0u8, MODE_IN, 10i16, false, false, true))
+    let _p1: u32 = ChannelRouter.add_endpoint(mut r2, make_ep(2u32, DIR_DOWN, 0u8, MODE_IN, 10i16, false, false, true))
+    let f0: u32 = ChannelRouter.add_endpoint(mut r2, make_ep(3u32, DIR_DOWN, 0u8, MODE_IN, 0i16, false, false, true))
+    let f1: u32 = ChannelRouter.add_endpoint(mut r2, make_ep(4u32, DIR_DOWN, 0u8, MODE_IN, 0i16, false, false, true))
+    let f2: u32 = ChannelRouter.add_endpoint(mut r2, make_ep(5u32, DIR_DOWN, 0u8, MODE_IN, 0i16, false, false, true))
+    ChannelRouter.rebuild(mut r2)
+    let w3: [u32; 3] = [0u32; 3]
+    let n1: [u32; 1] = [0u32; 1]
+    let fc: [u32; 3] = [0u32; 3]
+    for _i in 0u32..30u32 {
+        assert ChannelRouter.plan_routes(mut r2, s2, mut w3) == 3u32
+        if w3[2u64] == f0 { fc[0u64] += 1u32 }
+        else if w3[2u64] == f1 { fc[1u64] += 1u32 }
+        else if w3[2u64] == f2 { fc[2u64] += 1u32 }
+        else { assert false }
+        assert ChannelRouter.plan_routes(mut r2, s2, mut n1) == 1u32
+    }
+    assert fc[0u64] == 10u32 && fc[1u64] == 10u32 && fc[2u64] == 10u32
+}

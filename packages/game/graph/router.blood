@@ -204,9 +204,11 @@ pub fn ChannelRouter.rebuild(mut r: ChannelRouter) {
 ///    `round_robin == true` (skipping ineligible endpoints before computing the rotation offset).
 /// 4. `self_feed` suppression when `ext.self_feed == false` and `(node, face)` matches.
 ///
-/// Advances `rr_cursor[extract_idx]` by `1` modulo the visited tiers' combined cycle length
-/// (wrapping cleanly on `u32` overflow) whenever `round_robin` is enabled and at least one
-/// target index is written. Returns the number of target indices written.
+/// Advances `rr_cursor[extract_idx]` by `1` modulo the combined cycle length of all eligible
+/// tiers on the channel (wrapping cleanly on `u32` overflow) whenever `round_robin` is enabled
+/// and at least one visited tier has more than one eligible target, so narrower calls never
+/// erase lower-priority fallback progress. Returns the number of target indices written.
+@budget(max_heap_allocs: 0)
 pub fn ChannelRouter.plan_routes(
     mut r: ChannelRouter,
     extract_idx: u32,
@@ -246,11 +248,11 @@ pub fn ChannelRouter.plan_routes(
     }
 
     let cursor: u32 = r.rr_cursor[eu]
-    let total_eligible: u32 = 0u32
+    let rotated: bool = false
     let rr_cycle: u32 = 1u32
 
     let tier_lo: u64 = ch_lo
-    while tier_lo < ch_hi && written < cap {
+    while tier_lo < ch_hi && (written < cap || (rotated && rr_cycle > 0u32)) {
         let head_idx: u64 = r.sorted_inserts[tier_lo].to_u64()
         if head_idx >= ep_len {
             tier_lo += 1u64
@@ -277,42 +279,46 @@ pub fn ChannelRouter.plan_routes(
             j += 1u64
         }
         if elig > 0u32 {
-            let start_rank: u32 = cursor % elig
-            // Pass 1: emit eligible entries with rank >= start_rank.
-            let rank: u32 = 0u32
-            let p1: u64 = tier_lo
-            while p1 < tier_hi && written < cap {
-                let ins_idx: u32 = r.sorted_inserts[p1]
-                if is_eligible_target(ext, r.endpoints[ins_idx.to_u64()]) {
-                    if rank >= start_rank {
+            if written < cap {
+                let start_rank: u32 = cursor % elig
+                // Pass 1: emit eligible entries with rank >= start_rank.
+                let rank: u32 = 0u32
+                let p1: u64 = tier_lo
+                while p1 < tier_hi && written < cap {
+                    let ins_idx: u32 = r.sorted_inserts[p1]
+                    if is_eligible_target(ext, r.endpoints[ins_idx.to_u64()]) {
+                        if rank >= start_rank {
+                            out_insert_indices[written] = ins_idx
+                            written += 1u64
+                        }
+                        rank += 1u32
+                    }
+                    p1 += 1u64
+                }
+                // Pass 2: emit eligible entries with rank < start_rank.
+                let rank2: u32 = 0u32
+                let p2: u64 = tier_lo
+                while p2 < tier_hi && written < cap && rank2 < start_rank {
+                    let ins_idx: u32 = r.sorted_inserts[p2]
+                    if is_eligible_target(ext, r.endpoints[ins_idx.to_u64()]) {
                         out_insert_indices[written] = ins_idx
                         written += 1u64
+                        rank2 += 1u32
                     }
-                    rank += 1u32
+                    p2 += 1u64
                 }
-                p1 += 1u64
-            }
-            // Pass 2: emit eligible entries with rank < start_rank.
-            let rank2: u32 = 0u32
-            let p2: u64 = tier_lo
-            while p2 < tier_hi && written < cap && rank2 < start_rank {
-                let ins_idx: u32 = r.sorted_inserts[p2]
-                if is_eligible_target(ext, r.endpoints[ins_idx.to_u64()]) {
-                    out_insert_indices[written] = ins_idx
-                    written += 1u64
-                    rank2 += 1u32
+                if elig > 1u32 {
+                    rotated = true
                 }
-                p2 += 1u64
             }
             if rr_cycle > 0u32 && elig > 1u32 {
                 rr_cycle = lcm_u32_checked(rr_cycle, elig)
             }
-            total_eligible += elig
         }
         tier_lo = tier_hi
     }
 
-    if total_eligible > 0u32 && written > 0u64 {
+    if rotated && written > 0u64 {
         if rr_cycle > 0u32 {
             let pos_in_cycle: u32 = cursor % rr_cycle
             r.rr_cursor[eu] = if pos_in_cycle + 1u32 >= rr_cycle { 0u32 } else { pos_in_cycle + 1u32 }
