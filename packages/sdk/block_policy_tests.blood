@@ -3095,3 +3095,45 @@ test "issue_2802_sim_light_at_honors_dimension_skylight_flag" {
         assert WorldRead.light_at(1i32, 0i32, 64i32, 0i32) == (0u8, 0u8)
     }
 }
+
+test "issue_2805_sim_weather_gates_client_domain_and_world_write_cap" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+
+    provide { SimHost(s) } {
+        assert WorldWrite.set_world_weather(0i32, WEATHER_CLEAR, 600u32)
+
+        // Client domain cannot read or overwrite server weather.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.weather_timers(0i32) is .None
+        assert !WorldWrite.set_world_weather(0i32, WEATHER_RAIN, 60u32)
+
+        // Server domain without SVC_BIT_WORLD_WRITE cannot overwrite weather; without SVC_BIT_WORLD_READ cannot read it.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        let saved_caps: u64 = Core.host_caps_mask()
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = saved_caps & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+        })
+        assert !WorldWrite.set_world_weather(0i32, WEATHER_THUNDER, 7u32)
+        assert WorldRead.weather_timers(0i32) == .Some(WeatherTimers {
+            clear_ticks: 600u32,
+            rain_ticks: 0u32,
+            thunder_ticks: 0u32,
+            raining: false,
+            thundering: false,
+        })
+
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = 0u64
+        })
+        assert WorldRead.weather_timers(0i32) is .None
+        assert !WorldWrite.set_world_weather(0i32, WEATHER_THUNDER, 7u32)
+
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = saved_caps
+        })
+        let .Some(after) = WorldRead.weather_timers(0i32) else { assert false; return }
+        assert !after.raining && !after.thundering && after.clear_ticks == 600u32
+    }
+}

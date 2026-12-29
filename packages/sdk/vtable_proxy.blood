@@ -7767,6 +7767,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn weather_timers(dim: i32) -> Option<WeatherTimers> {
         std.sync.Shared.with_mutex<SimState, Option<WeatherTimers>>(s, |mut st: SimState| -> Option<WeatherTimers> {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return .None }
+            if st.active_state_domain == STATE_DOMAIN_CLIENT { return .None }
             sim_weather_timers_locked(st.block_policy, dim)
         })
     }
@@ -13522,6 +13523,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn set_world_weather(dim: i32, kind: u8, duration_ticks: u32) -> bool {
         if !set_weather_args_valid(kind, duration_ticks) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_CLIENT { return false }
             sim_set_weather_locked(mut st, dim, kind, duration_ticks)
         })
     }
