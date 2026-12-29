@@ -1224,6 +1224,7 @@ priv fn rt_cfg_reload_local_with(
                         di2 += 1u64
                     }
                     b_sl[0u64].mod_cfg.buckets[bi].client_dirty = false
+                    b_sl[0u64].mod_cfg.buckets[bi].dirty_client_keys.clear()
                     b_sl[0u64].mod_cfg.buckets[bi].dirty = b_sl[0u64].mod_cfg.buckets[bi].remote_dirty
                 }
                 bi += 1u64

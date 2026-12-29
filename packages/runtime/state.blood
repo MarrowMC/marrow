@@ -11085,6 +11085,8 @@ pub struct ModCfgBucket {
     pub last_flush_ns: u64
     /// `true` when a split-remote `.bcfg` on disk exceeded `MOD_CFG_MAX_ENTRIES_PER_MOD` on load.
     priv remote_truncated: bool
+    /// Unprefixed declared `client_config` keys modified since the last successful client flush.
+    priv dirty_client_keys: Map<str, bool>
 }
 
 /// Per-mod persistent configuration store backing `Save.cfg_set` and `Save.cfg_get`.
@@ -11250,6 +11252,7 @@ priv fn mod_cfg_find_or_add_bucket(mut store: ModCfgStore, mod_id: str) -> Optio
         loaded: false,
         last_flush_ns: 0u64,
         remote_truncated: false,
+        dirty_client_keys: Map.new<str, bool>(),
     })
     .Some(idx)
 }
@@ -11323,6 +11326,7 @@ pub fn mod_cfg_record_set(mut store: ModCfgStore, mod_id: str, subkey: str, val:
     store.buckets[idx].entries.insert(subkey.clone(), val.clone())
     if is_client {
         store.buckets[idx].client_dirty = true
+        store.buckets[idx].dirty_client_keys.insert_str_view(subkey, true)
     } else {
         store.buckets[idx].remote_dirty = true
     }
@@ -11698,7 +11702,9 @@ priv fn mod_cfg_flush_split_remote_bucket(
             let ki: u64 = 0u64
             let has_client_entry: bool = false
             while ki < keys.len() {
-                if rt_cfg_is_declared_client_subkey(store, mod_id, keys[ki]) {
+                if rt_cfg_is_declared_client_subkey(store, mod_id, keys[ki])
+                    && store.buckets[idx].dirty_client_keys.contains_str(keys[ki])
+                {
                     if merged.contains(keys[ki]) || merged.len() < MOD_CFG_MAX_ENTRIES_PER_MOD {
                         merged.insert(keys[ki].clone(), vals[ki].clone())
                         has_client_entry = true
@@ -11794,6 +11800,9 @@ priv fn mod_cfg_flush_split_remote_bucket(
     }
 
     store.buckets[idx].client_dirty = keep_client_dirty
+    if !keep_client_dirty {
+        store.buckets[idx].dirty_client_keys.clear()
+    }
     store.buckets[idx].remote_dirty = keep_remote_dirty
     store.buckets[idx].dirty = keep_client_dirty || keep_remote_dirty
     ModCfgFlushOutcome { written: written, ok: ok, attempted_io: attempted_io }
@@ -11821,6 +11830,7 @@ priv fn mod_cfg_flush_bucket(
         if !keep_dirty_on_missing_dir {
             store.buckets[idx].dirty = false
             store.buckets[idx].client_dirty = false
+            store.buckets[idx].dirty_client_keys.clear()
             store.buckets[idx].remote_dirty = false
         }
         return ModCfgFlushOutcome { written: 0u32, ok: false, attempted_io: false }
@@ -11857,6 +11867,7 @@ priv fn mod_cfg_flush_bucket(
     if encoded.len() > MOD_CFG_MAX_FILE_BYTES {
         store.buckets[idx].dirty = false
         store.buckets[idx].client_dirty = false
+        store.buckets[idx].dirty_client_keys.clear()
         store.buckets[idx].remote_dirty = false
         return ModCfgFlushOutcome { written: 0u32, ok: false, attempted_io: true }
     }
@@ -11870,6 +11881,7 @@ priv fn mod_cfg_flush_bucket(
     if ok {
         store.buckets[idx].dirty = false
         store.buckets[idx].client_dirty = false
+        store.buckets[idx].dirty_client_keys.clear()
         store.buckets[idx].remote_dirty = false
         ModCfgFlushOutcome { written: 1u32, ok: true, attempted_io: true }
     } else {

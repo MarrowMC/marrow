@@ -1279,3 +1279,52 @@ test "mod_cfg_issue_3531_split_scopes_do_not_evict_remote_entries" {
         assert std.bytes.eq(before_raw.view_of(), after_raw.view_of())
     }
 }
+test "mod_cfg_issue_3533_split_merge_overlays_only_dirty_client_keys" {
+    provide { sys.SysC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let dir: str = test_temp_subdir("rt-cfg-3533")
+        lt_rm_tree_quiet(dir)
+        defer lt_rm_tree_quiet(dir)
+        let local_cfg: str = path_join(dir, "config")
+        let r_alpha: str = path_join(dir, "alpha")
+        let r_beta: str = path_join(dir, "beta")
+        std.sys.Fs.make_dir_all(local_cfg)?
+        std.sys.Fs.make_dir_all(r_alpha)?
+        std.sys.Fs.make_dir_all(r_beta)?
+        let local_file: str = path_join(local_cfg, "skyhold.bcfg")
+        std.sys.Fs.write_atomic(local_file, "hud = blue\nzoom = 2\norbit = 12\n")?
+
+        let a: HostBridge = cpt_make_split_session(dir, r_alpha)
+        let b: HostBridge = cpt_make_split_session(dir, r_beta)
+        assert load_mod_bcfg(dir, "skyhold", mut a) == 2u32
+        assert load_mod_bcfg(dir, "skyhold", mut b) == 2u32
+
+        // Session A updates only hud -> gold.
+        assert mod_cfg_record_set(mut a.mod_cfg, "skyhold", "hud", "gold")
+        assert mod_cfg_flush_bucket(dir, mut a.mod_cfg, 0u64, true, true).ok
+
+        // Session B updates only zoom -> 4; a deferred server-domain flush retains dirty_client_keys.
+        assert mod_cfg_record_set(mut b.mod_cfg, "skyhold", "zoom", "4")
+        let def_out: ModCfgFlushOutcome = mod_cfg_flush_bucket(dir, mut b.mod_cfg, 0u64, false, true)
+        assert def_out.ok && def_out.written == 0u32
+        assert b.mod_cfg.buckets[0u64].client_dirty
+
+        // Client-allowed flush of B writes zoom = 4 while preserving A's hud = gold and SP orbit = 12.
+        let b_out: ModCfgFlushOutcome = mod_cfg_flush_bucket(dir, mut b.mod_cfg, 0u64, true, true)
+        assert b_out.ok && b_out.written == 1u32
+        assert !b.mod_cfg.buckets[0u64].client_dirty
+        let .Some(d1) = mod_cfg_read_doc(local_file) else { assert false; return }
+        assert d1.get("hud") == .Some("gold")
+        assert d1.get("zoom") == .Some("4")
+        assert d1.get("orbit") == .Some("12")
+
+        // Subsequent round: A updates zoom -> 8, then B updates hud -> red; B must not revert zoom to 4.
+        assert mod_cfg_record_set(mut a.mod_cfg, "skyhold", "zoom", "8")
+        assert mod_cfg_flush_bucket(dir, mut a.mod_cfg, 0u64, true, true).ok
+        assert mod_cfg_record_set(mut b.mod_cfg, "skyhold", "hud", "red")
+        assert mod_cfg_flush_bucket(dir, mut b.mod_cfg, 0u64, true, true).ok
+        let .Some(d2) = mod_cfg_read_doc(local_file) else { assert false; return }
+        assert d2.get("hud") == .Some("red")
+        assert d2.get("zoom") == .Some("8")
+        assert d2.get("orbit") == .Some("12")
+    }
+}
