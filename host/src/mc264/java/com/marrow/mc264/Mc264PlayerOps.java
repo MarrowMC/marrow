@@ -174,12 +174,119 @@ public final class Mc264PlayerOps {
     private int pendingUseZ;
     private final Long2ObjectOpenHashMap<Block> blocksByHash = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectOpenHashMap<Identifier> customStatsByHash = new Long2ObjectOpenHashMap<>();
-    private final ArrayList<RuleEntry> ruleScratch = new ArrayList<>(64);
+    private final Int2ObjectOpenHashMap<CachedGameRules> gameRuleCaches = new Int2ObjectOpenHashMap<>();
+    private int gameRuleRegGen;
     private byte[] metaScratch;
     private int cachedBlockRegSize = -1;
     private int cachedCustomStatRegSize = -1;
 
-    private record RuleEntry(long hash, int value, int kind) {}
+    /**
+     * Cached ordered descriptor table for one {@link GameRules} instance. In Minecraft 26.4.1 a
+     * {@code GameRules} instance's key set is fixed at construction ({@code set}/{@code setAll}
+     * ignore absent keys), so identifiers, hashes, and kinds can be reused while reading live
+     * values on every tick without allocating.
+     */
+    static final class CachedGameRules {
+        final GameRules source;
+        final int registrySize;
+        final int registryGen;
+        final GameRule<?>[] rules;
+        final long[] hashes;
+        final byte[] kinds;
+        final int[] values;
+
+        CachedGameRules(
+            GameRules source,
+            int registrySize,
+            int registryGen,
+            GameRule<?>[] rules,
+            long[] hashes,
+            byte[] kinds
+        ) {
+            this.source = source;
+            this.registrySize = registrySize;
+            this.registryGen = registryGen;
+            this.rules = rules;
+            this.hashes = hashes;
+            this.kinds = kinds;
+            this.values = new int[rules.length];
+        }
+
+        boolean matches(GameRules candidate, int curRegSize, int curRegGen) {
+            return source == candidate && registrySize == curRegSize && registryGen == curRegGen;
+        }
+
+        long sampleAndDigest(GameRules live) {
+            int n = rules.length;
+            for (int i = 0; i < n; i++) {
+                Object raw = live.get(rules[i]);
+                if (kinds[i] == WorldMetaCodec.GAME_RULE_KIND_BOOL) {
+                    values[i] = Boolean.TRUE.equals(raw) ? 1 : 0;
+                } else {
+                    values[i] = raw instanceof Integer iv ? iv.intValue() : 0;
+                }
+            }
+            return computeGameRulesDigest(hashes, kinds, values, n);
+        }
+    }
+
+    @FunctionalInterface
+    interface MetaRecordSink {
+        boolean publish(byte[] buf, int off, int len);
+    }
+
+    static long computeGameRulesDigest(long[] hashes, byte[] kinds, int[] values, int count) {
+        long digest = 0x9E37_79B9_7F4A_7C15L ^ count;
+        for (int i = 0; i < count; i++) {
+            long mix = hashes[i]
+                ^ (Integer.toUnsignedLong(values[i]) * 0xBF58_476D_1CE4_E5B9L)
+                ^ ((long) kinds[i] << 56);
+            digest = Long.rotateLeft(digest ^ mix, 27) * 0x94D0_49BB_1331_11EBL + 0x52DCE729L;
+        }
+        return digest;
+    }
+
+    static CachedGameRules describeGameRules(GameRules rules, int regSize, int regGen) {
+        ArrayList<GameRule<?>> foundRules = new ArrayList<>(64);
+        ArrayList<Long> foundHashes = new ArrayList<>(64);
+        ArrayList<Byte> foundKinds = new ArrayList<>(64);
+        rules.visitGameRuleTypes(new GameRuleTypeVisitor() {
+            @Override
+            public void visitBoolean(GameRule<Boolean> rule) {
+                Identifier id = rule.getIdentifier();
+                if (id == null) {
+                    return;
+                }
+                foundRules.add(rule);
+                foundHashes.add(Long.valueOf(Xxh64.hash(id.toString())));
+                foundKinds.add(Byte.valueOf((byte) WorldMetaCodec.GAME_RULE_KIND_BOOL));
+            }
+
+            @Override
+            public void visitInteger(GameRule<Integer> rule) {
+                Identifier id = rule.getIdentifier();
+                if (id == null) {
+                    return;
+                }
+                foundRules.add(rule);
+                foundHashes.add(Long.valueOf(Xxh64.hash(id.toString())));
+                foundKinds.add(Byte.valueOf((byte) WorldMetaCodec.GAME_RULE_KIND_INT));
+            }
+        });
+        int n = foundRules.size();
+        GameRule<?>[] ruleArr = foundRules.toArray(new GameRule<?>[0]);
+        long[] hashArr = new long[n];
+        byte[] kindArr = new byte[n];
+        for (int i = 0; i < n; i++) {
+            hashArr[i] = foundHashes.get(i).longValue();
+            kindArr[i] = foundKinds.get(i).byteValue();
+        }
+        return new CachedGameRules(rules, regSize, regGen, ruleArr, hashArr, kindArr);
+    }
+
+    int cachedGameRuleDimCountForTest() {
+        return gameRuleCaches.size();
+    }
 
     Mc264PlayerOps(HostCoreRuntime runtime) {
         this.runtime = runtime;
@@ -278,6 +385,10 @@ public final class Mc264PlayerOps {
                 Registry.register(BuiltInRegistries.GAME_RULE, parsed, rule);
                 count++;
             }
+        }
+        if (count > 0) {
+            gameRuleRegGen++;
+            gameRuleCaches.clear();
         }
         return count;
     }
@@ -660,6 +771,7 @@ public final class Mc264PlayerOps {
     /** Resets change-tracking hashes when {@code WorldRead} deactivates or world meta is cleared. */
     void resetPublishedMeta() {
         gameRuleHashes.clear();
+        gameRuleCaches.clear();
         dimBoundsHashes.clear();
         seenDims.clear();
         publishedEnderChestRevs.clear();
@@ -920,6 +1032,7 @@ public final class Mc264PlayerOps {
 
     /** Clears all tracked per-player open-menu entries across a world load. */
     void onWorldLoad() {
+        gameRuleCaches.clear();
         openMenus.clear();
         playerSaves.clear();
         clearDeferredUseBlocks();
@@ -1037,6 +1150,7 @@ public final class Mc264PlayerOps {
         }
         // Prune unloaded dimensions from local hash caches (WorldInfo remove already clears native side).
         gameRuleHashes.keySet().removeIf(d -> !seenDims.contains(d));
+        gameRuleCaches.keySet().removeIf((int d) -> !seenDims.contains(d));
         dimBoundsHashes.keySet().removeIf(d -> !seenDims.contains(d));
         seenDims.clear();
 
@@ -1074,46 +1188,25 @@ public final class Mc264PlayerOps {
         if (rules == null) {
             return;
         }
-        ruleScratch.clear();
-        rules.visitGameRuleTypes(new GameRuleTypeVisitor() {
-            @Override
-            public void visitBoolean(GameRule<Boolean> rule) {
-                Identifier id = rule.getIdentifier();
-                if (id == null) {
-                    return;
-                }
-                Boolean v = rules.get(rule);
-                ruleScratch.add(new RuleEntry(
-                    Xxh64.hash(id.toString()),
-                    Boolean.TRUE.equals(v) ? 1 : 0,
-                    WorldMetaCodec.GAME_RULE_KIND_BOOL
-                ));
-            }
+        syncGameRules(rules, dim, buf, BuiltInRegistries.GAME_RULE.size(), null);
+    }
 
-            @Override
-            public void visitInteger(GameRule<Integer> rule) {
-                Identifier id = rule.getIdentifier();
-                if (id == null) {
-                    return;
-                }
-                Integer v = rules.get(rule);
-                ruleScratch.add(new RuleEntry(
-                    Xxh64.hash(id.toString()),
-                    v != null ? v.intValue() : 0,
-                    WorldMetaCodec.GAME_RULE_KIND_INT
-                ));
-            }
-        });
-        long digest = 0x9E37_79B9_7F4A_7C15L ^ ruleScratch.size();
-        for (int i = 0; i < ruleScratch.size(); i++) {
-            RuleEntry e = ruleScratch.get(i);
-            long mix = e.hash() ^ (Integer.toUnsignedLong(e.value()) * 0xBF58_476D_1CE4_E5B9L) ^ ((long) e.kind() << 56);
-            digest = Long.rotateLeft(digest ^ mix, 27) * 0x94D0_49BB_1331_11EBL + 0x52DCE729L;
+    /**
+     * Checks {@code rules} for {@code dim} using cached ordered rule descriptors, publishing
+     * {@code WorldMetaCodec} batches only when the digest changes (or after a prior failed batch).
+     * When {@code sink} is {@code null}, records go directly to {@link HostCoreRuntime#publishWorldMetaRecord}.
+     */
+    void syncGameRules(GameRules rules, int dim, byte[] buf, int regSize, MetaRecordSink sink) {
+        CachedGameRules cached = gameRuleCaches.get(dim);
+        if (cached == null || !cached.matches(rules, regSize, gameRuleRegGen)) {
+            cached = describeGameRules(rules, regSize, gameRuleRegGen);
+            gameRuleCaches.put(dim, cached);
         }
+        long digest = cached.sampleAndDigest(rules);
         if (gameRuleHashes.containsKey(dim) && gameRuleHashes.get(dim) == digest) {
             return;
         }
-        int total = ruleScratch.size();
+        int total = cached.rules.length;
         int idx = 0;
         boolean first = true;
         boolean allOk = true;
@@ -1122,17 +1215,20 @@ public final class Mc264PlayerOps {
             int flags = first ? WorldMetaCodec.GAME_RULES_FLAG_REPLACE : 0;
             WorldMetaCodec.encodeGameRulesHeader(buf, 0, dim, n, flags);
             for (int i = 0; i < n; i++) {
-                RuleEntry e = ruleScratch.get(idx + i);
+                int k = idx + i;
                 WorldMetaCodec.encodeGameRuleEntry(
                     buf,
                     WorldMetaCodec.GAME_RULES_SET_HEADER_BYTES + i * WorldMetaCodec.GAME_RULE_ENTRY_BYTES,
-                    e.hash(),
-                    e.value(),
-                    e.kind()
+                    cached.hashes[k],
+                    cached.values[k],
+                    cached.kinds[k]
                 );
             }
             int len = WorldMetaCodec.GAME_RULES_SET_HEADER_BYTES + n * WorldMetaCodec.GAME_RULE_ENTRY_BYTES;
-            if (!runtime.publishWorldMetaRecord(buf, 0, len)) {
+            boolean ok = sink != null
+                ? sink.publish(buf, 0, len)
+                : runtime.publishWorldMetaRecord(buf, 0, len);
+            if (!ok) {
                 allOk = false;
                 break;
             }
