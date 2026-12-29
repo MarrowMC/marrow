@@ -237,6 +237,23 @@ public final class LightAccelParityTest {
         }
         check(live.remove(k3) == d3 && !live.contains(k3) && snap2.get(k3) == d3, "remove isolates snap2");
 
+        // #2928: CowBuckets.bucketOf spreads rows, columns, (x, x) diagonals, 8x8 squares, and
+        // 32-chunk-strided diagonals across all 64 buckets while keeping every Y in a column together.
+        long rowMask = 0L, colMask = 0L, diagMask = 0L, sq8Mask = 0L, str32Mask = 0L;
+        for (int i = 0; i < 64; i++) {
+            rowMask |= 1L << LightAccelRuntime.CowBuckets.bucketOf(packSecPos(i, 0, 0));
+            colMask |= 1L << LightAccelRuntime.CowBuckets.bucketOf(packSecPos(0, 0, i));
+            diagMask |= 1L << LightAccelRuntime.CowBuckets.bucketOf(packSecPos(i, 0, i));
+            sq8Mask |= 1L << LightAccelRuntime.CowBuckets.bucketOf(packSecPos(i & 7, 0, i >>> 3));
+            str32Mask |= 1L << LightAccelRuntime.CowBuckets.bucketOf(packSecPos(i * 32, 0, i * 32));
+        }
+        check(rowMask == -1L && colMask == -1L && diagMask == -1L && sq8Mask == -1L && str32Mask == -1L,
+            "bucketOf hits all 64 buckets for row, col, diagonal, 8x8 square, and stride-32 diagonal");
+        int negColBucket = LightAccelRuntime.CowBuckets.bucketOf(packSecPos(-12345, -4, 6789));
+        check(negColBucket >= 0 && negColBucket < 64
+            && negColBucket == LightAccelRuntime.CowBuckets.bucketOf(packSecPos(-12345, 19, 6789)),
+            "bucketOf stays in 0..63 and ignores Y for negative/large coords");
+
         // Compile-only ChunkBucket dedup, negative/extreme Y round-trip, linear->bitset promotion,
         // multi-section extraSecBits, pool recycling, and post-flush byChunk re-seeding (A -> B -> flush -> A -> B -> A).
         LightAccelRuntime.ThreadedState st = new LightAccelRuntime.ThreadedState();

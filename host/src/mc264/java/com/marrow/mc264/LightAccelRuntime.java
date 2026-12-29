@@ -1070,7 +1070,12 @@ public final class LightAccelRuntime {
         static int bucketOf(long secPos) {
             int cx = (int) (secPos >> 42);
             int cz = (int) ((secPos << 22) >> 42);
-            return ((cx * 73856093) ^ (cz * 19349663)) & MASK;
+            int fx = (cx ^ (cx >>> 6) ^ (cx >>> 12) ^ (cx >>> 18)) & MASK;
+            int fz = (cz ^ (cz >>> 6) ^ (cz >>> 12) ^ (cz >>> 18)) & MASK;
+            // Multiply fz by x^3 in GF(2^6) mod (x^6 + x + 1) so rows, columns, (x, x) diagonals,
+            // strided coordinates, and 8x8/16x16/32x32 squares spread evenly across all 64 buckets.
+            int hi = fz >>> 3;
+            return fx ^ ((fz & 7) << 3) ^ hi ^ (hi << 1);
         }
 
         DataLayer get(long key) {
