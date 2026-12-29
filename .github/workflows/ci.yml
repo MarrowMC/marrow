@@ -1432,7 +1432,7 @@ jobs:
             const srcGlob = new Bun.Glob("**/*.{ts,tsx,css}");
             for await (const rel of srcGlob.scan({ cwd: "site/src" })) {
               const norm = rel.replace(/\\/g, "/");
-              if (norm.startsWith("generated/")) continue;
+              if (norm.startsWith("generated/") || /\.test\.tsx?$/.test(norm)) continue;
               const text = await Bun.file(join("site/src", rel)).text();
               SRC_TOKEN_RE.lastIndex = 0;
               let m: RegExpExecArray | null;
