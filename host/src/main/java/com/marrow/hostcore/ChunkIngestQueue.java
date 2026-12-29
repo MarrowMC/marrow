@@ -605,80 +605,257 @@ public final class ChunkIngestQueue {
         fullBlockLoadColumns.add(col);
     }
 
-    private List<ColumnKey> selectVictimsLocked(
-        int neededSecs,
-        boolean incomingForced,
-        long incomingDist,
-        int[] anchorDim,
-        int[] anchorX,
-        int[] anchorZ,
-        ForcedColumnPredicate forced
-    ) {
-        if (emittedColumns.isEmpty()) {
-            return null;
+    /**
+     * Per-drain bounded cache of the most-evictable resident columns (non-forced before forced,
+     * farthest distance first, earliest {@code emittedColumns} iteration order on ties). Built
+     * lazily on the first eviction check and discarded when {@link #drainFlagged} returns.
+     */
+    private static final class VictimCache {
+        private static final int INITIAL_CAP = 64;
+
+        private ColumnKey[] cols;
+        private long[] dist;
+        private int[] order;
+        private boolean[] forced;
+        private int size;
+        private int cursor;
+        private int cap;
+        private boolean truncated;
+        private boolean cutoffForced;
+        private long cutoffDist;
+        private int nextOrder;
+        private long epoch;
+        boolean lastSelectedForced;
+        long lastSelectedDist;
+
+        /** Returns {@code true} when candidate A is strictly less evictable than candidate B. */
+        private static boolean isLessEvictable(boolean fA, long dA, int oA, boolean fB, long dB, int oB) {
+            if (fA != fB) {
+                return fA;
+            }
+            if (dA != dB) {
+                return dA < dB;
+            }
+            return oA > oB;
         }
-        if (!incomingForced && (anchorDim.length == 0 || incomingDist == Long.MAX_VALUE)) {
-            return null;
-        }
-        List<ColumnKey> victims = new ArrayList<>(2);
-        long freed = 0L;
-        while (freed < neededSecs) {
-            ColumnKey best = null;
-            boolean bestIsNonForced = false;
-            long bestDist = incomingForced ? -1L : incomingDist;
-            for (ColumnKey cand : emittedColumns.keySet()) {
-                if (victims.contains(cand)) {
-                    continue;
-                }
-                boolean candForced = isForcedColumn(forced, cand);
-                if (!incomingForced) {
-                    if (candForced) {
+
+        private void build(
+            HashMap<ColumnKey, Integer> emitted,
+            int targetCap,
+            int[] anchorDim,
+            int[] anchorX,
+            int[] anchorZ,
+            ForcedColumnPredicate forcedPred,
+            long curEpoch
+        ) {
+            int want = Math.max(1, Math.min(emitted.size(), targetCap));
+            if (cols == null || cols.length < want) {
+                cols = new ColumnKey[want];
+                dist = new long[want];
+                order = new int[want];
+                forced = new boolean[want];
+            }
+            cap = want;
+            size = 0;
+            cursor = 0;
+            truncated = false;
+            int ord = 0;
+            // Least-evictable-at-root min-heap retaining the `want` most-evictable resident columns.
+            for (ColumnKey cand : emitted.keySet()) {
+                boolean cf = isForcedColumn(forcedPred, cand);
+                if (size < want) {
+                    long d = columnDistanceSq(cand, anchorDim, anchorX, anchorZ);
+                    int idx = size++;
+                    cols[idx] = cand;
+                    forced[idx] = cf;
+                    dist[idx] = d;
+                    order[idx] = ord;
+                    siftUp(idx);
+                } else {
+                    truncated = true;
+                    if (cf && !forced[0]) {
+                        ord++;
                         continue;
                     }
-                    long d = columnDistanceSqIfGreater(cand, anchorDim, anchorX, anchorZ, bestDist);
-                    if (d >= 0L) {
-                        bestDist = d;
-                        best = cand;
-                        if (bestDist == Long.MAX_VALUE) {
-                            break;
+                    long d;
+                    if (cf == forced[0]) {
+                        d = columnDistanceSqIfGreater(cand, anchorDim, anchorX, anchorZ, dist[0]);
+                        if (d < 0L) {
+                            ord++;
+                            continue;
                         }
+                    } else {
+                        d = columnDistanceSq(cand, anchorDim, anchorX, anchorZ);
                     }
-                } else if (!candForced) {
-                    if (anchorDim.length == 0) {
-                        best = cand;
-                        bestIsNonForced = true;
-                        bestDist = Long.MAX_VALUE;
+                    cols[0] = cand;
+                    forced[0] = cf;
+                    dist[0] = d;
+                    order[0] = ord;
+                    siftDown(0, size);
+                }
+                ord++;
+            }
+            nextOrder = ord;
+            // Swap least-evictable root to the tail so [0..size) is sorted most-evictable-first.
+            for (int end = size - 1; end > 0; end--) {
+                swap(0, end);
+                siftDown(0, end);
+            }
+            if (truncated && size > 0) {
+                cutoffForced = forced[size - 1];
+                cutoffDist = dist[size - 1];
+            }
+            epoch = curEpoch;
+        }
+
+        void onEmitted(ColumnKey col, boolean cf, long d, long curEpoch) {
+            if (cols == null || epoch != curEpoch) {
+                return;
+            }
+            if (truncated) {
+                boolean beatsCutoff = (!cf && cutoffForced) || (cf == cutoffForced && d > cutoffDist);
+                if (!beatsCutoff) {
+                    return;
+                }
+            }
+            if (size == cols.length) {
+                if (cursor > 0) {
+                    int live = size - cursor;
+                    System.arraycopy(cols, cursor, cols, 0, live);
+                    System.arraycopy(dist, cursor, dist, 0, live);
+                    System.arraycopy(order, cursor, order, 0, live);
+                    System.arraycopy(forced, cursor, forced, 0, live);
+                    Arrays.fill(cols, live, size, null);
+                    size = live;
+                    cursor = 0;
+                } else {
+                    int next = cols.length * 2;
+                    cols = Arrays.copyOf(cols, next);
+                    dist = Arrays.copyOf(dist, next);
+                    order = Arrays.copyOf(order, next);
+                    forced = Arrays.copyOf(forced, next);
+                }
+            }
+            int ord = nextOrder++;
+            int pos = size;
+            while (pos > cursor && isLessEvictable(forced[pos - 1], dist[pos - 1], order[pos - 1], cf, d, ord)) {
+                cols[pos] = cols[pos - 1];
+                dist[pos] = dist[pos - 1];
+                order[pos] = order[pos - 1];
+                forced[pos] = forced[pos - 1];
+                pos--;
+            }
+            cols[pos] = col;
+            dist[pos] = d;
+            order[pos] = ord;
+            forced[pos] = cf;
+            size++;
+        }
+
+        List<ColumnKey> select(
+            HashMap<ColumnKey, Integer> emitted,
+            int neededSecs,
+            boolean incomingForced,
+            long incomingDist,
+            int[] anchorDim,
+            int[] anchorX,
+            int[] anchorZ,
+            ForcedColumnPredicate forcedPred,
+            long curEpoch
+        ) {
+            if (cols == null || epoch != curEpoch) {
+                build(emitted, INITIAL_CAP, anchorDim, anchorX, anchorZ, forcedPred, curEpoch);
+            }
+            while (true) {
+                while (cursor < size && !emitted.containsKey(cols[cursor])) {
+                    cols[cursor] = null;
+                    cursor++;
+                }
+                List<ColumnKey> victims = null;
+                long freed = 0L;
+                boolean needRebuild = false;
+                boolean lastF = false;
+                long lastD = Long.MAX_VALUE;
+                int i = cursor;
+                while (freed < neededSecs) {
+                    if (i >= size) {
+                        if (!truncated) {
+                            return null;
+                        }
+                        needRebuild = true;
                         break;
                     }
-                    long threshold = bestIsNonForced ? bestDist : -1L;
-                    long d = columnDistanceSqIfGreater(cand, anchorDim, anchorX, anchorZ, threshold);
-                    if (d >= 0L) {
-                        best = cand;
-                        bestIsNonForced = true;
-                        bestDist = d;
-                        if (bestDist == Long.MAX_VALUE) {
-                            break;
-                        }
-                    }
-                } else {
-                    if (bestIsNonForced || anchorDim.length == 0 || incomingDist == Long.MAX_VALUE) {
+                    ColumnKey c = cols[i];
+                    Integer vSecs = emitted.get(c);
+                    if (vSecs == null) {
+                        i++;
                         continue;
                     }
-                    long threshold = best == null ? incomingDist : bestDist;
-                    long d = columnDistanceSqIfGreater(cand, anchorDim, anchorX, anchorZ, threshold);
-                    if (d >= 0L) {
-                        best = cand;
-                        bestDist = d;
+                    boolean cf = forced[i];
+                    long cd = dist[i];
+                    boolean eligible = incomingForced
+                        ? (!cf || (anchorDim.length > 0 && cd > incomingDist))
+                        : (!cf && cd > incomingDist);
+                    if (!eligible) {
+                        return null;
                     }
+                    if (victims == null) {
+                        victims = new ArrayList<>(2);
+                    }
+                    victims.add(c);
+                    freed += vSecs;
+                    lastF = cf;
+                    lastD = cd;
+                    i++;
                 }
+                if (!needRebuild) {
+                    lastSelectedForced = lastF;
+                    lastSelectedDist = lastD;
+                    return victims;
+                }
+                long nextCap = Math.max((long) cap * 2L, (long) cap + neededSecs);
+                int target = (int) Math.min((long) emitted.size(), nextCap);
+                build(emitted, target, anchorDim, anchorX, anchorZ, forcedPred, curEpoch);
             }
-            if (best == null) {
-                return null;
-            }
-            victims.add(best);
-            freed += emittedColumns.get(best);
         }
-        return victims;
+
+        private void siftUp(int idx) {
+            while (idx > 0) {
+                int parent = (idx - 1) >>> 1;
+                if (!isLessEvictable(forced[idx], dist[idx], order[idx], forced[parent], dist[parent], order[parent])) {
+                    break;
+                }
+                swap(idx, parent);
+                idx = parent;
+            }
+        }
+
+        private void siftDown(int idx, int limit) {
+            while (true) {
+                int left = (idx << 1) + 1;
+                if (left >= limit) {
+                    break;
+                }
+                int right = left + 1;
+                int least = left;
+                if (right < limit
+                    && isLessEvictable(forced[right], dist[right], order[right], forced[left], dist[left], order[left])) {
+                    least = right;
+                }
+                if (!isLessEvictable(forced[least], dist[least], order[least], forced[idx], dist[idx], order[idx])) {
+                    break;
+                }
+                swap(idx, least);
+                idx = least;
+            }
+        }
+
+        private void swap(int a, int b) {
+            ColumnKey tc = cols[a]; cols[a] = cols[b]; cols[b] = tc;
+            long td = dist[a]; dist[a] = dist[b]; dist[b] = td;
+            int to = order[a]; order[a] = order[b]; order[b] = to;
+            boolean tf = forced[a]; forced[a] = forced[b]; forced[b] = tf;
+        }
     }
 
     /**
@@ -794,7 +971,7 @@ public final class ChunkIngestQueue {
             boolean tf = forced[a]; forced[a] = forced[b]; forced[b] = tf;
         }
     }
-    private void reconcileDeferredLocked(
+    private VictimCache reconcileDeferredLocked(
         int[] anchorDim,
         int[] anchorX,
         int[] anchorZ,
@@ -804,7 +981,7 @@ public final class ChunkIngestQueue {
         if (deferredColumns.isEmpty()
             || pendingLoads.size() >= maxSections
             || pendingPriority.size() >= maxSections) {
-            return;
+            return null;
         }
         long inFlightNewSecs = 0L;
         if (!pendingPerColumn.isEmpty()) {
@@ -842,7 +1019,7 @@ public final class ChunkIngestQueue {
                     break;
                 }
             }
-            return;
+            return null;
         }
         int initCap = Math.min(deferredColumns.size(), Math.min(maxSections, 32));
         DeferredCandidateHeap heap = new DeferredCandidateHeap(initCap);
@@ -875,9 +1052,10 @@ public final class ChunkIngestQueue {
             order++;
         }
         if (heap.size == 0) {
-            return;
+            return null;
         }
         heap.sortBestFirst();
+        VictimCache victimCache = null;
         boolean hasEvicted = false;
         boolean bestEvictedForced = false;
         long bestEvictedDist = Long.MAX_VALUE;
@@ -910,12 +1088,20 @@ public final class ChunkIngestQueue {
                 if (needLong > Integer.MAX_VALUE) {
                     break;
                 }
-                List<ColumnKey> victims = selectVictimsLocked(
-                    (int) needLong, bestForced, bestDist, anchorDim, anchorX, anchorZ, forced
+                if (emittedColumns.isEmpty()) {
+                    break;
+                }
+                if (victimCache == null) {
+                    victimCache = new VictimCache();
+                }
+                List<ColumnKey> victims = victimCache.select(
+                    emittedColumns, (int) needLong, bestForced, bestDist,
+                    anchorDim, anchorX, anchorZ, forced, this.epoch
                 );
                 if (victims == null || (long) pendingUnloads.size() + victims.size() > maxPendingUnloads) {
                     break;
                 }
+                boolean anyVictimDeferred = false;
                 for (ColumnKey v : victims) {
                     Integer vSecs = emittedColumns.remove(v);
                     if (vSecs != null) {
@@ -924,19 +1110,20 @@ public final class ChunkIngestQueue {
                         if (vRange != null) {
                             cancelPendingSectionsLocked(v, vRange);
                             deferredColumns.add(v);
-                            boolean vf = isForcedColumn(forced, v);
-                            long vd = anchorDim.length == 0
-                                ? Long.MAX_VALUE
-                                : columnDistanceSq(v, anchorDim, anchorX, anchorZ);
-                            if (!hasEvicted || (vf && !bestEvictedForced)
-                                || (vf == bestEvictedForced && vd < bestEvictedDist)) {
-                                hasEvicted = true;
-                                bestEvictedForced = vf;
-                                bestEvictedDist = vd;
-                            }
+                            anyVictimDeferred = true;
                         }
                         pendingUnloads.add(v);
                         evictedColumns++;
+                    }
+                }
+                if (anyVictimDeferred) {
+                    boolean vf = victimCache.lastSelectedForced;
+                    long vd = victimCache.lastSelectedDist;
+                    if (!hasEvicted || (vf && !bestEvictedForced)
+                        || (vf == bestEvictedForced && vd < bestEvictedDist)) {
+                        hasEvicted = true;
+                        bestEvictedForced = vf;
+                        bestEvictedDist = vd;
                     }
                 }
                 deferredColumns.remove(best);
@@ -947,6 +1134,7 @@ public final class ChunkIngestQueue {
                 break;
             }
         }
+        return victimCache;
     }
 
     private void requeueHeadLocked(SectionKey key, ColumnKey col, boolean playerEdit, int reason, long startEpoch) {
@@ -1813,10 +2001,11 @@ public final class ChunkIngestQueue {
             synchronized (this) {
                 transientFlushedThisCycle = 0;
             }
+            VictimCache victimCache = null;
             if (maxSections > 0) {
                 synchronized (this) {
                     if (!deferredColumns.isEmpty()) {
-                        reconcileDeferredLocked(anchorDim, anchorX, anchorZ, forced, maxSections);
+                        victimCache = reconcileDeferredLocked(anchorDim, anchorX, anchorZ, forced, maxSections);
                     }
                 }
             }
@@ -1847,6 +2036,9 @@ public final class ChunkIngestQueue {
                 long startEpoch;
                 List<ColumnKey> victims = null;
                 int[] victimGens = null;
+                boolean haveColRank = false;
+                boolean colForced = false;
+                long incDist = Long.MAX_VALUE;
                 synchronized (this) {
                     if (!pendingUnloads.isEmpty()) {
                         break;
@@ -1881,12 +2073,13 @@ public final class ChunkIngestQueue {
                             cancelPendingSectionsLocked(col, range);
                             continue;
                         }
-                        boolean colForced = isForcedColumn(forced, col);
+                        colForced = isForcedColumn(forced, col);
                         if (colSecs > maxMirrorSections || (!colForced && anchorDim.length == 0)) {
                             deferColumnLocked(col, range);
                             continue;
                         }
-                        long incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ);
+                        incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ);
+                        haveColRank = true;
                         if ((!colForced && incDist == Long.MAX_VALUE)
                             || (!colForced && hasRejectedNonForced && incDist >= rejectedNonForcedDist && colSecs >= rejectedNonForcedSecs)
                             || (colForced && hasRejectedForced && incDist >= rejectedForcedDist && colSecs >= rejectedForcedSecs)) {
@@ -1894,7 +2087,15 @@ public final class ChunkIngestQueue {
                             continue;
                         }
                         int need = (int) ((long) emittedSections + colSecs - maxMirrorSections);
-                        victims = selectVictimsLocked(need, colForced, incDist, anchorDim, anchorX, anchorZ, forced);
+                        if (!emittedColumns.isEmpty()) {
+                            if (victimCache == null) {
+                                victimCache = new VictimCache();
+                            }
+                            victims = victimCache.select(
+                                emittedColumns, need, colForced, incDist,
+                                anchorDim, anchorX, anchorZ, forced, this.epoch
+                            );
+                        }
                         if (victims == null) {
                             if (colForced) {
                                 if (!hasRejectedForced || incDist < rejectedForcedDist || colSecs < rejectedForcedSecs) {
@@ -1967,6 +2168,13 @@ public final class ChunkIngestQueue {
                             Integer prev = emittedColumns.put(col, curSecs);
                             emittedSections += prev == null ? curSecs : (curSecs - prev);
                             deferredColumns.remove(col);
+                            if (prev == null && victimCache != null) {
+                                if (!haveColRank) {
+                                    colForced = isForcedColumn(forced, col);
+                                    incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ);
+                                }
+                                victimCache.onEmitted(col, colForced, incDist, this.epoch);
+                            }
                         } else if (trRange != null) {
                             int curSecs = sectionCount(trRange);
                             Integer prev = emittedColumns.put(col, curSecs);
@@ -1979,6 +2187,12 @@ public final class ChunkIngestQueue {
                                 }
                                 emitTransientUnload = true;
                                 transientUnloadGen = allocGenerationLocked();
+                            } else if (prev == null && victimCache != null) {
+                                if (!haveColRank) {
+                                    colForced = isForcedColumn(forced, col);
+                                    incDist = columnDistanceSq(col, anchorDim, anchorX, anchorZ);
+                                }
+                                victimCache.onEmitted(col, colForced, incDist, this.epoch);
                             }
                         } else {
                             // Column was unloaded or cleared while this section was being written.

@@ -211,12 +211,76 @@ public final class ChunkIngestQueueTest {
         check(order.equals(List.of(500, 2, 10)), "2974: order=" + order);
         check(mq.deferredColumnCount() == 1, "2974: tie B stays deferred");
     }
+    private static void testVictimSelectionCachedPerDrain(OffHeapRegion ring) {
+        ChunkIngestQueue.FlaggedSectionWriter writer = uniformWriter();
+
+        // 1. Replacing 16 of 4,096 resident columns scans the resident set once (4,096 + 16 = 4,112 checks).
+        ChunkIngestBridge.resetRing(ring);
+        int n = 4096;
+        ChunkIngestQueue q = ChunkIngestQueue.forMirrorBudget(n * 24);
+        for (int x = 0; x < n; x++) {
+            check(q.enqueueColumnLoad(0, x, 0, -4, 19), "2975: init");
+        }
+        check(q.drainFlagged(ring, 4096, n * 24, List.of(), null, writer) == n * 24, "2975: fill");
+        ChunkIngestBridge.resetRing(ring);
+        for (int x = n; x < n + 16; x++) {
+            check(q.enqueueColumnLoad(0, x, 0, -4, 19), "2975: incoming");
+        }
+        int[] calls = { 0 };
+        int rec = q.drainFlagged(ring, 4096, 512, List.of(new ChunkIngestQueue.Anchor(0, n + 1000, 0)),
+            (d, cx, cz) -> {
+                calls[0]++;
+                return false;
+            }, writer);
+        check(rec == 400 && q.emittedColumnCount() == n && q.evictedColumns() == 16 && q.deferredColumnCount() == 16,
+            "2975: rec=" + rec);
+        check(calls[0] == n + 16, "2975: expected " + (n + 16) + " checks, got " + calls[0]);
+
+        // 2. Evicting > 64 columns in one drain refills the bounded cache cleanly and preserves forced preference.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue bq = new ChunkIngestQueue(512, 256, 100);
+        for (int x = 0; x < 100; x++) {
+            check(bq.enqueueColumnLoad(0, x, 0, 0, 0), "2975: bq init");
+        }
+        check(bq.drainFlagged(ring, 256, 100, List.of(), null, writer) == 100, "2975: bq fill");
+        ChunkIngestBridge.resetRing(ring);
+        for (int x = 100; x < 180; x++) {
+            check(bq.enqueueColumnLoad(0, x, 0, 0, 0), "2975: bq in");
+        }
+        // Force x=0 (farthest) so it must survive while x=1..80 are evicted in order.
+        int brec = bq.drainFlagged(ring, 256, 100, List.of(new ChunkIngestQueue.Anchor(0, 500, 0)),
+            (d, cx, cz) -> cx == 0, writer);
+        check(brec == 160 && bq.evictedColumns() == 80 && bq.emittedColumnCount() == 100, "2975: brec=" + brec);
+        java.util.ArrayList<Integer> evicted = new java.util.ArrayList<>();
+        ChunkIngestBridge.SectionRecord r = ChunkIngestBridge.SectionRecord.preallocated();
+        while (ChunkIngestBridge.readSection(ring, r)) {
+            if (r.opMode == ChunkIngestBridge.OP_UNLOAD_COLUMN) {
+                evicted.add(r.sx);
+            }
+        }
+        check(evicted.size() == 80, "2975: 80 unload records");
+        for (int i = 0; i < 80; i++) {
+            check(evicted.get(i) == i + 1, "2975: victim " + i + " expected " + (i + 1) + " got " + evicted.get(i));
+        }
+
+        // 3. Newly emitted column in the same drain becomes eligible if an even closer column follows.
+        ChunkIngestBridge.resetRing(ring);
+        ChunkIngestQueue nq = new ChunkIngestQueue(64, 32, 1);
+        check(nq.enqueueColumnLoad(0, 0, 0, 0, 0), "2975: nq 0");
+        check(nq.drainFlagged(ring, 32, 1, List.of(), null, writer) == 1, "2975: nq fill");
+        ChunkIngestBridge.resetRing(ring);
+        check(nq.enqueueColumnLoad(0, 50, 0, 0, 0), "2975: nq 50");
+        check(nq.enqueueColumnLoad(0, 90, 0, 0, 0), "2975: nq 90");
+        int nrec = nq.drainFlagged(ring, 32, 10, List.of(new ChunkIngestQueue.Anchor(0, 100, 0)), null, writer);
+        check(nrec == 4 && nq.evictedColumns() == 2 && nq.emittedColumnCount() == 1, "2975: nrec=" + nrec);
+    }
     public static void main(String[] args) {
         HostSuite.expectHostErrors();
         OffHeapRegion ring = ChunkIngestBridge.allocateRing(new FfmNativeBackend());
         testUnloadSkipsAndStopsEarlyOnPendingCount(ring);
         testDuplicateColumnLoadFastPath(ring);
         testDeferredRefillSinglePassAndOrdering(ring);
+        testVictimSelectionCachedPerDrain(ring);
         System.out.println("ChunkIngestQueueTest: OK");
     }
 }
