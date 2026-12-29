@@ -294,6 +294,7 @@ priv fn is_supported(body: ColliderBox, colliders: [ColliderBox]) -> bool {
 /// candidate (lift by up to `step_height`, sweep `X -> Z`, drop back by up to the lifted amount)
 /// and accepts it whenever it achieves strictly greater horizontal displacement squared.
 /// Strictly zero heap allocation.
+@budget(max_heap_allocs: 0)
 pub fn move_and_collide(
     mut body: ColliderBox,
     dx: f64,
@@ -327,8 +328,15 @@ pub fn move_and_collide(
     let hit_x: bool = rx != want_x
     let hit_y: bool = ry != want_y
     let hit_z: bool = rz != want_z
-    let on_ground: bool = (want_y < 0.0f64 && ry > want_y)
-        || (want_y <= 0.0f64 && is_supported(resolved, colliders))
+    let clipped_down: bool = want_y < 0.0f64 && ry > want_y
+    let on_ground: bool = if clipped_down {
+        // Re-check support at the resolved position when the subsequent X/Z sweep moved
+        // horizontally so sliding off a ledge does not leave on_ground true (#2458).
+        (rx == 0.0f64 && rz == 0.0f64)
+            || clip_all_y(resolved, -GROUND_PROBE, colliders) >= -SWEEP_EPS
+    } else {
+        want_y <= 0.0f64 && is_supported(resolved, colliders)
+    }
 
     if on_ground && step_h > 0.0f64 && (hit_x || hit_z) {
         let su_y: f64 = clip_all_y(after_y, step_h, colliders)

@@ -1132,6 +1132,50 @@ test "physics_exact_landing_sets_on_ground_and_allows_step_up" {
     assert !r_jump.on_ground && !r_jump.hit_y
 }
 
+@budget(max_heap_allocs: 0)
+priv fn i2458_move_no_alloc(
+    mut body: ColliderBox,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+    step_h: f64,
+    colliders: [ColliderBox],
+) -> MoveResult {
+    move_and_collide(mut body, dx, dy, dz, step_h, colliders)
+}
+
+test "issue_2458_clipped_drop_sliding_past_ledge_reports_airborne" {
+    let ledge: [ColliderBox; 1] = [collider_box(-1.0f64, -1.0f64, -1.0f64, 1.0f64, 0.0f64, 1.0f64)]
+    let a: ColliderBox = collider_from_entity(0.75f64, 0.125f64, 0.0f64, 0.2f64, 0.4f64)
+    let b: ColliderBox = collider_from_entity(0.75f64, 0.125f64, 0.0f64, 0.2f64, 0.4f64)
+    let exact: MoveResult = i2458_move_no_alloc(mut a, 0.75f64, -0.125f64, 0.0f64, 0.0f64, ledge)
+    let clipped: MoveResult = i2458_move_no_alloc(mut b, 0.75f64, -0.25f64, 0.0f64, 0.0f64, ledge)
+    assert a.min_x == b.min_x && b.min_x > 1.0f64 && a.min_y == b.min_y && b.min_y == 0.0f64
+    assert !exact.on_ground && !exact.hit_y
+    assert !clipped.on_ground && clipped.hit_y
+    assert !i2458_move_no_alloc(mut b, 0.0f64, 0.0f64, 0.0f64, 0.0f64, ledge).on_ground
+
+    // Same along Z axis.
+    let bz: ColliderBox = collider_from_entity(0.0f64, 0.125f64, 0.75f64, 0.2f64, 0.4f64)
+    let rz: MoveResult = i2458_move_no_alloc(mut bz, 0.0f64, -0.25f64, 0.75f64, 0.0f64, ledge)
+    assert bz.min_z > 1.0f64 && !rz.on_ground && rz.hit_y
+
+    // Clipped drop with horizontal slide that remains on the ledge (including non-dyadic Y) stays grounded.
+    let hi_ledge: [ColliderBox; 1] = [collider_box(-2.0f64, 99.0f64, -2.0f64, 2.0f64, 100.1f64, 2.0f64)]
+    let stay: ColliderBox = collider_from_entity(0.0f64, 100.3f64, 0.0f64, 0.2f64, 0.4f64)
+    let r_stay: MoveResult = i2458_move_no_alloc(mut stay, 0.5f64, -1.0f64, 0.25f64, 0.0f64, hi_ledge)
+    assert r_stay.on_ground && r_stay.hit_y
+
+    // Clipped drop blocked by a wall with zero horizontal move stays grounded.
+    let wall_world: [ColliderBox; 2] = [
+        collider_box(-2.0f64, -1.0f64, -2.0f64, 2.0f64, 0.0f64, 2.0f64),
+        collider_box(0.2f64, 0.0f64, -2.0f64, 1.0f64, 2.0f64, 2.0f64),
+    ]
+    let bw: ColliderBox = collider_from_entity(0.0f64, 0.25f64, 0.0f64, 0.2f64, 0.4f64)
+    let rw: MoveResult = i2458_move_no_alloc(mut bw, 1.0f64, -0.5f64, 0.0f64, 0.0f64, wall_world)
+    assert rw.on_ground && rw.hit_y && rw.hit_x
+}
+
 test "astar3d reaches a far goal across open ground with a small budget" {
     // 150 blocks along x and z at once: a straight line estimate made this search most of the square between.
     let ground: Vec<u8> = Vec.filled<u8>(200u64 * 3u64 * 200u64, 0u8)
