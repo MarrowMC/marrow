@@ -509,7 +509,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private volatile CrosshairSnapshot localCrosshair = CrosshairSnapshot.NONE;
     private volatile Mc264EntityInspect.LocalViewSnapshot localView = Mc264EntityInspect.LocalViewSnapshot.NONE;
 
-    private record CrosshairSnapshot(
+    record CrosshairSnapshot(
         long playerEntityId,
         int kind,
         int face,
@@ -524,6 +524,34 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         static final CrosshairSnapshot NONE = new CrosshairSnapshot(
             0L, PlayerInvSync.TARGET_NONE, PlayerInvSync.FACE_NONE, 0.0, 0.0, 0.0, 0, 0, 0, 0L
         );
+
+        /**
+         * Returns {@code true} when every component matches this snapshot with {@code record.equals}
+         * semantics (distinguishing {@code +0.0} from {@code -0.0} and matching canonical {@code NaN}).
+         */
+        boolean matches(
+            long playerEntityId,
+            int kind,
+            int face,
+            double x,
+            double y,
+            double z,
+            int bx,
+            int by,
+            int bz,
+            long entityId
+        ) {
+            return this.playerEntityId == playerEntityId
+                && this.kind == kind
+                && this.face == face
+                && this.bx == bx
+                && this.by == by
+                && this.bz == bz
+                && this.entityId == entityId
+                && Double.doubleToLongBits(this.x) == Double.doubleToLongBits(x)
+                && Double.doubleToLongBits(this.y) == Double.doubleToLongBits(y)
+                && Double.doubleToLongBits(this.z) == Double.doubleToLongBits(z);
+        }
     }
     private final ArrayList<Entity> mirrorEntities = new ArrayList<>(256);
     private long[] mirrorPassengerLinks = new long[PASSENGER_LINKS_INITIAL_LONGS];
@@ -3647,19 +3675,49 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     private void syncLocalCrosshair(Minecraft mc) {
         if (mc == null || mc.level == null || mc.player == null) {
-            if (this.localCrosshair != CrosshairSnapshot.NONE) {
-                this.localCrosshair = CrosshairSnapshot.NONE;
-            }
+            clearLocalCrosshair();
             return;
         }
         HitResult hr = mc.hitResult;
         if (hr == null || hr.getType() == HitResult.Type.MISS) {
-            if (this.localCrosshair != CrosshairSnapshot.NONE) {
-                this.localCrosshair = CrosshairSnapshot.NONE;
-            }
+            clearLocalCrosshair();
             return;
         }
-        long peid = liveEntityId(mc.player.getId());
+        updateLocalCrosshair(liveEntityId(mc.player.getId()), hr);
+    }
+
+    private void clearLocalCrosshair() {
+        if (this.localCrosshair != CrosshairSnapshot.NONE) {
+            this.localCrosshair = CrosshairSnapshot.NONE;
+        }
+    }
+
+    void publishLocalCrosshair(
+        long playerEntityId,
+        int kind,
+        int face,
+        double x,
+        double y,
+        double z,
+        int bx,
+        int by,
+        int bz,
+        long entityId
+    ) {
+        CrosshairSnapshot cur = this.localCrosshair;
+        if (cur != null && cur.matches(playerEntityId, kind, face, x, y, z, bx, by, bz, entityId)) {
+            return;
+        }
+        this.localCrosshair = new CrosshairSnapshot(
+            playerEntityId, kind, face, x, y, z, bx, by, bz, entityId
+        );
+    }
+
+    void updateLocalCrosshair(long peid, HitResult hr) {
+        if (hr == null || hr.getType() == HitResult.Type.MISS) {
+            clearLocalCrosshair();
+            return;
+        }
         Vec3 loc = hr.getLocation();
         double lx = loc != null ? loc.x : 0.0;
         double ly = loc != null ? loc.y : 0.0;
@@ -3668,30 +3726,23 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             BlockPos bp = bhr.getBlockPos();
             Direction dir = bhr.getDirection();
             int face = dir != null ? dir.get3DDataValue() : PlayerInvSync.FACE_NONE;
-            this.localCrosshair = new CrosshairSnapshot(
-                peid,
-                PlayerInvSync.TARGET_BLOCK,
-                face,
-                lx, ly, lz,
-                bp != null ? bp.getX() : 0,
-                bp != null ? bp.getY() : 0,
-                bp != null ? bp.getZ() : 0,
-                0L
-            );
+            int bx = bp != null ? bp.getX() : 0;
+            int by = bp != null ? bp.getY() : 0;
+            int bz = bp != null ? bp.getZ() : 0;
+            publishLocalCrosshair(peid, PlayerInvSync.TARGET_BLOCK, face, lx, ly, lz, bx, by, bz, 0L);
         } else if (hr.getType() == HitResult.Type.ENTITY && hr instanceof EntityHitResult ehr) {
             Entity hitEnt = ehr.getEntity();
             long targetEid = hitEnt != null ? liveEntityId(hitEnt.getId()) : 0L;
-            this.localCrosshair = new CrosshairSnapshot(
-                peid,
-                PlayerInvSync.TARGET_ENTITY,
-                PlayerInvSync.FACE_NONE,
-                lx, ly, lz,
-                0, 0, 0,
-                targetEid
+            publishLocalCrosshair(
+                peid, PlayerInvSync.TARGET_ENTITY, PlayerInvSync.FACE_NONE, lx, ly, lz, 0, 0, 0, targetEid
             );
-        } else if (this.localCrosshair != CrosshairSnapshot.NONE) {
-            this.localCrosshair = CrosshairSnapshot.NONE;
+        } else {
+            clearLocalCrosshair();
         }
+    }
+
+    CrosshairSnapshot localCrosshairForTest() {
+        return this.localCrosshair;
     }
 
     private void publishPlayerVitals(
