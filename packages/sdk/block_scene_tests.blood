@@ -596,3 +596,70 @@ test "issue_2199_block_collider_compressions_codec_and_simhost" {
         assert got[0u64].seq == 7u64
     }
 }
+test "issue_2641_sim_raycast_block_colliders_resolves_entity_anchor" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let boat: ai.EntityId = sim_add_entity(
+        s, "minecraft:oak_boat", 0i32,
+        Vec3d { x: 40.0f64, y: 64.0f64, z: 20.0f64 },
+        0.6875f32, 0.5625f32, 1.0f32,
+    )
+    let other_dim_ent: ai.EntityId = sim_add_entity(
+        s, "minecraft:oak_boat", -1i32,
+        Vec3d { x: 40.0f64, y: 64.0f64, z: 20.0f64 },
+        0.6875f32, 0.5625f32, 1.0f32,
+    )
+    let deck: SceneBlock = SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 1u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let down: Vec3d = Vec3d { x: 0.0f64, y: -1.0f64, z: 0.0f64 }
+    let world_from: Vec3d = Vec3d { x: 42.5f64, y: 68.0f64, z: 20.5f64 }
+    let raw_from: Vec3d = Vec3d { x: 2.5f64, y: 4.0f64, z: 0.5f64 }
+
+    provide { SimHost(s) } {
+        assert WorldWrite.block_collider_upsert(1u32, [deck], 0u32)
+        let p: BlockColliderPose = block_collider_pose(1u32, 0i32, [2.0f64, 1.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+        p.flags = COLLIDER_POSE_ANCHORED
+        p.anchor = boat
+        assert WorldWrite.block_collider_pose([p]) == 1u32
+        sim_advance_tick(s)
+
+        // Hits at anchor + offset (42..43, 65..66, 20..21), misses raw offset near origin.
+        let .Some(h) = WorldRead.raycast_block_colliders(0i32, world_from, down, 4.0f64, 0u32) else { assert false; return }
+        assert h.volume_id == 1u32 && std.f64.abs(h.dist - 2.0f64) < 0.000001f64
+        assert WorldRead.raycast_block_colliders(0i32, raw_from, down, 4.0f64, 0u32) is .None
+
+        // COLLIDER_POSE_ANCHOR_TURN rotates offset and volume by -yaw (yaw = 90 deg -> (2, 0) maps to (0, +2),
+        // and local [0,1]x[0,1] in XZ maps to [-1,0]x[0,1] around (40, 65, 22)).
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if ai.EntityWorld.index_of(st.entities, boat) is .Some(idx) {
+                st.entities.yaw[idx.to_u64()] = 90.0f32
+            }
+        })
+        p.flags = COLLIDER_POSE_ANCHORED | COLLIDER_POSE_ANCHOR_TURN
+        assert WorldWrite.block_collider_pose([p]) == 1u32
+        assert WorldRead.raycast_block_colliders(0i32, world_from, down, 4.0f64, 0u32) is .None
+        let turned_from: Vec3d = Vec3d { x: 39.5f64, y: 68.0f64, z: 22.5f64 }
+        let .Some(ht) = WorldRead.raycast_block_colliders(0i32, turned_from, down, 4.0f64, 0u32) else { assert false; return }
+        assert ht.volume_id == 1u32 && std.f64.abs(ht.dist - 2.0f64) < 0.000001f64
+
+        // Missing or wrong-dimension anchor is skipped (never placed at raw offset).
+        p.flags = COLLIDER_POSE_ANCHORED
+        p.anchor = other_dim_ent
+        assert WorldWrite.block_collider_pose([p]) == 1u32
+        assert WorldRead.raycast_block_colliders(0i32, world_from, down, 4.0f64, 0u32) is .None
+        assert WorldRead.raycast_block_colliders(0i32, raw_from, down, 4.0f64, 0u32) is .None
+        p.anchor = ai.EntityId { bits: 0xDEAD_BEEFu64 }
+        assert WorldWrite.block_collider_pose([p]) == 1u32
+        assert WorldRead.raycast_block_colliders(0i32, raw_from, down, 4.0f64, 0u32) is .None
+
+        // Client-side InputWrite.block_scene_collide also resolves SCENE_POSE_ANCHORED.
+        assert WorldWrite.block_collider_free(1u32)
+        assert Gpu.block_scene_upsert(2u32, [deck], 0u32)
+        let cp: BlockScenePose = block_scene_pose(2u32, [2.0f64, 1.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+        cp.flags = SCENE_POSE_ANCHORED
+        cp.anchor = boat
+        assert InputWrite.block_scene_collide([cp]) == 1u32
+        let .Some(hc) = WorldRead.raycast_block_colliders(0i32, world_from, down, 4.0f64, 0u32) else { assert false; return }
+        assert hc.volume_id == 2u32 && std.f64.abs(hc.dist - 2.0f64) < 0.000001f64
+        assert WorldRead.raycast_block_colliders(0i32, raw_from, down, 4.0f64, 0u32) is .None
+    }
+}

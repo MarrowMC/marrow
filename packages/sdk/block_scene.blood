@@ -2009,6 +2009,60 @@ priv fn bcr_test_volume(
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn bcr_resolve_anchor(
+    st: SimState,
+    dim: i32,
+    flags: u32,
+    anchor: ai.EntityId,
+    pos: [f64; 3],
+    rot: [f32; 4],
+) -> Option<([f64; 3], [f32; 4])> {
+    if (flags & SCENE_POSE_ANCHORED) == 0u32 {
+        return .Some((pos, rot))
+    }
+    let .Some(ent) = sim_entity_get_locked(st, anchor) else {
+        return .None
+    }
+    if ent.dim != dim {
+        return .None
+    }
+    let px: f64 = pos[0u64]
+    let py: f64 = pos[1u64]
+    let pz: f64 = pos[2u64]
+    let out_rot: [f32; 4] = rot
+    if (flags & SCENE_POSE_ANCHOR_TURN) != 0u32 {
+        // Matches Mc264BlockCollider.applyAnchorYaw (rotate offset and left-multiply rot by -yaw).
+        let rad: f64 = (-ent.yaw.to_f64()) * (3.14159265358979323846f64 / 180.0f64)
+        let c: f64 = std.f64.cos(rad)
+        let sn: f64 = std.f64.sin(rad)
+        let rx: f64 = px * c + pz * sn
+        let rz: f64 = -px * sn + pz * c
+        px = rx
+        pz = rz
+        let half: f64 = rad * 0.5f64
+        let yq: f64 = std.f64.sin(half)
+        let wq: f64 = std.f64.cos(half)
+        let qx: f64 = rot[0u64].to_f64()
+        let qy: f64 = rot[1u64].to_f64()
+        let qz: f64 = rot[2u64].to_f64()
+        let qw: f64 = rot[3u64].to_f64()
+        out_rot = [
+            (wq * qx + yq * qz).to_f32(),
+            (wq * qy + yq * qw).to_f32(),
+            (wq * qz - yq * qx).to_f32(),
+            (wq * qw - yq * qy).to_f32(),
+        ]
+    }
+    let wx: f64 = px + ent.pos.x
+    let wy: f64 = py + ent.pos.y
+    let wz: f64 = pz + ent.pos.z
+    if !std.f64.is_finite(wx) || !std.f64.is_finite(wy) || !std.f64.is_finite(wz) {
+        return .None
+    }
+    .Some(([wx, wy, wz], out_rot))
+}
+
 /// Evaluates `WorldRead.raycast_block_colliders` against an already-locked `SimState`.
 @budget(max_heap_allocs: 0)
 pub fn sim_raycast_block_colliders_locked(
@@ -2035,12 +2089,14 @@ pub fn sim_raycast_block_colliders_locked(
             && (pe.pose.flags & COLLIDER_POSE_INTANGIBLE) == 0u32
             && (!own_only || pe.mod_slot == caller_slot)
         {
-            if sim_bs_find(st.block_collider.store, pe.mod_slot, pe.pose.id) is .Some(si) {
-                bcr_test_volume(
-                    st, st.block_collider.store.scene_blocks[si].view_of(),
-                    pe.mod_slot, pe.pose.id, pe.pose.pos, pe.pose.pivot, pe.pose.rot, pe.pose.scale,
-                    origin.x, origin.y, origin.z, ndx, ndy, ndz, max_dist, mut best,
-                )
+            if bcr_resolve_anchor(st, dim, pe.pose.flags, pe.pose.anchor, pe.pose.pos, pe.pose.rot) is .Some((wpos, wrot)) {
+                if sim_bs_find(st.block_collider.store, pe.mod_slot, pe.pose.id) is .Some(si) {
+                    bcr_test_volume(
+                        st, st.block_collider.store.scene_blocks[si].view_of(),
+                        pe.mod_slot, pe.pose.id, wpos, pe.pose.pivot, wrot, pe.pose.scale,
+                        origin.x, origin.y, origin.z, ndx, ndy, ndz, max_dist, mut best,
+                    )
+                }
             }
         }
         pi += 1u64
@@ -2052,12 +2108,14 @@ pub fn sim_raycast_block_colliders_locked(
             if (ce.pose.flags & SCENE_POSE_INTANGIBLE) == 0u32
                 && (!own_only || ce.mod_slot == caller_slot)
             {
-                if sim_bs_find(st.block_scene, ce.mod_slot, ce.pose.scene_id) is .Some(si) {
-                    bcr_test_volume(
-                        st, st.block_scene.scene_blocks[si].view_of(),
-                        ce.mod_slot, ce.pose.scene_id, ce.pose.pos, ce.pose.pivot, ce.pose.rot, ce.pose.scale,
-                        origin.x, origin.y, origin.z, ndx, ndy, ndz, max_dist, mut best,
-                    )
+                if bcr_resolve_anchor(st, dim, ce.pose.flags, ce.pose.anchor, ce.pose.pos, ce.pose.rot) is .Some((wpos, wrot)) {
+                    if sim_bs_find(st.block_scene, ce.mod_slot, ce.pose.scene_id) is .Some(si) {
+                        bcr_test_volume(
+                            st, st.block_scene.scene_blocks[si].view_of(),
+                            ce.mod_slot, ce.pose.scene_id, wpos, ce.pose.pivot, wrot, ce.pose.scale,
+                            origin.x, origin.y, origin.z, ndx, ndy, ndz, max_dist, mut best,
+                        )
+                    }
                 }
             }
             ci += 1u64
