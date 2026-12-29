@@ -2517,3 +2517,74 @@ test "issue_2047_mmdl_texture_binding_limit_65535_and_65536" {
     assert mr.tex_len == 65535u16
     assert mmdl_find_model(mv, id_hash("demo:shape/big")) is .None
 }
+
+test "issue_2408_mrcp2_indexes_custom_brewing_and_smithing_inputs" {
+    let warns: Vec<str> = Vec.new<str>()
+    let empty_tags: [u8] = ""
+    let mods: [u64; 1] = [id_hash("demo")]
+    let rc: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+
+    // 1. Custom brewing with canonical `input`, `reagent`, and `output`.
+    let brew_canon: str = "{\"type\":\"marrow:custom_brewing\",\"id\":\"demo:brew_canon\",\"input\":\"minecraft:potion\",\"reagent\":\"minecraft:glowstone_dust\",\"output\":{\"id\":\"minecraft:splash_potion\"}}"
+    assert rc.add_json("demo:brew_canon", brew_canon, mods[0u64..1u64], empty_tags, mut warns)
+
+    // 2. Custom brewing with fallback aliases `base`, `ingredient`, and `result`.
+    let brew_alias: str = "{\"type\":\"marrow:custom_brewing\",\"id\":\"demo:brew_alias\",\"base\":\"minecraft:glass_bottle\",\"ingredient\":\"minecraft:redstone\",\"result\":{\"id\":\"minecraft:lingering_potion\"}}"
+    assert rc.add_json("demo:brew_alias", brew_alias, mods[0u64..1u64], empty_tags, mut warns)
+
+    // 3. Custom brewing alias precedence: `input` beats `base`, `reagent` beats `ingredient`, `output` beats `result`.
+    let brew_prec: str = "{\"type\":\"marrow:custom_brewing\",\"id\":\"demo:brew_prec\",\"input\":\"minecraft:honey_bottle\",\"base\":\"minecraft:milk_bucket\",\"reagent\":\"minecraft:sugar\",\"ingredient\":\"minecraft:blaze_powder\",\"output\":{\"id\":\"minecraft:experience_bottle\"},\"result\":{\"id\":\"minecraft:dragon_breath\"}}"
+    assert rc.add_json("demo:brew_prec", brew_prec, mods[0u64..1u64], empty_tags, mut warns)
+
+    // 4. Custom smithing with `template`, `base`, `addition`, and `result`.
+    let smith_full: str = "{\"type\":\"marrow:custom_smithing\",\"id\":\"demo:smith_full\",\"template\":\"minecraft:netherite_upgrade_smithing_template\",\"base\":\"minecraft:iron_sword\",\"addition\":\"minecraft:diamond\",\"result\":{\"id\":\"minecraft:diamond_sword\"}}"
+    assert rc.add_json("demo:smith_full", smith_full, mods[0u64..1u64], empty_tags, mut warns)
+
+    // 5. Custom smithing with `base` only (optional `template`, `addition`, and `result` omitted).
+    let smith_base: str = "{\"type\":\"marrow:custom_smithing\",\"id\":\"demo:smith_base\",\"base\":\"minecraft:golden_axe\"}"
+    assert rc.add_json("demo:smith_base", smith_base, mods[0u64..1u64], empty_tags, mut warns)
+
+    assert warns.len() == 0u64
+    assert rc.custom_count() == 5u32
+    let buf: Vec<u8> = rc.finish_with_tags(empty_tags)
+    let mv: [u8] = buf.view_of()
+    assert verify_mrcp2(mv)
+    assert mrcp2_recipe_count(mv) == 5u32
+
+    // Canonical brewing lookups.
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:potion")) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:glowstone_dust")) == 1u32
+    assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:splash_potion")) == 1u32
+
+    // Alias brewing lookups.
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:glass_bottle")) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:redstone")) == 1u32
+    assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:lingering_potion")) == 1u32
+
+    // Precedence: shadowed aliases are not indexed.
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:honey_bottle")) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:milk_bucket")) == 0u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:sugar")) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:blaze_powder")) == 0u32
+    assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:experience_bottle")) == 1u32
+    assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:dragon_breath")) == 0u32
+
+    // Smithing lookups and slot flags (template=0 optional, base=1 required, addition=2 optional).
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:netherite_upgrade_smithing_template")) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:iron_sword")) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:diamond")) == 1u32
+    assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:diamond_sword")) == 1u32
+    assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:golden_axe")) == 1u32
+
+    let .Some(si) = mrcp2_find_recipe(mv, id_hash("demo:smith_full")) else { assert false; return }
+    let .Some(srec) = mrcp2_recipe_at(mv, si) else { assert false; return }
+    assert srec.kind == recipe_kind_code(.Custom)
+    assert srec.in_len == 3u8
+    assert (srec.flags & REC_FLAG_HAS_PAYLOAD) != 0u8
+    let .Some(sl0) = mrcp2_slot_at(mv, srec.in_off) else { assert false; return }
+    let .Some(sl1) = mrcp2_slot_at(mv, srec.in_off + 1u32) else { assert false; return }
+    let .Some(sl2) = mrcp2_slot_at(mv, srec.in_off + 2u32) else { assert false; return }
+    assert sl0.slot_index == 0u8 && sl0.flags == SLOT_FLAG_OPTIONAL
+    assert sl1.slot_index == 1u8 && sl1.flags == 0u8
+    assert sl2.slot_index == 2u8 && sl2.flags == SLOT_FLAG_OPTIONAL
+}

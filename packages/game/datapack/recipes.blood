@@ -2703,6 +2703,67 @@ pub fn RecipeCompiler.add_json(
             }
         },
         .Custom => {
+            if std.bytes.eq(ty_norm, "marrow:custom_brewing") {
+                // Match `MarrowCustomBrewingRecipe.MAP_CODEC` alias precedence:
+                // `input` over `base`, `reagent` over `ingredient`, `output` over `result`.
+                let in_opt: Option<std.json.Cursor> = match (try { root.opt_field("input")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) {
+                    .Some(v) => .Some(v),
+                    .None => try { root.opt_field("base")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None },
+                }
+                let rg_opt: Option<std.json.Cursor> = match (try { root.opt_field("reagent")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) {
+                    .Some(v) => .Some(v),
+                    .None => try { root.opt_field("ingredient")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None },
+                }
+                let out_opt: Option<std.json.Cursor> = match (try { root.opt_field("output")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) {
+                    .Some(v) => .Some(v),
+                    .None => try { root.opt_field("result")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None },
+                }
+                if in_opt is .Some(ic) {
+                    let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, ic, 0u8, 0u8, mut ing_depth_exceeded)
+                    if res.1 { has_custom_ing = true }
+                }
+                if !ing_depth_exceeded {
+                    if rg_opt is .Some(rc) {
+                        let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, rc, 1u8, 0u8, mut ing_depth_exceeded)
+                        if res.1 { has_custom_ing = true }
+                    }
+                }
+                if !ing_depth_exceeded {
+                    if out_opt is .Some(oc) {
+                        rc_parse_output_into(oc, mut c.outputs, mut need_payload, mut output_depth_exceeded)
+                    }
+                }
+                if !ing_depth_exceeded && !output_depth_exceeded {
+                    c.custom_n += 1u32
+                }
+            } else if std.bytes.eq(ty_norm, "marrow:custom_smithing") {
+                // Match `MarrowCustomSmithingRecipe.MAP_CODEC`: optional `template` (0),
+                // required `base` (1), optional `addition` (2), optional `result`.
+                if (try { root.opt_field("template")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(tc) {
+                    let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, tc, 0u8, SLOT_FLAG_OPTIONAL, mut ing_depth_exceeded)
+                    if res.1 { has_custom_ing = true }
+                }
+                if !ing_depth_exceeded {
+                    if (try { root.opt_field("base")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(bc) {
+                        let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, bc, 1u8, 0u8, mut ing_depth_exceeded)
+                        if res.1 { has_custom_ing = true }
+                    }
+                }
+                if !ing_depth_exceeded {
+                    if (try { root.opt_field("addition")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(ac) {
+                        let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, ac, 2u8, SLOT_FLAG_OPTIONAL, mut ing_depth_exceeded)
+                        if res.1 { has_custom_ing = true }
+                    }
+                }
+                if !ing_depth_exceeded {
+                    if (try { root.opt_field("result")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(rc) {
+                        rc_parse_output_into(rc, mut c.outputs, mut need_payload, mut output_depth_exceeded)
+                    }
+                }
+                if !ing_depth_exceeded && !output_depth_exceeded {
+                    c.custom_n += 1u32
+                }
+            } else {
             // Best-effort extraction of common machine and vanilla 26.1+ special input/output keys
             // for reverse CSR indexing, while always preserving the full compact JSON payload below.
             let is_fw_star: bool = std.bytes.eq(ty_norm, "minecraft:crafting_special_firework_star")
@@ -2835,6 +2896,7 @@ pub fn RecipeCompiler.add_json(
             }
             if !ing_depth_exceeded && !input_limit_exceeded && !output_depth_exceeded {
                 c.custom_n += 1u32
+            }
             }
         },
     }
