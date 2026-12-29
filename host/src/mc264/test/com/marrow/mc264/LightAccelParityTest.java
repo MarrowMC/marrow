@@ -410,6 +410,40 @@ public final class LightAccelParityTest {
         burstSc.clearCaches();
         check(burstSc.incQ.length == 0, "ring above MAX_WARM_QUEUE_CAP evicted immediately");
 
+        // #3098: drainIntoInc preserves FIFO order across wraparound, empty and non-empty
+        // destinations, small (1-pair and sub-quarter) batches, retains capacity <= 65,536,
+        // and trims exceptional spikes above MAX_RETAINED_FIFO_CAP.
+        LongArrayFIFOQueue vanFifo = new LongArrayFIFOQueue(256);
+        for (int i = 0; i < 100; i++) { vanFifo.enqueue(i); vanFifo.dequeueLong(); }
+        for (int i = 0; i < 100; i++) { vanFifo.enqueue(1000L + i); vanFifo.enqueue(-(1000L + i)); }
+        int capBefore = vanFifo.capacity();
+        LightAccelRuntime.EngineScratch drainSc = new LightAccelRuntime.EngineScratch();
+        drainSc.drainIntoInc(vanFifo);
+        check(vanFifo.isEmpty() && vanFifo.capacity() == capBefore, "drainIntoInc retains warm FIFO capacity");
+        check(drainSc.incT - drainSc.incH == 200, "drainIntoInc empty dest count");
+        for (int i = 0; i < 100; i++) {
+            check(drainSc.incQ[i * 2] == 1000L + i && drainSc.incQ[i * 2 + 1] == -(1000L + i),
+                "drainIntoInc wrapped FIFO order " + i);
+        }
+        // Non-empty destination: rotate path (100 pairs), 1-pair path, and sub-quarter path (4 pairs).
+        for (int i = 0; i < 100; i++) { vanFifo.enqueue(2000L + i); vanFifo.enqueue(i); }
+        drainSc.drainIntoInc(vanFifo);
+        vanFifo.enqueue(3000L); vanFifo.enqueue(3001L);
+        drainSc.drainIntoInc(vanFifo);
+        for (int i = 0; i < 4; i++) { vanFifo.enqueue(4000L + i); vanFifo.enqueue(i); }
+        drainSc.drainIntoInc(vanFifo);
+        check(vanFifo.isEmpty() && vanFifo.capacity() == capBefore, "sub-quarter and 1-pair drains keep capacity");
+        check(drainSc.incT - drainSc.incH == 410, "non-empty dest total count");
+        check(drainSc.incQ[200] == 2000L && drainSc.incQ[398] == 2099L
+            && drainSc.incQ[400] == 3000L && drainSc.incQ[401] == 3001L
+            && drainSc.incQ[402] == 4000L && drainSc.incQ[408] == 4003L, "non-empty dest FIFO order");
+        // Exceptional spike above MAX_RETAINED_FIFO_CAP is trimmed once drained.
+        LongArrayFIFOQueue hugeFifo = new LongArrayFIFOQueue(LightAccelRuntime.EngineScratch.MAX_RETAINED_FIFO_CAP + 16);
+        hugeFifo.enqueue(7L); hugeFifo.enqueue(8L);
+        drainSc.clearCaches();
+        drainSc.drainIntoInc(hugeFifo);
+        check(hugeFifo.isEmpty() && hugeFifo.capacity() <= 4, "oversized vanilla FIFO trimmed after drain");
+
         // #2942: secSlot stays conflict-free across an entire 256-section vertical column,
         // any unaligned 8x8x8 cube, and a 4x32x4 tall neighborhood.
         boolean[] seen = new boolean[LightAccelRuntime.EngineScratch.SEC_CACHE_SIZE];

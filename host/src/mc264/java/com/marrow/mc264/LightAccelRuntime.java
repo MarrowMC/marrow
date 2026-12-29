@@ -1290,6 +1290,8 @@ public final class LightAccelRuntime {
         private static final int MAX_WARM_QUEUE_CAP = MAX_RETAINED_QUEUE_CAP << 1;
         /** Consecutive passes at or below {@link #MAX_RETAINED_QUEUE_CAP} before dropping a warm queue. */
         static final int OVERSIZE_GRACE_PASSES = 4;
+        /** Upper bound (longs, 512 KiB) retained on a drained vanilla {@link LongArrayFIFOQueue}. */
+        static final int MAX_RETAINED_FIFO_CAP = 65_536;
         private static final long[] EMPTY_Q = new long[0];
 
         static final byte BLK_LOADED = 1;
@@ -1546,19 +1548,67 @@ public final class LightAccelRuntime {
         void drainIntoInc(LongArrayFIFOQueue vanInc) {
             int vsz = vanInc.size();
             if (vsz == 0) return;
+            int cap = vanInc.capacity();
+            // fastutil's dequeueLong() halves the backing array whenever length > 4 and
+            // size() <= length / 4. Rotating each element back before clear() keeps size()
+            // above the shrink threshold (and below expand()) with zero allocations and zero
+            // reflection; exceptional spikes above MAX_RETAINED_FIFO_CAP are trimmed once empty.
+            boolean canRotate = cap > 4 && (vsz - 1) > (cap >>> 2);
             if (incH == incT) {
                 ensureEmptyIncCap(vsz);
                 long[] q = incQ;
-                int t = 0;
-                while (!vanInc.isEmpty()) {
-                    q[t++] = vanInc.dequeueLong();
+                if (vsz == 2) {
+                    q[0] = vanInc.firstLong();
+                    q[1] = vanInc.lastLong();
+                    vanInc.clear();
+                } else if (vsz == 1) {
+                    q[0] = vanInc.firstLong();
+                    vanInc.clear();
+                } else if (canRotate) {
+                    for (int i = 0; i < vsz; i++) {
+                        long v = vanInc.dequeueLong();
+                        vanInc.enqueue(v);
+                        q[i] = v;
+                    }
+                    vanInc.clear();
+                } else if (cap > 64) {
+                    long[] snap = vanInc.toArray();
+                    System.arraycopy(snap, 0, q, 0, vsz);
+                    vanInc.clear();
+                } else {
+                    for (int i = 0; i < vsz; i++) {
+                        q[i] = vanInc.dequeueLong();
+                    }
                 }
                 incH = 0;
-                incT = t;
+                incT = vsz;
+            } else if (vsz == 2) {
+                long pos = vanInc.firstLong();
+                long entry = vanInc.lastLong();
+                vanInc.clear();
+                pushInc(pos, entry);
+            } else if (canRotate && (vsz & 1) == 0) {
+                for (int i = 0; i < vsz; i += 2) {
+                    long pos = vanInc.dequeueLong();
+                    vanInc.enqueue(pos);
+                    long entry = vanInc.dequeueLong();
+                    vanInc.enqueue(entry);
+                    pushInc(pos, entry);
+                }
+                vanInc.clear();
+            } else if (cap > 64 && (vsz & 1) == 0) {
+                long[] snap = vanInc.toArray();
+                vanInc.clear();
+                for (int i = 0; i < vsz; i += 2) {
+                    pushInc(snap[i], snap[i + 1]);
+                }
             } else {
                 while (!vanInc.isEmpty()) {
                     pushInc(vanInc.dequeueLong(), vanInc.dequeueLong());
                 }
+            }
+            if (vanInc.capacity() > MAX_RETAINED_FIFO_CAP) {
+                vanInc.trim();
             }
         }
 
@@ -2363,17 +2413,15 @@ public final class LightAccelRuntime {
     ) {
         int vsz = vanInc.size();
         if (vsz == 0) return;
-        if (sc.incH == sc.incT) {
-            sc.ensureEmptyIncCap(vsz);
+        boolean wasEmpty = sc.incH == sc.incT;
+        sc.drainIntoInc(vanInc);
+        if (wasEmpty) {
             long[] q = sc.incQ;
-            int t = 0;
-            while (!vanInc.isEmpty()) {
-                long pos = vanInc.dequeueLong();
-                long entry = vanInc.dequeueLong();
-                q[t] = pos;
-                q[t + 1] = entry;
-                t += 2;
+            int end = sc.incT;
+            for (int t = 0; t < end; t += 2) {
+                long entry = q[t + 1];
                 if ((entry & 2048L) != 0L) {
+                    long pos = q[t];
                     int px = BlockPos.getX(pos), py = BlockPos.getY(pos), pz = BlockPos.getZ(pos);
                     int ps = sc.fetchSec(updMap, cow, px >> 4, py >> 4, pz >> 4);
                     DataLayer pDl = sc.secDl[ps];
@@ -2391,14 +2439,6 @@ public final class LightAccelRuntime {
                         }
                     }
                 }
-            }
-            sc.incH = 0;
-            sc.incT = t;
-        } else {
-            while (!vanInc.isEmpty()) {
-                long pos = vanInc.dequeueLong();
-                long entry = vanInc.dequeueLong();
-                sc.pushInc(pos, entry);
             }
         }
     }
