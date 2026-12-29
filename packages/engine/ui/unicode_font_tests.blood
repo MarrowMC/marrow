@@ -889,3 +889,23 @@ test "issue_2970_load_unihex_provider_at_priority_and_validation" {
     assert load_unihex_provider_at(mut b4, 0u64, row7)? == 0u32
     assert measure_utf8(b4, "7", false) == 5i32
 }
+
+test "issue_3031_drain_dirty_unicode_font_pages_bulk_copy_exact" {
+    let ctx: UiContext = UiContext.new()
+    let px: Vec<u8> = Vec.filled<u8>(300u64 * 300u64 * 4u64, 0xABu8)
+    let i: u32 = 0u32
+    while i < 2u32 {
+        px[0u64] = (0x10u32 + i).to_u8()
+        let _ = font.pack_glyph_rgba(mut ctx.font_bridge.system.atlas, 0x30u32 + i, 300u16, 300u16, 7i16, 9u16, px.view_of())?
+        i += 1u32
+    }
+    let drained: Vec<(u32, Vec<u8>)> = drain_dirty_unicode_font_pages(mut ctx, false)
+    assert drained.len() == 2u64
+    assert drained[0u64].0 == 0u32 && drained[1u64].0 == 1u32
+    assert std.bytes.eq(drained[0u64].1.view_of(), ctx.font_bridge.system.atlas.pages[0u64].view_of())
+    assert std.bytes.eq(drained[1u64].1.view_of(), ctx.font_bridge.system.atlas.pages[1u64].view_of())
+    assert font_dirty_mask(ctx.font_bridge) == 0u32
+    assert drain_dirty_unicode_font_pages(mut ctx, false).is_empty()
+    let all: Vec<(u32, Vec<u8>)> = drain_dirty_unicode_font_pages(mut ctx, true)
+    assert all.len() == 2u64
+}

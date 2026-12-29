@@ -8154,13 +8154,9 @@ pub fn drain_dirty_unicode_font_pages(mut ctx: UiContext, all_pages: bool) -> Ve
     while i < limit {
         let bit: u32 = 1u32 << i.to_u32()
         if all_pages || (mask & bit) != 0u32 {
-            let src: [u8] = ctx.font_bridge.system.atlas.pages[i].view_of()
-            let cp: Vec<u8> = Vec.with_capacity<u8>(src.len())
-            let bi: u64 = 0u64
-            while bi < src.len() {
-                cp.push(src[bi])
-                bi += 1u64
-            }
+            let size: u64 = ctx.font_bridge.system.atlas.pages[i].len()
+            let cp: Vec<u8> = Vec.with_capacity<u8>(size)
+            cp.append_copy(ctx.font_bridge.system.atlas.pages[i])
             out.push((i.to_u32(), move cp))
         }
         i += 1u64
