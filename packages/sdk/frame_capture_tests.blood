@@ -139,3 +139,46 @@ test "issue_2590_sim_capture_poll_and_clear_slot_preserve_fifo_order" {
         assert Gpu.capture_world_poll(e, mut pixel) == 12i64 && pixel[8u64] == 44u8
     }
 }
+
+test "issue_2580_sim_advance_frame_clears_ui_mesh_and_gpu_tex_draws" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let vp: [f32; 16] = [
+        1.0f32, 0.0f32, 0.0f32, 0.0f32,
+        0.0f32, 1.0f32, 0.0f32, 0.0f32,
+        0.0f32, 0.0f32, 1.0f32, 0.0f32,
+        0.0f32, 0.0f32, 0.0f32, 1.0f32,
+    ]
+    let dst: Rect = rect(1.0f32, 1.0f32, 16.0f32, 16.0f32)
+    provide { SimHost(s) } {
+        let m: u32 = Gpu.mesh_upload_v32(11u64, [0u8; 96], [0u32, 1u32, 2u32], 0u32)
+        let t: u32 = Gpu.texture_upload_rgba8(1u32, 1u32, [255u8; 4], 0u32)
+        assert m != 0u32 && t != 0u32
+        let rid: u64 = Gpu.capture_world_request(CAPTURE_STAGE_WORLD_POST, CAPTURE_CROP_FULL, 16u32, 16u32, 0u32)
+        assert rid != 0u64
+        assert Gpu.set_look_sensitivity_scale(0.5f32)
+
+        for _i in 0u64..120u64 {
+            assert Ui.draw_gpu_tex(t, dst, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0xFFFF_FFFFu32, 0u32)
+            assert Ui.draw_mesh(dst, m, t, vp, 0xFFFF_FFFFu32)
+            std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+                assert st.frame_capture.gpu_tex_draws.len() == 1u64
+                assert st.frame_capture.ui_mesh_draws.len() == 1u64
+            })
+            sim_advance_frame(s)
+            std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+                assert st.frame_capture.gpu_tex_draws.len() == 0u64
+                assert st.frame_capture.ui_mesh_draws.len() == 0u64
+                assert st.frame_capture.captures.len() == 1u64
+                assert st.frame_capture.look_sensitivity_scale == 0.5f32
+            })
+        }
+        assert Gpu.tex_destroy(t) && Gpu.mesh_unregister(m)
+        sim_advance_frame(s)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.mesh_uploads.len() == 0u64
+        assert st.frame_capture.ui_mesh_draws.len() == 0u64
+        assert st.frame_capture.gpu_tex_draws.len() == 0u64
+    })
+}

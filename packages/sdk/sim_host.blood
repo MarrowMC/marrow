@@ -7436,6 +7436,7 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.world_item_draws.clear()
         st.world_text_draws.clear()
         st.ui_entity_draws.clear()
+        st.frame_capture.gpu_tex_draws.clear()
         st.frame_capture.ui_mesh_draws.clear()
         st.frame_capture.ui_mesh_draws_this_frame = 0u64
         st.player_arm_draws.clear()
