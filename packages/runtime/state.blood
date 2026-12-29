@@ -11133,6 +11133,8 @@ pub struct ModCfgStore {
     /// `true` when `Save.cfg_set` changed a non-ephemeral mod config key and `HF_CFG_GENERATION`
     /// should be bumped once at the end of the active `rt_dispatch`.
     pub host_gen_dirty: bool
+    /// Lazily populated `mod_id -> buckets` index once `buckets.len() > MOD_CFG_INDEX_THRESHOLD`.
+    priv bucket_index: Map<str, u64>
 }
 
 /// Creates an empty `ModCfgStore`.
@@ -11150,6 +11152,7 @@ pub fn ModCfgStore.new() -> ModCfgStore {
         remote_session: false,
         remote_cfg_dir: "",
         host_gen_dirty: false,
+        bucket_index: Map.new<str, u64>(),
     }
 }
 
@@ -11234,8 +11237,20 @@ pub fn is_valid_mod_cfg_val(val: str) -> bool {
     true
 }
 
+/// Bucket count above which `ModCfgStore.bucket_index` is materialized for O(1) lookup.
+priv const MOD_CFG_INDEX_THRESHOLD: u64 = 8u64
+
+@budget(max_heap_allocs: 0)
 priv fn mod_cfg_find_bucket(store: ModCfgStore, mod_id: str) -> Option<u64> {
     let n: u64 = store.buckets.len()
+    if store.bucket_index.len() > 0u64 {
+        if store.bucket_index.lookup_str(mod_id) is .Some(idx) {
+            if idx < n && store.buckets[idx].mod_id == mod_id {
+                return .Some(idx)
+            }
+        }
+        return .None
+    }
     let i: u64 = 0u64
     while i < n {
         if store.buckets[i].mod_id == mod_id {
@@ -11246,10 +11261,8 @@ priv fn mod_cfg_find_bucket(store: ModCfgStore, mod_id: str) -> Option<u64> {
     .None
 }
 
-priv fn mod_cfg_find_or_add_bucket(mut store: ModCfgStore, mod_id: str) -> Option<u64> {
-    if mod_cfg_find_bucket(store, mod_id) is .Some(idx) {
-        return .Some(idx)
-    }
+/// Appends a new bucket for a `mod_id` already verified absent from `store.buckets`.
+priv fn mod_cfg_push_bucket(mut store: ModCfgStore, mod_id: str) -> Option<u64> {
     if store.buckets.len() >= MOD_CFG_MAX_MODS {
         return .None
     }
@@ -11265,7 +11278,41 @@ priv fn mod_cfg_find_or_add_bucket(mut store: ModCfgStore, mod_id: str) -> Optio
         remote_truncated: false,
         dirty_client_keys: Map.new<str, bool>(),
     })
+    if store.bucket_index.len() > 0u64 {
+        store.bucket_index.insert_str_view(mod_id, idx)
+    } else if store.buckets.len() > MOD_CFG_INDEX_THRESHOLD {
+        let i: u64 = 0u64
+        while i < store.buckets.len() {
+            let key: str = store.buckets[i].mod_id.clone()
+            store.bucket_index.insert(move key, i)
+            i += 1u64
+        }
+    }
     .Some(idx)
+}
+
+priv fn mod_cfg_swap_remove_bucket(mut store: ModCfgStore, idx: u64) {
+    let removed: Option<ModCfgBucket> = try {
+        .Some(store.buckets.swap_remove(idx)?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    if removed is .Some(rm) {
+        if store.bucket_index.len() > 0u64 {
+            let _old: Option<u64> = store.bucket_index.remove(rm.mod_id)
+            if idx < store.buckets.len() {
+                let moved_id: str = store.buckets[idx].mod_id.clone()
+                store.bucket_index.insert(move moved_id, idx)
+            }
+        }
+    }
+}
+
+priv fn mod_cfg_find_or_add_bucket(mut store: ModCfgStore, mod_id: str) -> Option<u64> {
+    if mod_cfg_find_bucket(store, mod_id) is .Some(idx) {
+        return .Some(idx)
+    }
+    mod_cfg_push_bucket(mut store, mod_id)
 }
 
 /// Returns `true` when an unprefixed mod config `subkey` starts with `"__"` and is
@@ -11505,7 +11552,8 @@ priv fn mod_cfg_load_split_client_only(
 /// `mod_id`. Returns the number of entries loaded into `b.mod_cfg`.
 pub fn load_mod_bcfg(game_dir: str, mod_id: str, mut b: HostBridge) -> u32 needs { std.sys.Fs } {
     if rt_cfg_is_split_remote_mod(b.mod_cfg, mod_id) {
-        if mod_cfg_find_bucket(b.mod_cfg, mod_id) is .Some(existing) {
+        let existing_opt: Option<u64> = mod_cfg_find_bucket(b.mod_cfg, mod_id)
+        if existing_opt is .Some(existing) {
             if b.mod_cfg.buckets[existing].loaded {
                 return 0u32
             }
@@ -11522,8 +11570,14 @@ pub fn load_mod_bcfg(game_dir: str, mod_id: str, mut b: HostBridge) -> u32 needs
         if (local_doc is .None) && (remote_doc is .None) {
             return 0u32
         }
-        let .Some(idx) = mod_cfg_find_or_add_bucket(mut b.mod_cfg, mod_id) else {
-            return 0u32
+        let idx: u64 = match existing_opt {
+            .Some(existing) => existing,
+            .None => {
+                let .Some(added) = mod_cfg_push_bucket(mut b.mod_cfg, mod_id) else {
+                    return 0u32
+                }
+                added
+            },
         }
         b.mod_cfg.buckets[idx].loaded = true
         let applied: u32 = 0u32
@@ -11535,19 +11589,26 @@ pub fn load_mod_bcfg(game_dir: str, mod_id: str, mut b: HostBridge) -> u32 needs
         }
         return applied
     }
-    let .Some((_dir, path)) = rt_cfg_effective_bcfg_dir_and_path(game_dir, b.mod_cfg, mod_id) else {
-        return 0u32
-    }
-    if mod_cfg_find_bucket(b.mod_cfg, mod_id) is .Some(existing) {
+    let existing_opt: Option<u64> = mod_cfg_find_bucket(b.mod_cfg, mod_id)
+    if existing_opt is .Some(existing) {
         if b.mod_cfg.buckets[existing].loaded {
             return 0u32
         }
     }
+    let .Some((_dir, path)) = rt_cfg_effective_bcfg_dir_and_path(game_dir, b.mod_cfg, mod_id) else {
+        return 0u32
+    }
     let .Some(doc) = mod_cfg_read_doc(path) else {
         return 0u32
     }
-    let .Some(idx) = mod_cfg_find_or_add_bucket(mut b.mod_cfg, mod_id) else {
-        return 0u32
+    let idx: u64 = match existing_opt {
+        .Some(existing) => existing,
+        .None => {
+            let .Some(added) = mod_cfg_push_bucket(mut b.mod_cfg, mod_id) else {
+                return 0u32
+            }
+            added
+        },
     }
     b.mod_cfg.buckets[idx].loaded = true
     let applied: u32 = mod_cfg_apply_doc_entries(mut b, idx, mod_id, doc, MOD_CFG_FILTER_ALL)
@@ -12063,6 +12124,7 @@ pub fn mod_cfg_reset_session(mut b: HostBridge) {
     }
     rt_clear_shared_ephemeral_ui_cfg(mut b)
     b.mod_cfg.buckets.clear()
+    b.mod_cfg.bucket_index.clear()
     b.mod_cfg.host_overrides.clear()
     b.mod_cfg.server_overlay.clear()
     b.mod_cfg.server_mod_ids.clear()

@@ -1328,3 +1328,59 @@ test "mod_cfg_issue_3533_split_merge_overlays_only_dirty_client_keys" {
         assert d2.get("orbit") == .Some("12")
     }
 }
+@budget(max_heap_allocs: 0)
+priv fn probe_issue_3727_find_bucket_zero_alloc(store: ModCfgStore, mod_id: str) -> Option<u64> {
+    mod_cfg_find_bucket(store, mod_id)
+}
+
+test "mod_cfg_issue_3727_bucket_index_order_cap_and_swap_remove" {
+    let b: HostBridge = HostBridge.new()
+
+    // Small stores (<= MOD_CFG_INDEX_THRESHOLD) stay unindexed with zero map allocation.
+    let s: u64 = 0u64
+    while s < MOD_CFG_INDEX_THRESHOLD {
+        assert mod_cfg_find_or_add_bucket(mut b.mod_cfg, "sample_${10000u64 + s}") == .Some(s)
+        s += 1u64
+    }
+    assert b.mod_cfg.bucket_index.len() == 0u64
+    assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, "sample_10000") == .Some(0u64)
+    assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, "missing") is .None
+
+    // Crossing the threshold materializes bucket_index and preserves order up to MOD_CFG_MAX_MODS.
+    let i: u64 = MOD_CFG_INDEX_THRESHOLD
+    while i < MOD_CFG_MAX_MODS {
+        assert mod_cfg_find_or_add_bucket(mut b.mod_cfg, "sample_${10000u64 + i}") == .Some(i)
+        i += 1u64
+    }
+    assert b.mod_cfg.buckets.len() == MOD_CFG_MAX_MODS
+    assert b.mod_cfg.bucket_index.len() == MOD_CFG_MAX_MODS
+    assert mod_cfg_find_or_add_bucket(mut b.mod_cfg, "overflow_mod") is .None
+    assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, "overflow_mod") is .None
+
+    let c: u64 = 0u64
+    while c < MOD_CFG_MAX_MODS {
+        let id: str = "sample_${10000u64 + c}"
+        assert b.mod_cfg.buckets[c].mod_id == id
+        assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, id) == .Some(c)
+        c += 1u64
+    }
+
+    // swap_remove updates the moved tail's index and drops the removed ID (start, middle, end).
+    mod_cfg_swap_remove_bucket(mut b.mod_cfg, 0u64)
+    assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, "sample_10000") is .None
+    assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, "sample_11023") == .Some(0u64)
+    mod_cfg_swap_remove_bucket(mut b.mod_cfg, 50u64)
+    assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, "sample_10050") is .None
+    assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, "sample_11022") == .Some(50u64)
+    let last_i: u64 = b.mod_cfg.buckets.len() - 1u64
+    let last_id: str = b.mod_cfg.buckets[last_i].mod_id.clone()
+    mod_cfg_swap_remove_bucket(mut b.mod_cfg, last_i)
+    assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, last_id) is .None
+    assert mod_cfg_find_or_add_bucket(mut b.mod_cfg, "fresh_mod") == .Some(b.mod_cfg.buckets.len() - 1u64)
+
+    // Session reset clears both buckets and bucket_index.
+    mod_cfg_reset_session(mut b)
+    assert b.mod_cfg.buckets.len() == 0u64
+    assert b.mod_cfg.bucket_index.len() == 0u64
+    assert probe_issue_3727_find_bucket_zero_alloc(b.mod_cfg, "fresh_mod") is .None
+}

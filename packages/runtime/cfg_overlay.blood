@@ -550,6 +550,7 @@ pub fn rt_mod_cfg_reset_for_pack_swap(mut b: HostBridge) {
     }
     rt_clear_shared_ephemeral_ui_cfg(mut b)
     b.mod_cfg.buckets.clear()
+    b.mod_cfg.bucket_index.clear()
     b.mod_cfg.server_overlay.clear()
     b.mod_cfg.server_mod_ids.clear()
     b.mod_cfg.local_mod_ids.clear()
@@ -962,11 +963,7 @@ priv fn rt_cfg_set_remote_scope_with(
                 && b_sl[0u64].mod_cfg.server_mod_ids.contains(mid)
             if next_ids.contains(mid) || was_prev_remote {
                 cfg_remove_bucket_keys_from_config(mut b_sl[0u64], bi)
-                let _: Option<ModCfgBucket> = try {
-                    .Some(b_sl[0u64].mod_cfg.buckets.swap_remove(bi)?)
-                } catch {
-                    std.NotFound { .. } => .None,
-                }
+                mod_cfg_swap_remove_bucket(mut b_sl[0u64].mod_cfg, bi)
                 had_change = true
             } else {
                 bi += 1u64
@@ -1080,11 +1077,7 @@ priv fn rt_cfg_server_clear_with(
             while bi < b_sl[0u64].mod_cfg.buckets.len() {
                 if b_sl[0u64].mod_cfg.server_mod_ids.contains(b_sl[0u64].mod_cfg.buckets[bi].mod_id) {
                     cfg_remove_bucket_keys_from_config(mut b_sl[0u64], bi)
-                    let _: Option<ModCfgBucket> = try {
-                        .Some(b_sl[0u64].mod_cfg.buckets.swap_remove(bi)?)
-                    } catch {
-                        std.NotFound { .. } => .None,
-                    }
+                    mod_cfg_swap_remove_bucket(mut b_sl[0u64].mod_cfg, bi)
                     had_change = true
                 } else {
                     bi += 1u64
@@ -1194,11 +1187,7 @@ priv fn rt_cfg_reload_local_with(
                 && b_sl[0u64].mod_cfg.server_mod_ids.contains(mid)
             if !is_remote_mod {
                 cfg_remove_bucket_keys_from_config(mut b_sl[0u64], bi)
-                let _: Option<ModCfgBucket> = try {
-                    .Some(b_sl[0u64].mod_cfg.buckets.swap_remove(bi)?)
-                } catch {
-                    std.NotFound { .. } => .None,
-                }
+                mod_cfg_swap_remove_bucket(mut b_sl[0u64].mod_cfg, bi)
                 removed_any = true
             } else {
                 if rt_cfg_is_split_remote_mod(b_sl[0u64].mod_cfg, mid) {
