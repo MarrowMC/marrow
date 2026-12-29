@@ -1322,6 +1322,7 @@ pub fn sim_local_player_use_block_locked(
     if x < -30000000i32 || x >= 30000000i32 || z < -30000000i32 || z >= 30000000i32 {
         return false
     }
+    let target_dim: i32 = 0i32
     if find_player_idx(st, LOCAL_PLAYER_ID) is .Some(pi) {
         let eid: ai.EntityId = st.players[pi].entity_id
         if eid != ai.ENTITY_NULL && ai.EntityWorld.index_of(st.entities, eid).is_none() {
@@ -1338,6 +1339,7 @@ pub fn sim_local_player_use_block_locked(
             game_mode = v.game_mode
         }
         let p_dim: i32 = st.players[pi].dim
+        target_dim = p_dim
         if sim_world_border_locked(st, p_dim) is .Some(wb) {
             let xf: f64 = x.to_f64()
             let zf: f64 = z.to_f64()
@@ -1362,6 +1364,9 @@ pub fn sim_local_player_use_block_locked(
         if v.health <= 0.0f32 || (v.flags & PLAYER_FLAG_DEAD) != 0u32 || v.game_mode == GAME_MODE_SPECTATOR {
             return false
         }
+    }
+    if !sim_is_chunk_loaded_locked(st, target_dim, spo_floor_div_16(x), spo_floor_div_16(z)) {
+        return false
     }
     st.client_media.use_block_used_this_tick = true
     st.client_media.use_block_calls.push(SimClientUseBlock {

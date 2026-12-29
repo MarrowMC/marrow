@@ -426,6 +426,8 @@ test "issue_1347_use_block_codec_and_sim_host" {
     // SimHost parity without a registered local player: allows in-bounds, enforces 1-per-tick & screen/menu/pause.
     let s = sim_new()
     defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 1i32, true)
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
     provide { SimHost(s) } {
         assert !InputWrite.use_block(10i32, 64i32, 20i32, 6u8, HAND_MAIN)
@@ -1685,5 +1687,34 @@ test "issue_2822_sim_host_rejects_local_velocity_and_movement_after_world_exit" 
         assert !InputWrite.local_player_set_velocity(1.0f32, 0.0f32, 0.0f32, LOCAL_VEL_SET)
         assert !InputWrite.movement_set_held(MOVE_HELD_FORWARD)
         assert InputWrite.movement_set_held(0u32)
+    }
+}
+
+test "issue_2824_sim_host_use_block_rejects_unloaded_chunk_without_spending_click" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let id: ai.EntityId = sim_add_player(s, LOCAL_PLAYER_ID, 0i32, Vec3d { x: 15.5f64, y: 64.0f64, z: 0.5f64 })
+    sim_set_local_player_entity(s, id)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, true)
+
+    provide { SimHost(s) } {
+        assert InputWrite.use_block(16i32, 65i32, 0i32, prim.FACE_UP, HAND_MAIN)
+        sim_advance_frame(s)
+
+        // Unloading (1, 0) rejects x=16 without consuming the per-tick click for x=15.
+        sim_set_chunk_loaded(s, 0i32, 1i32, 0i32, false)
+        assert !WorldRead.is_loaded(0i32, 1i32, 0i32)
+        assert !InputWrite.use_block(16i32, 65i32, 0i32, prim.FACE_UP, HAND_MAIN)
+        assert sim_use_block_calls(s).len() == 1u64
+        assert InputWrite.use_block(15i32, 65i32, 0i32, prim.FACE_UP, HAND_MAIN)
+        assert sim_use_block_calls(s).len() == 2u64
+
+        // Negative coordinate floor-division: z=-1 is in chunk (0, -1), which is unloaded.
+        sim_advance_frame(s)
+        assert !InputWrite.use_block(15i32, 65i32, -1i32, prim.FACE_SOUTH, HAND_MAIN)
+        sim_set_chunk_loaded(s, 0i32, 0i32, -1i32, true)
+        assert InputWrite.use_block(15i32, 65i32, -1i32, prim.FACE_SOUTH, HAND_MAIN)
+        assert sim_use_block_calls(s).len() == 3u64
     }
 }

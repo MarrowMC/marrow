@@ -496,6 +496,7 @@ test "issue_1347_input_write_use_block_dispatch_and_gates" {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
             assert sl[0u64].sim.client_media.use_block_calls.len() == 0u64
+            marrow.sim_set_chunk_loaded_locked(mut sl[0u64].sim, 0i32, 0i32, -1i32, true)
             sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
             rt_box_put<HostBridge>(bh, move bx)
         }
