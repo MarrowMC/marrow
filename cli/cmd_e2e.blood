@@ -12977,6 +12977,71 @@ priv fn e2e_emit_err(as_json: bool, msg: str) needs { std.sys.Stdio } {
     }
 }
 
+priv fn e2e_emit_validation_errs(
+    as_json: bool,
+    first_err: str,
+    files_scanned: u64,
+    files_invalid: u64,
+    diags: Vec<CliDiag>,
+) needs { std.sys.Stdio } {
+    if as_json {
+        let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256u64 + first_err.len())
+        b.push_str("{\"scenario\":\"\",\"total_steps\":0,\"passed\":0,\"failed\":")
+        b.push_u64(files_invalid)
+        b.push_str(",\"skipped\":0,\"aborted_at\":null,\"elapsed_ms\":0,\"files_scanned\":")
+        b.push_u64(files_scanned)
+        b.push_str(",\"files_invalid\":")
+        b.push_u64(files_invalid)
+        b.push_str(",\"error\":")
+        json_push_str(mut b, first_err)
+        b.push_str(",\"results\":[],")
+        cli_diag_push_fields(mut b, diags)
+        b.push_byte('}')
+        out_line(bytes_to_str_lossy(b))
+    } else {
+        let limit: u64 = std.num.min(diags.len(), CLI_DIAG_MAX_ITEMS)
+        let i: u64 = 0u64
+        while i < limit {
+            let d: CliDiag = diags[i]
+            if d.file.len() > 0u64 {
+                err_line("error: ${d.file}: ${d.message}")
+            } else {
+                err_line("error: ${d.message}")
+            }
+            i += 1u64
+        }
+        let suffix: str = if diags.len() > CLI_DIAG_MAX_ITEMS { " (diagnostics truncated)" } else { "" }
+        err_line("e2e validate: ${files_invalid}/${files_scanned} file(s) invalid${suffix}")
+    }
+}
+
+priv fn e2e_record_val_diag(
+    mut diags: Vec<CliDiag>,
+    mut first_err: str,
+    code: str,
+    fpath: str,
+    msg: str,
+    full_msg: str,
+) {
+    if first_err.len() == 0u64 {
+        first_err = full_msg.clone()
+    }
+    if diags.len() <= CLI_DIAG_MAX_ITEMS {
+        diags.push(cli_diag_make("validate", "marrow", "error", code, msg, fpath, 0u64, 0u64))
+    }
+}
+
+priv fn e2e_find_str_index(xs: [str], needle: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < xs.len() {
+        if xs[i] == needle {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
 priv fn e2e_collect_dir_json_files(dir: str) -> Result<Vec<str>, str> needs { std.sys.Fs } {
     if !fs_is_dir(dir) {
         return .Err("scenario directory not found: ${dir}")
@@ -13065,24 +13130,47 @@ priv fn cmd_e2e_with_http(args: [str]) -> i32 needs {
         }
     }
 
+    let collect_all: bool = opts.dry_run && opts.scenario_path.len() == 0u64 && !opts.fail_fast
     let scenarios: Vec<E2eScenario> = Vec.new<E2eScenario>()
     let sources: Vec<str> = Vec.new<str>()
     let seen_ids: Vec<str> = Vec.new<str>()
+    let seen_id_files: Vec<str> = Vec.new<str>()
+    let val_diags: Vec<CliDiag> = Vec.new<CliDiag>()
+    let first_err: str = ""
+    let files_scanned: u64 = 0u64
+    let files_invalid: u64 = 0u64
     let fi: u64 = 0u64
     while fi < files.len() {
         let fpath: str = files[fi].clone()
-        let raw_txt: str = match fs_read_text(fpath) {
-            .Some(t) => t.clone(),
-            .None => {
-                e2e_emit_err(opts.as_json, "cannot read scenario file: ${fpath}")
+        files_scanned += 1u64
+        let file_bad: bool = false
+        let raw_opt: Option<str> = fs_read_text(fpath)
+        let .Some(raw_txt_ref) = raw_opt else {
+            let full_msg: str = "cannot read scenario file: ${fpath}"
+            if !collect_all {
+                e2e_emit_err(opts.as_json, full_msg)
                 return 2i32
-            },
+            }
+            e2e_record_val_diag(mut val_diags, mut first_err, "read_error", fpath, "cannot read scenario file", full_msg)
+            files_invalid += 1u64
+            fi += 1u64
+            continue
         }
-        let (parsed_list, was_batch) = match parse_e2e_scenarios_json_with_strict(raw_txt, opts.strict_input) {
+        let raw_txt: str = raw_txt_ref.clone()
+        let parsed_res: Result<(Vec<E2eScenario>, bool), str> = parse_e2e_scenarios_json_with_strict(raw_txt, opts.strict_input)
+        let (parsed_list, was_batch) = match parsed_res {
             .Ok(pair) => move pair,
             .Err(msg) => {
-                e2e_emit_err(opts.as_json, "${fpath}: ${msg}")
-                return 2i32
+                let full_msg: str = "${fpath}: ${msg}"
+                if !collect_all {
+                    e2e_emit_err(opts.as_json, full_msg)
+                    return 2i32
+                }
+                let code: str = if msg.contains("strict_input") { "strict_input" } else { "invalid_scenario" }
+                e2e_record_val_diag(mut val_diags, mut first_err, code, fpath, msg, full_msg)
+                files_invalid += 1u64
+                fi += 1u64
+                continue
             },
         }
         if was_batch {
@@ -13094,13 +13182,27 @@ priv fn cmd_e2e_with_http(args: [str]) -> i32 needs {
         }
         while e2e_pop_scenario(mut rev_list) is .Some(sc_item) {
             if scenarios.len() >= E2E_MAX_SCENARIOS {
-                e2e_emit_err(opts.as_json, "total scenarios exceed limit of ${E2E_MAX_SCENARIOS}")
-                return 2i32
+                let msg: str = "total scenarios exceed limit of ${E2E_MAX_SCENARIOS}"
+                if !collect_all {
+                    e2e_emit_err(opts.as_json, msg)
+                    return 2i32
+                }
+                e2e_record_val_diag(mut val_diags, mut first_err, "scenario_limit", fpath, msg, "${fpath}: ${msg}")
+                file_bad = true
+                break
             }
             let sc_id: str = sc_item.id.clone()
-            if str_vec_contains(seen_ids, sc_id) {
-                e2e_emit_err(opts.as_json, "${fpath}: duplicate scenario id '${sc_id}'")
-                return 2i32
+            if e2e_find_str_index(seen_ids.view_of(), sc_id) is .Some(prev_idx) {
+                let prev_file: str = cli_diag_norm_file(seen_id_files[prev_idx])
+                let msg: str = "duplicate scenario id '${sc_id}' (first seen in ${prev_file})"
+                let full_msg: str = "${fpath}: ${msg}"
+                if !collect_all {
+                    e2e_emit_err(opts.as_json, full_msg)
+                    return 2i32
+                }
+                e2e_record_val_diag(mut val_diags, mut first_err, "duplicate_scenario_id", fpath, msg, full_msg)
+                file_bad = true
+                continue
             }
             if opts.strict_input {
                 sc_item.strict_input = true
@@ -13109,10 +13211,18 @@ priv fn cmd_e2e_with_http(args: [str]) -> i32 needs {
                 sc_item.strict_logs = true
             }
             seen_ids.push(move sc_id)
+            seen_id_files.push(fpath.clone())
             scenarios.push(move sc_item)
             sources.push(fpath.clone())
         }
+        if file_bad {
+            files_invalid += 1u64
+        }
         fi += 1u64
+    }
+    if files_invalid > 0u64 {
+        e2e_emit_validation_errs(opts.as_json, first_err, files_scanned, files_invalid, val_diags)
+        return 2i32
     }
 
     let t_all0: u64 = std.sys.Clock.now()
@@ -16543,5 +16653,71 @@ test "cli_issue_2721_e2e_strict_input_cases_preamble_reload_and_scale" {
             .Ok((scs, true)) => assert scs.len() == 1024u64 && scs[1023u64].strict_input,
             _ => assert false,
         }
+    }
+}
+
+test "cli_issue_2759_e2e_dir_validate_per_file_diagnostics" {
+    let cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move cap) }
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC, E2eCaptureStdio(cap) } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2759-${std.sys.Clock.now()}")
+        let cleanup: str = base.clone()
+        defer { fs_remove_tree_quiet(cleanup) }
+
+        // 1. 4 invalid files + 1 valid file -> all 4 reported in one pass, exit 2.
+        let d1: str = pjoin(base, "invalid")
+        assert fs_mkdir_all(d1)
+        for n in 0..4 {
+            let body: str = "{\"id\":\"iris-${n}\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"typo\":0,\"method\":\"POST\",\"path\":\"/wait\",\"body\":{\"ticks\":0}}],\"assertions\":[]}"
+            assert fs_write_text(pjoin(d1, "case-${n}.json"), body)
+        }
+        assert fs_write_text(pjoin(d1, "ok.json"), "{\"id\":\"iris-ok\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"method\":\"POST\",\"path\":\"/wait\",\"body\":{\"ticks\":0}}],\"assertions\":[]}")
+
+        assert cmd_e2e(["e2e", "--dir", d1.clone(), "--validate", "--json"]) == 2i32
+        let j1: str = e2e_test_take(cap)
+        assert is_valid_json_text(j1.trim())
+        assert j1.contains("\"files_scanned\":5")
+        assert j1.contains("\"files_invalid\":4")
+        assert j1.contains("\"failed\":4")
+        assert j1.contains("\"diagnostics_truncated\":false")
+        assert j1.contains("case-0.json") && j1.contains("case-1.json") && j1.contains("case-2.json") && j1.contains("case-3.json")
+        assert !j1.contains("ok.json")
+        assert j1.contains("\"code\":\"invalid_scenario\"")
+
+        // --fail-fast stops at the first invalid file.
+        assert cmd_e2e(["e2e", "--dir", d1.clone(), "--validate", "--fail-fast", "--json"]) == 2i32
+        let jff: str = e2e_test_take(cap)
+        assert is_valid_json_text(jff.trim())
+        assert jff.contains("case-0.json") && !jff.contains("case-1.json")
+
+        // 2. Duplicate scenario ID across two files names both files.
+        let d2: str = pjoin(base, "dups")
+        assert fs_mkdir_all(d2)
+        let dup_body: str = "{\"id\":\"same\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"method\":\"POST\",\"path\":\"/wait\",\"body\":{\"ticks\":0}}],\"assertions\":[]}"
+        assert fs_write_text(pjoin(d2, "a.json"), dup_body)
+        assert fs_write_text(pjoin(d2, "b.json"), dup_body)
+        assert cmd_e2e(["e2e", "--dir", d2.clone(), "--validate", "--json"]) == 2i32
+        let j2: str = e2e_test_take(cap)
+        assert is_valid_json_text(j2.trim())
+        assert j2.contains("\"code\":\"duplicate_scenario_id\"")
+        assert j2.contains("a.json") && j2.contains("b.json")
+        assert j2.contains("\"files_scanned\":2") && j2.contains("\"files_invalid\":1")
+
+        // 3. Exhausted diagnostic budget (> CLI_DIAG_MAX_ITEMS = 128) sets diagnostics_truncated: true.
+        let d3: str = pjoin(base, "many")
+        assert fs_mkdir_all(d3)
+        let i: u64 = 0u64
+        while i < 135u64 {
+            assert fs_write_text(pjoin(d3, "bad-${i}.json"), "{")
+            i += 1u64
+        }
+        assert cmd_e2e(["e2e", "--dir", d3.clone(), "--validate", "--json"]) == 2i32
+        let j3: str = e2e_test_take(cap)
+        assert is_valid_json_text(j3.trim())
+        assert j3.contains("\"files_scanned\":135")
+        assert j3.contains("\"files_invalid\":135")
+        assert j3.contains("\"diagnostics_truncated\":true")
     }
 }
