@@ -2098,6 +2098,67 @@ test "issue_3133_sim_transition_world_clears_tickets_heightmaps_and_rendered_sec
     }
 }
 
+test "issue_3689_sim_transition_world_clears_tints_climates_and_bumps_epoch" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let w: WorldIdentity = world_identity_empty()
+    w.source = WORLD_SOURCE_LOCAL
+    w.confidence = WORLD_CONFIDENCE_AUTHORITATIVE
+    w.world_id[0u64] = 1u8
+    w.world_id[6u64] = 64u8
+    w.world_id[8u64] = 128u8
+    w.world_epoch = 1u64
+    w.dim_epoch = 1u64
+    sim_transition_world(s, w)
+
+    let ba: BlockAppearance = block_appearance_empty()
+    ba.face_rgba[0u64] = 0x1122_33FFu32
+    let climate: BiomeClimate = biome_climate_empty()
+    climate.grass_rgb = 0x11_8855u32
+    let palette: BiomeTint = biome_tint_empty()
+    palette.biome_id = 7u32
+    palette.water_rgb = 0x12_3456u32
+    let p: [i32; 3] = [10i32, 64i32, -5i32]
+    let empty: [i32; 0] = []
+
+    provide { SimHost(s) } {
+        sim_set_block_appearance(s, 55u32, ba)
+        sim_set_biome_tint(s, 7u32, palette)
+        sim_set_appearance_epoch(s, 2u64)
+        sim_set_biome_climate(s, 0i32, 10i32, 64i32, -5i32, climate)
+        sim_set_block_tint(s, 0i32, 55u32, 10i32, 64i32, -5i32, 0u8, 0xFF55_6677u32)
+        assert Gpu.set_block_tint_layer_batch(0i32, 1u8, 0x9933_AAFFu32, p) == 1u32
+        assert Gpu.set_block_tint_batch(0i32, 0x0177_CCFFu32, p) == 1u32
+
+        // Disconnect clears world-scoped tints/climates/overrides, bumps appearance_epoch (2 -> 3),
+        // and preserves resource-pack block_appearance.
+        sim_transition_world(s, world_identity_empty())
+        let bt_out: [BiomeTint; 1] = [biome_tint_empty(); 1]
+        assert WorldRead.biome_tints([7u32], mut bt_out) == 1u32
+        assert bt_out[0u64] == biome_tint_empty()
+        assert WorldRead.appearance_epoch() == 3u64
+        let ba_out: [BlockAppearance; 1] = [block_appearance_empty(); 1]
+        assert WorldRead.block_appearance([55u32], mut ba_out) == 1u32
+        assert ba_out[0u64] == ba
+        assert WorldRead.biome_climate_at(0i32, 10i32, 64i32, -5i32) is .None
+        assert WorldRead.block_tint_at(0i32, 55u32, 10i32, 64i32, -5i32, 0u8) is .None
+        assert sim_block_tint_layer_at(s, 0i32, 10i32, 64i32, -5i32, 1u8) is .None
+
+        // Entering world 2 keeps epoch at 3 (no active biome_tints cleared) and has 0 leftover overrides.
+        w.world_id[0u64] = 2u8
+        w.world_epoch = 2u64
+        sim_transition_world(s, w)
+        assert WorldRead.appearance_epoch() == 3u64
+        assert Gpu.set_block_tint_layer_batch(0i32, BLOCK_TINT_LAYER_ALL, 0u32, empty) == 0u32
+
+        // Clearing populated biome_tints when appearance_epoch == 0 leaves epoch at 0 (matches world_mirror).
+        sim_set_appearance_epoch(s, 0u64)
+        sim_set_biome_tint(s, 7u32, palette)
+        sim_transition_world(s, world_identity_empty())
+        assert WorldRead.appearance_epoch() == 0u64
+    }
+}
+
 test "issue_2578_sim_transition_world_and_dimension_lifetimes" {
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
     defer sim_close(move s)
