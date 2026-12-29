@@ -203,6 +203,8 @@ public final class HostCoreIntegrationTest {
         props.setProperty(HostCoreRuntime.PROP_BLOODSTREAM_GPU_PROFILE, "true");
         props.setProperty("marrow.accel.light", "true");
         props.setProperty("marrow.accel.lightPollBudgetUs", "750");
+        props.setProperty("marrow.accel.lightPollSmoothBurst", "true");
+        props.setProperty("marrow.accel.lightPollMaxBurst", "256");
         props.setProperty("marrow.accel.worldgen", "true");
         props.setProperty("marrow.accel.features", "true");
         props.setProperty("marrow.accel.features.parallel", "true");
@@ -242,6 +244,14 @@ public final class HostCoreIntegrationTest {
         check(!backend.configs.containsKey("accel.lightPollBudgetUs"), "marrow.accel.lightPollBudgetUs stays host-only");
         check(!errText.contains("marrow.accel.lightPollBudgetUs"),
             "marrow.accel.lightPollBudgetUs does not warn IGNORED_PROPERTY");
+        check(!backend.configs.containsKey("accel.lightPollSmoothBurst"),
+            "marrow.accel.lightPollSmoothBurst stays host-only");
+        check(!errText.contains("marrow.accel.lightPollSmoothBurst"),
+            "marrow.accel.lightPollSmoothBurst does not warn IGNORED_PROPERTY");
+        check(!backend.configs.containsKey("accel.lightPollMaxBurst"),
+            "marrow.accel.lightPollMaxBurst stays host-only");
+        check(!errText.contains("marrow.accel.lightPollMaxBurst"),
+            "marrow.accel.lightPollMaxBurst does not warn IGNORED_PROPERTY");
         check(!backend.configs.containsKey("accel.worldgen"), "marrow.accel.worldgen stays host-only");
         check(!errText.contains("marrow.accel.worldgen"), "marrow.accel.worldgen does not warn IGNORED_PROPERTY");
         check(!backend.configs.containsKey("accel.features"), "marrow.accel.features stays host-only");
