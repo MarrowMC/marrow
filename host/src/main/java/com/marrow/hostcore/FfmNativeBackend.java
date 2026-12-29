@@ -501,6 +501,27 @@ final class FfmNativeBackend implements NativeBackend {
     }
 
     @Override
+    public OffHeapRegion allocAlignedCloseable(long bytes, long align) {
+        if (bytes <= 0L) {
+            throw new IllegalArgumentException("bytes must be > 0, got " + bytes);
+        }
+        if (align <= 0L || (align & (align - 1L)) != 0L) {
+            throw new IllegalArgumentException("align must be a positive power of two, got " + align);
+        }
+        // Shared arena allows deterministic release on replacement or cross-thread shutdown once
+        // the synchronous native reader has finished copying from the scratch address.
+        Arena arena = Arena.ofShared();
+        MemorySegment seg;
+        try {
+            seg = arena.allocate(bytes, align);
+        } catch (Throwable t) {
+            arena.close();
+            throw t;
+        }
+        return new CloseableFfmOffHeapRegion(arena, seg);
+    }
+
+    @Override
     public int abiVersion() {
         Handles h = this.handles;
         if (h == null) {
@@ -1198,7 +1219,30 @@ final class FfmNativeBackend implements NativeBackend {
         System.err.println("[Marrow] FFM " + op + " failed: " + t);
     }
 
-    private static final class FfmOffHeapRegion implements OffHeapRegion {
+    private static final class CloseableFfmOffHeapRegion extends FfmOffHeapRegion implements AutoCloseable {
+        private final Arena arena;
+        private final java.util.concurrent.atomic.AtomicBoolean closed =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        CloseableFfmOffHeapRegion(Arena arena, MemorySegment seg) {
+            super(seg);
+            this.arena = arena;
+        }
+
+        @Override
+        public boolean isClosed() {
+            return closed.get();
+        }
+
+        @Override
+        public void close() {
+            if (closed.compareAndSet(false, true)) {
+                arena.close();
+            }
+        }
+    }
+
+    private static class FfmOffHeapRegion implements OffHeapRegion {
         private final MemorySegment seg;
 
         FfmOffHeapRegion(MemorySegment seg) {

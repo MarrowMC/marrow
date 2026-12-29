@@ -39,6 +39,16 @@ public interface NativeBackend {
         return allocAligned(byteSize, byteAlignment);
     }
 
+    /**
+     * Allocates a zeroed, caller-owned off-heap region of {@code bytes} aligned to {@code align}
+     * whose returned {@link OffHeapRegion} may implement {@link AutoCloseable} for deterministic
+     * release once no native reader holds its address. Defaults to {@link #allocAligned(long, long)}
+     * for source compatibility with existing implementations and test doubles.
+     */
+    default OffHeapRegion allocAlignedCloseable(long bytes, long align) {
+        return allocAligned(bytes, align);
+    }
+
     int abiVersion();
     int init(long frameAddr, long glLoaderAddr);
     void shutdown();

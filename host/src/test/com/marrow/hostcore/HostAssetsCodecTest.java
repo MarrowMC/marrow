@@ -23,6 +23,7 @@ public final class HostAssetsCodecTest {
         testMlc2EncodingAndValidation();
         testMsprAliasesAndBundle();
         testRequiredSpritePathValidation();
+        testSpriteRequireScratchGrowthAndRelease();
         System.out.println("HostAssetsCodecTest: OK (" + checks + " checks)");
     }
 
@@ -278,5 +279,121 @@ public final class HostAssetsCodecTest {
                 "minecraft:textures/entity/experience/experience_orb.png",
                 "assets/minecraft/textures/entity/experience/experience_orb.png")),
             "orb aliases exact");
+    }
+
+    private static void testSpriteRequireScratchGrowthAndRelease() {
+        // Capacity helper: 4 KiB floor, power-of-two doubling, clamped to MSPR_MAX_PNG_BYTES (4 MiB).
+        final int maxPng = HostAssetsCodec.MSPR_MAX_PNG_BYTES;
+        check(HostCoreRuntime.nextSpriteRequireScratchCapacity(0L, 24) == 4096, "cap floor 4096");
+        check(HostCoreRuntime.nextSpriteRequireScratchCapacity(0L, 4096) == 4096, "cap exact 4096");
+        check(HostCoreRuntime.nextSpriteRequireScratchCapacity(4096L, 4097) == 8192, "cap doubles to 8192");
+        check(HostCoreRuntime.nextSpriteRequireScratchCapacity(0L, 30_621) == 32_768, "cap 30621 -> 32768");
+        check(HostCoreRuntime.nextSpriteRequireScratchCapacity(16_384L, 3 * 1024 * 1024) == maxPng, "cap clamps 3MiB -> 4MiB");
+        check(HostCoreRuntime.nextSpriteRequireScratchCapacity(0L, maxPng) == maxPng, "cap exact max");
+
+        // 64 distinct payloads from 4,200 B to 30,660 B (step 420 B).
+        java.util.ArrayList<byte[]> base = new java.util.ArrayList<>();
+        for (int i = 0; i < 64; i++) {
+            int len = 4200 + i * 420;
+            byte[] buf = new byte[len];
+            for (int k = 0; k < len; k++) {
+                buf[k] = (byte) ((i * 31 + k * 7 + 3) & 0xFF);
+            }
+            base.add(buf);
+        }
+
+        long[] incStats = runSpriteRequireOrder(base);
+        check(incStats[0] == 3L, "increasing allocs == 3 (got " + incStats[0] + ")");
+        check(incStats[1] == 8192L + 16_384L + 32_768L, "increasing cumulative == 57344 (got " + incStats[1] + ")");
+        check(incStats[2] == 1L && incStats[3] == 32_768L, "increasing live == 1 region / 32768 B");
+        check(incStats[4] == 0L, "increasing live after shutdown == 0");
+
+        java.util.ArrayList<byte[]> dec = new java.util.ArrayList<>(base);
+        java.util.Collections.reverse(dec);
+        long[] decStats = runSpriteRequireOrder(dec);
+        check(decStats[0] == 1L && decStats[1] == 32_768L, "decreasing allocs == 1 / 32768 B");
+        check(decStats[2] == 1L && decStats[3] == 32_768L && decStats[4] == 0L, "decreasing live & shutdown");
+
+        java.util.ArrayList<byte[]> shuf = new java.util.ArrayList<>(base);
+        java.util.Collections.shuffle(shuf, new java.util.Random(41L));
+        long[] shufStats = runSpriteRequireOrder(shuf);
+        check(shufStats[0] <= 3L && shufStats[1] <= 57_344L, "shuffled bounded (got " + shufStats[0] + " / " + shufStats[1] + ")");
+        check(shufStats[2] == 1L && shufStats[3] == 32_768L && shufStats[4] == 0L, "shuffled live & shutdown");
+
+        System.out.println("i3330: inc=" + incStats[0] + "/" + incStats[1] + "B(live=" + incStats[3] + "B)"
+            + " dec=" + decStats[0] + "/" + decStats[1] + "B"
+            + " shuf=" + shufStats[0] + "/" + shufStats[1] + "B");
+    }
+
+    private static long[] runSpriteRequireOrder(List<byte[]> payloads) {
+        final FfmNativeBackend ffm = new FfmNativeBackend();
+        final java.util.ArrayList<OffHeapRegion> seen = new java.util.ArrayList<>();
+        final long[] cumulative = new long[1];
+        final boolean[] observe = new boolean[1];
+        final NativeBackend proxy = (NativeBackend) java.lang.reflect.Proxy.newProxyInstance(
+            HostAssetsCodecTest.class.getClassLoader(),
+            new Class<?>[] { NativeBackend.class },
+            (p, method, args) -> {
+                String name = method.getName();
+                if (observe[0] && "isBound".equals(name)) {
+                    return Boolean.TRUE;
+                }
+                if ("shutdown".equals(name)) {
+                    return null;
+                }
+                Object res = method.invoke(ffm, args);
+                if (observe[0] && "allocAlignedCloseable".equals(name)) {
+                    OffHeapRegion r = (OffHeapRegion) res;
+                    check(r instanceof AutoCloseable, "scratch region is AutoCloseable");
+                    check((r.address() & 63L) == 0L, "scratch region 64-byte aligned");
+                    seen.add(r);
+                    cumulative[0] += r.byteSize();
+                } else if (observe[0] && "allocAligned".equals(name)) {
+                    throw new AssertionError("stageSpriteRequirePng must use allocAlignedCloseable");
+                }
+                return res;
+            }
+        );
+        HostCoreRuntime host = new HostCoreRuntime(
+            proxy, java.nio.file.Path.of("."), HostAbi.MC_26_4_1, true, false, false
+        );
+        observe[0] = true;
+        // Invalid inputs rejected without allocating.
+        check(host.stageSpriteRequirePng(null) == 0L, "null png rejected");
+        check(host.stageSpriteRequirePng(new byte[23]) == 0L, "short png rejected");
+        check(host.stageSpriteRequirePng(new byte[HostAssetsCodec.MSPR_MAX_PNG_BYTES + 1]) == 0L, "oversized png rejected");
+        check(seen.isEmpty(), "rejected inputs do not allocate");
+
+        for (byte[] png : payloads) {
+            long addr = host.stageSpriteRequirePng(png);
+            check(addr != 0L && (addr & 63L) == 0L, "staged addr aligned and non-zero");
+            OffHeapRegion cur = host.spriteRequireScratchForTest();
+            check(cur != null && cur.address() == addr && !cur.isClosed(), "current scratch active");
+            byte[] copy = new byte[png.length];
+            cur.getBytes(0L, copy, 0, png.length);
+            check(java.util.Arrays.equals(png, copy), "staged bytes match input");
+        }
+        // Oversized input after staging leaves current scratch intact.
+        OffHeapRegion beforeBad = host.spriteRequireScratchForTest();
+        check(host.stageSpriteRequirePng(new byte[HostAssetsCodec.MSPR_MAX_PNG_BYTES + 1]) == 0L, "oversized after stage rejected");
+        check(host.spriteRequireScratchForTest() == beforeBad && !beforeBad.isClosed(), "existing scratch preserved");
+
+        long liveCount = 0L;
+        long liveBytes = 0L;
+        for (OffHeapRegion r : seen) {
+            if (!r.isClosed()) {
+                liveCount++;
+                liveBytes += r.byteSize();
+            }
+        }
+        host.shutdown();
+        long liveAfterShutdown = 0L;
+        for (OffHeapRegion r : seen) {
+            if (!r.isClosed()) {
+                liveAfterShutdown++;
+            }
+        }
+        check(host.spriteRequireScratchForTest() == null, "scratch cleared on shutdown");
+        return new long[] { seen.size(), cumulative[0], liveCount, liveBytes, liveAfterShutdown };
     }
 }

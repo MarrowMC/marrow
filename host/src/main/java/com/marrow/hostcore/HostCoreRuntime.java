@@ -24757,9 +24757,9 @@ public final class HostCoreRuntime {
             }
             OffHeapRegion cur = this.spriteRequireScratch;
             if (cur == null || cur.byteSize() < png.length) {
-                int cap = Math.min(HostAssetsCodec.MSPR_MAX_PNG_BYTES, Math.max(4096, png.length));
+                int cap = nextSpriteRequireScratchCapacity(cur == null ? 0L : cur.byteSize(), png.length);
                 long align = Math.max(64L, HostAbi.ALIGNMENT);
-                OffHeapRegion next = backend.allocAligned(cap, align);
+                OffHeapRegion next = backend.allocAlignedCloseable(cap, align);
                 if (next == null || next.address() == 0L || next.byteSize() < png.length) {
                     retireOffHeapRegion(next, "SPRITE_REQ_RETIRE_FAIL");
                     return 0L;
@@ -24771,6 +24771,22 @@ public final class HostCoreRuntime {
             cur.putBytes(0L, png, 0, png.length);
             backend.releaseFence();
             return cur.address();
+        }
+    }
+
+    /** Computes the next geometrically grown scratch capacity in {@code [4096, MSPR_MAX_PNG_BYTES]}. */
+    static int nextSpriteRequireScratchCapacity(long currentBytes, int neededBytes) {
+        final long max = HostAssetsCodec.MSPR_MAX_PNG_BYTES;
+        long cap = Math.max(4096L, Math.min(max, currentBytes));
+        while (cap < neededBytes && cap < max) {
+            cap = Math.min(max, cap << 1);
+        }
+        return (int) cap;
+    }
+
+    OffHeapRegion spriteRequireScratchForTest() {
+        synchronized (spriteRequireLock) {
+            return this.spriteRequireScratch;
         }
     }
 
