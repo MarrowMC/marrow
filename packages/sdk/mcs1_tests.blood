@@ -1498,3 +1498,53 @@ test "issue_2862_mcs1_writer_errors_never_mutate_out_and_section_limits" {
     let too_many: [Mcs1SectionSpec; 257] = [i2862_air(0i16); 257]
     assert mcs1_measure(i2862_hdr(257u16, 0i16), too_many, [], [], []) == .Err(.SectionCountMismatch)
 }
+
+test "issue_3321_sim_mcs1_snapshot_respects_skyless_dimension" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let d: i32 = 42i32
+    sim_set_dimension_flags(s, d, DIM_FLAG_LOADED)
+    sim_set_chunk_loaded(s, d, 0i32, 0i32, true)
+    // Explicitly seeded light in a skyless dimension is still preserved; unseeded stays 0.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let idx: u64 = ensure_dim_idx(mut st, d)
+        st.dims[idx].lights.insert(pack_block_pos(2i32, 64i32, 0i32), 0x69u8)
+    })
+    provide { SimHost(s) } {
+        WorldWrite.set_block(d, 1i32, 68i32, 0i32, 1u32)
+        let full: Vec<u8> = Vec.filled<u8>(131072u64, 0u8)
+        let n: i64 = WorldRead.chunk_snapshot(d, 0i32, 0i32, 0u32, mut full.view_of_mut())
+        assert n > 0i64 && n <= 131072i64
+        let buf: [u8] = full.view_of()[0u64..n.to_u64()]
+        let .Ok(r) = Mcs1Reader.open(buf) else { assert false; return }
+        assert r.header.is_light_correct()
+        let .Some(sec) = r.find_section(buf, 4i16) else { assert false; return }
+        let .Some(top) = r.find_section(buf, 5i16) else { assert false; return }
+        let (_, scalar_open): (u8, u8) = WorldRead.light_at(d, 0i32, 64i32, 0i32)
+        assert scalar_open == 0u8
+        assert sec.sky_light_at(buf, 0u32, 0u32, 0u32) == 0u8
+        assert sec.sky_light_at(buf, 1u32, 0u32, 0u32) == 0u8
+        assert sec.sky_light_at(buf, 2u32, 0u32, 0u32) == 6u8
+        assert sec.block_light_at(buf, 2u32, 0u32, 0u32) == 9u8
+        assert top.sky_light_at(buf, 0u32, 0u32, 0u32) == 0u8
+
+        // Enabling DIM_FLAG_HAS_SKY_LIGHT restores 15 on open unseeded cells and 0 under the roof.
+        sim_set_dimension_flags(s, d, DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT)
+        let n2: i64 = WorldRead.chunk_snapshot(d, 0i32, 0i32, 0u32, mut full.view_of_mut())
+        let buf2: [u8] = full.view_of()[0u64..n2.to_u64()]
+        let .Ok(r2) = Mcs1Reader.open(buf2) else { assert false; return }
+        let .Some(sec2) = r2.find_section(buf2, 4i16) else { assert false; return }
+        let .Some(top2) = r2.find_section(buf2, 5i16) else { assert false; return }
+        assert sec2.sky_light_at(buf2, 0u32, 0u32, 0u32) == 15u8
+        assert sec2.sky_light_at(buf2, 1u32, 0u32, 0u32) == 0u8
+        assert top2.sky_light_at(buf2, 0u32, 0u32, 0u32) == 15u8
+
+        // Default Nether (-1) is also skyless without explicit flags.
+        sim_set_chunk_loaded(s, -1i32, 0i32, 0i32, true)
+        let n3: i64 = WorldRead.chunk_snapshot(-1i32, 0i32, 0i32, 0u32, mut full.view_of_mut())
+        let buf3: [u8] = full.view_of()[0u64..n3.to_u64()]
+        let .Ok(r3) = Mcs1Reader.open(buf3) else { assert false; return }
+        let .Some(nsec) = r3.find_section(buf3, 2i16) else { assert false; return }
+        assert nsec.sky_light_at(buf3, 0u32, 0u32, 0u32) == 0u8
+    }
+}

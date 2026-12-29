@@ -1478,6 +1478,14 @@ pub fn sim_loaded_chunks_locked(st: SimState, dim: i32, offset: u32, mut out: [C
     sim_fill_loaded_chunks_page(st, dim, keys.view_of(), offset, mut out)
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_dim_has_sky_light_locked(st: SimState, dim: i32) -> bool {
+    match sim_explicit_dim_flags_locked(st.block_policy, dim) {
+        .Some(fl) => (fl & DIM_FLAG_HAS_SKY_LIGHT) != 0u32,
+        .None => dim != -1i32 && dim != 1i32,
+    }
+}
+
 priv fn sim_encode_loaded_chunk_mcs1(
     st: SimState,
     dim_idx_opt: Option<u64>,
@@ -1550,6 +1558,7 @@ priv fn sim_encode_loaded_chunk_mcs1(
         }
     }
 
+    let has_sky: bool = sim_dim_has_sky_light_locked(st, dim)
     let hdr_flags: u16 = MCS1_FLAG_FROM_LOADED | extra_flags | (if no_light { 0u16 } else { MCS1_FLAG_LIGHT_CORRECT })
     let gen: u32 = sim_chunk_gen_get(st, dim, pack_chunk_pos(cx, cz))
     let hdr: [u8; 32] = [0u8; 32]
@@ -1649,7 +1658,7 @@ priv fn sim_encode_loaded_chunk_mcs1(
         let blk_arr: Vec<u8> = Vec.new<u8>()
         if !no_light {
             let need_sky_scan: bool = has_lgt[si] != 0u8
-            if !need_sky_scan && any_blk_in_col {
+            if !need_sky_scan && has_sky && any_blk_in_col {
                 let ci: u64 = 0u64
                 while ci < 256u64 {
                     if top_y[ci] > base_y {
@@ -1660,7 +1669,7 @@ priv fn sim_encode_loaded_chunk_mcs1(
                 }
             }
             if !need_sky_scan {
-                sky_fill = 15u8
+                sky_fill = if has_sky { 15u8 } else { 0u8 }
                 blk_fill = 0u8
             } else {
                 sky_arr = Vec.filled<u8>(MCS1_LIGHT_BYTES, 0u8)
@@ -1685,7 +1694,7 @@ priv fn sim_encode_loaded_chunk_mcs1(
                                 sl = (pk >> 4u8) & 0x0Fu8
                             } else {
                                 let col_i: u64 = ((lz << 4u32) | lx).to_u64()
-                                sl = if wy >= top_y[col_i] { 15u8 } else { 0u8 }
+                                sl = if has_sky && wy >= top_y[col_i] { 15u8 } else { 0u8 }
                             }
                             let vi: u32 = mcs1_voxel_idx(lx, ly, lz)
                             if vi == 0u32 {
