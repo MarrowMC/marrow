@@ -7770,6 +7770,7 @@ priv fn svc_gpu_alloc_custom_tex_r8(
         flags: flags,
         rgba: move gpu_pixels,
     })
+    b.gpu_stream.tex_info_cache_valid = false
     assigned
 }
 
@@ -7817,6 +7818,7 @@ priv fn svc_gpu_alloc_custom_tex_rgba8(
         flags: norm_flags,
         rgba: move gpu_pixels,
     })
+    b.gpu_stream.tex_info_cache_valid = false
     assigned
 }
 
@@ -7832,6 +7834,7 @@ priv fn svc_gpu_cleanup_custom_tex(mut b: HostBridge, tex_id: u32) {
             } catch {
                 std.NotFound { .. } => .None,
             }
+            b.gpu_stream.tex_info_cache_valid = false
             break
         }
         ui += 1u64

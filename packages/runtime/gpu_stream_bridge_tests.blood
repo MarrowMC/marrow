@@ -1241,3 +1241,78 @@ test "issue_3687_ubo_pending_counts_track_local_and_mrhi_backlogs" {
         }
     }
 }
+
+test "issue_3690_tex_stream_info_cache_sparse_partial_and_invalidation" {
+    provide { sys.SysC, RtC } {
+        let b: HostBridge = HostBridge.new()
+        let px_rgba: Vec<u8> = Vec.filled<u8>(64u64, 0x11u8) // 4x4 RGBA8 = 64 B
+        let px_r8: Vec<u8> = Vec.filled<u8>(16u64, 0x22u8)   // 4x4 R8 = 16 B
+
+        // Allocate 12 RGBA8 + 4 R8 textures (16 total >= cache threshold 8), with a sparse gap in IDs.
+        let ids: Vec<u32> = Vec.new<u32>()
+        let i: u64 = 0u64
+        while i < 12u64 {
+            if i == 6u64 { b.sim.next_tex_id = 5000u32 }
+            let tid: u32 = svc_gpu_alloc_custom_tex_rgba8(mut b, 1u32, 4u32, 4u32, 0u32, px_rgba.view_of())
+            assert tid != 0u32
+            ids.push(tid)
+            i += 1u64
+        }
+        let r8_id: u32 = svc_gpu_alloc_custom_tex_r8(mut b, 1u32, 4u32, 4u32, 0u32, px_r8.view_of())
+        assert r8_id != 0u32
+
+        // Stage all initial uploads into mrhi_uploads (no ring), plus an unrelated buffer upload.
+        mrhi_stage_and_drain_resources(mut b)
+        mrhi_queue_buf(mut b, rhi.MRHI_NS_MESH_VBO | 77u32, rhi.BUF_USAGE_VERTEX, Vec.filled<u8>(128u64, 0u8), 0u32, 0u32, false)
+
+        // Add one local 2x2 RGBA8 subrect write (16 B) to ids[0] and bump its sim uploads counter.
+        b.sim.textures[0u64].uploads = 2u32
+        b.gpu_stream.pending_tex_writes.push(marrow.TexWriteRgba8 {
+            tex_id: ids[0u64], x: 0u32, y: 0u32, width: 2u32, height: 2u32, rgba: Vec.filled<u8>(16u64, 0x33u8),
+        })
+        b.gpu_stream.tex_info_cache_valid = false
+
+        // Build cache once and verify all textures (including sparse ID 5000 and R8).
+        rt_gpu_stream_ensure_tex_info_cache(mut b)
+        assert b.gpu_stream.tex_info_cache_valid
+        assert b.gpu_stream.tex_info_cache.len() == 13u64 // bounded by pending textures, not 5000!
+        assert rt_gpu_stream_tex_info(b, 1u32, ids[0u64]) == .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 80u64, last_submitted_write_seq: 0u64,
+        })
+        assert rt_gpu_stream_tex_info(b, 1u32, ids[6u64]) == .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 64u64, last_submitted_write_seq: 0u64,
+        })
+        assert rt_gpu_stream_tex_info(b, 1u32, r8_id) == .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 16u64, last_submitted_write_seq: 0u64,
+        })
+
+        // Simulate partial row cursor on the front job (2 of 4 rows of ids[0] -> 32 B + 16 B write = 48 B).
+        b.mrhi_uploads[0u64].cursor = 2u64
+        rt_gpu_stream_ensure_tex_info_cache(mut b)
+        assert rt_gpu_stream_tex_info(b, 1u32, ids[0u64]) == .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 48u64, last_submitted_write_seq: 0u64,
+        })
+
+        // Cancelling ids[6]'s MRHI upload invalidates the cache.
+        let _ = mrhi_cancel_uploads(mut b, rhi.MRHI_NS_TEXTURE | ids[6u64])
+        assert !b.gpu_stream.tex_info_cache_valid
+        rt_gpu_stream_ensure_tex_info_cache(mut b)
+        assert rt_gpu_stream_tex_info(b, 1u32, ids[6u64]) == .Some(marrow.TextureStreamInfo {
+            ready: false, pending_bytes: 0u64, last_submitted_write_seq: 0u64,
+        })
+
+        // Drain everything onto a ring -> ids[0] is ready with 0 pending bytes and seq == 1.
+        let cc: u64 = lt_alloc_ring(65_536u64)
+        defer RtC.mrt_free(cc)
+        b.ring_routes.is_dual = true
+        b.ring_routes.client_cmd = cc
+        mrhi_stage_and_drain_resources(mut b)
+        rt_gpu_stream_ensure_tex_info_cache(mut b)
+        assert rt_gpu_stream_tex_info(b, 1u32, ids[0u64]) == .Some(marrow.TextureStreamInfo {
+            ready: true, pending_bytes: 0u64, last_submitted_write_seq: 1u64,
+        })
+        assert rt_gpu_stream_tex_info(b, 1u32, r8_id) == .Some(marrow.TextureStreamInfo {
+            ready: true, pending_bytes: 0u64, last_submitted_write_seq: 0u64,
+        })
+    }
+}

@@ -558,6 +558,8 @@ priv fn mrhi_cancel_uploads(mut b: HostBridge, handle: u32) -> (bool, bool) {
     b.mrhi_uploads_head = 0u64
     if (handle & 0xF000_0000u32) == rhi.MRHI_NS_UBO {
         let _ = b.gpu_stream.pending_ubo_mrhi_counts.remove(handle)
+    } else if (handle & 0xF000_0000u32) == rhi.MRHI_NS_TEXTURE {
+        b.gpu_stream.tex_info_cache_valid = false
     }
     (true, had_live)
 }
@@ -949,6 +951,7 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
                     if !mrhi_try_push_upload(b, rec.view_of()) { full = true; break }
                 }
                 b.mrhi_uploads[done].cursor = y + rows
+                b.gpu_stream.tex_info_cache_valid = false
             }
             b.mrhi_uploads[done].data = move data_tmp
             if !full { done += 1u64 }
@@ -993,6 +996,7 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
                     if !mrhi_try_push_upload(b, rec.view_of()) { full = true; break }
                 }
                 b.mrhi_uploads[done].cursor = y + rows
+                b.gpu_stream.tex_info_cache_valid = false
             }
             b.mrhi_uploads[done].data = move data_tmp
             if !full {
@@ -1003,6 +1007,7 @@ pub fn mrhi_drain_uploads(mut b: HostBridge) needs { sys.SysC } {
     }
     if done > head {
         let qlen: u64 = b.mrhi_uploads.len()
+        b.gpu_stream.tex_info_cache_valid = false
         if done >= qlen {
             b.mrhi_uploads = Vec.new<MrhiPendingUpload>()
             b.mrhi_uploads_head = 0u64
@@ -3787,6 +3792,7 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
 
     if b.pending_tex_uploads.len() > 0u64 {
         let tex_ups: Vec<marrow.TexUploadRgba8> = std.mem.replace<Vec<marrow.TexUploadRgba8>>(mut b.pending_tex_uploads, Vec.new<marrow.TexUploadRgba8>())
+        b.gpu_stream.tex_info_cache_valid = false
         let tu: u64 = 0u64
         while tu < tex_ups.len() {
             let tid: u32 = tex_ups[tu].tex_id
@@ -3809,6 +3815,7 @@ priv fn mrhi_stage_and_drain_resources(mut b: HostBridge) needs { sys.SysC } {
 
     if b.gpu_stream.pending_tex_writes.len() > 0u64 {
         let tex_ws: Vec<marrow.TexWriteRgba8> = std.mem.replace<Vec<marrow.TexWriteRgba8>>(mut b.gpu_stream.pending_tex_writes, Vec.new<marrow.TexWriteRgba8>())
+        b.gpu_stream.tex_info_cache_valid = false
         let twi: u64 = 0u64
         while twi < tex_ws.len() {
             let wtid: u32 = tex_ws[twi].tex_id

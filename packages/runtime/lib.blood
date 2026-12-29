@@ -344,6 +344,8 @@ priv fn rt_clear_bridge_gpu_v2_queues(mut b: HostBridge) {
     b.mrhi_uploads.clear()
     b.mrhi_uploads_head = 0u64
     b.gpu_stream.pending_ubo_mrhi_counts.clear()
+    b.gpu_stream.tex_info_cache.clear()
+    b.gpu_stream.tex_info_cache_valid = false
     b.mrhi_ui_kit_sent = false
     b.mrhi_ui_font_sent = false
     b.mrhi_ui_font_is_unicode = false
