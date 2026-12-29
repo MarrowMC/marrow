@@ -936,3 +936,64 @@ test "issue_3157_mrhi_append_beams_routes_camera_space_segments" {
     assert vfx.vfx_draws[2u64].material_id == marrow.GPU_MAT_VFX_CAMERA_XRAY
     assert hidden.is_empty()
 }
+
+test "issue_3348_world_text_defers_slice_map_and_revisits_prior_offsets" {
+    provide { sys.SysC, RtC } {
+        let cc_cap: u64 = 16384u64
+        let cc: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(cc_cap))
+        assert cc != 0u64
+        defer RtC.mrt_free(cc)
+        assert dual_ring_init(cc, cc_cap)
+
+        let b: HostBridge = HostBridge.new()
+        b.ring_routes.is_dual = true
+        b.ring_routes.client_cmd = cc
+        b.frame_index = 1u64
+
+        // 1. Single command (no map built) with outline.
+        let p1: [u8; 4] = ['h', 'i', '!', '!']
+        let r1: [u8; 64] = [0u8; 64]
+        assert marrow.encode_world_text(mut r1, 0u64, wrbt_mk_text(1u32, 2u16, 0.02f32))
+        let ol1: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut ol1, 0u64, 0x1122_33FFu32)
+        assert rt_emit_world_text_outlined(mut b, r1, 1u64, p1, ol1) == 1u32
+        let out: [u8; 1024] = [0u8; 1024]
+        let .Some((op1, _, len1)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert op1 == wire.CMD_MRHI_RESOURCE && len1 == (16u32 + 64u32 + 2u32 + 4u32)
+        assert wire.get_u32_le(out, 16u64 + 52u64) == 0u32
+        assert out[80u64] == 'i' && out[81u64] == '!'
+        assert wire.get_u32_le(out, 82u64) == 0x1122_33FFu32
+
+        // 2. Ordered disjoint slices (with gap "GG"), then revisit earlier slice, then insert gap,
+        // then revisit slice 1, then revisit the newly inserted gap slice.
+        // Pool: "AA" (0..2), "GG" (2..4), "BBB" (4..7), "CC" (7..9)
+        let p2: [u8; 9] = ['A', 'A', 'G', 'G', 'B', 'B', 'B', 'C', 'C']
+        let r2: Vec<u8> = Vec.filled<u8>(7u64 * 64u64, 0u8)
+        assert marrow.encode_world_text(mut r2.view_of_mut(), 0u64 * 64u64, wrbt_mk_text(0u32, 2u16, 0.02f32)) // "AA" -> 0
+        assert marrow.encode_world_text(mut r2.view_of_mut(), 1u64 * 64u64, wrbt_mk_text(4u32, 3u16, 0.02f32)) // "BBB" -> 2
+        assert marrow.encode_world_text(mut r2.view_of_mut(), 2u64 * 64u64, wrbt_mk_text(7u32, 2u16, 0.02f32)) // "CC" -> 5
+        assert marrow.encode_world_text(mut r2.view_of_mut(), 3u64 * 64u64, wrbt_mk_text(0u32, 2u16, 0.02f32)) // revisit "AA" -> 0 (triggers backfill)
+        assert marrow.encode_world_text(mut r2.view_of_mut(), 4u64 * 64u64, wrbt_mk_text(2u32, 2u16, 0.02f32)) // new gap "GG" -> 7 (inserted into map)
+        assert marrow.encode_world_text(mut r2.view_of_mut(), 5u64 * 64u64, wrbt_mk_text(4u32, 3u16, 0.02f32)) // revisit "BBB" -> 2
+        assert marrow.encode_world_text(mut r2.view_of_mut(), 6u64 * 64u64, wrbt_mk_text(2u32, 2u16, 0.02f32)) // revisit "GG" -> 7
+        assert rt_emit_world_text(mut b, r2.view_of(), 7u64, p2) == 7u32
+        let .Some((op2, _, len2)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert op2 == wire.CMD_MRHI_RESOURCE && len2 == (16u32 + 7u32 * 64u32 + 9u32)
+        assert wire.get_u32_le(out, 8u64) == 9u32
+        assert wire.get_u32_le(out, 16u64 + 0u64 * 64u64 + 52u64) == 0u32
+        assert wire.get_u32_le(out, 16u64 + 1u64 * 64u64 + 52u64) == 2u32
+        assert wire.get_u32_le(out, 16u64 + 2u64 * 64u64 + 52u64) == 5u32
+        assert wire.get_u32_le(out, 16u64 + 3u64 * 64u64 + 52u64) == 0u32
+        assert wire.get_u32_le(out, 16u64 + 4u64 * 64u64 + 52u64) == 7u32
+        assert wire.get_u32_le(out, 16u64 + 5u64 * 64u64 + 52u64) == 2u32
+        assert wire.get_u32_le(out, 16u64 + 6u64 * 64u64 + 52u64) == 7u32
+        let pb: u64 = 16u64 + 7u64 * 64u64
+        assert out[pb + 0u64] == 'A' && out[pb + 2u64] == 'B' && out[pb + 5u64] == 'C' && out[pb + 7u64] == 'G'
+
+        // 3. Remaining frame budget of 1 accepts only the first valid command.
+        b.lod.wr_budget.texts = marrow.WORLD_TEXT_MAX_PER_FRAME - 1u32
+        assert rt_emit_world_text(mut b, r2.view_of(), 7u64, p2) == 1u32
+        let .Some((_, _, len3)) = dual_ring_cmd_pop(cc, mut out) else { assert false; return }
+        assert len3 == (16u32 + 64u32 + 2u32)
+    }
+}

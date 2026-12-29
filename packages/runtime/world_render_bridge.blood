@@ -164,6 +164,39 @@ pub fn rt_emit_world_text(mut b: HostBridge, cmd_raw: [u8], count: u64, pool: [u
     rt_emit_world_text_outlined(mut b, cmd_raw, count, pool, empty)
 }
 
+priv fn wr_backfill_seen_slices(
+    cmd_raw: [u8],
+    pool: [u8],
+    out_cmds: [u8],
+    up_to_idx: u64,
+    accepted: u32,
+) -> Map<u64, u32> {
+    let seen: Map<u64, u32> = Map.new<u64, u32>()
+    let bf_i: u64 = 0u64
+    let bf_acc: u32 = 0u32
+    let bf_max_end: u64 = 0u64
+    while bf_i < up_to_idx && bf_acc < accepted {
+        let bf_off: u64 = bf_i * marrow.WORLD_TEXT_WIRE_BYTES
+        bf_i += 1u64
+        let .Some(prev_cmd) = marrow.decode_world_text(cmd_raw, bf_off) else {
+            continue
+        }
+        if !marrow.world_text_valid(prev_cmd, pool) {
+            continue
+        }
+        let ps_off: u64 = prev_cmd.text_off.to_u64()
+        let ps_len: u64 = prev_cmd.text_len.to_u64()
+        if ps_off >= bf_max_end {
+            let pkey: u64 = (ps_off << 16u64) | ps_len
+            let pdst: u32 = wire.get_u32_le(out_cmds, bf_acc.to_u64() * marrow.WORLD_TEXT_WIRE_BYTES + 52u64)
+            seen.insert(pkey, pdst)
+            bf_max_end = ps_off + ps_len
+        }
+        bf_acc += 1u32
+    }
+    seen
+}
+
 /// Validates and emits a batch of `WorldTextCmd` wire bytes, `pool`, and optional trailing
 /// `outline_raw` (`count * 4 B` little-endian `0xRRGGBBAA`, or empty for no outlines) onto
 /// `clientCmd`. Returns the number of accepted text commands.
@@ -196,7 +229,10 @@ pub fn rt_emit_world_text_outlined(
     let out_cmds: Vec<u8> = Vec.filled<u8>(cap_n * marrow.WORLD_TEXT_WIRE_BYTES, 0u8)
     let out_pool: Vec<u8> = Vec.new<u8>()
     let out_outlines: Vec<u32> = Vec.new<u32>()
-    let seen_slices: Map<u64, u32> = Map.new<u64, u32>()
+    // Defer creating and populating the slice map while accepted slices are ordered and disjoint
+    // (or hit the last-slice / contained-slice shortcut), including all single-command calls.
+    let seen_slices: Option<Map<u64, u32>> = .None
+    let max_s_end: u64 = 0u64
     let has_last: bool = false
     let last_key: u64 = 0u64
     let last_s_off: u64 = 0u64
@@ -218,11 +254,21 @@ pub fn rt_emit_world_text_outlined(
         let s_off: u64 = cmd.text_off.to_u64()
         let s_len: u64 = cmd.text_len.to_u64()
         let key: u64 = (s_off << 16u64) | s_len
-        let new_off: u32 = if has_last && key == last_key {
-            last_new_off
+        let reused: Option<u32> = if has_last && key == last_key {
+            .Some(last_new_off)
         } else if has_last && s_off >= last_s_off && s_off - last_s_off <= last_s_len && s_len <= last_s_len - (s_off - last_s_off) {
-            last_new_off + (s_off - last_s_off).to_u32()
-        } else if seen_slices.lookup(key) is .Some(prev_off) {
+            .Some(last_new_off + (s_off - last_s_off).to_u32())
+        } else if seen_slices is .Some(m) {
+            m.lookup(key)
+        } else if s_off < max_s_end {
+            let built: Map<u64, u32> = wr_backfill_seen_slices(cmd_raw, pool, out_cmds.view_of(), idx, accepted)
+            let hit: Option<u32> = built.lookup(key)
+            seen_slices = .Some(move built)
+            hit
+        } else {
+            .None
+        }
+        let new_off: u32 = if reused is .Some(prev_off) {
             prev_off
         } else {
             if out_pool.len() > marrow.WORLD_TEXT_MAX_POOL_BYTES - s_len {
@@ -234,7 +280,13 @@ pub fn rt_emit_world_text_outlined(
                 out_pool.push(pool[s_off + p])
                 p += 1u64
             }
-            seen_slices.insert(key, dst_off)
+            let taken: Option<Map<u64, u32>> = std.mem.replace<Option<Map<u64, u32>>>(mut seen_slices, .None)
+            if taken is .Some(m) {
+                m.insert(key, dst_off)
+                seen_slices = .Some(move m)
+            } else {
+                max_s_end = s_off + s_len
+            }
             has_last = true
             last_key = key
             last_s_off = s_off
