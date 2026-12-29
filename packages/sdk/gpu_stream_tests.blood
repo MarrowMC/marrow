@@ -797,3 +797,57 @@ test "gpu_stream SimHost rejects texture upload sprite and write on server or wi
         assert Gpu.texture_write_rgba8(tid, 2u32, 0u32, 1u32, 1u32, [0x44u8; 4])
     }
 }
+@budget(max_heap_allocs: 0)
+priv fn gs_write_zero_alloc(mut st: SimState, slot: u32, tid: u32, x: u32, y: u32, w: u32, h: u32, rgba: [u8]) -> bool {
+    sim_gpu_write_tex_pixels(mut st, slot, tid, x, y, w, h, rgba)
+}
+
+test "gpu_stream sim_gpu_write_tex_pixels copies contiguous strips and interior rects with zero allocs" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_active_mod_slot(s, 3u16)
+    let init: [u8; 64] = [0x01u8; 64] // 4x4 RGBA8
+    let tid: u32 = 0u32
+    provide { SimHost(s) } {
+        tid = Gpu.texture_upload_rgba8(4u32, 4u32, init, 0u32)
+        assert tid != 0u32
+    }
+
+    // Contiguous full-width strip (rows 1..3 of 4x4).
+    let strip: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        strip[i] = (0x20u64 + i).to_u8()
+        i += 1u64
+    }
+    // Interior 2x2 sub-rectangle at (1, 1).
+    let rect: [u8; 16] = [0u8; 16]
+    let j: u64 = 0u64
+    while j < 16u64 {
+        rect[j] = (0x80u64 + j).to_u8()
+        j += 1u64
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert gs_write_zero_alloc(mut st, 3u32, tid, 0u32, 1u32, 4u32, 2u32, strip)
+        // Row 0 and row 3 remain untouched; rows 1..3 match strip byte-for-byte.
+        assert std.bytes.eq(st.textures[0u64].pixels.view_of()[0u64..16u64], [0x01u8; 16])
+        assert std.bytes.eq(st.textures[0u64].pixels.view_of()[16u64..48u64], strip)
+        assert std.bytes.eq(st.textures[0u64].pixels.view_of()[48u64..64u64], [0x01u8; 16])
+
+        assert gs_write_zero_alloc(mut st, 3u32, tid, 1u32, 1u32, 2u32, 2u32, rect)
+        // Row 1: col 0 from strip, cols 1..3 from rect[0..8], col 3 from strip.
+        assert std.bytes.eq(st.textures[0u64].pixels.view_of()[16u64..20u64], strip[0u64..4u64])
+        assert std.bytes.eq(st.textures[0u64].pixels.view_of()[20u64..28u64], rect[0u64..8u64])
+        assert std.bytes.eq(st.textures[0u64].pixels.view_of()[28u64..32u64], strip[12u64..16u64])
+        // Row 2: col 0 from strip, cols 1..3 from rect[8..16], col 3 from strip.
+        assert std.bytes.eq(st.textures[0u64].pixels.view_of()[32u64..36u64], strip[16u64..20u64])
+        assert std.bytes.eq(st.textures[0u64].pixels.view_of()[36u64..44u64], rect[8u64..16u64])
+        assert std.bytes.eq(st.textures[0u64].pixels.view_of()[44u64..48u64], strip[28u64..32u64])
+        // Out-of-bounds and wrong-owner writes still fail cleanly without changing counters.
+        assert !gs_write_zero_alloc(mut st, 3u32, tid, 0u32, 3u32, 4u32, 2u32, strip)
+        assert !gs_write_zero_alloc(mut st, 4u32, tid, 0u32, 1u32, 4u32, 2u32, strip)
+        assert st.textures[0u64].uploads == 3u32
+        assert st.gpu_stream.tex_write_count == 2u64
+    })
+}

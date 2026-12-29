@@ -1095,17 +1095,19 @@ pub fn sim_gpu_write_tex_pixels(mut sim: SimState, caller_slot: u32, tex_id: u32
         return false
     }
     let row_bytes: u64 = width.to_u64() * 4u64
-    let x_off: u64 = x.to_u64() * 4u64
-    let r: u64 = 0u64
-    while r < height.to_u64() {
-        let so: u64 = r * row_bytes
-        let doff: u64 = (y.to_u64() + r) * dst_stride + x_off
-        let c: u64 = 0u64
-        while c < row_bytes {
-            sim.textures[found].pixels[doff + c] = rgba[so + c]
-            c += 1u64
+    if x == 0u32 && width == tw {
+        let doff: u64 = y.to_u64() * dst_stride
+        let total: u64 = row_bytes * height.to_u64()
+        let _n: u64 = std.slice.copy_bytes(mut sim.textures[found].pixels[doff..(doff + total)], rgba[0u64..total])
+    } else {
+        let x_off: u64 = x.to_u64() * 4u64
+        let r: u64 = 0u64
+        while r < height.to_u64() {
+            let so: u64 = r * row_bytes
+            let doff: u64 = (y.to_u64() + r) * dst_stride + x_off
+            let _n: u64 = std.slice.copy_bytes(mut sim.textures[found].pixels[doff..(doff + row_bytes)], rgba[so..(so + row_bytes)])
+            r += 1u64
         }
-        r += 1u64
     }
     sim.textures[found].uploads = std.u32.saturating_add(sim.textures[found].uploads, 1u32)
     sim.gpu_stream.tex_write_count = std.u64.saturating_add(sim.gpu_stream.tex_write_count, 1u64)
