@@ -3617,7 +3617,7 @@ priv fn sim_ei_is_live_mob(st: SimState, resolved: ai.EntityId) -> bool {
         return false
     }
     if st.ei.details.lookup(resolved.bits) is .Some(d) {
-        return (d.flags & ED_FLAG_MOB) != 0u32
+        return (d.flags & ED_FLAG_MOB) != 0u32 && (d.flags & ED_FLAG_NO_AI) == 0u32
     }
     if st.ei.bees.contains(resolved.bits) || st.ei.anger.contains(resolved.bits) {
         return true

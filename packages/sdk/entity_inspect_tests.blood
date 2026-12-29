@@ -3332,3 +3332,42 @@ test "issue_2480_entity_set_anger_rejects_cross_dimension_target" {
         assert WorldRead.entity_target(wolf) == ai.ENTITY_NULL
     }
 }
+
+test "issue_2485_navigation_rejects_ed_flag_no_ai" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 1.0f64, y: 63.0f64, z: 1.0f64 }
+    let dest: Vec3d = Vec3d { x: 9.0f64, y: 63.0f64, z: 3.0f64 }
+    let cow: ai.EntityId = sim_add_entity(s, "minecraft:cow", 0i32, pos, 0.45f32, 1.4f32, 10.0f32)
+
+    let d: EntityDetails = entity_details_empty()
+    d.flags = ED_FLAG_LIVING | ED_FLAG_MOB | ED_FLAG_IS_ANIMAL | ED_FLAG_NO_AI
+    d.health = 10.0f32
+    d.max_health = 10.0f32
+    sim_set_entity_details(s, cow, .Some(d))
+
+    provide { SimHost(s) } {
+        assert !WorldWrite.entity_panic(cow, ai.ENTITY_NULL, 20i32)
+        assert !WorldWrite.entity_move_to(cow, dest, 1.0f32)
+        assert !WorldWrite.entity_look_at(cow, dest)
+        assert !WorldWrite.entity_stop_navigation(cow)
+
+        // Read-only navigation inspection remains available for NoAI mobs.
+        let empty: [Vec3i; 0] = []
+        assert WorldRead.entity_navigation(cow, mut empty) == .Some(entity_navigation_idle())
+    }
+    assert sim_entity_nav_target(s, cow) is .None
+    assert sim_entity_look_target(s, cow) is .None
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.ei.nav_paths_used == 0u32
+    })
+
+    // Clearing ED_FLAG_NO_AI re-enables navigation commands.
+    d.flags = ED_FLAG_LIVING | ED_FLAG_MOB | ED_FLAG_IS_ANIMAL
+    sim_set_entity_details(s, cow, .Some(d))
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_move_to(cow, dest, 1.0f32)
+        assert WorldWrite.entity_look_at(cow, dest)
+        assert WorldWrite.entity_stop_navigation(cow)
+    }
+}
