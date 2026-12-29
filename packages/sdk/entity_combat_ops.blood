@@ -643,6 +643,17 @@ pub fn sim_set_container_loot_table_locked(
     if table_id.len() > LOOT_TABLE_ID_MAX_BYTES {
         return false
     }
+    if spbe_find_container(st.port_be, dim, x, y, z) is .Some(cidx) {
+        let fl: u32 = st.port_be.containers[cidx].flags
+        if table_id.len() > 0u64 {
+            st.port_be.containers[cidx].flags = fl | CONTAINER_FLAG_HAS_LOOT_TABLE
+            st.port_be.containers[cidx].loot_table = table_id.clone()
+        } else {
+            st.port_be.containers[cidx].flags = fl & (~CONTAINER_FLAG_HAS_LOOT_TABLE)
+            st.port_be.containers[cidx].loot_table = ""
+        }
+        st.port_be.containers[cidx].generation += 1u64
+    }
     let i: u64 = 0u64
     while i < st.entity_combat.loot_tables.len() {
         if st.entity_combat.loot_tables[i].dim == dim

@@ -1671,3 +1671,50 @@ test "issue_1965_anvil_eval_full_utf8_rename_and_v1_compat" {
     assert !encode_anvil_eval_event(mut ext, ev_bad)
     assert anvil_eval_rename(ev_bad) == ""
 }
+
+test "issue_2548_simhost_set_container_loot_table_updates_container_state" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    let table: str = "minecraft:chests/simple_dungeon"
+    let other: str = "minecraft:chests/desert_pyramid"
+    sim_set_container(s, 0i32, 1i32, 64i32, 1i32, 27u32, CONTAINER_FLAG_CAN_OPEN, "")
+    sim_set_container(s, 0i32, 4i32, 64i32, 1i32, 27u32, CONTAINER_FLAG_CAN_OPEN, table)
+
+    provide { SimHost(s) } {
+        assert WorldWrite.set_container_loot_table(0i32, 1i32, 64i32, 1i32, table, 17u64)
+        assert WorldWrite.set_container_loot_table(0i32, 4i32, 64i32, 1i32, "", 0u64)
+        // Missing container fixture still records and succeeds.
+        assert WorldWrite.set_container_loot_table(0i32, 9i32, 64i32, 1i32, other, 3u64)
+    }
+    sim_advance_tick(s)
+    sim_advance_tick(s)
+
+    provide { SimHost(s) } {
+        let lt: [u8; 64] = [0u8; 64]
+        // First chest now has a pending loot table, hides its port, and accepts unpacking.
+        assert WorldRead.port_info(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) is .None
+        let ci1: ContainerInfo = WorldRead.container_info(0i32, 1i32, 64i32, 1i32, 0u32, mut lt) ?? container_info_empty()
+        assert (ci1.flags & CONTAINER_FLAG_HAS_LOOT_TABLE) != 0u32
+        assert ci1.loot_table_len.to_u64() == table.len()
+        assert std.bytes.eq(lt[0u64..table.len()], table)
+        assert WorldWrite.container_unpack_loot(0i32, 1i32, 64i32, 1i32, 0u32)
+        assert WorldRead.port_info(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) is .Some(_)
+
+        // Second chest was cleared, exposes its port, and rejects unpacking.
+        assert WorldRead.port_info(0i32, 4i32, 64i32, 1i32, prim.FACE_UP) is .Some(_)
+        let ci2: ContainerInfo = WorldRead.container_info(0i32, 4i32, 64i32, 1i32, 0u32, mut lt) ?? container_info_empty()
+        assert (ci2.flags & CONTAINER_FLAG_HAS_LOOT_TABLE) == 0u32 && ci2.loot_table_len == 0u32
+        assert !WorldWrite.container_unpack_loot(0i32, 4i32, 64i32, 1i32, 0u32)
+
+        // Updating an already-recorded position updates container state without duplicating the log entry.
+        assert WorldWrite.set_container_loot_table(0i32, 1i32, 64i32, 1i32, other, 23u64)
+        assert WorldRead.port_info(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) is .None
+        assert WorldWrite.set_container_loot_table(0i32, 1i32, 64i32, 1i32, "", 0u64)
+        assert WorldRead.port_info(0i32, 1i32, 64i32, 1i32, prim.FACE_UP) is .Some(_)
+    }
+    let logged: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.entity_combat.loot_tables.len()
+    })
+    assert logged == 3u64
+}
