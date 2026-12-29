@@ -1451,6 +1451,17 @@ public final class Mc264BlockSceneTest {
 
             // Reflected ray from exact hit point does NOT self-hit (#2165).
             check(srv.raycast(0, -1, 0.5, 81.0, 0.5, 0.0, 1.0, 0.0, 3.0) == null, "i2195: reflected ray no self-hit");
+            // Parallel tangent ray starting on a boundary face misses instead of setting HIT_INSIDE (#2669).
+            check(srv.raycast(0, -1, 0.5, 81.0, 0.5, 1.0, 0.0, 0.0, 3.0) == null, "i2669: parallel roof ray misses");
+            check(srv.raycast(0, -1, 0.5, 80.0, 0.5, 1.0, 0.0, 0.0, 3.0) == null, "i2669: parallel floor ray misses");
+            check(srv.raycast(0, -1, 0.0, 80.5, 0.5, 0.0, 0.0, 1.0, 3.0) == null, "i2669: parallel west ray misses");
+            Mc264BlockCollider.RayHit hInward = srv.raycast(0, -1, 0.5, 81.0, 0.5, 0.0, -1.0, 0.0, 3.0);
+            check(hInward != null && hInward.dist() == 0.0 && hInward.localFace() == 1 && hInward.flags() == 0,
+                "i2669: inward roof ray hits FACE_UP without HIT_INSIDE");
+            Mc264BlockCollider.RayHit hInside = srv.raycast(0, -1, 0.5, 80.875, 0.5, 1.0, 0.0, 0.0, 3.0);
+            check(hInside != null && hInside.dist() == 0.0
+                && hInside.flags() == com.marrow.hostcore.ServerPolicyCodec.BLOCK_COLLIDER_HIT_INSIDE,
+                "i2669: strictly interior ray sets HIT_INSIDE");
             // Wrong dim, zero/non-finite/oversized maxDist, zero dir.
             check(srv.raycast(-1, -1, 0.5, 82.0, 0.5, 0.0, -1.0, 0.0, 3.0) == null, "i2195: wrong dim");
             check(srv.raycast(0, -1, 0.5, 82.0, 0.5, 0.0, -1.0, 0.0, 0.0) == null, "i2195: zero maxDist");

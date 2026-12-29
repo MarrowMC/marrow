@@ -724,3 +724,33 @@ test "issue_2683_sim_block_collider_clear_all_clears_scene_bes" {
         round += 1u64
     }
 }
+
+test "issue_2669_parallel_boundary_ray_not_marked_inside" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let cube: SceneBlock = SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 1u32, tint_rgba: 0xFFFF_FFFFu32 }
+    let pose: BlockColliderPose = block_collider_pose(1u32, 0i32, [0.0f64, 64.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
+    let along_x: Vec3d = Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 }
+    let along_z: Vec3d = Vec3d { x: 0.0f64, y: 0.0f64, z: 1.0f64 }
+    provide { SimHost(s) } {
+        assert WorldWrite.block_collider_upsert(1u32, [cube], 0u32)
+        assert WorldWrite.block_collider_pose([pose]) == 1u32
+
+        // Parallel tangent rays starting on each boundary face miss (never marked HIT_INSIDE).
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 65.0f64, z: 0.5f64 }, along_x, 3.0f64, 0u32) is .None
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }, along_x, 3.0f64, 0u32) is .None
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 64.5f64, z: 1.0f64 }, along_x, 3.0f64, 0u32) is .None
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 64.5f64, z: 0.0f64 }, along_x, 3.0f64, 0u32) is .None
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.0f64, y: 64.5f64, z: 0.5f64 }, along_z, 3.0f64, 0u32) is .None
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 1.0f64, y: 64.5f64, z: 0.5f64 }, along_z, 3.0f64, 0u32) is .None
+
+        // Outward ray from roof still misses; inward ray from roof hits FACE_UP with HIT_INSIDE clear.
+        assert WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 65.0f64, z: 0.5f64 }, Vec3d { x: 0.0f64, y: 1.0f64, z: 0.0f64 }, 3.0f64, 0u32) is .None
+        let .Some(inward) = WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 65.0f64, z: 0.5f64 }, Vec3d { x: 0.0f64, y: -1.0f64, z: 0.0f64 }, 3.0f64, 0u32) else { assert false; return }
+        assert inward.dist == 0.0f64 && inward.local_face == prim.FACE_UP && inward.flags == 0u32
+
+        // Strictly interior origin still reports BLOCK_COLLIDER_HIT_INSIDE at dist 0.
+        let .Some(interior) = WorldRead.raycast_block_colliders(0i32, Vec3d { x: 0.5f64, y: 64.875f64, z: 0.5f64 }, along_x, 3.0f64, 0u32) else { assert false; return }
+        assert interior.dist == 0.0f64 && interior.flags == BLOCK_COLLIDER_HIT_INSIDE
+    }
+}

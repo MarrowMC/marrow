@@ -1863,7 +1863,12 @@ priv fn bcr_slab_box(
     }
     let tie_eps: f64 = 0.000000000001f64
     let inside: bool = t_near < 0.0f64
-    if inside && t_far <= tie_eps { return .None }
+    if inside {
+        // A ray starting on a boundary face/edge and running parallel to it has t_near < 0
+        // without entering the box; treat it as a miss rather than marking HIT_INSIDE (#2669).
+        let strict_inside: bool = lox > x0 && lox < x1 && loy > y0 && loy < y1 && loz > z0 && loz < z1
+        if !strict_inside || t_far <= tie_eps { return .None }
+    }
     let t_hit: f64 = if inside { 0.0f64 } else { t_near }
     if t_hit > max_t + tie_eps { return .None }
     .Some((t_hit, face, inside))

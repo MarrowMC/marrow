@@ -4076,13 +4076,20 @@ public final class Mc264BlockCollider {
         if (boxes == null || boxes.length == 0) return best;
         for (int o = 0; o < boxes.length; o += 6) {
             double curMax = best != null ? best.dist : maxDist;
-            if (!raySlab(lox, loy, loz, ldx, ldy, ldz,
-                lx + boxes[o], ly + boxes[o + 1], lz + boxes[o + 2],
-                lx + boxes[o + 3], ly + boxes[o + 4], lz + boxes[o + 5],
-                curMax, slab)) {
+            double x0 = lx + boxes[o];
+            double y0 = ly + boxes[o + 1];
+            double z0 = lz + boxes[o + 2];
+            double x1 = lx + boxes[o + 3];
+            double y1 = ly + boxes[o + 4];
+            double z1 = lz + boxes[o + 5];
+            if (!raySlab(lox, loy, loz, ldx, ldy, ldz, x0, y0, z0, x1, y1, z1, curMax, slab)) {
                 continue;
             }
             boolean inside = slab[0] < 0.0;
+            if (inside && !(lox > x0 && lox < x1 && loy > y0 && loy < y1 && loz > z0 && loz < z1)) {
+                // Parallel tangent ray starting on a boundary face/edge never enters the box (#2669).
+                continue;
+            }
             double t = inside ? 0.0 : slab[0];
             int face = (int) slab[2];
             if (t <= maxDist && isBetterRayHit(best, t, slot, vid, lx, ly, lz, face)) {
