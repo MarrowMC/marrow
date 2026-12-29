@@ -9208,8 +9208,33 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                         false,
                     )
                     let absorbed: f32 = if safe_in > mit.final_hp_dmg { safe_in - mit.final_hp_dmg } else { 0.0f32 }
-                    st.players[pi].hp = std.num.clamp(st.players[pi].hp - mit.final_hp_dmg, 0.0f32, st.players[pi].max_hp)
+                    let cap: f32 = match st.players[pi].vitals {
+                        .Some(v0) => if v0.max_health > 0.0f32 { v0.max_health } else if st.players[pi].max_hp > 0.0f32 { st.players[pi].max_hp } else { 20.0f32 },
+                        .None => st.players[pi].max_hp,
+                    }
+                    let new_hp: f32 = std.num.clamp(st.players[pi].hp - mit.final_hp_dmg, 0.0f32, cap)
+                    st.players[pi].hp = new_hp
                     let _: f32 = ai.EntityWorld.damage(mut st.entities, hit, mit.final_hp_dmg)
+                    if ai.EntityWorld.index_of(st.entities, hit) is .Some(eslot) {
+                        st.entities.hp[eslot.to_u64()] = new_hp
+                    }
+                    if st.ei.details.lookup(hit.bits) is .Some(d0) {
+                        let d: EntityDetails = d0
+                        d.health = new_hp
+                        st.ei.details.insert(hit.bits, d)
+                    }
+                    let pid: u32 = st.players[pi].id
+                    if st.players[pi].vitals is .Some(v0) {
+                        let v: PlayerVitals = v0
+                        v.health = new_hp
+                        spo_store_vitals(mut st, pid, v)
+                    } else if pid == LOCAL_PLAYER_ID {
+                        if st.local_player_vitals is .Some(v0) {
+                            let v: PlayerVitals = v0
+                            v.health = new_hp
+                            st.local_player_vitals = .Some(v)
+                        }
+                    }
                     return DamageEvent {
                         target
                         attacker

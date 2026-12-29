@@ -1015,3 +1015,44 @@ test "issue_1564_player_set_respawn_codec_and_simhost" {
         assert WorldRead.player_respawn(pid).is_none()
     }
 }
+
+
+test "issue_2398_sim_player_and_entity_health_stay_in_sync" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let p: ai.EntityId = sim_add_player(s, 42u32, 0i32, Vec3d { x: 0.5f64, y: 96.0f64, z: 0.5f64 })
+    let live: ai.EntityId = player_entity(42u32)
+    let nil: ai.EntityId = player_entity(0u32)
+    provide { SimHost(s) } {
+        assert WorldWrite.player_set_health(42u32, 10.0f32)
+        let .Some(v1) = WorldRead.player_vitals(42u32) else { assert false; return }
+        assert v1.health == 10.0f32
+        assert entity_health(live) == .Some(10.0f32) && entity_health(p) == .Some(10.0f32)
+
+        let hit: DamageEvent = WorldWrite.apply_damage(live, damage_type_hash("minecraft:generic"), 3.0f32, nil)
+        assert !hit.cancelled && hit.final_damage == 3.0f32
+        let .Some(v2) = WorldRead.player_vitals(42u32) else { assert false; return }
+        assert v2.health == 7.0f32
+        assert entity_health(live) == .Some(7.0f32) && entity_health(p) == .Some(7.0f32)
+
+        assert WorldWrite.player_heal(42u32, 1.0f32)
+        let .Some(v3) = WorldRead.player_vitals(42u32) else { assert false; return }
+        assert v3.health == 8.0f32
+        assert entity_health(live) == .Some(8.0f32) && entity_health(p) == .Some(8.0f32)
+
+        assert WorldWrite.entity_heal(p, 2.0f32)
+        let .Some(v4) = WorldRead.player_vitals(42u32) else { assert false; return }
+        assert v4.health == 10.0f32
+        assert entity_health(live) == .Some(10.0f32) && entity_health(p) == .Some(10.0f32)
+
+        let _ = sim_player_death(s, 42u32, damage_type_hash("minecraft:fall"), nil, nil, false, false, false)
+        let .Some(vd) = WorldRead.player_vitals(42u32) else { assert false; return }
+        assert vd.health == 0.0f32 && (vd.flags & PLAYER_FLAG_DEAD) != 0u32
+        assert entity_health(live) == .Some(0.0f32) && entity_health(p) == .Some(0.0f32)
+
+        let _ = sim_player_respawn(s, 42u32, 0i32, Vec3d { x: 0.5f64, y: 96.0f64, z: 0.5f64 }, false, false)
+        let .Some(vr) = WorldRead.player_vitals(42u32) else { assert false; return }
+        assert vr.health == 20.0f32 && (vr.flags & PLAYER_FLAG_DEAD) == 0u32
+        assert entity_health(live) == .Some(20.0f32) && entity_health(p) == .Some(20.0f32)
+    }
+}

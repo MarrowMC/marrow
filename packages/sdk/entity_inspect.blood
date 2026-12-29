@@ -2010,7 +2010,25 @@ priv fn sim_entity_heal_apply_locked(mut st: SimState, resolved: ai.EntityId, am
         if cap > 0.0f32 {
             let cur: f32 = st.entities.hp[i]
             let nh: f32 = if cur <= 0.0f32 { amount } else { cur + amount }
-            st.entities.hp[i] = if nh > cap { cap } else { nh }
+            let clamped: f32 = if nh > cap { cap } else { nh }
+            st.entities.hp[i] = clamped
+            let pi: u64 = 0u64
+            while pi < st.players.len() {
+                if st.players[pi].entity_id.bits == resolved.bits {
+                    st.players[pi].hp = clamped
+                    let pid: u32 = st.players[pi].id
+                    if st.players[pi].vitals is .Some(v0) {
+                        let v: PlayerVitals = v0
+                        v.health = clamped
+                        st.players[pi].vitals = .Some(v)
+                        if pid == LOCAL_PLAYER_ID && st.local_player_vitals.is_some() {
+                            st.local_player_vitals = .Some(v)
+                        }
+                    }
+                    break
+                }
+                pi += 1u64
+            }
         }
     }
     if st.ei.details.lookup(resolved.bits) is .Some(d0) {

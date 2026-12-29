@@ -907,6 +907,15 @@ priv fn spo_store_vitals(mut st: SimState, player_id: u32, v: PlayerVitals) {
     if find_player_idx(st, player_id) is .Some(i) {
         st.players[i].vitals = .Some(v)
         st.players[i].hp = v.health
+        let eid: ai.EntityId = st.players[i].entity_id
+        if ai.EntityWorld.index_of(st.entities, eid) is .Some(eslot) {
+            st.entities.hp[eslot.to_u64()] = v.health
+        }
+        if st.ei.details.lookup(eid.bits) is .Some(d0) {
+            let d: EntityDetails = d0
+            d.health = v.health
+            st.ei.details.insert(eid.bits, d)
+        }
     }
 }
 
