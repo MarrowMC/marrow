@@ -294,7 +294,7 @@ pub struct SiteMediaPlan {
     pub version: u32
     /// World seed string.
     pub seed: str
-    /// Target Minecraft version (`"26.1.2"` or `"1.21.1"`).
+    /// Target Minecraft version (`"26.4.1"`).
     pub mc_version: str
     /// Capture frame width in pixels.
     pub width: u32
@@ -1265,8 +1265,8 @@ pub fn site_media_validate_plan(plan: SiteMediaPlan) -> Vec<str> {
     let errs: Vec<str> = Vec.new<str>()
     if plan.version != 1u32 { errs.push("Unsupported plan version: ${plan.version}") }
     if plan.seed.len() == 0u64 { errs.push("Missing seed") }
-    if plan.mc_version != "26.1.2" && plan.mc_version != "1.21.1" {
-        errs.push("Unsupported mc_version: ${plan.mc_version}")
+    if plan.mc_version != "26.4.1" {
+        errs.push("Unsupported mc_version: ${plan.mc_version} (expected 26.4.1)")
     }
     if plan.width == 0u32 || plan.height == 0u32 { errs.push("Invalid dimensions") }
     if plan.fps == 0u32 { errs.push("Invalid fps") }
@@ -2635,11 +2635,8 @@ priv fn cs_prepare_arena(game_dir: str, mc_version: str, seed_str: str) -> Resul
         .Some(v) => v.to_i64(),
         .None => launcher.DEFAULT_ARENA_SEED,
     }
-    let cfg: launcher.ArenaConfig = if mc_version == "1.21.1" {
-        launcher.ArenaConfig.default_1_21_1()
-    } else {
-        launcher.ArenaConfig.default_26_1_2()
-    }
+    let _ = mc_version
+    let cfg: launcher.ArenaConfig = launcher.ArenaConfig.default_26_4_1()
     cfg.name = DEFAULT_ARENA_WORLD_NAME
     cfg.seed = seed_i64
     let files: Vec<launcher.ArenaFile> = launcher.build_quiet_arena_world_files(cfg)
@@ -3621,14 +3618,14 @@ priv fn cs_run_self_test(plan_path: str) -> Result<str, str> needs { std.sys.Fs,
     }
 
     // Options.txt & audio env.
-    let opts26: str = site_media_render_options_txt("26.1.2", false, 2u32, 10u32, 120u32)
+    let opts26: str = site_media_render_options_txt("26.4.1", false, 2u32, 10u32, 120u32)
     if !opts26.contains("soundCategory_master:0.0\n")
         || !opts26.contains("narrator:0\n")
         || !opts26.contains("tutorialStep:none\n")
         || !opts26.contains("inactivityFpsLimit:\"minimized\"\n")
         || !opts26.contains("fboEnable:true\n")
     {
-        return .Err("options.txt (26.1.2) missing required silent keys")
+        return .Err("options.txt (26.4.1) missing required silent keys")
     }
     let opts17: str = site_media_render_options_txt("1.7.10", false, 2u32, 10u32, 120u32)
     if opts17.contains("inactivityFpsLimit:") || !opts17.contains("fboEnable:true\n") {

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "seed": "0x6D6172726F77",
-  "mc_version": "26.1.2",
+  "mc_version": "26.4.1",
   "width": 1280,
   "height": 720,
   "gui_scale": 2,
@@ -4164,7 +4164,7 @@
       "out": "standalone-1710-title.webp",
       "mc_version": "1.7.10",
       "generator": "tests/e2e/scenarios/mc_1710_live_smoke.json",
-      "note": "Standalone vanilla Minecraft 1.7.10 title screen (Java 8 JNI, fboEnable:true, zero Forge; referenced by site/src/components/ErasBeat.tsx, site/src/data/siteData.ts, and README.md). Tracked outside 26.1.2 items because site_media_validate_plan restricts plan.mc_version to 26.1.2 or 1.21.1 and requires an ember or laserio session."
+      "note": "Standalone vanilla Minecraft 1.7.10 title screen (Java 8 JNI, fboEnable:true, zero Forge; referenced by site/src/components/ErasBeat.tsx, site/src/data/siteData.ts, and README.md). Tracked outside 26.4.1 items because site_media_validate_plan restricts plan.mc_version to 26.4.1 and requires an ember or laserio session."
     },
     {
       "id": "ext-docs-quickstart-title",
