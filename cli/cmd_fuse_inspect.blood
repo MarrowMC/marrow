@@ -13710,7 +13710,8 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
     }
 
     let t0: u64 = std.sys.Clock.now()
-    let sz: i64 = sys.SysC.msys_mmap_open(0u32, path)
+    let mgen: u64 = 0u64
+    let sz: i64 = sys.SysC.msys_mmap_open_ex(0u32, path, mut mgen)
     let mmap_ns: u64 = std.sys.Clock.now() - t0
     if sz < 0i64 {
         cli_err_out(want_json, format_mmap_open_err(path, sz, fs_exists(path)))
@@ -13723,53 +13724,57 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
         cli_err_out(want_json, "${path} is too small (${n} B) to be a valid .clot image")
         return 1u8
     }
-    let addr: u64 = sys.SysC.msys_mmap_addr(0u32)
-    if addr == 0u64 {
+    let hdr: [u8; 320] = [0u8; 320]
+    if sys.SysC.msys_mmap_copy(0u32, mgen, 0u64, mut hdr) != 320i64 {
         sys.SysC.msys_mmap_close(0u32)
-        cli_err_out(want_json, "failed to map address for ${path}")
+        cli_err_out(want_json, "failed to read mapped header for ${path}")
         return 1u8
     }
-    let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(n)
-    let dst: [u8] = buf.slice_mut(0u64, n)
-    sys.SysC.msys_mem_copy(addr, mut dst)
-    sys.SysC.msys_mmap_close(0u32)
-
-    let raw: [u8] = buf.view_of()
-    match pack.verify_header(raw) {
+    match pack.verify_header_with_len(hdr, n) {
         .Ok { .. } => (),
         .Err { error } => {
+            sys.SysC.msys_mmap_close(0u32)
             cli_err_out(want_json, "invalid .clot header: ${format_clot_err(error)}")
             return 1u8
         },
     }
+    let total: u64 = pack.total_bytes(hdr)
     let tv0: u64 = std.sys.Clock.now()
-    let digest_ok: bool = true
-    let digest_err: str = ""
-    match pack.verify_digest(raw) {
-        .Ok { .. } => (),
-        .Err { error } => {
-            digest_ok = false
-            digest_err = format_clot_err(error)
+    let digest_ok: bool = match inspect_mmap_verify_digest(0u32, mgen, hdr, total) {
+        .Ok(ok) => ok,
+        .Err(msg) => {
+            sys.SysC.msys_mmap_close(0u32)
+            cli_err_out(want_json, msg)
+            return 1u8
         },
     }
+    let digest_err: str = if digest_ok { "" } else { format_clot_err(.DigestMismatch) }
     let verify_ns: u64 = std.sys.Clock.now() - tv0
 
-    let total: u64 = pack.total_bytes(raw)
-    let mcount: u32 = pack.mod_count(raw)
-    let shown_mods: u32 = inspect_mod_iter_count(raw, mcount)
-    let b3_hex: str = fmt_hex_bytes(raw[32u64..64u64])
-    let mmap_us: f64 = mmap_ns.to_f64() / 1000.0f64
-    let verify_us: f64 = verify_ns.to_f64() / 1000.0f64
-    let metrics: ClotSectionMetrics = inspect_clot_metrics(raw)
+    let snap: InspectClotSnapshot = match inspect_mmap_load_snapshot(0u32, mgen, hdr, show_content) {
+        .Ok(s) => move s,
+        .Err(msg) => {
+            sys.SysC.msys_mmap_close(0u32)
+            cli_err_out(want_json, msg)
+            return 1u8
+        },
+    }
     if digest_ok && require_platforms.len() > 0u64 {
-        if check_required_native_platforms(path, metrics, require_platforms.view_of()) is .Some(msg) {
+        if check_required_native_platforms(path, snap.metrics, require_platforms.view_of()) is .Some(msg) {
+            sys.SysC.msys_mmap_close(0u32)
             cli_err_out(as_json, msg)
             return 1u8
         }
     }
 
     let asset_page_opt: Option<InspectAssetPage> = if show_assets {
-        match inspect_clot_asset_vfs(raw, asset_prefix, asset_offset, asset_limit) {
+        let .Some(full_v) = inspect_mmap_read_vec(0u32, mgen, 0u64, n) else {
+            sys.SysC.msys_mmap_close(0u32)
+            cli_err_out(want_json, "failed to read mapped .clot image for --assets")
+            return 1u8
+        }
+        sys.SysC.msys_mmap_close(0u32)
+        match inspect_clot_asset_vfs(full_v.view_of(), asset_prefix, asset_offset, asset_limit) {
             .Ok { value } => .Some(move value),
             .Err { error } => {
                 cli_err_out(want_json, "invalid .clot asset VFS: ${error}")
@@ -13777,91 +13782,20 @@ priv fn cmd_inspect(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
             },
         }
     } else {
+        sys.SysC.msys_mmap_close(0u32)
         .None
     }
 
+    let mmap_us: f64 = mmap_ns.to_f64() / 1000.0f64
+    let verify_us: f64 = verify_ns.to_f64() / 1000.0f64
     if as_json {
         let av_json: str = match asset_page_opt {
             .Some(page) => format_inspect_asset_vfs_json(page),
             .None => "",
         }
-        out_line(format_inspect_json_with_opts(path, raw, digest_ok, mmap_us, verify_us, metrics, show_content, av_json))
+        out_line(format_inspect_snapshot_json(path, snap, digest_ok, mmap_us, verify_us, show_content, av_json))
     } else {
-        out_line(inspect_status_line(path, digest_ok, digest_err))
-        out_line("  mc:      ${inspect_mc_version(raw) ?? "not recorded (no symbol table)"}")
-        if inspect_mmet_summary(raw) is .Some((mver, babi, shash, rhash)) {
-            out_line("  marrow:  ${mver}  bmod_abi: ${babi}  sdk_schema_hash: 0x${std.text.fmt_hex_u64(shash, 16u64)}  required_pack_hash: 0x${std.text.fmt_hex_u64(rhash, 16u64)}")
-        }
-        out_line("  mmap_us: ${fmt_f64_2(mmap_us)}  verify_us: ${fmt_f64_2(verify_us)}  bytes: ${total}  mods: ${mcount}")
-        out_line("  counts:  assets=${metrics.assets}  mcnt=${metrics.mcnt}  mtag=${metrics.mtag}  mrcp2=${metrics.mrcp2}  mmdl=${metrics.mmdl}  mloc2=${metrics.mloc2}  bwin_bytes=${metrics.bwin_bytes}")
-        out_line("  native:  ${format_native_platforms_text(metrics)}")
-        out_line("  blake3:  ${b3_hex}")
-        out_line("sections:")
-        let s: u64 = 0u64
-        while s < pack.MAX_SECTIONS {
-            let base: u64 = 64u64 + s * 16u64
-            let off: u64 = std.bytes.load_u32_le(raw, base).to_u64() << 6u64
-            let elems: u32 = std.bytes.load_u32_le(raw, base + 4u64)
-            let blen: u64 = std.bytes.load_u64_le(raw, base + 8u64)
-            if blen > 0u64 || elems > 0u32 {
-                out_line("  [${s}] ${inspect_section_name(s)}  off=${off}  elems=${elems}  bytes=${blen}")
-            }
-            s += 1u64
-        }
-        let bin_subs: Vec<BinSubtableInfo> = list_bin_subtables(pack.section_slice(raw, pack.SECT_BIN_TABLES))
-        if bin_subs.len() > 0u64 {
-            out_line("bin_tables (${bin_subs.len()}):")
-            let bi: u64 = 0u64
-            while bi < bin_subs.len() {
-                out_line("  - ${fourcc_to_str(bin_subs[bi].fourcc)}  off=${bin_subs[bi].offset}  bytes=${bin_subs[bi].bytes}")
-                bi += 1u64
-            }
-        }
-        out_line("mods (${mcount}):")
-        let mehk: manifest.MehkTable = inspect_mehk_table(raw)
-        let m: u32 = 0u32
-        while m < shown_mods {
-            let ev: pack.ModEntryView = pack.mod_entry(raw, m)
-            let mid: str = slice_to_str_lossy(pack.mod_id_slice(raw, m))
-            let mver: str = slice_to_str_lossy(pack.mod_ver_slice(raw, m))
-            let (ext_mask, audio_tick): (u64, bool) = manifest.mehk_lookup(mehk, mid) ?? (0u64, false)
-            let caps_s: str = manifest.format_caps(ev.caps_mask)
-            let hooks_s: str = manifest.format_hooks_with_audio(ev.hooks_mask, ext_mask, audio_tick)
-            if manifest.has_unknown_ext_hooks(ext_mask) {
-                let ext_hex: str = "0x"
-                ext_hex.push_hex_u64(ext_mask, 16u64)
-                out_line("  - ${mid} ${mver} (${side_u8_name(ev.side)}) caps=${caps_s} hooks=${hooks_s} ext_hooks=${ext_hex}")
-            } else {
-                out_line("  - ${mid} ${mver} (${side_u8_name(ev.side)}) caps=${caps_s} hooks=${hooks_s}")
-            }
-            m += 1u32
-        }
-        if show_content {
-            let mcnt_sl: [u8] = inspect_clot_mcnt_slice(raw)
-            if mcnt_sl.len() > 0u64 {
-                out_line("content:")
-                match content.summarize_mcnt(mcnt_sl) {
-                    .Ok { value: sum } => print_mcnt_summary_text(sum, "  "),
-                    .Err { error } => out_line("  error: ${error}"),
-                }
-            } else {
-                out_line("content: none")
-            }
-        }
-        if asset_page_opt is .Some(page) {
-            let next_s: str = match page.next_offset {
-                .Some(no) => "${no}",
-                .None => "none",
-            }
-            out_line("asset_vfs: total=${page.total} matching=${page.matching} offset=${page.offset} limit=${page.limit} next_offset=${next_s} prefix=\"${page.prefix}\"")
-            let ai: u64 = 0u64
-            while ai < page.entries.len() {
-                let e: InspectAssetPageItem = page.entries[ai]
-                let sel_s: str = if e.selected { "true" } else { "false" }
-                out_line("  - ${e.path} (${e.bytes} B, flags=${e.flags}, blake3=${e.blake3}, index=${e.index}, selected=${sel_s})")
-                ai += 1u64
-            }
-        }
+        print_inspect_snapshot_text(path, snap, digest_ok, digest_err, mmap_us, verify_us, show_content, asset_page_opt)
     }
     if digest_ok { 0u8 } else { 1u8 }
 }

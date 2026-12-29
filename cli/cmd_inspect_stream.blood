@@ -1,0 +1,779 @@
+namespace cli
+
+// Streaming, bounded-memory `.clot` summary reader for `marrow inspect` (#3911).
+// Validates the 320-byte header/directory, stream-verifies BLAKE3-256 through
+// `pack.DigestStream` in 256 KiB chunks, and copies only the metadata slices
+// required for the summary (never copying `SECT_DATA_ARENA` asset payloads,
+// `SECT_ASSET_VFS`, or native `BWIN`/`BMAC`/`BLNX`/`BMOD` blobs).
+
+priv const INSPECT_DIGEST_CHUNK_BYTES: u64 = 262_144u64
+priv const INSPECT_ASSET_STRIDE_BYTES: u64 = 32u64
+priv const INSPECT_PATCH_STRIDE_BYTES: u64 = 28u64
+
+priv struct InspectModRow {
+    pub id: str
+    pub version: str
+    pub side: u8
+    pub caps_mask: u64
+    pub hooks_mask: u64
+}
+
+priv struct InspectClassPatchSummary {
+    pub fourcc: str
+    pub bytes: u64
+}
+
+priv struct InspectClotSnapshot {
+    pub hdr: [u8; 320]
+    pub total_bytes: u64
+    pub mod_count: u32
+    pub blake3_hex: str
+    pub mc_ver: Option<str>
+    pub mmet: Option<(str, u32, u64, u64)>
+    pub metrics: ClotSectionMetrics
+    pub bin_subs: Vec<BinSubtableInfo>
+    pub mcpt_patch: Option<InspectClassPatchSummary>
+    pub mehk: manifest.MehkTable
+    pub mods: Vec<InspectModRow>
+    pub mcnt_bytes: Vec<u8>
+}
+
+@budget(max_heap_allocs: 0)
+priv fn inspect_hdr_section_meta(hdr: [u8], slot: u64) -> (u64, u32, u64) {
+    let base: u64 = 64u64 + slot * 16u64
+    let off: u64 = std.bytes.load_u32_le(hdr, base).to_u64() << 6u64
+    let elems: u32 = std.bytes.load_u32_le(hdr, base + 4u64)
+    let blen: u64 = std.bytes.load_u64_le(hdr, base + 8u64)
+    (off, elems, blen)
+}
+
+priv fn inspect_mmap_read_vec(slot: u32, gen: u64, off: u64, len: u64) -> Option<Vec<u8>> needs { sys.SysC } {
+    if len == 0u64 {
+        return .Some(Vec.new<u8>())
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.zeroed(len)
+    let dst: [u8] = buf.slice_mut(0u64, len)
+    let rc: i64 = sys.SysC.msys_mmap_copy(slot, gen, off, mut dst)
+    if rc < 0i64 || rc.to_u64() != len {
+        return .None
+    }
+    .Some(std.bytes.Bytes.into_vec(move buf))
+}
+
+priv fn inspect_mmap_verify_digest(slot: u32, gen: u64, hdr: [u8], total: u64) -> Result<bool, str> needs { sys.SysC } {
+    let min_bytes: u64 = pack.HEADER_BYTES + pack.DIR_BYTES
+    let stream: pack.DigestStream = pack.DigestStream.new(hdr[0u64..min_bytes])
+    if total > min_bytes {
+        let rem_total: u64 = total - min_bytes
+        let cap: u64 = if rem_total < INSPECT_DIGEST_CHUNK_BYTES { rem_total } else { INSPECT_DIGEST_CHUNK_BYTES }
+        let scratch: std.bytes.Bytes = std.bytes.Bytes.zeroed(cap)
+        let pos: u64 = min_bytes
+        while pos < total {
+            let left: u64 = total - pos
+            let step: u64 = if left < cap { left } else { cap }
+            let dst: [u8] = scratch.slice_mut(0u64, step)
+            let rc: i64 = sys.SysC.msys_mmap_copy(slot, gen, pos, mut dst)
+            if rc < 0i64 || rc.to_u64() != step {
+                return .Err("failed to read mapped .clot chunk at offset ${pos} (${step} B)")
+            }
+            pack.DigestStream.update(mut stream, scratch.view_of()[0u64..step])
+            pos += step
+        }
+    }
+    .Ok(pack.DigestStream.finish(stream))
+}
+
+priv fn inspect_lookup_bin_dir(dir: [u8], sec_len: u64, fourcc: u32) -> Option<(u64, u64)> {
+    if dir.len() < 16u64 || sec_len < 16u64 {
+        return .None
+    }
+    let count: u64 = std.bytes.load_u32_le(dir, 0u64).to_u64()
+    if count == 0u64 || count > 1024u64 || count * 16u64 > sec_len - 16u64 || 16u64 + count * 16u64 > dir.len() {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < count {
+        let e: u64 = 16u64 + i * 16u64
+        if std.bytes.load_u32_le(dir, e) == fourcc {
+            let off: u64 = std.bytes.load_u32_le(dir, e + 4u64).to_u64()
+            let len: u64 = std.bytes.load_u32_le(dir, e + 8u64).to_u64()
+            if off <= sec_len && len <= sec_len - off {
+                return .Some((off, len))
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn inspect_list_bin_dir(dir: [u8], sec_len: u64) -> Vec<BinSubtableInfo> {
+    let out: Vec<BinSubtableInfo> = Vec.new<BinSubtableInfo>()
+    if dir.len() < 16u64 || sec_len < 16u64 {
+        return out
+    }
+    let count: u64 = std.bytes.load_u32_le(dir, 0u64).to_u64()
+    let r1: u32 = std.bytes.load_u32_le(dir, 4u64)
+    let r2: u32 = std.bytes.load_u32_le(dir, 8u64)
+    let r3: u32 = std.bytes.load_u32_le(dir, 12u64)
+    if count == 0u64 || count > 1024u64 || r1 != 0u32 || r2 != 0u32 || r3 != 0u32
+        || count * 16u64 > sec_len - 16u64 || 16u64 + count * 16u64 > dir.len()
+    {
+        return out
+    }
+    let i: u64 = 0u64
+    while i < count {
+        let e: u64 = 16u64 + i * 16u64
+        let tag: u32 = std.bytes.load_u32_le(dir, e)
+        let off: u64 = std.bytes.load_u32_le(dir, e + 4u64).to_u64()
+        let len: u64 = std.bytes.load_u32_le(dir, e + 8u64).to_u64()
+        if off <= sec_len && len <= sec_len - off {
+            out.push(BinSubtableInfo { fourcc: tag, offset: off, bytes: len })
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn inspect_decode_mmet_mc(m: [u8]) -> Option<str> {
+    if m.len() < wire.MMET_HEADER_BYTES { return .None }
+    if std.bytes.load_u32_le(m, 0u64) != wire.FOURCC_MMET || std.bytes.load_u32_le(m, 4u64) != wire.MMET_FORMAT_VERSION {
+        return .None
+    }
+    let mc_code: u32 = std.bytes.load_u32_le(m, 8u64)
+    if mc_code == 0u32 { return .None }
+    .Some(mmet_format_mc_code(mc_code))
+}
+
+priv fn inspect_decode_mmet_summary(m: [u8]) -> Option<(str, u32, u64, u64)> {
+    let len: u64 = m.len()
+    if len < wire.MMET_HEADER_BYTES { return .None }
+    if std.bytes.load_u32_le(m, 0u64) != wire.FOURCC_MMET || std.bytes.load_u32_le(m, 4u64) != wire.MMET_FORMAT_VERSION {
+        return .None
+    }
+    let bmod_abi: u32 = std.bytes.load_u32_le(m, 12u64)
+    let schema_hash: u64 = std.bytes.load_u64_le(m, 24u64)
+    let req_hash: u64 = std.bytes.load_u64_le(m, 32u64)
+    let vlen: u64 = std.bytes.load_u32_le(m, 44u64).to_u64()
+    let ver: str = if vlen > 0u64 && wire.MMET_HEADER_BYTES + vlen <= len {
+        fuse_try_utf8_str(m[wire.MMET_HEADER_BYTES..wire.MMET_HEADER_BYTES + vlen]) ?? ""
+    } else {
+        ""
+    }
+    .Some((move ver, bmod_abi, schema_hash, req_hash))
+}
+
+priv fn inspect_mmap_read_subtable(
+    slot: u32,
+    gen: u64,
+    s5_off: u64,
+    s5_len: u64,
+    dir: [u8],
+    fourcc: u32,
+) -> Result<Option<Vec<u8>>, str> needs { sys.SysC } {
+    let .Some((off, len)) = inspect_lookup_bin_dir(dir, s5_len, fourcc) else {
+        return .Ok(.None)
+    }
+    let .Some(v) = inspect_mmap_read_vec(slot, gen, s5_off + off, len) else {
+        return .Err("failed to read mapped SECT_BIN_TABLES subtable")
+    }
+    .Ok(.Some(move v))
+}
+
+priv fn inspect_mmap_load_snapshot(
+    slot: u32,
+    gen: u64,
+    hdr: [u8; 320],
+    include_content: bool,
+) -> Result<InspectClotSnapshot, str> needs { sys.SysC } {
+    let total: u64 = pack.total_bytes(hdr)
+    let mcount: u32 = pack.mod_count(hdr)
+    let b3_hex: str = fmt_hex_bytes(hdr[32u64..64u64])
+
+    // SECT_ASSET_VFS count from directory header only (matches pack.asset_count).
+    let (_, a_elems, a_len) = inspect_hdr_section_meta(hdr, pack.SECT_ASSET_VFS)
+    let assets: u64 = if a_elems.to_u64() * INSPECT_ASSET_STRIDE_BYTES == a_len { a_elems.to_u64() } else { 0u64 }
+
+    // SECT_BIN_TABLES directory header only (never copies native BWIN/BMAC/BLNX/BMOD blobs).
+    let (s5_off, _, s5_len) = inspect_hdr_section_meta(hdr, pack.SECT_BIN_TABLES)
+    let s5_dir: Vec<u8> = if s5_len >= 16u64 {
+        let head: [u8; 16] = [0u8; 16]
+        let rc: i64 = sys.SysC.msys_mmap_copy(slot, gen, s5_off, mut head)
+        if rc != 16i64 { return .Err("failed to read mapped SECT_BIN_TABLES header") }
+        let cnt: u64 = std.bytes.load_u32_le(head, 0u64).to_u64()
+        if cnt > 0u64 && cnt <= 1024u64 && cnt * 16u64 <= s5_len - 16u64 {
+            let dir_bytes: u64 = 16u64 + cnt * 16u64
+            let .Some(dv) = inspect_mmap_read_vec(slot, gen, s5_off, dir_bytes) else {
+                return .Err("failed to read mapped SECT_BIN_TABLES directory")
+            }
+            move dv
+        } else {
+            Vec.new<u8>()
+        }
+    } else {
+        Vec.new<u8>()
+    }
+    let dir_v: [u8] = s5_dir.view_of()
+    let bin_subs: Vec<BinSubtableInfo> = inspect_list_bin_dir(dir_v, s5_len)
+
+    // MMET and MEHK (small metadata subtables).
+    let mmet_opt: Option<Vec<u8>> = match inspect_mmap_read_subtable(slot, gen, s5_off, s5_len, dir_v, FOURCC_MMET) {
+        .Ok(v) => move v,
+        .Err(e) => return .Err(move e),
+    }
+    let mc_ver: Option<str> = match mmet_opt {
+        .Some(mv) => inspect_decode_mmet_mc(mv.view_of()),
+        .None => .None,
+    }
+    let mmet_sum: Option<(str, u32, u64, u64)> = match mmet_opt {
+        .Some(mv) => inspect_decode_mmet_summary(mv.view_of()),
+        .None => .None,
+    }
+    let mehk_opt: Option<Vec<u8>> = match inspect_mmap_read_subtable(slot, gen, s5_off, s5_len, dir_v, FOURCC_MEHK) {
+        .Ok(v) => move v,
+        .Err(e) => return .Err(move e),
+    }
+    let mehk: manifest.MehkTable = match mehk_opt {
+        .Some(mv) => match manifest.decode_mehk_v1(mv.view_of()) {
+            .Ok(tbl) => move tbl,
+            .Err { .. } => manifest.MehkTable { mods: Vec.new<manifest.MehkModEntry>() },
+        },
+        .None => manifest.MehkTable { mods: Vec.new<manifest.MehkModEntry>() },
+    }
+
+    // Compiled metadata sections 10..=13 (only read when non-empty).
+    let (s10_off, _, s10_len) = inspect_hdr_section_meta(hdr, pack.SECT_CONTENT_DEFS)
+    let .Some(s10_v) = inspect_mmap_read_vec(slot, gen, s10_off, s10_len) else {
+        return .Err("failed to read mapped SECT_CONTENT_DEFS")
+    }
+    let (s11_off, _, s11_len) = inspect_hdr_section_meta(hdr, pack.SECT_RECIPE_GRAPH)
+    let .Some(s11_v) = inspect_mmap_read_vec(slot, gen, s11_off, s11_len) else {
+        return .Err("failed to read mapped SECT_RECIPE_GRAPH")
+    }
+    let (s12_off, _, s12_len) = inspect_hdr_section_meta(hdr, pack.SECT_MODELS_PACK)
+    let .Some(s12_v) = inspect_mmap_read_vec(slot, gen, s12_off, s12_len) else {
+        return .Err("failed to read mapped SECT_MODELS_PACK")
+    }
+    let (s13_off, _, s13_len) = inspect_hdr_section_meta(hdr, pack.SECT_LOCALIZATION)
+    let .Some(s13_v) = inspect_mmap_read_vec(slot, gen, s13_off, s13_len) else {
+        return .Err("failed to read mapped SECT_LOCALIZATION")
+    }
+    let s10: [u8] = s10_v.view_of()
+    let s11: [u8] = s11_v.view_of()
+    let s12: [u8] = s12_v.view_of()
+    let s13: [u8] = s13_v.view_of()
+
+    let s10_is_mcnt: bool = s10.len() >= 4u64 && std.bytes.load_u32_le(s10, 0u64) == content.CONTENT_MAGIC
+    let mcnt: u64 = fuse_mcnt_total_records(s10)
+    let mcnt_sub: Option<Vec<u8>> = if mcnt == 0u64 || (include_content && !s10_is_mcnt) {
+        match inspect_mmap_read_subtable(slot, gen, s5_off, s5_len, dir_v, content.CONTENT_MAGIC) {
+            .Ok(v) => move v,
+            .Err(e) => return .Err(move e),
+        }
+    } else {
+        .None
+    }
+    if mcnt == 0u64 {
+        if mcnt_sub is .Some(ms) {
+            mcnt = fuse_mcnt_total_records(ms.view_of())
+        }
+    }
+
+    let mtag: u64 = if datapack.verify_mtag(s10) {
+        datapack.mtag_tag_count(s10).to_u64()
+    } else {
+        match inspect_mmap_read_subtable(slot, gen, s5_off, s5_len, dir_v, datapack.MTAG_MAGIC) {
+            .Ok(.Some(sub)) => if datapack.verify_mtag(sub.view_of()) { datapack.mtag_tag_count(sub.view_of()).to_u64() } else { 0u64 },
+            .Ok(.None) => 0u64,
+            .Err(e) => return .Err(move e),
+        }
+    }
+
+    let mrcp2: u64 = if datapack.verify_mrcp2(s11) {
+        datapack.mrcp2_recipe_count(s11).to_u64()
+    } else {
+        match inspect_mmap_read_subtable(slot, gen, s5_off, s5_len, dir_v, datapack.MRCP2_MAGIC) {
+            .Ok(.Some(sub)) => if datapack.verify_mrcp2(sub.view_of()) { datapack.mrcp2_recipe_count(sub.view_of()).to_u64() } else { 0u64 },
+            .Ok(.None) => 0u64,
+            .Err(e) => return .Err(move e),
+        }
+    }
+
+    let mmdl: u64 = if datapack.verify_mmdl(s12) {
+        datapack.mmdl_model_count(s12).to_u64() + datapack.mmdl_blockstate_count(s12).to_u64()
+    } else if s12.len() >= 16u64
+        && std.bytes.load_u32_le(s12, 0u64) == datapack.MMDL_MAGIC
+        && std.bytes.load_u32_le(s12, 4u64) == datapack.MMDL_VERSION
+    {
+        std.bytes.load_u32_le(s12, 8u64).to_u64()
+    } else {
+        0u64
+    }
+
+    let mloc2: u64 = if datapack.verify_mloc2(s13) {
+        let lcnt: u16 = datapack.mloc2_locale_count(s13)
+        let sum: u64 = 0u64
+        let li: u16 = 0u16
+        while li < lcnt {
+            if datapack.mloc2_locale_slice_at(s13, li) is .Some(blob) {
+                sum += text.locale_count(blob).to_u64()
+            }
+            li += 1u16
+        }
+        if sum > 0u64 { sum } else { lcnt.to_u64() }
+    } else if text.verify_mloc2(s13) {
+        match text.Mloc2Reader.open(s13) {
+            .Some(rd) => {
+                let ec: u64 = rd.entry_count().to_u64()
+                if ec > 0u64 { ec } else { rd.locale_count().to_u64() }
+            },
+            .None => 0u64,
+        }
+    } else if text.verify_mloc(s13) {
+        text.locale_count(s13).to_u64()
+    } else {
+        0u64
+    }
+
+    let native_win: u64 = match inspect_lookup_bin_dir(dir_v, s5_len, FOURCC_BWIN) { .Some((_, len)) => len, .None => 0u64 }
+    let native_mac: u64 = match inspect_lookup_bin_dir(dir_v, s5_len, FOURCC_BMAC) { .Some((_, len)) => len, .None => 0u64 }
+    let native_lnx: u64 = match inspect_lookup_bin_dir(dir_v, s5_len, FOURCC_BLNX) { .Some((_, len)) => len, .None => 0u64 }
+    let native_bmod: u64 = match inspect_lookup_bin_dir(dir_v, s5_len, FOURCC_BMOD) { .Some((_, len)) => len, .None => 0u64 }
+    let bwin_bytes: u64 = match inspect_lookup_bin_dir(dir_v, s5_len, FOURCC_BWIN) {
+        .Some((_, len)) => len,
+        .None => native_bmod,
+    }
+    let metrics: ClotSectionMetrics = ClotSectionMetrics {
+        assets: assets
+        mtag: mtag
+        mrcp2: mrcp2
+        mmdl: mmdl
+        mloc2: mloc2
+        mcnt: mcnt
+        bwin_bytes: bwin_bytes
+        native_windows_bytes: native_win
+        native_macos_bytes: native_mac
+        native_linux_bytes: native_lnx
+        native_bmod_bytes: native_bmod
+    }
+
+    let mcnt_bytes: Vec<u8> = if include_content {
+        if s10_is_mcnt {
+            move s10_v
+        } else {
+            match mcnt_sub {
+                .Some(ms) => move ms,
+                .None => Vec.new<u8>(),
+            }
+        }
+    } else {
+        Vec.new<u8>()
+    }
+
+    // SECT_CLASS_PATCHES: look up MCPT1_PATCH_ENTRY_NAME and read at most its first 4 bytes.
+    let (ar_off, _, ar_len) = inspect_hdr_section_meta(hdr, pack.SECT_DATA_ARENA)
+    let (s6_off, s6_elems, s6_len) = inspect_hdr_section_meta(hdr, pack.SECT_CLASS_PATCHES)
+    let mcpt_patch: Option<InspectClassPatchSummary> = if s6_elems > 0u32 && s6_elems.to_u64() * INSPECT_PATCH_STRIDE_BYTES == s6_len {
+        let .Some(s6_v) = inspect_mmap_read_vec(slot, gen, s6_off, s6_len) else {
+            return .Err("failed to read mapped SECT_CLASS_PATCHES")
+        }
+        let s6: [u8] = s6_v.view_of()
+        let pn: u64 = s6_elems.to_u64()
+        let want_h: u64 = std.hash.xxh64(MCPT1_PATCH_ENTRY_NAME, 0u64)
+        let lo: u64 = 0u64
+        let hi: u64 = pn
+        while lo < hi {
+            let mid: u64 = lo + (hi - lo) / 2u64
+            if std.bytes.load_u64_le(s6, mid * 8u64) < want_h { lo = mid + 1u64 } else { hi = mid }
+        }
+        if lo < pn && std.bytes.load_u64_le(s6, lo * 8u64) == want_h {
+            let doff: u64 = std.bytes.load_u64_le(s6, 8u64 * pn + lo * 8u64)
+            let dlen: u64 = std.bytes.load_u32_le(s6, 24u64 * pn + lo * 4u64).to_u64()
+            if doff <= ar_len && dlen <= ar_len - doff {
+                let tag_s: str = if dlen >= 4u64 {
+                    let tb: [u8; 4] = [0u8; 4]
+                    if sys.SysC.msys_mmap_copy(slot, gen, ar_off + doff, mut tb) != 4i64 {
+                        return .Err("failed to read mapped class patch tag")
+                    }
+                    fourcc_to_str(std.bytes.load_u32_le(tb, 0u64))
+                } else {
+                    ""
+                }
+                .Some(InspectClassPatchSummary { fourcc: move tag_s, bytes: dlen })
+            } else {
+                .None
+            }
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+
+    // SECT_MOD_TABLE + only each mod's id and version strings from SECT_DATA_ARENA.
+    let (s0_off, s0_elems, s0_len) = inspect_hdr_section_meta(hdr, pack.SECT_MOD_TABLE)
+    let cap_mods: u64 = s0_len / pack.MOD_ENTRY_BYTES
+    let shown_mods: u32 = if mcount.to_u64() > cap_mods { cap_mods.to_u32() } else { mcount }
+    let mods: Vec<InspectModRow> = Vec.with_capacity<InspectModRow>(shown_mods.to_u64())
+    if shown_mods > 0u32 {
+        let .Some(s0_v) = inspect_mmap_read_vec(slot, gen, s0_off, s0_len) else {
+            return .Err("failed to read mapped SECT_MOD_TABLE")
+        }
+        let s0: [u8] = s0_v.view_of()
+        let stride_ok: bool = s0_elems.to_u64() * pack.MOD_ENTRY_BYTES == s0_len
+        let mi: u32 = 0u32
+        while mi < shown_mods {
+            if !stride_ok || mi >= s0_elems {
+                mods.push(InspectModRow { id: "", version: "", side: 0u8, caps_mask: 0u64, hooks_mask: 0u64 })
+            } else {
+                let base: u64 = mi.to_u64() * pack.MOD_ENTRY_BYTES
+                let id_off: u64 = std.bytes.load_u32_le(s0, base).to_u64()
+                let id_len: u64 = std.bytes.load_u16_le(s0, base + 4u64).to_u64()
+                let side: u8 = s0[base + 6u64]
+                let ver_off: u64 = std.bytes.load_u32_le(s0, base + 8u64).to_u64()
+                let ver_len: u64 = std.bytes.load_u32_le(s0, base + 12u64).to_u64()
+                let caps_mask: u64 = std.bytes.load_u64_le(s0, base + 16u64)
+                let hooks_mask: u64 = std.bytes.load_u64_le(s0, base + 24u64)
+                let mid_s: str = if id_len > 0u64 && id_off <= ar_len && id_len <= ar_len - id_off {
+                    let .Some(iv) = inspect_mmap_read_vec(slot, gen, ar_off + id_off, id_len) else {
+                        return .Err("failed to read mapped mod id")
+                    }
+                    slice_to_str_lossy(iv.view_of())
+                } else {
+                    ""
+                }
+                let mver_s: str = if ver_len > 0u64 && ver_off <= ar_len && ver_len <= ar_len - ver_off {
+                    let .Some(vv) = inspect_mmap_read_vec(slot, gen, ar_off + ver_off, ver_len) else {
+                        return .Err("failed to read mapped mod version")
+                    }
+                    slice_to_str_lossy(vv.view_of())
+                } else {
+                    ""
+                }
+                mods.push(InspectModRow {
+                    id: move mid_s
+                    version: move mver_s
+                    side: side
+                    caps_mask: caps_mask
+                    hooks_mask: hooks_mask
+                })
+            }
+            mi += 1u32
+        }
+    }
+
+    .Ok(InspectClotSnapshot {
+        hdr: hdr
+        total_bytes: total
+        mod_count: mcount
+        blake3_hex: move b3_hex
+        mc_ver: move mc_ver
+        mmet: move mmet_sum
+        metrics: metrics
+        bin_subs: move bin_subs
+        mcpt_patch: move mcpt_patch
+        mehk: move mehk
+        mods: move mods
+        mcnt_bytes: move mcnt_bytes
+    })
+}
+
+priv fn format_inspect_snapshot_json(
+    path: str,
+    snap: InspectClotSnapshot,
+    digest_ok: bool,
+    mmap_us: f64,
+    verify_us: f64,
+    include_content: bool,
+    asset_vfs_json: str,
+) -> str {
+    let jb: std.bytes.Bytes = std.bytes.Bytes.new()
+    jb.push_str("{\"ok\":")
+    jb.push_str(if digest_ok { "true" } else { "false" })
+    jb.push_str(",\"path\":")
+    json_push_str(mut jb, path)
+    jb.push_str(",\"mc\":")
+    match snap.mc_ver {
+        .Some(mc) => json_push_str(mut jb, mc),
+        .None => jb.push_str("null"),
+    }
+    match snap.mmet {
+        .Some((mver, babi, shash, rhash)) => {
+            jb.push_str(",\"marrow_version\":")
+            json_push_str(mut jb, mver)
+            jb.push_str(",\"bmod_abi\":")
+            jb.push_u64(babi.to_u64())
+            jb.push_str(",\"sdk_schema_hash\":\"0x")
+            jb.push_str(std.text.fmt_hex_u64(shash, 16u64))
+            jb.push_str("\",\"required_pack_hash\":\"0x")
+            jb.push_str(std.text.fmt_hex_u64(rhash, 16u64))
+            jb.push_byte('"')
+        },
+        .None => {
+            jb.push_str(",\"marrow_version\":null,\"bmod_abi\":null,\"sdk_schema_hash\":null,\"required_pack_hash\":null")
+        },
+    }
+    jb.push_str(",\"mmap_us\":")
+    json_push_f64(mut jb, mmap_us, 2u8)
+    jb.push_str(",\"verify_blake3_us\":")
+    json_push_f64(mut jb, verify_us, 2u8)
+    jb.push_str(",\"digest_ok\":")
+    jb.push_str(if digest_ok { "true" } else { "false" })
+    jb.push_str(",\"blake3\":")
+    json_push_str(mut jb, snap.blake3_hex)
+    jb.push_str(",\"total_bytes\":")
+    jb.push_u64(snap.total_bytes)
+    jb.push_str(",\"mod_count\":")
+    jb.push_u64(snap.mod_count.to_u64())
+    jb.push_str(",\"assets\":")
+    jb.push_u64(snap.metrics.assets)
+    jb.push_str(",\"mtag\":")
+    jb.push_u64(snap.metrics.mtag)
+    jb.push_str(",\"mrcp2\":")
+    jb.push_u64(snap.metrics.mrcp2)
+    jb.push_str(",\"mmdl\":")
+    jb.push_u64(snap.metrics.mmdl)
+    jb.push_str(",\"mloc2\":")
+    jb.push_u64(snap.metrics.mloc2)
+    jb.push_str(",\"mcnt\":")
+    jb.push_u64(snap.metrics.mcnt)
+    jb.push_str(",\"bwin_bytes\":")
+    jb.push_u64(snap.metrics.bwin_bytes)
+    push_native_platforms_json(mut jb, snap.metrics)
+    jb.push_str(",\"sections\":[")
+    let s: u64 = 0u64
+    while s < pack.MAX_SECTIONS {
+        if s > 0u64 { jb.push_byte(',') }
+        let (off, elems, blen) = inspect_hdr_section_meta(snap.hdr, s)
+        jb.push_str("{\"index\":")
+        jb.push_u64(s)
+        jb.push_str(",\"name\":")
+        json_push_str(mut jb, inspect_section_name(s))
+        jb.push_str(",\"offset\":")
+        jb.push_u64(off)
+        jb.push_str(",\"elems\":")
+        jb.push_u64(elems.to_u64())
+        jb.push_str(",\"bytes\":")
+        jb.push_u64(blen)
+        jb.push_byte('}')
+        s += 1u64
+    }
+    jb.push_str("],\"bin_tables\":[")
+    let bi: u64 = 0u64
+    while bi < snap.bin_subs.len() {
+        if bi > 0u64 { jb.push_byte(',') }
+        jb.push_str("{\"fourcc\":")
+        json_push_str(mut jb, fourcc_to_str(snap.bin_subs[bi].fourcc))
+        jb.push_str(",\"offset\":")
+        jb.push_u64(snap.bin_subs[bi].offset)
+        jb.push_str(",\"bytes\":")
+        jb.push_u64(snap.bin_subs[bi].bytes)
+        jb.push_byte('}')
+        bi += 1u64
+    }
+    jb.push_str("],\"class_patches\":[")
+    if snap.mcpt_patch is .Some(cp) {
+        jb.push_str("{\"name\":")
+        json_push_str(mut jb, MCPT1_PATCH_ENTRY_NAME)
+        jb.push_str(",\"fourcc\":")
+        json_push_str(mut jb, cp.fourcc)
+        jb.push_str(",\"count\":0,\"bytes\":")
+        jb.push_u64(cp.bytes)
+        jb.push_byte('}')
+    }
+    jb.push_str("],\"mods\":[")
+    let m: u64 = 0u64
+    while m < snap.mods.len() {
+        if m > 0u64 { jb.push_byte(',') }
+        let mr: view InspectModRow = snap.mods[m]
+        let (ext_mask, audio_tick): (u64, bool) = manifest.mehk_lookup(snap.mehk, mr.id) ?? (0u64, false)
+        jb.push_str("{\"id\":")
+        json_push_str(mut jb, mr.id)
+        jb.push_str(",\"version\":")
+        json_push_str(mut jb, mr.version)
+        jb.push_str(",\"side\":")
+        json_push_str(mut jb, side_u8_name(mr.side))
+        jb.push_str(",\"caps_mask\":")
+        jb.push_u64(mr.caps_mask)
+        jb.push_str(",\"caps\":")
+        json_push_str(mut jb, manifest.format_caps(mr.caps_mask))
+        jb.push_str(",\"hooks_mask\":")
+        jb.push_u64(mr.hooks_mask)
+        jb.push_str(",\"hooks\":")
+        json_push_str(mut jb, manifest.format_hooks_with_audio(mr.hooks_mask, ext_mask, audio_tick))
+        jb.push_str(",\"ext_hooks_mask\":")
+        jb.push_u64(ext_mask)
+        jb.push_str(",\"ext_hooks\":")
+        json_push_str(mut jb, manifest.format_hooks_all(0u64, ext_mask))
+        jb.push_str(",\"audio_tick\":")
+        jb.push_str(if audio_tick { "true" } else { "false" })
+        jb.push_byte('}')
+        m += 1u64
+    }
+    jb.push_byte(']')
+    if include_content {
+        let mcnt_sl: [u8] = snap.mcnt_bytes.view_of()
+        jb.push_str(",\"content\":")
+        if mcnt_sl.len() > 0u64 {
+            match content.summarize_mcnt(mcnt_sl) {
+                .Ok { value: sum } => {
+                    jb.push_byte('{')
+                    push_mcnt_summary_json_fields(mut jb, sum)
+                    jb.push_byte('}')
+                },
+                .Err { error } => {
+                    jb.push_str("{\"error\":")
+                    json_push_str(mut jb, error)
+                    jb.push_byte('}')
+                },
+            }
+        } else {
+            jb.push_str("null")
+        }
+    }
+    if asset_vfs_json.len() > 0u64 {
+        jb.push_str(",\"asset_vfs\":")
+        jb.push_str(asset_vfs_json)
+    }
+    jb.push_byte('}')
+    bytes_to_str_lossy(jb)
+}
+
+priv fn print_inspect_snapshot_text(
+    path: str,
+    snap: InspectClotSnapshot,
+    digest_ok: bool,
+    digest_err: str,
+    mmap_us: f64,
+    verify_us: f64,
+    show_content: bool,
+    asset_page_opt: Option<InspectAssetPage>,
+) needs { std.sys.Stdio } {
+    out_line(inspect_status_line(path, digest_ok, digest_err))
+    out_line("  mc:      ${snap.mc_ver ?? "not recorded (no symbol table)"}")
+    if snap.mmet is .Some((mver, babi, shash, rhash)) {
+        out_line("  marrow:  ${mver}  bmod_abi: ${babi}  sdk_schema_hash: 0x${std.text.fmt_hex_u64(shash, 16u64)}  required_pack_hash: 0x${std.text.fmt_hex_u64(rhash, 16u64)}")
+    }
+    out_line("  mmap_us: ${fmt_f64_2(mmap_us)}  verify_us: ${fmt_f64_2(verify_us)}  bytes: ${snap.total_bytes}  mods: ${snap.mod_count}")
+    out_line("  counts:  assets=${snap.metrics.assets}  mcnt=${snap.metrics.mcnt}  mtag=${snap.metrics.mtag}  mrcp2=${snap.metrics.mrcp2}  mmdl=${snap.metrics.mmdl}  mloc2=${snap.metrics.mloc2}  bwin_bytes=${snap.metrics.bwin_bytes}")
+    out_line("  native:  ${format_native_platforms_text(snap.metrics)}")
+    out_line("  blake3:  ${snap.blake3_hex}")
+    out_line("sections:")
+    let s: u64 = 0u64
+    while s < pack.MAX_SECTIONS {
+        let (off, elems, blen) = inspect_hdr_section_meta(snap.hdr, s)
+        if blen > 0u64 || elems > 0u32 {
+            out_line("  [${s}] ${inspect_section_name(s)}  off=${off}  elems=${elems}  bytes=${blen}")
+        }
+        s += 1u64
+    }
+    if snap.bin_subs.len() > 0u64 {
+        out_line("bin_tables (${snap.bin_subs.len()}):")
+        let bi: u64 = 0u64
+        while bi < snap.bin_subs.len() {
+            out_line("  - ${fourcc_to_str(snap.bin_subs[bi].fourcc)}  off=${snap.bin_subs[bi].offset}  bytes=${snap.bin_subs[bi].bytes}")
+            bi += 1u64
+        }
+    }
+    out_line("mods (${snap.mod_count}):")
+    let m: u64 = 0u64
+    while m < snap.mods.len() {
+        let mr: view InspectModRow = snap.mods[m]
+        let (ext_mask, audio_tick): (u64, bool) = manifest.mehk_lookup(snap.mehk, mr.id) ?? (0u64, false)
+        let caps_s: str = manifest.format_caps(mr.caps_mask)
+        let hooks_s: str = manifest.format_hooks_with_audio(mr.hooks_mask, ext_mask, audio_tick)
+        if manifest.has_unknown_ext_hooks(ext_mask) {
+            let ext_hex: str = "0x"
+            ext_hex.push_hex_u64(ext_mask, 16u64)
+            out_line("  - ${mr.id} ${mr.version} (${side_u8_name(mr.side)}) caps=${caps_s} hooks=${hooks_s} ext_hooks=${ext_hex}")
+        } else {
+            out_line("  - ${mr.id} ${mr.version} (${side_u8_name(mr.side)}) caps=${caps_s} hooks=${hooks_s}")
+        }
+        m += 1u64
+    }
+    if show_content {
+        let mcnt_sl: [u8] = snap.mcnt_bytes.view_of()
+        if mcnt_sl.len() > 0u64 {
+            out_line("content:")
+            match content.summarize_mcnt(mcnt_sl) {
+                .Ok { value: sum } => print_mcnt_summary_text(sum, "  "),
+                .Err { error } => out_line("  error: ${error}"),
+            }
+        } else {
+            out_line("content: none")
+        }
+    }
+    if asset_page_opt is .Some(page) {
+        let next_s: str = match page.next_offset {
+            .Some(no) => "${no}",
+            .None => "none",
+        }
+        out_line("asset_vfs: total=${page.total} matching=${page.matching} offset=${page.offset} limit=${page.limit} next_offset=${next_s} prefix=\"${page.prefix}\"")
+        let ai: u64 = 0u64
+        while ai < page.entries.len() {
+            let e: InspectAssetPageItem = page.entries[ai]
+            let sel_s: str = if e.selected { "true" } else { "false" }
+            out_line("  - ${e.path} (${e.bytes} B, flags=${e.flags}, blake3=${e.blake3}, index=${e.index}, selected=${sel_s})")
+            ai += 1u64
+        }
+    }
+}
+
+test "issue_3911_inspect_stream_snapshot_matches_full_copy_and_detects_tamper" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC } {
+        let dir: str = pjoin(std.sys.temp_dir(), "marrow-i3911-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(dir)
+        defer { fs_remove_tree_quiet(dir) }
+        assert fs_mkdir_all(dir)
+
+        // Build a > 256 KiB .clot (spans multiple INSPECT_DIGEST_CHUNK_BYTES chunks) with mod,
+        // BLNX + BMOD alias, class patch, and a 600 KiB asset payload.
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        let _m0: u32 = cb.add_mod("flightpack", "1.2.3", 2u8, manifest.CAP_INPUT, 0u64)
+        let big_asset: Vec<u8> = Vec.filled<u8>(614_400u64, 0x5Au8)
+        cb.add_asset("assets/flightpack/data/big.bin", big_asset.view_of())
+        let bt: Vec<u8> = encode_bin_tables_dir([FOURCC_BLNX], [Vec.filled<u8>(300u64, 0x7Fu8)], FOURCC_BMOD, 0i64)
+        cb.set_bin_tables(bt.view_of())
+        cb.add_class_patch(MCPT1_PATCH_ENTRY_NAME, 0u64, "MCPT1234")
+        let img: Vec<u8> = cb.finish()
+        let raw: [u8] = img.view_of()
+        assert raw.len() > INSPECT_DIGEST_CHUNK_BYTES * 2u64
+
+        let fp: str = pjoin(dir, "big.clot")
+        assert fs_write_bytes(fp, raw)
+
+        let gen: u64 = 0u64
+        let sz: i64 = sys.SysC.msys_mmap_open_ex(0u32, fp, mut gen)
+        assert sz > 0i64 && sz.to_u64() == raw.len()
+        let hdr: [u8; 320] = [0u8; 320]
+        assert sys.SysC.msys_mmap_copy(0u32, gen, 0u64, mut hdr) == 320i64
+        assert pack.verify_header_with_len(hdr, sz.to_u64()) is .Ok { .. }
+        assert inspect_mmap_verify_digest(0u32, gen, hdr, pack.total_bytes(hdr)) == .Ok(true)
+        let .Ok(snap) = inspect_mmap_load_snapshot(0u32, gen, hdr, true) else {
+            sys.SysC.msys_mmap_close(0u32)
+            assert false
+            return
+        }
+        sys.SysC.msys_mmap_close(0u32)
+
+        // Exact byte-for-byte JSON parity with the full-buffer formatter.
+        let full_metrics: ClotSectionMetrics = inspect_clot_metrics(raw)
+        assert snap.metrics == full_metrics
+        let got_js: str = format_inspect_snapshot_json(fp, snap, true, 1.25f64, 2.50f64, true, "")
+        let want_js: str = format_inspect_json_with_opts(fp, raw, true, 1.25f64, 2.50f64, full_metrics, true, "")
+        assert got_js == want_js
+
+        // Flip a byte inside the 2nd chunk (past 256 KiB) and verify streaming digest rejects it.
+        let bad: Vec<u8> = fuse_clone_slice(raw)
+        let flip_at: u64 = INSPECT_DIGEST_CHUNK_BYTES + 1234u64
+        bad[flip_at] = bad[flip_at] ^ 0x80u8
+        let bfp: str = pjoin(dir, "bad.clot")
+        assert fs_write_bytes(bfp, bad.view_of())
+        let bgen: u64 = 0u64
+        let bsz: i64 = sys.SysC.msys_mmap_open_ex(0u32, bfp, mut bgen)
+        assert bsz > 0i64
+        let bhdr: [u8; 320] = [0u8; 320]
+        assert sys.SysC.msys_mmap_copy(0u32, bgen, 0u64, mut bhdr) == 320i64
+        assert inspect_mmap_verify_digest(0u32, bgen, bhdr, pack.total_bytes(bhdr)) == .Ok(false)
+        sys.SysC.msys_mmap_close(0u32)
+    }
+}

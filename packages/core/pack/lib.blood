@@ -1138,7 +1138,9 @@ priv fn dir_entry_layout_ok(
     }
 }
 
-priv fn verify_header_with_len(hdr: [u8], file_len: u64) -> Result<(), ClotError> {
+/// Validates the 320-byte `.clot` header and directory against `file_len` without loading
+/// the full image into memory, returning the specific `ClotError` on failure.
+pub fn verify_header_with_len(hdr: [u8], file_len: u64) -> Result<(), ClotError> {
     if hdr.len() < 8u64 {
         return .Err(.Truncated)
     }
