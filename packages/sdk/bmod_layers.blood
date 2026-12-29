@@ -10145,6 +10145,14 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_DIMENSION_IS_DAY, req, mut resp) else { return .None }
         decode_dimension_is_day_resp(resp[0u64..n])
     }
+    fn map_info(map_id: i32) -> Option<MapInfo> {
+        if map_id < 0i32 || !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut req, 0u64, map_id)
+        let resp: [u8; 16] = [0u8; 16]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_MAP_INFO, req, mut resp) else { return .None }
+        decode_map_info_resp(resp[0u64..n])
+    }
     fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let want: u64 = if out.len() < BREAKING_OVERLAYS_MAX { out.len() } else { BREAKING_OVERLAYS_MAX }

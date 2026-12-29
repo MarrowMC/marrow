@@ -7985,6 +7985,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_dimension_is_day_locked(st, dim)
         })
     }
+    fn map_info(map_id: i32) -> Option<MapInfo> {
+        if map_id < 0i32 { return .None }
+        std.sync.Shared.with_mutex<SimState, Option<MapInfo>>(s, |mut st: SimState| -> Option<MapInfo> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return .None
+            }
+            sim_map_info_locked(st, map_id)
+        })
+    }
     fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
         let snap: Option<(u32, Vec<BreakOverlay>)> = std.sync.Shared.with_mutex<SimState, Option<(u32, Vec<BreakOverlay>)>>(
             s,

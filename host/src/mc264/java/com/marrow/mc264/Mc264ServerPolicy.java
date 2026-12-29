@@ -348,6 +348,55 @@ public final class Mc264ServerPolicy {
         return ServerPolicyCodec.DIMENSION_IS_DAY_RESP_BYTES;
     }
 
+    /** Pure encoder for {@link ServerPolicyCodec#SYNC_OP_MAP_INFO} (16 B, zero MC {@code <clinit>}). */
+    static int encodeMapInfo(byte[] out, int centerX, int centerZ, int dim, int scale, boolean locked) {
+        java.util.Arrays.fill(out, 0, ServerPolicyCodec.MAP_INFO_RESP_BYTES, (byte) 0);
+        if (scale < 0 || scale > ServerPolicyCodec.MAP_INFO_MAX_SCALE) {
+            return ServerPolicyCodec.MAP_INFO_RESP_BYTES;
+        }
+        out[0] = 1;
+        out[1] = (byte) scale;
+        out[2] = (byte) (locked ? 1 : 0);
+        out[3] = 0;
+        HostCallCodec.putLe32(out, 4, centerX);
+        HostCallCodec.putLe32(out, 8, centerZ);
+        HostCallCodec.putLe32(out, 12, dim);
+        return ServerPolicyCodec.MAP_INFO_RESP_BYTES;
+    }
+
+    /** Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_MAP_INFO}. */
+    static int hcMapInfo(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.MAP_INFO_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.MAP_INFO_RESP_BYTES
+            || out.length < ServerPolicyCodec.MAP_INFO_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        java.util.Arrays.fill(out, 0, ServerPolicyCodec.MAP_INFO_RESP_BYTES, (byte) 0);
+        int mapId = HostCallCodec.getLe32(in, 0);
+        if (mapId < 0 || ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.MAP_INFO_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return ServerPolicyCodec.MAP_INFO_RESP_BYTES;
+        }
+        ServerLevel ow = srv.overworld();
+        if (ow == null) {
+            return ServerPolicyCodec.MAP_INFO_RESP_BYTES;
+        }
+        MapItemSavedData data = ow.getMapData(new MapId(mapId));
+        if (data == null || data.dimension == null) {
+            return ServerPolicyCodec.MAP_INFO_RESP_BYTES;
+        }
+        ServerLevel mapLvl = srv.getLevel(data.dimension);
+        if (mapLvl == null) {
+            return ServerPolicyCodec.MAP_INFO_RESP_BYTES;
+        }
+        return encodeMapInfo(out, data.centerX, data.centerZ, Mc264Adapter.dimensionId(mapLvl), data.scale, data.locked);
+    }
+
     private static int writeDropContainerResp(byte[] out, int status, long accepted) {
         HostCallCodec.putLe32(out, 0, status);
         HostCallCodec.putLe64(out, 4, accepted);
@@ -842,6 +891,8 @@ public final class Mc264ServerPolicy {
                 hcDimensionFlags(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DIMENSION_IS_DAY ->
                 hcDimensionIsDay(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_MAP_INFO ->
+                hcMapInfo(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE ->
                 hcMapCreateImage(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER ->

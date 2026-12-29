@@ -774,6 +774,30 @@ public final class Mc264PillarOPr1Test {
                 }
             }
 
+            // #4023: SYNC_OP_MAP_INFO framing, null adapter, negative id, and pure encoder.
+            int opMi = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_MAP_INFO;
+            byte[] out16 = new byte[16];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opMi, new byte[3], 3, out16, 16), "i4023: short req");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opMi, new byte[5], 5, out16, 16), "i4023: long req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opMi, new byte[4], 4, out16, 15), "i4023: small out");
+            out16[0] = 9;
+            checkEq(16, Mc264ServerPolicy.handleSyncCall(null, opMi, new byte[4], 4, out16, 16), "i4023: null ad rc=16");
+            checkEq(0, out16[0], "i4023: null ad -> None");
+            byte[] negMi = new byte[4];
+            HostCallCodec.putLe32(negMi, 0, -1);
+            checkEq(16, Mc264ServerPolicy.handleSyncCall(null, opMi, negMi, 4, out16, 16), "i4023: neg id rc=16");
+            checkEq(0, out16[0], "i4023: neg id -> None");
+            checkEq(16, Mc264ServerPolicy.encodeMapInfo(out16, -128, 512, -1, 3, true), "i4023: encode len");
+            check(out16[0] == 1 && out16[1] == 3 && out16[2] == 1 && out16[3] == 0
+                && HostCallCodec.getLe32(out16, 4) == -128
+                && HostCallCodec.getLe32(out16, 8) == 512
+                && HostCallCodec.getLe32(out16, 12) == -1, "i4023: encode fields");
+            checkEq(16, Mc264ServerPolicy.encodeMapInfo(out16, 0, 0, 0, 5, false), "i4023: scale>4 len");
+            checkEq(0, out16[0], "i4023: scale>4 -> None");
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();
@@ -2811,6 +2835,13 @@ public final class Mc264PillarOPr1Test {
                 }
                 pixels[4 + 10 * 128 + 5] = (byte) 255; // unassigned -> 0
                 var data = Mc264ServerPolicy.buildLockedMapImage(Level.OVERWORLD, pixels, 4);
+                byte[] miOut = new byte[16];
+                var freshMi = net.minecraft.world.level.saveddata.maps.MapItemSavedData.createFresh(
+                    128.0, -256.0, (byte) 2, false, false, Level.OVERWORLD).locked();
+                Mc264ServerPolicy.encodeMapInfo(miOut, freshMi.centerX, freshMi.centerZ, 0, freshMi.scale, freshMi.locked);
+                check(miOut[0] == 1 && miOut[1] == 2 && miOut[2] == 1
+                    && HostCallCodec.getLe32(miOut, 4) == freshMi.centerX
+                    && HostCallCodec.getLe32(miOut, 8) == freshMi.centerZ, "i4023: MapItemSavedData fields");
                 check(data.locked, "i1640: map is locked");
                 check(data.isDirty(), "i1640: map is marked dirty for persistence");
                 checkEq(16384, data.colors.length, "i1640: 128x128 colors");

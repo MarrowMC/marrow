@@ -1401,6 +1401,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_GAME_EVENTS
         || op == SYNC_OP_DIMENSION_FLAGS
         || op == SYNC_OP_DIMENSION_IS_DAY
+        || op == SYNC_OP_MAP_INFO
         || op == SYNC_OP_PLAYER_HAS_ADVANCEMENT
         || op == SYNC_OP_DRAGON_KILLED_BEFORE
         || op == SYNC_OP_WEATHER_TIMERS

@@ -4023,3 +4023,44 @@ test "issue_4022_schedule_block_tick_and_bev_scheduled_tick" {
     assert sim_scheduled_block_ticks(s).len() == 0u64
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4023_world_read_map_info_and_extended_opcode" {
+    assert OP_WR_MAP_INFO == 0x010700u32
+    assert op_service_id(OP_WR_MAP_INFO) == abi_vtable.SVC_WORLD_READ
+    assert op_local_index(OP_WR_MAP_INFO) == 256u32
+    assert op_is_valid(abi_vtable.SVC_WORLD_READ, OP_WR_MAP_INFO)
+    assert !op_is_valid(abi_vtable.SVC_WORLD_READ, 0x010701u32)
+    assert !op_is_valid(abi_vtable.SVC_WORLD_WRITE, OP_WR_MAP_INFO)
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let info: MapInfo = MapInfo { center_x: -128i32, center_z: 512i32, dim: -1i32, scale: 3u8, locked: true }
+    let buf: [u8; 16] = [0u8; 16]
+    assert encode_map_info_resp(mut buf, .Some(info))
+    assert decode_map_info_resp(buf) == .Some(info)
+    buf[1u64] = 5u8
+    assert decode_map_info_resp(buf).is_none()
+    buf[1u64] = 2u8
+    buf[3u64] = 1u8
+    assert decode_map_info_resp(buf).is_none()
+    assert encode_map_info_resp(mut buf, .None)
+    assert decode_map_info_resp(buf).is_none()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_map_info(s, 7i32, .Some(info))
+    sim_set_map_info(s, 8i32, .Some(MapInfo { center_x: 0i32, center_z: 0i32, dim: 99i32, scale: 0u8, locked: false }))
+    provide { SimHost(s) } {
+        assert WorldRead.map_info(-1i32).is_none()
+        assert WorldRead.map_info(0i32).is_none()
+        assert WorldRead.map_info(7i32) == .Some(info)
+        // Missing/unloaded dimension returns None.
+        assert WorldRead.map_info(8i32).is_none()
+        // Client domain returns None.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.map_info(7i32).is_none()
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        sim_set_map_info(s, 7i32, .None)
+        assert WorldRead.map_info(7i32).is_none()
+    }
+    sim_clear_map_infos(s)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

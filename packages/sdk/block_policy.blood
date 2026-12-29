@@ -376,6 +376,8 @@ pub struct SimBlockPolicyState {
     pub breaking_overlays: Vec<BreakOverlay>
     /// Pending scheduled block ticks recorded by `WorldWrite.schedule_block_tick`.
     pub scheduled_block_ticks: Vec<SimScheduledBlockTick>
+    /// Simulated filled-map metadata entries for `WorldRead.map_info`.
+    pub map_infos: Vec<(i32, MapInfo)>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -819,6 +821,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         command_success_log: Vec.new<SimCommandSuccess>(),
         breaking_overlays: Vec.new<BreakOverlay>(),
         scheduled_block_ticks: Vec.new<SimScheduledBlockTick>(),
+        map_infos: Vec.new<(i32, MapInfo)>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -10138,4 +10141,115 @@ pub fn sim_clear_scheduled_block_ticks(s: std.sync.Shared<std.sync.Mutex<SimStat
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.block_policy.scheduled_block_ticks.clear()
     })
+}
+
+// ---------------------------------------------------------------------------
+// WorldRead.map_info (#4023)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian request size of `OP_WR_MAP_INFO` (`4` bytes: `map_id: i32`).
+pub const MAP_INFO_REQ_WIRE_BYTES: u64 = 4u64
+/// Fixed little-endian response size of `OP_WR_MAP_INFO` (`16` bytes: `present, scale, locked, rsv: u8`, `center_x, center_z, dim: i32`).
+pub const MAP_INFO_RESP_WIRE_BYTES: u64 = 16u64
+/// Maximum vanilla filled-map zoom scale (`4`, matching `MapItemSavedData.MAX_SCALE`).
+pub const MAP_INFO_MAX_SCALE: u8 = 4u8
+
+/// Server-side metadata of a filled map returned by `WorldRead.map_info`.
+@derive(Copy, Eq)
+pub struct MapInfo {
+    /// World X coordinate of the map centre in blocks.
+    pub center_x: i32
+    /// World Z coordinate of the map centre in blocks.
+    pub center_z: i32
+    /// Marrow dimension ID of the map's dimension.
+    pub dim: i32
+    /// Zoom scale (`0..=4`); the map covers `128 << scale` blocks on each axis.
+    pub scale: u8
+    /// `true` when the map is locked (for example via a cartography table or `map_create_image`).
+    pub locked: bool
+}
+
+/// Encodes an `Option<MapInfo>` response into `dst` (`16` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_map_info_resp(mut dst: [u8], info: Option<MapInfo>) -> bool {
+    if dst.len() < MAP_INFO_RESP_WIRE_BYTES { return false }
+    wire.put_u64_le(mut dst, 0u64, 0u64)
+    wire.put_u64_le(mut dst, 8u64, 0u64)
+    if info is .Some(m) {
+        if m.scale > MAP_INFO_MAX_SCALE { return true }
+        dst[0u64] = 1u8
+        dst[1u64] = m.scale
+        dst[2u64] = if m.locked { 1u8 } else { 0u8 }
+        dst[3u64] = 0u8
+        wire.put_i32_le(mut dst, 4u64, m.center_x)
+        wire.put_i32_le(mut dst, 8u64, m.center_z)
+        wire.put_i32_le(mut dst, 12u64, m.dim)
+    }
+    true
+}
+
+/// Decodes an `Option<MapInfo>` response from `src` (`16` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_map_info_resp(src: [u8]) -> Option<MapInfo> {
+    if src.len() != MAP_INFO_RESP_WIRE_BYTES { return .None }
+    let present: u8 = src[0u64]
+    if present != 1u8 { return .None }
+    let scale: u8 = src[1u64]
+    let locked_b: u8 = src[2u64]
+    let rsv: u8 = src[3u64]
+    if scale > MAP_INFO_MAX_SCALE || locked_b > 1u8 || rsv != 0u8 { return .None }
+    .Some(MapInfo {
+        center_x: wire.get_i32_le(src, 4u64),
+        center_z: wire.get_i32_le(src, 8u64),
+        dim: wire.get_i32_le(src, 12u64),
+        scale,
+        locked: locked_b == 1u8,
+    })
+}
+
+/// Sets or removes (`.None`) a simulated filled map entry for `WorldRead.map_info` in `SimHost`.
+pub fn sim_set_map_info(s: std.sync.Shared<std.sync.Mutex<SimState>>, map_id: i32, info: Option<MapInfo>) {
+    if map_id < 0i32 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.block_policy.map_infos.len() {
+            let (id, _prev): (i32, MapInfo) = st.block_policy.map_infos[i]
+            if id == map_id {
+                if info is .Some(m) {
+                    st.block_policy.map_infos[i] = (map_id, m)
+                } else {
+                    try { let _ = st.block_policy.map_infos.remove(i)? } catch { std.NotFound { .. } => {} }
+                }
+                return
+            }
+            i += 1u64
+        }
+        if info is .Some(m) {
+            st.block_policy.map_infos.push((map_id, m))
+        }
+    })
+}
+
+/// Clears all simulated `WorldRead.map_info` entries in `SimHost`.
+pub fn sim_clear_map_infos(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.map_infos.clear()
+    })
+}
+
+/// Evaluates `WorldRead.map_info` against an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_map_info_locked(st: SimState, map_id: i32) -> Option<MapInfo> {
+    if map_id < 0i32 { return .None }
+    let i: u64 = 0u64
+    while i < st.block_policy.map_infos.len() {
+        let (id, m): (i32, MapInfo) = st.block_policy.map_infos[i]
+        if id == map_id {
+            if m.scale > MAP_INFO_MAX_SCALE { return .None }
+            if (sim_dimension_flags_locked(st, m.dim) & DIM_FLAG_LOADED) == 0u32 { return .None }
+            return .Some(m)
+        }
+        i += 1u64
+    }
+    .None
 }

@@ -6110,6 +6110,15 @@ pub shareable service WorldRead {
     /// Returns `.None` for unknown or unloaded dimensions (never loads dimensions or chunks) and
     /// when called outside a server hook or without `.WorldRead`. Test offline with `sim_set_dimension_is_day`.
     fn dimension_is_day(dim: i32) -> Option<bool>
+    /// Returns the saved centre, dimension, scale (`0..=4`, covering `128 << scale` blocks per axis),
+    /// and lock flag of filled map `map_id` (`minecraft:map_id`) from the server's
+    /// `MapItemSavedData` storage without loading chunks.
+    ///
+    /// Returns `.None` for negative or unknown `map_id`, when the map's dimension is not present on
+    /// the server, when `scale > 4`, or when called on a client hook / `remote_session`
+    /// (`SVC_ERR_DENIED` over the `.bmod` vtable). Test offline with `sim_set_map_info` and
+    /// `sim_clear_map_infos`. Server-only.
+    fn map_info(map_id: i32) -> Option<MapInfo>
     /// Client-only: reads active block-breaking crack overlays (`breaker_id`, `x`, `y`, `z`,
     /// `stage` in `0..=9`) from the active `ClientLevel.destructionProgress()` map, sorted
     /// deterministically by `(breaker_id, pos)`. Copies up to `min(out.len(), BREAKING_OVERLAYS_MAX)`

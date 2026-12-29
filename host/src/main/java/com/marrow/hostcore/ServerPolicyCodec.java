@@ -903,6 +903,14 @@ public final class ServerPolicyCodec {
     public static final int SCHEDULE_BLOCK_TICK_REQ_BYTES = 20;
     /** Maximum delay in server ticks accepted by {@link #SYNC_OP_SCHEDULE_BLOCK_TICK} (24 h at 20 TPS). */
     public static final int SCHEDULE_BLOCK_TICK_MAX_DELAY = 1_728_000;
+    /** {@code WorldRead.map_info} (server-only, read-only; {@code 4 B} map_id -> {@code 16 B} info). */
+    public static final int SYNC_OP_MAP_INFO = 968;
+    /** Request byte size for {@link #SYNC_OP_MAP_INFO}. */
+    public static final int MAP_INFO_REQ_BYTES = 4;
+    /** Response byte size for {@link #SYNC_OP_MAP_INFO}. */
+    public static final int MAP_INFO_RESP_BYTES = 16;
+    /** Maximum vanilla filled-map zoom scale ({@code MapItemSavedData.MAX_SCALE}). */
+    public static final int MAP_INFO_MAX_SCALE = 4;
 
     /**
      * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla
