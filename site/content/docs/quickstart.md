@@ -124,7 +124,7 @@ Everything ships in one native binary. Pass `-h` or `--help` to view flags, or `
 | marrow mod-parity | Compares mod parity frames and packs against golden references (`--list`, `--compare`, `--check-missing`, `--prepare-capture`, `--compare-pack`, `--self-test`, `--mod`, `--strict`, `--json`). |
 | marrow snapshot | Compares or updates a golden PNG snapshot directory (`--actual`, `--golden`, `--diff-dir`, `--update`, `--max-mae`, `--json`). |
 | marrow sdk \<install\|path> | Installs transitive Marrow SDK packages (plus `sdk_manifest.json`) or prints the resolved SDK path (`--dest`, `--from`, `--json`). |
-| marrow docs | Extracts `///` API docs (`--root`, `--symbol`, `--pkg`, `--out`, `--json`, `--site-schema`) or verifies snippets with `--verify`. |
+| marrow docs | Extracts `///` API docs (`--root`, `--symbol`, `--pkg`, `--out`, `--json`, `--site-schema`), inspects hook contracts (`--hook <name>`, `--list-hooks`), or verifies snippets with `--verify`. |
 | marrow arena-init | Creates a deterministic arena world for `26.4.1` (`--preset superflat\|default\|deep_flat`, `--structures`, `--no-structures`, `--seed`, `--name`, `--day-time`, `--write-options`, `--overwrite`, `--json`; defaults to `superflat` and seed `0x6D6172726F77`). |
 | marrow launch-plan | Resolves the PrismLauncher, LWJGL, `options.txt`, and silent audio launch plan for a version. |
 | marrow capture-docs | Captures docs demo frames and clips and encodes them for the web (`--slug`, `--out`, `--list`). |

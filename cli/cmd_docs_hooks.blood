@@ -1,0 +1,725 @@
+namespace cli
+
+// Subcommand modes:
+//   marrow docs --hook <name> [--json]
+//   marrow docs --list-hooks [--json]
+//
+// Built strictly from the existing `wire` and `manifest` tables used by
+// `cli/mod_preflight.blood` and `packages/core/manifest/codegen.blood` so
+// hook signatures, host coverage, and service/capability grants cannot drift.
+
+priv const DOCS_HOOK_SERVICE_NOTE: str = "permitted_services lists SDK services allowed in a hook's needs { ... } clause on that side. Individual operations may still enforce stricter side or extra-capability checks (for example server-only WorldRead/Data operations on client hooks, or Data.list_data_resources requiring .Assets)."
+
+priv const DOCS_HOOK_WORKER_RESTRICTION: str = "When parallel_terrain: true is set, this callback replaces the serial callback and only marrow.TerrainWorker is provided (marrow.Core, marrow.WorldRead, marrow.WorldWrite, and all other SDK services are rejected on parallel terrain worker threads)."
+
+priv struct HookServiceGrant {
+    pub service: str
+    pub always_granted: bool
+    pub granted_by_any: Vec<str>
+    pub granted_by_required_caps: bool
+}
+
+priv struct HookDocEntry {
+    pub name: str
+    pub dot_name: str
+    pub const_name: str
+    pub schema_const_name: str
+    pub legacy_const_name: str
+    pub kind: str
+    pub bit: u32
+    pub callback: str
+    pub params: str
+    pub param_count: u32
+    pub return_type: str
+    pub return_ignored: bool
+    pub signature: str
+    pub example: str
+    pub domain: str
+    pub target_mc: str
+    pub host_status: str
+    pub host_dispatched: bool
+    pub required_caps_mask: u64
+    pub required_caps: Vec<str>
+    pub allowed_svc_mask: u64
+    pub permitted_services: Vec<str>
+    pub denied_services: Vec<str>
+    pub service_grants: Vec<HookServiceGrant>
+    pub worker_callback: str
+    pub doc: str
+}
+
+priv fn dh_format_mc_code(code: u32) -> str {
+    let major: u32 = code / 10000u32
+    let minor: u32 = (code / 100u32) % 100u32
+    let patch: u32 = code % 100u32
+    "${major}.${minor}.${patch}"
+}
+
+priv fn dh_cap_dot_names(mask: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let cbit: u32 = 0u32
+    while cbit < 64u32 {
+        let cm: u64 = 1u64 << cbit.to_u64()
+        if (mask & manifest.CAP_VALID_MASK & cm) != 0u64 {
+            let nm: str = manifest.cap_name(cbit)
+            if nm.len() > 0u64 {
+                out.push(".${nm}")
+            }
+        }
+        cbit += 1u32
+    }
+    out
+}
+
+/// Derives the exact set of single engine capabilities that unlock `svc_bit`
+/// directly from `manifest.caps_to_svc_mask` (matching preflight).
+priv fn dh_service_grant_caps(svc_bit: u64) -> (bool, Vec<str>) {
+    let base: u64 = manifest.caps_to_svc_mask(0u64)
+    if (base & svc_bit) != 0u64 {
+        return (true, Vec.new<str>())
+    }
+    let out: Vec<str> = Vec.new<str>()
+    let cbit: u32 = 0u32
+    while cbit < 64u32 {
+        let cm: u64 = 1u64 << cbit.to_u64()
+        if (manifest.CAP_ENGINE_MASK & cm) != 0u64 {
+            if (manifest.caps_to_svc_mask(cm) & svc_bit) != 0u64 {
+                let nm: str = manifest.cap_name(cbit)
+                if nm.len() > 0u64 {
+                    out.push(".${nm}")
+                }
+            }
+        }
+        cbit += 1u32
+    }
+    (false, move out)
+}
+
+priv fn dh_ext_const_name_from_fn(fn_name: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(fn_name.len() + 10u64)
+    b.push_str("EXT_HOOK_")
+    let start: u64 = if fn_name.starts_with("on_") { 3u64 } else { 0u64 }
+    let i: u64 = start
+    while i < fn_name.len() {
+        let c: u8 = fn_name.byte(i)
+        if c >= 'a' && c <= 'z' {
+            b.push_byte(c - 32u8)
+        } else {
+            b.push_byte(c)
+        }
+        i += 1u64
+    }
+    bytes_to_str_lossy(b)
+}
+
+priv fn dh_build_service_lists(
+    all_svcs: Vec<str>,
+    allowed_mask: u64,
+    req_caps: u64,
+    mut permitted: Vec<str>,
+    mut denied: Vec<str>,
+    mut grants: Vec<HookServiceGrant>,
+) {
+    let req_svc: u64 = manifest.caps_to_svc_mask(req_caps)
+    let i: u64 = 0u64
+    while i < all_svcs.len() {
+        let sname: str = all_svcs[i]
+        let sbit: u64 = manifest.svc_bit_from_name(sname) ?? 0u64
+        if (allowed_mask & sbit) != 0u64 {
+            permitted.push(sname.clone())
+            let (always, alts) = dh_service_grant_caps(sbit)
+            grants.push(HookServiceGrant {
+                service: sname.clone()
+                always_granted: always
+                granted_by_any: move alts
+                granted_by_required_caps: (req_svc & sbit) != 0u64
+            })
+        } else {
+            denied.push(sname.clone())
+        }
+        i += 1u64
+    }
+}
+
+priv fn dh_find_schema_hook(schema: wire.AbiSchema, bit: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < schema.hooks.len() {
+        if schema.hooks[i].bit.to_u32() == bit {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn docs_build_hook_catalog() -> Vec<HookDocEntry> {
+    let mc_code: u32 = wire.HOST_STATUS_MC_VERSION
+    let target_mc: str = dh_format_mc_code(mc_code)
+    let schema: wire.AbiSchema = wire.canonical_abi_schema()
+    let wired_canon: u64 = manifest.host_dispatched_hooks_mask(mc_code)
+    let wired_ext: u64 = manifest.host_dispatched_ext_hooks_mask(mc_code)
+    let all_svcs: Vec<str> = manifest.cap_service_names(manifest.CAP_ENGINE_MASK)
+    let total: u64 = (manifest.HOOK_COUNT + manifest.EXT_HOOK_COUNT).to_u64()
+    let out: Vec<HookDocEntry> = Vec.with_capacity<HookDocEntry>(total)
+
+    let bit: u32 = 0u32
+    while bit < manifest.HOOK_COUNT {
+        let hmask: u64 = 1u64 << bit.to_u64()
+        let name: str = manifest.hook_name(bit)
+        let cb: str = manifest.hook_fn_name(bit)
+        let cname: str = manifest.hook_const_name(bit)
+        let sc_name: str = ""
+        let leg_name: str = ""
+        let doc: str = ""
+        if dh_find_schema_hook(schema, bit) is .Some(si) {
+            sc_name = schema.hooks[si].name.clone()
+            leg_name = schema.hooks[si].legacy_alias.clone()
+            doc = schema.hooks[si].doc.clone()
+        }
+        let domain: str = mpf_hook_side_label(
+            (hmask & manifest.HOOK_SERVER_MASK) != 0u64 && (hmask & manifest.HOOK_SHARED_MASK) == 0u64,
+            (hmask & manifest.HOOK_CLIENT_MASK) != 0u64 && (hmask & manifest.HOOK_SHARED_MASK) == 0u64,
+        )
+        let dispatched: bool = (wired_canon & hmask) != 0u64
+        let status: str = wire.host_status_name(if dispatched { .Wired } else { .SimOnly })
+        let req_mask: u64 = manifest.hook_required_caps(bit)
+        let req_caps: Vec<str> = dh_cap_dot_names(req_mask)
+        let allowed_mask: u64 = manifest.hook_allowed_svc_mask(hmask)
+        let permitted: Vec<str> = Vec.new<str>()
+        let denied: Vec<str> = Vec.new<str>()
+        let grants: Vec<HookServiceGrant> = Vec.new<HookServiceGrant>()
+        dh_build_service_lists(all_svcs, allowed_mask, req_mask, mut permitted, mut denied, mut grants)
+        let tw_fn: str = manifest.terrain_worker_fn_name(bit)
+        out.push(HookDocEntry {
+            name: name.clone()
+            dot_name: ".${name}"
+            const_name: move cname
+            schema_const_name: move sc_name
+            legacy_const_name: move leg_name
+            kind: "canonical"
+            bit: bit
+            callback: cb.clone()
+            params: ""
+            param_count: 0u32
+            return_type: "()"
+            return_ignored: true
+            signature: "pub fn ${cb}()"
+            example: "pub fn ${cb}() needs { marrow.Core } {}"
+            domain: move domain
+            target_mc: target_mc.clone()
+            host_status: move status
+            host_dispatched: dispatched
+            required_caps_mask: req_mask
+            required_caps: move req_caps
+            allowed_svc_mask: allowed_mask
+            permitted_services: move permitted
+            denied_services: move denied
+            service_grants: move grants
+            worker_callback: move tw_fn
+            doc: move doc
+        })
+        bit += 1u32
+    }
+
+    let ebit: u32 = 0u32
+    while ebit < manifest.EXT_HOOK_COUNT {
+        let emask: u64 = 1u64 << ebit.to_u64()
+        let name: str = manifest.ext_hook_name(ebit)
+        let cb: str = manifest.ext_hook_fn_name(ebit)
+        let cname: str = dh_ext_const_name_from_fn(cb)
+        let params: str = manifest.ext_hook_param_sig(ebit)
+        let pcount: u32 = if params.len() == 0u64 { 0u32 } else { 1u32 }
+        let is_mr: bool = emask == manifest.EXT_HOOK_MONSTER_PREVENTS_REST
+        let ret_ty: str = if is_mr { "bool" } else { "()" }
+        let sig: str = if is_mr { "pub fn ${cb}(${params}) -> bool" } else { "pub fn ${cb}(${params})" }
+        let ex: str = if is_mr { "pub fn ${cb}(${params}) -> bool { ev.prevents }" } else { "pub fn ${cb}(${params}) {}" }
+        let domain: str = mpf_hook_side_label(
+            (emask & manifest.EXT_HOOK_SERVER_MASK) != 0u64,
+            (emask & manifest.EXT_HOOK_CLIENT_MASK) != 0u64,
+        )
+        let dispatched: bool = (wired_ext & emask) != 0u64
+        let status: str = wire.host_status_name(if dispatched { .Wired } else { .SimOnly })
+        let req_mask: u64 = manifest.ext_hook_required_caps(ebit)
+        let req_caps: Vec<str> = dh_cap_dot_names(req_mask)
+        let allowed_mask: u64 = manifest.ext_hook_allowed_svc_mask(emask)
+        let permitted: Vec<str> = Vec.new<str>()
+        let denied: Vec<str> = Vec.new<str>()
+        let grants: Vec<HookServiceGrant> = Vec.new<HookServiceGrant>()
+        dh_build_service_lists(all_svcs, allowed_mask, req_mask, mut permitted, mut denied, mut grants)
+        out.push(HookDocEntry {
+            name: name.clone()
+            dot_name: ".${name}"
+            const_name: move cname
+            schema_const_name: ""
+            legacy_const_name: ""
+            kind: "extended"
+            bit: ebit
+            callback: move cb
+            params: move params
+            param_count: pcount
+            return_type: move ret_ty
+            return_ignored: !is_mr
+            signature: move sig
+            example: move ex
+            domain: move domain
+            target_mc: target_mc.clone()
+            host_status: move status
+            host_dispatched: dispatched
+            required_caps_mask: req_mask
+            required_caps: move req_caps
+            allowed_svc_mask: allowed_mask
+            permitted_services: move permitted
+            denied_services: move denied
+            service_grants: move grants
+            worker_callback: ""
+            doc: ""
+        })
+        ebit += 1u32
+    }
+    out
+}
+
+/// Resolves a hook query by canonical name, dot name, constant name,
+/// serial callback, parallel worker callback, or `manifest.hook_from_name` alias.
+priv fn docs_lookup_hook(catalog: Vec<HookDocEntry>, raw_query: str) -> Option<(u64, str)> {
+    let q: str = raw_query.trim()
+    if q.len() == 0u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < catalog.len() {
+        if catalog[i].name == q {
+            return .Some((i, "name"))
+        }
+        if catalog[i].dot_name == q {
+            return .Some((i, "dot_name"))
+        }
+        if catalog[i].const_name == q
+            || (catalog[i].schema_const_name.len() > 0u64 && catalog[i].schema_const_name == q)
+            || (catalog[i].legacy_const_name.len() > 0u64 && catalog[i].legacy_const_name == q)
+        {
+            return .Some((i, "const_name"))
+        }
+        if catalog[i].callback == q {
+            return .Some((i, "callback"))
+        }
+        if catalog[i].worker_callback.len() > 0u64 && catalog[i].worker_callback == q {
+            return .Some((i, "parallel_worker"))
+        }
+        i += 1u64
+    }
+    if manifest.hook_from_name(q) is .Some(hmask) {
+        let j: u64 = 0u64
+        while j < catalog.len() {
+            if catalog[j].kind == "canonical" && (1u64 << catalog[j].bit.to_u64()) == hmask {
+                return .Some((j, "alias"))
+            }
+            j += 1u64
+        }
+    }
+    .None
+}
+
+priv fn dh_push_grant_json(mut b: std.bytes.Bytes, g: HookServiceGrant) {
+    b.push_str("{\"service\":")
+    json_push_str(mut b, g.service)
+    b.push_str(",\"always_granted\":")
+    b.push_str(if g.always_granted { "true" } else { "false" })
+    b.push_str(",\"granted_by_any\":")
+    fuse_json_push_str_array(mut b, g.granted_by_any)
+    b.push_str(",\"granted_by_required_caps\":")
+    b.push_str(if g.granted_by_required_caps { "true" } else { "false" })
+    b.push_byte('}')
+}
+
+priv fn dh_push_entry_json(mut b: std.bytes.Bytes, e: HookDocEntry) {
+    b.push_str("{\"name\":")
+    json_push_str(mut b, e.name)
+    b.push_str(",\"dot_name\":")
+    json_push_str(mut b, e.dot_name)
+    b.push_str(",\"const_name\":")
+    json_push_str(mut b, e.const_name)
+    b.push_str(",\"kind\":")
+    json_push_str(mut b, e.kind)
+    b.push_str(",\"bit\":")
+    b.push_u64(e.bit.to_u64())
+    b.push_str(",\"callback\":")
+    json_push_str(mut b, e.callback)
+    b.push_str(",\"params\":")
+    json_push_str(mut b, e.params)
+    b.push_str(",\"param_count\":")
+    b.push_u64(e.param_count.to_u64())
+    b.push_str(",\"return_type\":")
+    json_push_str(mut b, e.return_type)
+    b.push_str(",\"return_ignored\":")
+    b.push_str(if e.return_ignored { "true" } else { "false" })
+    b.push_str(",\"signature\":")
+    json_push_str(mut b, e.signature)
+    b.push_str(",\"example\":")
+    json_push_str(mut b, e.example)
+    b.push_str(",\"domain\":")
+    json_push_str(mut b, e.domain)
+    b.push_str(",\"target_mc\":")
+    json_push_str(mut b, e.target_mc)
+    b.push_str(",\"host_status\":")
+    json_push_str(mut b, e.host_status)
+    b.push_str(",\"host_dispatched\":")
+    b.push_str(if e.host_dispatched { "true" } else { "false" })
+    b.push_str(",\"required_caps\":")
+    fuse_json_push_str_array(mut b, e.required_caps)
+    b.push_str(",\"permitted_services\":")
+    fuse_json_push_str_array(mut b, e.permitted_services)
+    b.push_str(",\"denied_services\":")
+    fuse_json_push_str_array(mut b, e.denied_services)
+    b.push_str(",\"service_grants\":[")
+    let gi: u64 = 0u64
+    while gi < e.service_grants.len() {
+        if gi > 0u64 { b.push_byte(',') }
+        dh_push_grant_json(mut b, e.service_grants[gi])
+        gi += 1u64
+    }
+    b.push_str("],\"parallel_worker\":")
+    if e.worker_callback.len() > 0u64 {
+        let wf: str = e.worker_callback
+        let wsig: str = "pub fn ${wf}(ctx: marrow.TerrainWorkerContext) needs { marrow.TerrainWorker }"
+        let wex: str = "${wsig} {}"
+        b.push_str("{\"manifest_flag\":\"parallel_terrain: true\",\"callback\":")
+        json_push_str(mut b, wf)
+        b.push_str(",\"params\":\"ctx: marrow.TerrainWorkerContext\",\"param_count\":1,\"return_type\":\"()\",\"return_ignored\":true,\"signature\":")
+        json_push_str(mut b, wsig)
+        b.push_str(",\"example\":")
+        json_push_str(mut b, wex)
+        b.push_str(",\"permitted_services\":[\"marrow.TerrainWorker\"],\"restriction\":")
+        json_push_str(mut b, DOCS_HOOK_WORKER_RESTRICTION)
+        b.push_byte('}')
+    } else {
+        b.push_str("null")
+    }
+    b.push_str(",\"doc\":")
+    json_push_str(mut b, e.doc)
+    b.push_byte('}')
+}
+
+priv fn dh_join_csv(items: Vec<str>, empty_label: str) -> str {
+    if items.len() == 0u64 {
+        return empty_label.clone()
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0u64
+    while i < items.len() {
+        if i > 0u64 { b.push_str(", ") }
+        b.push_str(items[i])
+        i += 1u64
+    }
+    bytes_to_str_lossy(b)
+}
+
+priv fn docs_format_hook_json(e: HookDocEntry, query: str, matched_as: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("{\"ok\":true,\"target_mc\":")
+    json_push_str(mut b, e.target_mc)
+    b.push_str(",\"query\":")
+    json_push_str(mut b, query)
+    b.push_str(",\"matched_as\":")
+    json_push_str(mut b, matched_as)
+    b.push_str(",\"service_note\":")
+    json_push_str(mut b, DOCS_HOOK_SERVICE_NOTE)
+    b.push_str(",\"hook\":")
+    dh_push_entry_json(mut b, e)
+    b.push_byte('}')
+    bytes_to_str_lossy(b)
+}
+
+priv fn docs_format_hook_list_json(catalog: Vec<HookDocEntry>) -> str {
+    let target_mc: str = dh_format_mc_code(wire.HOST_STATUS_MC_VERSION)
+    let all_svcs: Vec<str> = manifest.cap_service_names(manifest.CAP_ENGINE_MASK)
+    let wired: u64 = 0u64
+    let sim_only: u64 = 0u64
+    let ci: u64 = 0u64
+    while ci < catalog.len() {
+        if catalog[ci].host_dispatched { wired += 1u64 } else { sim_only += 1u64 }
+        ci += 1u64
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(catalog.len() * 1024u64)
+    b.push_str("{\"ok\":true,\"target_mc\":")
+    json_push_str(mut b, target_mc)
+    b.push_str(",\"canonical_count\":")
+    b.push_u64(manifest.HOOK_COUNT.to_u64())
+    b.push_str(",\"extended_count\":")
+    b.push_u64(manifest.EXT_HOOK_COUNT.to_u64())
+    b.push_str(",\"total_count\":")
+    b.push_u64(catalog.len())
+    b.push_str(",\"wired_count\":")
+    b.push_u64(wired)
+    b.push_str(",\"sim_only_count\":")
+    b.push_u64(sim_only)
+    b.push_str(",\"service_count\":")
+    b.push_u64(all_svcs.len())
+    b.push_str(",\"service_note\":")
+    json_push_str(mut b, DOCS_HOOK_SERVICE_NOTE)
+    b.push_str(",\"services\":[")
+    let si: u64 = 0u64
+    while si < all_svcs.len() {
+        if si > 0u64 { b.push_byte(',') }
+        let sname: str = all_svcs[si]
+        let sbit: u64 = manifest.svc_bit_from_name(sname) ?? 0u64
+        let (always, alts) = dh_service_grant_caps(sbit)
+        b.push_str("{\"service\":")
+        json_push_str(mut b, sname)
+        b.push_str(",\"always_granted\":")
+        b.push_str(if always { "true" } else { "false" })
+        b.push_str(",\"granted_by_any\":")
+        fuse_json_push_str_array(mut b, alts)
+        b.push_byte('}')
+        si += 1u64
+    }
+    b.push_str("],\"hooks\":[")
+    let i: u64 = 0u64
+    while i < catalog.len() {
+        if i > 0u64 { b.push_byte(',') }
+        dh_push_entry_json(mut b, catalog[i])
+        i += 1u64
+    }
+    b.push_str("]}")
+    bytes_to_str_lossy(b)
+}
+
+priv fn run_docs_hook(query: str, as_json: bool) -> u8 needs { std.sys.Stdio } {
+    let catalog: Vec<HookDocEntry> = docs_build_hook_catalog()
+    let .Some((idx, matched_as)) = docs_lookup_hook(catalog, query) else {
+        cli_err_out(as_json, "unknown hook '${query}' (run 'marrow docs --list-hooks' to list all hooks)")
+        return 1u8
+    }
+    if as_json {
+        out_line(docs_format_hook_json(catalog[idx], query, matched_as))
+        return 0u8
+    }
+    let e: HookDocEntry = catalog[idx]
+    out_line("${e.dot_name} (${e.kind} bit ${e.bit}, ${e.const_name})")
+    if e.doc.len() > 0u64 {
+        out_line("  summary:       ${e.doc}")
+    }
+    out_line("  domain:        ${e.domain}")
+    out_line("  host status:   ${e.host_status} (MC ${e.target_mc})")
+    out_line("  signature:     ${e.signature}")
+    let ret_note: str = if e.return_ignored { "${e.return_type} (return value ignored by dispatch)" } else { e.return_type.clone() }
+    out_line("  return:        ${ret_note}")
+    out_line("  example:       ${e.example}")
+    out_line("  required caps: ${dh_join_csv(e.required_caps, "none")}")
+    out_line("  permitted services (${e.permitted_services.len()}):")
+    let gi: u64 = 0u64
+    while gi < e.service_grants.len() {
+        let g: HookServiceGrant = e.service_grants[gi]
+        let via: str = if g.always_granted {
+            "always granted"
+        } else {
+            let alts: str = dh_join_csv(g.granted_by_any, "none")
+            if g.granted_by_required_caps { "any of ${alts} (satisfied by required caps)" } else { "any of ${alts}" }
+        }
+        out_line("    - ${g.service}: ${via}")
+        gi += 1u64
+    }
+    if e.denied_services.len() > 0u64 {
+        out_line("  denied services: ${dh_join_csv(e.denied_services, "none")}")
+    }
+    if e.worker_callback.len() > 0u64 {
+        out_line("  parallel worker (parallel_terrain: true):")
+        out_line("    signature:   pub fn ${e.worker_callback}(ctx: marrow.TerrainWorkerContext) needs { marrow.TerrainWorker }")
+        out_line("    example:     pub fn ${e.worker_callback}(ctx: marrow.TerrainWorkerContext) needs { marrow.TerrainWorker } {}")
+        out_line("    services:    marrow.TerrainWorker only")
+        out_line("    note:        ${DOCS_HOOK_WORKER_RESTRICTION}")
+    }
+    out_line("  note:          ${DOCS_HOOK_SERVICE_NOTE}")
+    0u8
+}
+
+priv fn run_docs_list_hooks(as_json: bool) -> u8 needs { std.sys.Stdio } {
+    let catalog: Vec<HookDocEntry> = docs_build_hook_catalog()
+    if as_json {
+        out_line(docs_format_hook_list_json(catalog))
+        return 0u8
+    }
+    let target_mc: str = dh_format_mc_code(wire.HOST_STATUS_MC_VERSION)
+    out_line("hooks (MC ${target_mc}): ${manifest.HOOK_COUNT} canonical, ${manifest.EXT_HOOK_COUNT} extended (${catalog.len()} total)")
+    let i: u64 = 0u64
+    while i < catalog.len() {
+        let e: HookDocEntry = catalog[i]
+        let caps_s: str = dh_join_csv(e.required_caps, "none")
+        let wk_s: str = if e.worker_callback.len() > 0u64 { "  worker=${e.worker_callback}" } else { "" }
+        out_line("  ${e.dot_name}  [${e.kind}:${e.bit}]  ${e.domain}  ${e.host_status}  caps=${caps_s}  ${e.signature}${wk_s}")
+        i += 1u64
+    }
+    0u8
+}
+
+test "docs_hooks_catalog_matches_preflight_and_cli_issue_2322" {
+    let catalog: Vec<HookDocEntry> = docs_build_hook_catalog()
+    assert manifest.HOOK_COUNT == 57u32
+    assert manifest.EXT_HOOK_COUNT == 45u32
+    assert catalog.len() == 102u64
+
+    let all_svcs: Vec<str> = manifest.cap_service_names(manifest.CAP_ENGINE_MASK)
+    assert all_svcs.len() == 17u64
+
+    // 1. Cross-check every (hook, service) pair (102 * 17 = 1,734) and every single-cap grant
+    //    directly against `mpf_check_hook_needs` (the exact preflight function).
+    let canon_seen: u64 = 0u64
+    let ext_seen: u64 = 0u64
+    let worker_seen: u64 = 0u64
+    let hi: u64 = 0u64
+    while hi < catalog.len() {
+        let e: HookDocEntry = catalog[hi]
+        let is_canon: bool = e.kind == "canonical"
+        if is_canon { canon_seen += 1u64 } else { ext_seen += 1u64 }
+        if e.worker_callback.len() > 0u64 { worker_seen += 1u64 }
+        assert e.target_mc == "26.4.1"
+        assert e.permitted_services.len() + e.denied_services.len() == 17u64
+        assert e.service_grants.len() == e.permitted_services.len()
+
+        let hmask: u64 = 1u64 << e.bit.to_u64()
+        let allowed_side: u64 = if is_canon {
+            manifest.hook_allowed_svc_mask(hmask)
+        } else {
+            manifest.ext_hook_allowed_svc_mask(hmask)
+        }
+        assert e.allowed_svc_mask == allowed_side
+        let full_dispatched: u64 = if is_canon {
+            manifest.caps_to_svc_mask_for_hook(manifest.CAP_ENGINE_MASK, hmask)
+        } else {
+            manifest.caps_to_svc_mask_for_ext_hook(manifest.CAP_ENGINE_MASK, hmask)
+        }
+        let req_dispatched: u64 = if is_canon {
+            manifest.caps_to_svc_mask_for_hook(e.required_caps_mask, hmask)
+        } else {
+            manifest.caps_to_svc_mask_for_ext_hook(e.required_caps_mask, hmask)
+        }
+
+        // Every permitted service is accepted with all engine caps; matches granted_by_required_caps
+        // when only required_caps are set; and each listed grant alternative unlocks it alone.
+        let gi: u64 = 0u64
+        while gi < e.service_grants.len() {
+            let g: HookServiceGrant = e.service_grants[gi]
+            assert mpf_check_hook_needs("lib.blood", 1u64, e.callback, e.name, e.domain, [g.service.clone()], allowed_side, full_dispatched, "demo", "marrow.blood") is .Ok
+            let req_ok: bool = mpf_check_hook_needs("lib.blood", 1u64, e.callback, e.name, e.domain, [g.service.clone()], allowed_side, req_dispatched, "demo", "marrow.blood") is .Ok
+            assert req_ok == g.granted_by_required_caps
+            if g.always_granted {
+                assert g.granted_by_any.len() == 0u64
+            } else {
+                assert g.granted_by_any.len() >= 1u64
+                let ai: u64 = 0u64
+                while ai < g.granted_by_any.len() {
+                    let .Some(cm) = manifest.cap_from_name(g.granted_by_any[ai]) else { assert false; return }
+                    let one_disp: u64 = if is_canon {
+                        manifest.caps_to_svc_mask_for_hook(cm, hmask)
+                    } else {
+                        manifest.caps_to_svc_mask_for_ext_hook(cm, hmask)
+                    }
+                    assert mpf_check_hook_needs("lib.blood", 1u64, e.callback, e.name, e.domain, [g.service.clone()], allowed_side, one_disp, "demo", "marrow.blood") is .Ok
+                    ai += 1u64
+                }
+            }
+            gi += 1u64
+        }
+
+        // Every denied service is rejected by preflight even when all engine caps are granted.
+        let di: u64 = 0u64
+        while di < e.denied_services.len() {
+            let ds: str = e.denied_services[di]
+            assert mpf_check_hook_needs("lib.blood", 1u64, e.callback, e.name, e.domain, [ds.clone()], allowed_side, full_dispatched, "demo", "marrow.blood") is .Err
+            di += 1u64
+        }
+        hi += 1u64
+    }
+    assert canon_seen == 57u64 && ext_seen == 45u64 && worker_seen == 4u64
+
+    // 2. Verify Save (via .WorldWrite or .Save) and Data (4 alternatives) and MonsterPreventsRest -> bool.
+    let (save_always, save_alts) = dh_service_grant_caps(manifest.SVC_BIT_SAVE)
+    assert !save_always && save_alts.len() == 2u64
+    assert save_alts[0u64] == ".WorldWrite" && save_alts[1u64] == ".Save"
+    let (data_always, data_alts) = dh_service_grant_caps(manifest.SVC_BIT_DATA)
+    assert !data_always && data_alts.len() == 4u64
+    let .Some((mr_idx, _)) = docs_lookup_hook(catalog, "EXT_HOOK_MONSTER_PREVENTS_REST") else { assert false; return }
+    assert catalog[mr_idx].return_type == "bool" && !catalog[mr_idx].return_ignored
+    assert catalog[mr_idx].signature.ends_with("-> bool")
+
+    // 3. CLI tests: --hook (all lookup forms), --list-hooks, human & --json, and early --json errors.
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        for q in ["ChunkNoiseBiomes", ".ChunkNoiseBiomes", "HOOK_CHUNK_NOISE_BIOMES", "on_chunk_noise_biomes", "on_chunk_noise_biomes_worker"] {
+            assert cmd_docs(["docs", "--hook", q.clone(), "--json"]) == 0u8
+            let j: str = install_capture_take(out_cap)
+            assert install_capture_take(err_cap).len() == 0u64
+            assert_valid_json_str(j)
+            assert j.contains("\"ok\":true")
+            assert j.contains("\"name\":\"ChunkNoiseBiomes\"")
+            assert j.contains("\"dot_name\":\".ChunkNoiseBiomes\"")
+            assert j.contains("\"on_chunk_noise_biomes_worker\"")
+            assert j.contains("\"marrow.TerrainWorker\"")
+            assert j.contains("\"target_mc\":\"26.4.1\"")
+        }
+
+        // Human-readable --hook and --list-hooks.
+        assert cmd_docs(["docs", "--hook", "ChunkNoiseBiomes"]) == 0u8
+        let ht: str = install_capture_take(out_cap)
+        assert ht.contains(".ChunkNoiseBiomes") && ht.contains("on_chunk_noise_biomes_worker") && ht.contains("marrow.TerrainWorker only")
+        assert install_capture_take(err_cap).len() == 0u64
+
+        assert cmd_docs(["docs", "--list-hooks", "--json"]) == 0u8
+        let lj: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(lj)
+        assert lj.contains("\"canonical_count\":57") && lj.contains("\"extended_count\":45")
+        assert lj.contains("\"total_count\":102") && lj.contains("\"service_count\":17")
+
+        assert cmd_docs(["docs", "--list-hooks"]) == 0u8
+        let lt: str = install_capture_take(out_cap)
+        assert lt.contains("57 canonical, 45 extended (102 total)") && lt.contains(".ChunkNoiseBiomes")
+
+        // Unknown hook (both leading and trailing --json) -> exit 1, single JSON error on stdout.
+        assert cmd_docs(["docs", "--hook", "NoSuchHook", "--json"]) == 1u8
+        let uj: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(uj)
+        assert uj.starts_with("{\"ok\":false,\"error\":") && uj.contains("unknown hook")
+
+        // Missing value and conflicting flags -> exit 2, single JSON error on stdout.
+        assert cmd_docs(["docs", "--hook", "--json"]) == 2u8
+        let mv: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(mv)
+        assert mv.contains("--hook requires a value")
+
+        assert cmd_docs(["docs", "--json", "--hook"]) == 2u8
+        let mv2: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(mv2)
+        assert mv2.contains("--hook requires a value")
+
+        assert cmd_docs(["docs", "--hook", "Init", "--list-hooks", "--json"]) == 2u8
+        let c1: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(c1)
+        assert c1.contains("cannot be combined")
+
+        assert cmd_docs(["docs", "--verify", "--list-hooks", "--json"]) == 2u8
+        let c2: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(c2)
+        assert c2.contains("--verify cannot be combined")
+
+        assert cmd_docs(["docs", "--hook", "Init", "--symbol", "Core", "--json"]) == 2u8
+        let c3: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap).len() == 0u64
+        assert_valid_json_str(c3)
+        assert c3.contains("cannot be combined")
+    }
+}
