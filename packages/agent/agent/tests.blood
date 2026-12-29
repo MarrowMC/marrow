@@ -4460,3 +4460,164 @@ test "issue_2031_sync_step_budget_from_host_and_wait_timeout_while_held" {
     sync_step_budget_from_host(mut srv, 0u32)
     assert srv.clock_mode == .Wall && srv.step_budget == 0u32
 }
+
+
+priv fn st_raw_field(body: str, k0: str, k1: str, k2: str) -> str {
+    let raw: [u8] = body
+    try {
+        let c: std.json.Cursor = std.json.Cursor.new(raw).field(k0)?
+        if k1.len() > 0u64 {
+            c = c.field(k1)?
+        }
+        if k2.len() > 0u64 {
+            c = c.field(k2)?
+        }
+        copy_slice_to_str(trim_json_ws_slice(c.raw()?))
+    } catch {
+        std.json.Bad { .. } => "<missing>",
+    }
+}
+
+priv fn assert_motion_matches_full(motion: str, full: str, has_client: bool, has_client_player: bool, has_server: bool, has_server_player: bool) {
+    assert st_raw_field(motion, "frame", "", "") == st_raw_field(full, "frame", "", "")
+    assert st_raw_field(motion, "failed_mods", "", "") == st_raw_field(full, "failed_mods", "", "")
+    assert st_raw_field(motion, "trap_count", "", "") == st_raw_field(full, "trap_count", "", "")
+    assert st_raw_field(motion, "teleport_pending", "", "") == st_raw_field(full, "teleport_pending", "", "")
+    assert st_raw_field(motion, "dropped_commands", "", "") == st_raw_field(full, "dropped_commands", "", "")
+    if !has_client {
+        assert st_raw_field(motion, "client", "", "") == "null"
+    } else {
+        assert st_raw_field(motion, "client", "ready", "") == st_raw_field(full, "client", "ready", "")
+        assert st_raw_field(motion, "client", "screen_class", "") == st_raw_field(full, "client", "screen_class", "")
+        assert st_raw_field(motion, "client", "marrow_screen_open", "") == st_raw_field(full, "client", "marrow_screen_open", "")
+        if !has_client_player {
+            assert st_raw_field(motion, "client", "player", "") == "null"
+        } else {
+            assert st_raw_field(motion, "client", "player", "pos") == st_raw_field(full, "client", "player", "pos")
+            assert st_raw_field(motion, "client", "player", "eye_height") == st_raw_field(full, "client", "player", "eye_height")
+            assert st_raw_field(motion, "client", "player", "yaw") == st_raw_field(full, "client", "player", "yaw")
+            assert st_raw_field(motion, "client", "player", "pitch") == st_raw_field(full, "client", "player", "pitch")
+        }
+    }
+    if !has_server {
+        assert st_raw_field(motion, "server", "", "") == "null"
+    } else {
+        assert st_raw_field(motion, "server", "tick", "") == st_raw_field(full, "server", "tick", "")
+        if !has_server_player {
+            assert st_raw_field(motion, "server", "player", "") == "null"
+        } else {
+            assert st_raw_field(motion, "server", "player", "alive") == st_raw_field(full, "server", "player", "alive")
+            assert st_raw_field(motion, "server", "player", "health") == st_raw_field(full, "server", "player", "health")
+            assert st_raw_field(motion, "server", "player", "pos") == st_raw_field(full, "server", "player", "pos")
+        }
+    }
+}
+
+test "state_view_motion_parity_cases_and_validation" {
+    let port: u32 = 42304u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    srv.ready = true
+    srv.failed_mods = 1u32
+    srv.traps.total_traps = 3u32
+    set_ring_counters(mut srv, 7u64, 0u64)
+    let frame: wire.HostFrame = make_frame()
+    wire.put_u64_le(mut frame.bytes, wire.HF_FRAME_INDEX, 420u64)
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // Auth & firewall unchanged (401 bad/missing token, 403 Origin, 405 POST).
+    let r_401: Vec<u8> = make_req("GET", "/state?view=motion", port, "deadbeef", "", "")
+    assert split_resp(dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, r_401.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 401u16
+    let r_403: Vec<u8> = make_req("GET", "/state?view=motion", port, TEST_TOKEN, "Origin: https://evil.example\r\n", "")
+    assert split_resp(dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, r_403.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 403u16
+    let (c_405, _) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/state?view=motion", 0u64, "{}")
+    assert c_405 == 405u16
+
+    // Unknown, empty, and duplicate view -> 400 {"error":"bad_query"}.
+    let bad_qs: Vec<str> = [
+        "/state?view=bogus",
+        "/state?view=MOTION",
+        "/state?view=",
+        "/state?view",
+        "/state?view=motion&view=full",
+        "/state?view=motion&view=motion",
+        "/state?view=full&view=",
+    ]
+    let bi: u64 = 0u64
+    while bi < bad_qs.len() {
+        let (cb, bb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", bad_qs[bi], 0u64, "")
+        assert cb == 400u16 && bb == "{\"error\":\"bad_query\"}"
+        bi += 1u64
+    }
+
+    // 1. Neither client nor server published -> both null; view=full is byte-identical to default.
+    let (cf0, bf0) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 10u64, "")
+    let (cfa0, bfa0) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=full", 10u64, "")
+    let (cm0, bm0) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=motion", 10u64, "")
+    assert cf0 == 200u16 && cfa0 == 200u16 && cm0 == 200u16
+    assert bfa0 == bf0
+    assert_motion_matches_full(bm0, bf0, false, false, false, false)
+
+    // 2. Client-only snapshot.
+    let client_live: str = "{\"ready\":true,\"client_loaded\":true,\"screen_class\":null,\"overlay_class\":null,\"marrow_screen_open\":false,\"screen_widgets\":[{\"id\":\"w1\"}],\"menu\":{\"slots\":[1,2,3]},\"player\":{\"pos\":[12.25,64.0,-8.5],\"eye_height\":1.62,\"yaw\":-45.5,\"pitch\":12.125,\"selected_slot\":2,\"carried\":{\"id\":\"minecraft:air\",\"count\":0}}}"
+    assert set_client_state_json(mut srv, client_live)
+    let (_, bf_c) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 20u64, "")
+    let (cm_c, bm_c) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=motion", 20u64, "")
+    assert cm_c == 200u16
+    assert_motion_matches_full(bm_c, bf_c, true, true, false, false)
+
+    // 3. Server-only snapshot (dedicated server).
+    assert set_client_state_json(mut srv, "")
+    let server_live: str = "{\"level_id\":\"world\",\"tick\":9876,\"player_count\":2,\"player\":{\"name\":\"Steve\",\"uuid\":\"00000000-0000-0000-0000-000000000001\",\"driver_player\":false,\"alive\":true,\"pos\":[12.0,64.0,-8.0],\"health\":18.5,\"client_loaded\":true,\"teleport_pending\":true,\"inventory\":[{\"slot\":0,\"id\":\"minecraft:stone\",\"count\":64}],\"open_menu\":{\"id\":\"inv\"}},\"players\":[{\"name\":\"Steve\",\"uuid\":\"00000000-0000-0000-0000-000000000001\",\"driver_player\":false,\"alive\":true,\"pos\":[12.0,64.0,-8.0],\"health\":18.5,\"client_loaded\":true,\"teleport_pending\":true,\"inventory\":[],\"open_menu\":null},{\"name\":\"Bob\",\"uuid\":\"00000000-0000-0000-0000-000000000002\",\"driver_player\":true,\"alive\":false,\"pos\":[-3.5,70.25,19.75],\"health\":0.0,\"client_loaded\":true,\"teleport_pending\":false,\"inventory\":[],\"open_menu\":null}],\"dropped_items\":[]}"
+    assert set_server_state_json(mut srv, server_live)
+    let (_, bf_s) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 30u64, "")
+    let (cm_s, bm_s) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=motion", 30u64, "")
+    assert cm_s == 200u16
+    assert_motion_matches_full(bm_s, bf_s, false, false, true, true)
+    assert st_raw_field(bm_s, "teleport_pending", "", "") == "true"
+
+    // 4. Loading screen (client present with screen_class and player: null; server present with player: null).
+    let client_load: str = "{\"ready\":false,\"client_loaded\":false,\"screen_class\":\"net.minecraft.client.gui.screens.ReceivingLevelScreen\",\"marrow_screen_open\":false,\"player\":null}"
+    let server_empty: str = "{\"level_id\":\"world\",\"tick\":12,\"player_count\":0,\"player\":null,\"players\":[],\"dropped_items\":[]}"
+    assert set_client_state_json(mut srv, client_load)
+    assert set_server_state_json(mut srv, server_empty)
+    let (_, bf_l) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 40u64, "")
+    let (cm_l, bm_l) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=motion", 40u64, "")
+    assert cm_l == 200u16
+    assert_motion_matches_full(bm_l, bf_l, true, false, true, false)
+    assert st_raw_field(bm_l, "client", "screen_class", "") == "\"net.minecraft.client.gui.screens.ReceivingLevelScreen\""
+
+    // 5. Full client + server snapshot (with Marrow screen open): compact & omits inventory/menu/players/abi_schema_hash.
+    let client_open: str = "{\"ready\":true,\"client_loaded\":true,\"screen_class\":\"com.marrow.mc264.MarrowScreen\",\"marrow_screen_open\":true,\"screen_widgets\":[],\"menu\":{\"slots\":[1,2,3]},\"player\":{\"pos\":[12.25,64.0,-8.5],\"eye_height\":1.27,\"yaw\":90.0,\"pitch\":-5.25,\"selected_slot\":0,\"carried\":null}}"
+    assert set_client_state_json(mut srv, client_open)
+    assert set_server_state_json(mut srv, server_live)
+    let (_, bf_all) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state", 50u64, "")
+    let (_, bfa_all) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=full", 50u64, "")
+    let (cm_all, bm_all) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=motion", 50u64, "")
+    assert cm_all == 200u16 && bfa_all == bf_all
+    assert_motion_matches_full(bm_all, bf_all, true, true, true, true)
+    assert bm_all.len() < bf_all.len()
+    assert !bm_all.contains("\"inventory\"")
+    assert !bm_all.contains("\"open_menu\"")
+    assert !bm_all.contains("\"screen_widgets\"")
+    assert !bm_all.contains("\"players\"")
+    assert !bm_all.contains("\"dropped_items\"")
+    assert !bm_all.contains("\"shader_profile\"")
+    assert !bm_all.contains("\"abi_schema_hash\"")
+
+    // 6. Secondary player selection (case-insensitive), missing player (404), and invalid name (400).
+    let (cfb, bfb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?player=bob", 60u64, "")
+    let (cfba, bfba) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?player=bob&view=full", 60u64, "")
+    let (cmb, bmb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=motion&player=bob", 60u64, "")
+    assert cfb == 200u16 && cfba == 200u16 && cmb == 200u16
+    assert bfba == bfb
+    assert_motion_matches_full(bmb, bfb, true, true, true, true)
+    assert st_raw_field(bmb, "server", "player", "alive") == "false"
+    assert st_raw_field(bmb, "server", "player", "health") == "0.0"
+    assert st_raw_field(bmb, "server", "player", "pos") == "[-3.5,70.25,19.75]"
+
+    let (cnf, bnf) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=motion&player=Ghost", 70u64, "")
+    assert cnf == 404u16 && bnf.contains("player_not_found")
+    let (cinv, binv) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/state?view=motion&player=bad!", 70u64, "")
+    assert cinv == 400u16 && binv.contains("invalid_name")
+}

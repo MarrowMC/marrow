@@ -4792,6 +4792,166 @@ priv fn effective_in_world(frame: wire.HostFrame) -> bool {
         || (std.f64.is_finite(cz) && cz != 0.0f64)
 }
 
+@derive(Copy, Eq)
+priv enum StateView {
+    Full,
+    Motion,
+}
+
+@budget(max_heap_allocs: 0)
+priv fn parse_state_view(query: [u8]) -> Option<StateView> {
+    let key: [u8] = "view"
+    let count: u64 = count_query_param_bytes(query, key)
+    if count == 0u64 {
+        return .Some(.Full)
+    }
+    if count > 1u64 {
+        return .None
+    }
+    let .Some(v) = find_query_param_bytes(query, key) else {
+        return .None
+    }
+    if eq_str_bytes("full", v) {
+        .Some(.Full)
+    } else if eq_str_bytes("motion", v) {
+        .Some(.Motion)
+    } else {
+        .None
+    }
+}
+
+priv fn push_json_field_raw_or_null(mut out: std.bytes.Bytes, obj: std.json.Cursor, key: str) {
+    let wrote: bool = try {
+        match obj.get_field(key)? {
+            .Some(fc) => {
+                let rv: [u8] = trim_json_ws_slice(fc.raw()?)
+                if rv.len() == 0u64 {
+                    false
+                } else {
+                    out.push_bytes(rv)
+                    true
+                }
+            },
+            .None => false,
+        }
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if !wrote {
+        out.push_str("null")
+    }
+}
+
+priv fn push_motion_client_json(mut out: std.bytes.Bytes, client_json: str) {
+    if client_json.len() == 0u64 {
+        out.push_str("null")
+        return
+    }
+    let raw: [u8] = client_json
+    let c: std.json.Cursor = std.json.Cursor.new(raw)
+    let is_obj: bool = try { c.kind()? is .Object } catch { std.json.Bad { .. } => false }
+    if !is_obj {
+        out.push_str("null")
+        return
+    }
+    out.push_str("{\"ready\":")
+    push_json_field_raw_or_null(mut out, c, "ready")
+    out.push_str(",\"screen_class\":")
+    push_json_field_raw_or_null(mut out, c, "screen_class")
+    out.push_str(",\"marrow_screen_open\":")
+    push_json_field_raw_or_null(mut out, c, "marrow_screen_open")
+    out.push_str(",\"player\":")
+    let p_opt: Option<std.json.Cursor> = try {
+        match c.get_field("player")? {
+            .Some(pc) => if pc.kind()? is .Object { .Some(pc) } else { .None },
+            .None => .None,
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    match p_opt {
+        .None => out.push_str("null"),
+        .Some(pc) => {
+            out.push_str("{\"pos\":")
+            push_json_field_raw_or_null(mut out, pc, "pos")
+            out.push_str(",\"eye_height\":")
+            push_json_field_raw_or_null(mut out, pc, "eye_height")
+            out.push_str(",\"yaw\":")
+            push_json_field_raw_or_null(mut out, pc, "yaw")
+            out.push_str(",\"pitch\":")
+            push_json_field_raw_or_null(mut out, pc, "pitch")
+            out.push_byte('}')
+        },
+    }
+    out.push_byte('}')
+}
+
+priv fn push_motion_server_json(mut out: std.bytes.Bytes, server_json: str) {
+    if server_json.len() == 0u64 {
+        out.push_str("null")
+        return
+    }
+    let raw: [u8] = server_json
+    let s: std.json.Cursor = std.json.Cursor.new(raw)
+    let is_obj: bool = try { s.kind()? is .Object } catch { std.json.Bad { .. } => false }
+    if !is_obj {
+        out.push_str("null")
+        return
+    }
+    out.push_str("{\"tick\":")
+    push_json_field_raw_or_null(mut out, s, "tick")
+    out.push_str(",\"player\":")
+    let p_opt: Option<std.json.Cursor> = try {
+        match s.get_field("player")? {
+            .Some(pc) => if pc.kind()? is .Object { .Some(pc) } else { .None },
+            .None => .None,
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    match p_opt {
+        .None => out.push_str("null"),
+        .Some(pc) => {
+            out.push_str("{\"alive\":")
+            push_json_field_raw_or_null(mut out, pc, "alive")
+            out.push_str(",\"health\":")
+            push_json_field_raw_or_null(mut out, pc, "health")
+            out.push_str(",\"pos\":")
+            push_json_field_raw_or_null(mut out, pc, "pos")
+            out.push_byte('}')
+        },
+    }
+    out.push_byte('}')
+}
+
+priv fn encode_state_motion_json(
+    srv: AgentServer,
+    frame: wire.HostFrame,
+    include_dropped: bool,
+    server_json: str,
+) -> str {
+    let frame_idx: u64 = wire.get_u64_le(frame.bytes, wire.HF_FRAME_INDEX)
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(320u64)
+    out.push_str("{\"frame\":")
+    push_dec_u64(mut out, frame_idx)
+    out.push_str(",\"failed_mods\":")
+    push_dec_u64(mut out, srv.failed_mods.to_u64())
+    out.push_str(",\"trap_count\":")
+    push_dec_u64(mut out, srv.traps.total_traps.to_u64())
+    out.push_str(",\"teleport_pending\":")
+    out.push_str(if is_teleport_pending(srv) { "true" } else { "false" })
+    if include_dropped || srv.has_ring_counters {
+        out.push_str(",\"dropped_commands\":")
+        push_dec_u64(mut out, srv.dropped_commands)
+    }
+    out.push_str(",\"client\":")
+    push_motion_client_json(mut out, srv.client_state_json)
+    out.push_str(",\"server\":")
+    push_motion_server_json(mut out, server_json)
+    out.push_byte('}')
+    finish_utf8(out)
+}
+
 priv fn encode_state_json(
     srv: AgentServer,
     frame: wire.HostFrame,
@@ -6180,6 +6340,9 @@ priv fn dispatch_http_core(
 
     if eq_str_bytes("/state", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        let .Some(view) = parse_state_view(query) else {
+            return .Reply(build_json_response(400u16, "{\"error\":\"bad_query\"}"))
+        }
         if extract_query_param_raw(query, "player") is .Some(want_player) {
             if !is_valid_driver_player_name(want_player) {
                 return .Reply(build_json_response(400u16, "{\"error\":\"invalid_name\",\"message\":\"player name must be 1..16 ASCII characters matching [A-Za-z0-9_]\"}"))
@@ -6191,9 +6354,17 @@ priv fn dispatch_http_core(
                 nf.push_byte('}')
                 return .Reply(build_json_response(404u16, finish_utf8(nf)))
             }
-            return .Reply(build_json_response(200u16, encode_state_json_with_server(srv, frame, gpu_ctx, include_dropped, rewritten)))
+            let body_json: str = match view {
+                .Full => encode_state_json_with_server(srv, frame, gpu_ctx, include_dropped, rewritten),
+                .Motion => encode_state_motion_json(srv, frame, include_dropped, rewritten),
+            }
+            return .Reply(build_json_response(200u16, body_json))
         }
-        return .Reply(build_json_response(200u16, encode_state_json(srv, frame, gpu_ctx, include_dropped)))
+        let body_json: str = match view {
+            .Full => encode_state_json(srv, frame, gpu_ctx, include_dropped),
+            .Motion => encode_state_motion_json(srv, frame, include_dropped, srv.server_state_json),
+        }
+        return .Reply(build_json_response(200u16, body_json))
     }
     if eq_str_bytes("/tree", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }

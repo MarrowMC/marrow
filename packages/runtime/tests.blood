@@ -6457,6 +6457,15 @@ test "w6_get_state_telemetry_abi_hash_and_dropped_commands" {
             let resp_q2: Vec<u8> = enrich_state_http_response(req_q.view_of(), move resp_q, wire.ABI_SCHEMA_HASH, 99u64)
             assert resp_q2.len() == resp_q_len
 
+            // Compact GET /state?view=motion gets live dropped_commands without injecting abi_schema_hash.
+            let req_m: Vec<u8> = test_http_req("GET", "/state?view=motion", tok, port, "")
+            let .Some(resp_m) = dispatch_agent_http(mut core, mut ctx, 6i32, req_m.view_of()) else {
+                assert false
+                return
+            }
+            let (_hm, bm): (str, str) = test_w6_split_http(resp_m.view_of())
+            assert bm.contains("\"dropped_commands\":2") && !bm.contains("\"abi_schema_hash\"")
+
             // Non-200 and non-/state routes stay untouched.
             let req_401: Vec<u8> = test_http_req("GET", "/state", "wrong", port, "")
             let .Some(resp_401) = dispatch_agent_http(mut core, mut ctx, 4i32, req_401.view_of()) else {

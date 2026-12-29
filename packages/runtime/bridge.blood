@@ -2515,6 +2515,31 @@ priv fn is_get_state_request(raw_req: [u8]) -> bool {
     bytes_starts_with_str(raw_req, "GET /state ") || bytes_starts_with_str(raw_req, "GET /state?")
 }
 
+priv fn is_get_state_motion_request(raw_req: [u8]) -> bool {
+    if !bytes_starts_with_str(raw_req, "GET /state?") {
+        return false
+    }
+    let n: u64 = raw_req.len()
+    let q_start: u64 = 11u64
+    let q_end: u64 = q_start
+    while q_end < n && raw_req[q_end] != ' ' && raw_req[q_end] != 13u8 && raw_req[q_end] != 10u8 {
+        q_end += 1u64
+    }
+    let want: [u8] = "view=motion"
+    let pos: u64 = q_start
+    while pos < q_end {
+        let amp: u64 = pos
+        while amp < q_end && raw_req[amp] != '&' {
+            amp += 1u64
+        }
+        if std.bytes.eq(raw_req[pos..amp], want) {
+            return true
+        }
+        pos = if amp < q_end { amp + 1u64 } else { q_end }
+    }
+    false
+}
+
 priv fn is_http_200_response(resp: [u8]) -> bool {
     bytes_starts_with_str(resp, "HTTP/1.1 200 ") || bytes_starts_with_str(resp, "HTTP/1.0 200 ")
 }
@@ -2833,7 +2858,8 @@ pub fn enrich_state_http_response(
         return resp
     }
     let body: [u8] = raw[body_start..body_end]
-    let has_abi: bool = bytes_contains_str(body, "\"abi_schema_hash\":")
+    let want_abi: bool = !is_get_state_motion_request(raw_req)
+    let has_abi: bool = !want_abi || bytes_contains_str(body, "\"abi_schema_hash\":")
     let has_drop: bool = bytes_contains_str(body, "\"dropped_commands\":")
     if has_abi && has_drop {
         return resp
