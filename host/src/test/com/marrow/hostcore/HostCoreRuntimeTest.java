@@ -3153,15 +3153,18 @@ public final class HostCoreRuntimeTest {
         checkEq(0, tr.getMcId(t3), "i534: t3 gone");
 
         // 5. onInactive emits CLEAR_ALL (retrying on ring-full) and republishes live entries later.
+        check(!new EntityAliasCodec.Tracker(2).needsInactiveClear(), "i3720: empty tracker needs no clear");
+        check(tr.needsInactiveClear(), "i3720: published tracker needs clear");
         check(!tr.onInactive((b, o, l) -> false, buf, 5), "i534: onInactive ring-full");
-        check(tr.isPendingClearAll(), "i534: clear-all stays pending");
+        check(tr.isPendingClearAll() && tr.needsInactiveClear(), "i534: clear-all stays pending");
         sent.clear();
         check(tr.onInactive((b, o, l) -> {
             sent.add(Arrays.copyOfRange(b, o, o + l));
             return true;
         }, buf, 6), "i534: onInactive clear-all sent");
         checkEq(EntityAliasCodec.BATCH_HEADER_BYTES, sent.get(0).length, "i534: 20B clear-all");
-        check(!tr.onInactive((b, o, l) -> { throw new AssertionError("unexpected"); }, buf, 7),
+        check(!tr.needsInactiveClear(), "i3720: idle after clear-all sent");
+        check(!tr.onInactive((b, o, l) -> { throw new AssertionError("unexpected"); }, null, 7),
             "i534: repeated onInactive is idle");
         checkEq(2, tr.pendingCount(), "i534: 2 live bindings queued for reactivation");
         checkEq(1, tr.flush((b, o, l) -> true, buf, 8), "i534: republish on reactivation");

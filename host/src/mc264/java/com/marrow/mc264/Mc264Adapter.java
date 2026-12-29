@@ -527,6 +527,17 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
     private final ArrayList<Entity> mirrorEntities = new ArrayList<>(256);
     private long[] mirrorPassengerLinks = new long[PASSENGER_LINKS_INITIAL_LONGS];
+    /** Clears published transient aliases on an inactive tick without forcing {@link #mirrorBatchBuf()} when idle. */
+    boolean onInactiveTransientAliases(int tick) {
+        if (!transientAliases.needsInactiveClear()) {
+            return false;
+        }
+        if (runtime.entityMirrorRingAddress() == 0L) {
+            return transientAliases.onInactive(null, null, tick);
+        }
+        return transientAliases.onInactive(runtime::publishEntityMirrorBatch, mirrorBatchBuf(), tick);
+    }
+
     private byte[] mirrorBatchBuf;
     private byte[] mirrorBatchBuf() {
         byte[] b = this.mirrorBatchBuf;
@@ -3941,7 +3952,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int seen = 0;
         int queued = 0;
         int pos = MEM1_HEADER_BYTES + MEM1_PLAYER_INV_HEADER_BYTES;
-        byte[] batch = serverInvBatchBuf();
+        byte[] batch = null;
         for (int i = 0; i < pCount; i++) {
             ServerPlayer sp = players.get(i);
             long eid = liveEntityId(sp.getId());
@@ -3964,6 +3975,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             Integer prevGen = serverPlayerInvGens.get(key);
             int nextGen = PlayerInvSync.nextInvGen(prevGen != null ? prevGen.intValue() : 0);
+            if (batch == null) {
+                batch = serverInvBatchBuf();
+            }
             putLe64(batch, pos, eid);
             putLe32(batch, pos + 8, nextGen);
             putLe32(batch, pos + 12, 0);
@@ -16130,11 +16144,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 if (srv != null && !ad.transientAliases.isEmpty()) {
                     ad.transientAliases.prune(id -> isLiveServerEntity(srv, id));
                 }
-                ad.transientAliases.onInactive(
-                    ad.runtime.entityMirrorRingAddress() != 0L ? ad.runtime::publishEntityMirrorBatch : null,
-                    ad.mirrorBatchBuf(),
-                    ad.mirrorTick
-                );
+                ad.onInactiveTransientAliases(ad.mirrorTick);
                 ad.serverItemDetails.onInactive(ad.runtime);
                 ad.serverEntityExtras.onInactive(ad.runtime);
                 if (!ad.serverPlayerInvMeta.isEmpty()) {

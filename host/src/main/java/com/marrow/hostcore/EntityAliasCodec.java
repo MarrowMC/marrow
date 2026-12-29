@@ -318,6 +318,11 @@ public final class EntityAliasCodec {
             hasPending = needClear;
         }
 
+        /** Returns {@code true} when {@link #onInactive} has published aliases or a pending clear-all to handle. */
+        public synchronized boolean needsInactiveClear() {
+            return !published.isEmpty() || pendingClearAll;
+        }
+
         /**
          * Called when entity mirroring becomes inactive. Clears published aliases in the runtime
          * (when {@code sink} is non-null) while keeping live local bindings queued to republish if
