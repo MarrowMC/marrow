@@ -659,7 +659,9 @@ test "query, region, and key name parsing" {
     assert parse_key_name("F12") == .Some(301u32)
     assert parse_key_name("a") == .Some(65u32)
     assert parse_key_name("NotAKey") is .None
-    assert parse_key_name("F13") is .None
+    assert parse_key_name("F13") == .Some(302u32)
+    assert parse_key_name("F24") == .Some(313u32)
+    assert parse_key_name("F25") is .None
 }
 
 test "region_to_gl_rect converts top-left PNG crop to OpenGL bottom-left" {
@@ -5201,4 +5203,92 @@ test "issue_3384_session_id_scopes_logs_and_dev_events_cursors" {
         let .Some(g2) = generate_agent_session_id() else { assert false; return }
         assert g1.len() == 32u64 && g2.len() == 32u64 && g1 != g2
     }
+}
+
+priv fn check_sdk_key_label_3783(label: str, code: u32) -> bool {
+    is_supported_glfw_key_code(code)
+        && parse_key_name(label) == .Some(code)
+        && parse_action_json("{\"type\":\"key\",\"key\":\"${label}\",\"action\":\"tap\"}").is_some()
+}
+
+test "issue_3783_parse_key_name_accepts_all_117_sdk_keyboard_labels" {
+    let seen: Vec<bool> = Vec.filled<bool>(349u64, false)
+
+    // A..Z (26) and 0..9 (10).
+    for c in 65u32..91u32 {
+        let s: str = std.text.from_scalar(c)
+        assert check_sdk_key_label_3783(s, c)
+        seen[c.to_u64()] = true
+    }
+    for c in 48u32..58u32 {
+        let s: str = std.text.from_scalar(c)
+        assert check_sdk_key_label_3783(s, c)
+        seen[c.to_u64()] = true
+    }
+    // F1..F24 (24) and KP0..KP9 (10).
+    for n in 1u32..25u32 {
+        let code: u32 = 289u32 + n
+        assert check_sdk_key_label_3783("F${n}", code)
+        seen[code.to_u64()] = true
+    }
+    for n in 0u32..10u32 {
+        let code: u32 = 320u32 + n
+        assert check_sdk_key_label_3783("KP${n}", code)
+        assert parse_key_name("kp_${n}") == .Some(code)
+        seen[code.to_u64()] = true
+    }
+    // Remaining 47 named canonical SDK labels from input.format_chord (push_key_label).
+    let named: [(str, u32); 47] = [
+        ("Space", 32u32), ("Apostrophe", 39u32), ("Comma", 44u32), ("Minus", 45u32),
+        ("Period", 46u32), ("Slash", 47u32), ("Semicolon", 59u32), ("Equal", 61u32),
+        ("LeftBracket", 91u32), ("Backslash", 92u32), ("RightBracket", 93u32), ("Grave", 96u32),
+        ("Escape", 256u32), ("Enter", 257u32), ("Tab", 258u32), ("Backspace", 259u32),
+        ("Insert", 260u32), ("Delete", 261u32), ("Right", 262u32), ("Left", 263u32),
+        ("Down", 264u32), ("Up", 265u32), ("PageUp", 266u32), ("PageDown", 267u32),
+        ("Home", 268u32), ("End", 269u32), ("CapsLock", 280u32), ("ScrollLock", 281u32),
+        ("NumLock", 282u32), ("PrintScreen", 283u32), ("Pause", 284u32),
+        ("KPDecimal", 330u32), ("KPDivide", 331u32), ("KPMultiply", 332u32),
+        ("KPSubtract", 333u32), ("KPAdd", 334u32), ("KPEnter", 335u32), ("KPEqual", 336u32),
+        ("LeftShift", 340u32), ("LeftCtrl", 341u32), ("LeftAlt", 342u32), ("LeftSuper", 343u32),
+        ("RightShift", 344u32), ("RightCtrl", 345u32), ("RightAlt", 346u32), ("RightSuper", 347u32),
+        ("Menu", 348u32),
+    ]
+    for (lbl, code) in named {
+        assert check_sdk_key_label_3783(lbl, code)
+        seen[code.to_u64()] = true
+    }
+
+    // Exact bijection with is_supported_glfw_key_code (117/117).
+    let covered: u32 = 0u32
+    for c in 0u32..349u32 {
+        assert seen[c.to_u64()] == is_supported_glfw_key_code(c)
+        if seen[c.to_u64()] { covered += 1u32 }
+    }
+    assert covered == 117u32
+
+    // Snake/kebab/constant aliases, existing shorthands, and binding filter reuse.
+    assert parse_key_name("rightbracket") == .Some(93u32)
+    assert parse_key_name("RIGHT_BRACKET") == .Some(93u32)
+    assert parse_key_name("bracket_right") == .Some(93u32)
+    assert parse_key_name("grave_accent") == .Some(96u32)
+    assert parse_key_name("backquote") == .Some(96u32)
+    assert parse_key_name("quote") == .Some(39u32)
+    assert parse_key_name("kp_enter") == .Some(335u32)
+    let .Some(bf) = parse_binding_key_filter("RightBracket") else { assert false; return }
+    assert bf.key_type == marrow.KEY_TYPE_KEYBOARD && bf.sdk_key == 93i32
+    let .Some(bf_kp) = parse_binding_key_filter("KPEnter") else { assert false; return }
+    assert bf_kp.key_type == marrow.KEY_TYPE_KEYBOARD && bf_kp.sdk_key == 335i32
+
+    // Unmapped keys remain rejected (aligned with InputDpiNormalizer.glfwToSdlScancode).
+    for bad in ["F0", "F25", "World1", "World2", "KP10", "Unbound", "Key 512"] {
+        assert parse_key_name(bad) is .None
+    }
+
+    // Unknown-key 400 message advertises the expanded set.
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41255u32)
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    let (sc, sb) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"key\",\"key\":\"F25\"}")
+    assert sc == 400u16 && sb.contains("f1-f24") && sb.contains("right_bracket") && sb.contains("kp0-kp9") && sb.contains("menu")
 }

@@ -2105,9 +2105,12 @@ priv fn e2e_act_is_valid_key_name(name: str) -> bool {
             fn_num = fn_num * 10u64 + (d - '0').to_u64()
             fi += 1u64
         }
-        if ok_digits && fn_num >= 1u64 && fn_num <= 12u64 {
+        if ok_digits && fn_num >= 1u64 && fn_num <= 24u64 {
             return true
         }
+    }
+    if nlen == 3u64 && nb[0u64] == 'k' && nb[1u64] == 'p' && nb[2u64] >= '0' && nb[2u64] <= '9' {
+        return true
     }
     e2e_act_eq_str_bytes("space", nb)
         || e2e_act_eq_str_bytes("escape", nb) || e2e_act_eq_str_bytes("esc", nb)
@@ -2125,6 +2128,17 @@ priv fn e2e_act_is_valid_key_name(name: str) -> bool {
         || e2e_act_eq_str_bytes("home", nb)
         || e2e_act_eq_str_bytes("end", nb)
         || e2e_act_eq_str_bytes("capslock", nb)
+        || e2e_act_eq_str_bytes("scrolllock", nb)
+        || e2e_act_eq_str_bytes("numlock", nb)
+        || e2e_act_eq_str_bytes("printscreen", nb)
+        || e2e_act_eq_str_bytes("pause", nb)
+        || e2e_act_eq_str_bytes("kpdecimal", nb)
+        || e2e_act_eq_str_bytes("kpdivide", nb)
+        || e2e_act_eq_str_bytes("kpmultiply", nb)
+        || e2e_act_eq_str_bytes("kpsubtract", nb)
+        || e2e_act_eq_str_bytes("kpadd", nb)
+        || e2e_act_eq_str_bytes("kpenter", nb)
+        || e2e_act_eq_str_bytes("kpequal", nb)
         || e2e_act_eq_str_bytes("shiftleft", nb) || e2e_act_eq_str_bytes("leftshift", nb) || e2e_act_eq_str_bytes("shift", nb)
         || e2e_act_eq_str_bytes("controlleft", nb) || e2e_act_eq_str_bytes("leftcontrol", nb) || e2e_act_eq_str_bytes("ctrlleft", nb) || e2e_act_eq_str_bytes("leftctrl", nb) || e2e_act_eq_str_bytes("ctrl", nb) || e2e_act_eq_str_bytes("control", nb)
         || e2e_act_eq_str_bytes("altleft", nb) || e2e_act_eq_str_bytes("leftalt", nb) || e2e_act_eq_str_bytes("alt", nb)
@@ -2133,14 +2147,15 @@ priv fn e2e_act_is_valid_key_name(name: str) -> bool {
         || e2e_act_eq_str_bytes("controlright", nb) || e2e_act_eq_str_bytes("rightcontrol", nb) || e2e_act_eq_str_bytes("ctrlright", nb) || e2e_act_eq_str_bytes("rightctrl", nb)
         || e2e_act_eq_str_bytes("altright", nb) || e2e_act_eq_str_bytes("rightalt", nb)
         || e2e_act_eq_str_bytes("superright", nb) || e2e_act_eq_str_bytes("rightsuper", nb) || e2e_act_eq_str_bytes("metaright", nb) || e2e_act_eq_str_bytes("rightmeta", nb)
+        || e2e_act_eq_str_bytes("menu", nb)
         || e2e_act_eq_str_bytes("minus", nb)
         || e2e_act_eq_str_bytes("equal", nb)
-        || e2e_act_eq_str_bytes("bracketleft", nb)
-        || e2e_act_eq_str_bytes("bracketright", nb)
+        || e2e_act_eq_str_bytes("bracketleft", nb) || e2e_act_eq_str_bytes("leftbracket", nb)
+        || e2e_act_eq_str_bytes("bracketright", nb) || e2e_act_eq_str_bytes("rightbracket", nb)
         || e2e_act_eq_str_bytes("backslash", nb)
         || e2e_act_eq_str_bytes("semicolon", nb)
-        || e2e_act_eq_str_bytes("quote", nb)
-        || e2e_act_eq_str_bytes("backquote", nb)
+        || e2e_act_eq_str_bytes("quote", nb) || e2e_act_eq_str_bytes("apostrophe", nb)
+        || e2e_act_eq_str_bytes("backquote", nb) || e2e_act_eq_str_bytes("grave", nb) || e2e_act_eq_str_bytes("graveaccent", nb)
         || e2e_act_eq_str_bytes("comma", nb)
         || e2e_act_eq_str_bytes("period", nb)
         || e2e_act_eq_str_bytes("slash", nb)
@@ -16874,7 +16889,7 @@ test "cli_issue_2667_e2e_validate_act_and_wait_bodies" {
         ("{\"type\":\"clock\",\"steps\":-1}", "steps"),
         ("{\"type\":\"key\"}", "key"),
         ("{\"type\":\"key\",\"key\":\"bogus_key\"}", "key"),
-        ("{\"type\":\"key\",\"key\":\"F13\"}", "key"),
+        ("{\"type\":\"key\",\"key\":\"F25\"}", "key"),
         ("{\"type\":\"key\",\"code\":0}", "code"),
         ("{\"type\":\"key\",\"code\":65536}", "code"),
         ("{\"type\":\"key\",\"key\":\"a\",\"action\":\"hold\"}", "action"),
@@ -17411,4 +17426,35 @@ test "cli_issue_3125_wait_state_eq_allowlist_and_mcp_schema" {
     let schema_s: str = slice_to_str_lossy(sb.view_of())
     assert schema_s.contains("world_time") && schema_s.contains("step_remaining") && schema_s.contains("client.camera_override_active")
     assert schema_s.contains("unsupported_state_eq_field")
+}
+
+test "cli_issue_3783_e2e_and_drive_accept_sdk_keyboard_labels" {
+    let added: [str; 38] = [
+        "Apostrophe", "LeftBracket", "RightBracket", "Grave",
+        "ScrollLock", "NumLock", "PrintScreen", "Pause",
+        "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23", "F24",
+        "KP0", "KP1", "KP2", "KP3", "KP4", "KP5", "KP6", "KP7", "KP8", "KP9",
+        "KPDecimal", "KPDivide", "KPMultiply", "KPSubtract", "KPAdd", "KPEnter", "KPEqual",
+        "Menu",
+    ]
+    for lbl in added {
+        assert e2e_act_is_valid_key_name(lbl)
+        let doc: str = "{\"id\":\"k\",\"mc_versions\":[\"26.4.1\"],\"steps\":[{\"method\":\"POST\",\"path\":\"/act\",\"body\":{\"type\":\"key\",\"key\":\"${lbl}\",\"action\":\"tap\"}}],\"assertions\":[]}"
+        assert parse_e2e_scenario_json(doc) is .Ok
+    }
+    assert e2e_act_is_valid_key_name("right_bracket")
+    assert e2e_act_is_valid_key_name("grave_accent")
+    assert e2e_act_is_valid_key_name("kp_enter")
+    for bad in ["F0", "F25", "World1", "World2", "KP10", "Unbound"] {
+        assert !e2e_act_is_valid_key_name(bad)
+    }
+    // Manifest validator agrees on 117 non-zero mapped GLFW keys.
+    let mcount: u32 = 0u32
+    for k in 1u32..349u32 {
+        if manifest.is_valid_keybind_glfw_key(k.to_u16()) { mcount += 1u32 }
+    }
+    assert mcount == 117u32
+    // `marrow drive act key RightBracket tap` forwards the label cleanly.
+    let .Ok { value: dp } = parse_drive_args(["drive", "act", "key", "RightBracket", "tap"], ".") else { assert false; return }
+    assert dp.path == "/act" && dp.body.contains("\"RightBracket\"")
 }
