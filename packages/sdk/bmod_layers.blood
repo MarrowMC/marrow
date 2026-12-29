@@ -2033,6 +2033,10 @@ pub layer BmodCoreLayer(ctx: VtableCallCtx): Core needs { VtableInvoker } {
         wire.put_u64_le(mut req, 0u64, handle)
         bmod_call_bool(ctx, abi_vtable.SVC_CORE, OP_CORE_JOB_STATE_PUT, req)
     }
+    fn job_state_lease_id() -> u64 {
+        // The live runtime enforces (state_epoch, svc_epoch, owner_id) in worker-thread TLS.
+        0u64
+    }
     fn dev_emit(tag: u32, payload: [u8]) -> bool {
         let n: u64 = payload.len()
         if n > DEV_EVENT_MAX_PAYLOAD_BYTES || !bmod_can_call(ctx, abi_vtable.SVC_CORE) {

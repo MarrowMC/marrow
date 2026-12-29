@@ -3471,7 +3471,10 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             if st.job_state_held.lookup(slot_key) ?? false {
                 return .None
             }
+            let next_id: u64 = if st.job_state_lease_seq == std.u64.MAX { 1u64 } else { st.job_state_lease_seq + 1u64 }
+            st.job_state_lease_seq = next_id
             st.job_state_held.insert(slot_key, true)
+            st.job_state_lease_ids.insert(slot_key, next_id)
             .Some(st.job_state_handles.lookup(slot_key) ?? 0u64)
         })
     }
@@ -3482,6 +3485,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 return false
             }
             let _: Option<bool> = st.job_state_held.remove(slot_key)
+            let _: Option<u64> = st.job_state_lease_ids.remove(slot_key)
             if !st.jobs.enabled {
                 // Rejecting the commit causes `job_state_release` to drop the leased box,
                 // so clear both the active lease and any parked handle for this slot.
@@ -3494,6 +3498,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 st.job_state_handles.insert(slot_key, handle)
             }
             true
+        })
+    }
+    fn job_state_lease_id() -> u64 {
+        std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            let slot_key: u64 = st.active_mod_slot.to_u64()
+            if !(st.job_state_held.lookup(slot_key) ?? false) {
+                return 0u64
+            }
+            st.job_state_lease_ids.lookup(slot_key) ?? 0u64
         })
     }
     fn dev_emit(tag: u32, payload: [u8]) -> bool {
@@ -17328,6 +17341,7 @@ pub fn sim_reset_state_handle(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_
         let _: Option<u8> = st.state_mismatch_warned.remove(k)
         let _: Option<u64> = st.job_state_handles.remove(k)
         let _: Option<bool> = st.job_state_held.remove(k)
+        let _: Option<u64> = st.job_state_lease_ids.remove(k)
     })
 }
 
@@ -17345,6 +17359,7 @@ pub fn sim_reset_job_state(s: std.sync.Shared<std.sync.Mutex<SimState>>, mod_slo
         let k: u64 = mod_slot.to_u64()
         let _: Option<u64> = st.job_state_handles.remove(k)
         let _: Option<bool> = st.job_state_held.remove(k)
+        let _: Option<u64> = st.job_state_lease_ids.remove(k)
     })
 }
 
@@ -17353,6 +17368,7 @@ pub fn sim_reset_all_job_states(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.job_state_handles.clear()
         st.job_state_held.clear()
+        st.job_state_lease_ids.clear()
     })
 }
 

@@ -2156,6 +2156,10 @@ pub struct SimState {
     pub job_state_handles: Map<u64, u64>
     /// Per-mod-slot active `Core.job_state_take` exclusive lease flag keyed by `active_mod_slot.to_u64()`.
     pub job_state_held: Map<u64, bool>
+    /// Per-mod-slot active `Core.job_state_take` monotonic lease token keyed by `active_mod_slot.to_u64()`.
+    pub job_state_lease_ids: Map<u64, u64>
+    /// Monotonic counter issuing unique non-zero `job_state_lease_ids` across resets and world changes.
+    pub job_state_lease_seq: u64
     /// In-memory state for `Core.terrain_plan_*` and `Core.terrain_scratch_*`.
     pub terrain_worker: SimTerrainWorkerState
     /// Active lifecycle or interaction event snapshot returned by `Core.event_context`.
@@ -3110,6 +3114,8 @@ pub fn SimState.new() -> SimState {
         active_state_domain: STATE_DOMAIN_SHARED
         job_state_handles: Map.new<u64, u64>()
         job_state_held: Map.new<u64, bool>()
+        job_state_lease_ids: Map.new<u64, u64>()
+        job_state_lease_seq: 0u64
         terrain_worker: sim_terrain_worker_state_new()
         current_event: event_context_empty()
         chat_message_text: ""

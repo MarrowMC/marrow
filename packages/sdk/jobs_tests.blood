@@ -443,6 +443,7 @@ test "sdk_job_flag_serial_range_assets_and_bmod_layers_592b" {
             assert Core.state_handle_set_domain(STATE_DOMAIN_CLIENT, 0xCAFEu64)
             assert !Core.state_handle_set_domain(STATE_DOMAIN_SERVER, 0xCAFEu64)
             assert !Core.state_handle_set_domain(STATE_DOMAIN_COUNT, 0xCAFEu64)
+            assert Core.job_state_lease_id() == 0u64
             assert Core.job_state_take() == .Some(0xABCD_0001u64)
             assert Core.job_state_put(0xABCD_0001u64)
             assert !Core.job_state_put(0x1u64)

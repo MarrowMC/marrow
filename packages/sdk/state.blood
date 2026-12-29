@@ -363,6 +363,8 @@ pub struct JobStateLease<T> {
     pub handle: u64
     /// Owned mutable worker state for the duration of the `on_job` call.
     pub value: T
+    /// In-layer lease token from `Core.job_state_lease_id()` (`0` when tracked by worker TLS).
+    priv lease_id: u64 = 0u64
 }
 
 /// Result of attempting to claim an existing persistent `on_job` state box without initializing one.
@@ -380,12 +382,13 @@ pub fn job_state_try_claim<T: std.Storable>() -> JobStateClaim<T> needs { Core }
     let .Some(h) = Core.job_state_take() else {
         return .Busy
     }
+    let lease_id: u64 = Core.job_state_lease_id()
     if h == 0u64 {
         let _ = Core.job_state_put(0u64)
         return .Missing
     }
     match std.hot.try_box_claim<T>(h) {
-        .Claimed { value } => .Ready { lease: JobStateLease { handle: h, value: move value } },
+        .Claimed { value } => .Ready { lease: JobStateLease { handle: h, value: move value, lease_id: lease_id } },
         .Busy => {
             let _ = Core.job_state_put(h)
             .Busy
@@ -397,22 +400,29 @@ pub fn job_state_try_claim<T: std.Storable>() -> JobStateClaim<T> needs { Core }
     }
 }
 
-priv fn job_state_alloc_held<T: std.Storable>(move initial: T) -> Option<JobStateLease<T>> needs { Core } {
+priv fn job_state_put_if_current(lease_id: u64, handle: u64) -> bool needs { Core } {
+    if lease_id != 0u64 && Core.job_state_lease_id() != lease_id {
+        return false
+    }
+    Core.job_state_put(handle)
+}
+
+priv fn job_state_alloc_held<T: std.Storable>(lease_id: u64, move initial: T) -> Option<JobStateLease<T>> needs { Core } {
     let new_h: u64 = match std.hot.try_box_new_shared<T>(move initial) {
         .Ok(val) => val,
         .Err(_unboxed) => {
-            let _ = Core.job_state_put(0u64)
+            let _ = job_state_put_if_current(lease_id, 0u64)
             return .None
         },
     }
     match std.hot.try_box_claim<T>(new_h) {
-        .Claimed { value } => .Some(JobStateLease { handle: new_h, value: move value }),
+        .Claimed { value } => .Some(JobStateLease { handle: new_h, value: move value, lease_id: lease_id }),
         .Busy => {
-            let _ = Core.job_state_put(0u64)
+            let _ = job_state_put_if_current(lease_id, 0u64)
             .None
         },
         .Invalid => {
-            let _ = Core.job_state_put(0u64)
+            let _ = job_state_put_if_current(lease_id, 0u64)
             .None
         },
     }
@@ -424,6 +434,7 @@ pub fn job_state_init<T: std.Storable>(move initial: T) -> Option<JobStateLease<
     let .Some(old_h) = Core.job_state_take() else {
         return .None
     }
+    let lease_id: u64 = Core.job_state_lease_id()
     if old_h != 0u64 {
         match std.hot.try_box_claim<T>(old_h) {
             .Claimed { value } => {
@@ -431,13 +442,13 @@ pub fn job_state_init<T: std.Storable>(move initial: T) -> Option<JobStateLease<
                 let _: bool = std.hot.try_box_drop<T>(old_h)
             },
             .Busy => {
-                let _ = Core.job_state_put(old_h)
+                let _ = job_state_put_if_current(lease_id, old_h)
                 return .None
             },
             .Invalid => {},
         }
     }
-    job_state_alloc_held<T>(move initial)
+    job_state_alloc_held<T>(lease_id, move initial)
 }
 
 /// Exclusively claims the calling mod's persistent `on_job` `T` state box, invoking `init`
@@ -448,27 +459,29 @@ pub fn job_state_claim<T: std.Storable>(init: () -> T) -> Option<JobStateLease<T
     let .Some(h) = Core.job_state_take() else {
         return .None
     }
+    let lease_id: u64 = Core.job_state_lease_id()
     if h != 0u64 {
         match std.hot.try_box_claim<T>(h) {
-            .Claimed { value } => return .Some(JobStateLease { handle: h, value: move value }),
+            .Claimed { value } => return .Some(JobStateLease { handle: h, value: move value, lease_id: lease_id }),
             .Busy => {
-                let _ = Core.job_state_put(h)
+                let _ = job_state_put_if_current(lease_id, h)
                 return .None
             },
             .Invalid => {},
         }
     }
-    job_state_alloc_held<T>(init())
+    job_state_alloc_held<T>(lease_id, init())
 }
 
 /// Commits an exclusive `JobStateLease<T>` back to the calling mod's persistent `on_job` slot.
 /// If the slot was cleared while the job ran (world unload, reload, disable, quarantine, or
-/// shutdown), `Core.job_state_put` returns `false` and the `std.hot` box is dropped cleanly.
+/// shutdown), the stale lease is rejected without disturbing any newer lease and its `std.hot`
+/// box is dropped cleanly.
 pub fn job_state_release<T: std.Storable>(move lease: JobStateLease<T>) needs { Core } {
-    let JobStateLease { handle, value } = move lease
+    let JobStateLease { handle, value, lease_id } = move lease
     if handle != 0u64 {
         let _: Option<T> = std.hot.try_box_put<T>(handle, move value)
-        if !Core.job_state_put(handle) {
+        if !job_state_put_if_current(lease_id, handle) {
             let _: bool = std.hot.try_box_drop<T>(handle)
         }
     }
@@ -838,6 +851,51 @@ test "job_state_release_while_disabled_clears_lease_and_handle" {
         let .Some(c2) = job_state_claim<u64>(|| 0u64) else { assert false; return }
         assert c2.value == 63u64
         job_state_release<u64>(move c2)
+        assert job_state_drop<u64>()
+    }
+}
+
+test "job_state_world_change_rejects_stale_overlapping_lease" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        // Stale lease released before fresh lease must be dropped without consuming fresh's lease.
+        let .Some(old) = job_state_init<u64>(11u64) else { assert false; return }
+        let old_h: u64 = old.handle
+        assert job_state_try_claim<u64>() is .Busy
+        let _ = sim_jobs_on_world_change(sim)
+        let .Some(fresh) = job_state_init<u64>(22u64) else { assert false; return }
+        let fresh_h: u64 = fresh.handle
+        job_state_release<u64>(move old)
+        assert std.hot.try_box_claim<u64>(old_h) is .Invalid
+        assert job_state_try_claim<u64>() is .Busy
+        job_state_release<u64>(move fresh)
+
+        let .Some(now) = job_state_claim<u64>(|| 33u64) else { assert false; return }
+        assert now.handle == fresh_h && now.value == 22u64
+
+        // Re-leased committed box invalidated by world change, with fresh released first then stale.
+        let _ = sim_jobs_on_world_change(sim)
+        let .Some(fresh2) = job_state_claim<u64>(|| 44u64) else { assert false; return }
+        job_state_release<u64>(move fresh2)
+        job_state_release<u64>(move now)
+        assert std.hot.try_box_claim<u64>(fresh_h) is .Invalid
+        let .Some(now2) = job_state_claim<u64>(|| 55u64) else { assert false; return }
+        assert now2.value == 44u64
+
+        // Stale lease released while jobs are disabled must not clear a newer active lease.
+        let stale2_h: u64 = now2.handle
+        sim_reset_job_state(sim, 0u16)
+        let .Some(fresh3) = job_state_init<u64>(66u64) else { assert false; return }
+        sim_set_jobs_enabled(sim, false)
+        job_state_release<u64>(move now2)
+        assert std.hot.try_box_claim<u64>(stale2_h) is .Invalid
+        sim_set_jobs_enabled(sim, true)
+        assert job_state_try_claim<u64>() is .Busy
+        job_state_release<u64>(move fresh3)
+        let .Some(now3) = job_state_claim<u64>(|| 77u64) else { assert false; return }
+        assert now3.value == 66u64
+        job_state_release<u64>(move now3)
         assert job_state_drop<u64>()
     }
 }

@@ -1105,6 +1105,11 @@ pub shareable service Core {
     /// the caller does not hold the current-epoch lease (for example after world unload,
     /// reload, disable, quarantine, or shutdown cleared the slot while the job ran).
     fn job_state_put(handle: u64) -> bool
+    /// Returns a non-zero monotonic identifier for the calling mod slot's currently held
+    /// `on_job` state-handle lease on single-threaded hosts such as `SimHost`, or `0` when no
+    /// lease is held or when the host enforces lease identity per worker thread (`BmodCoreLayer`).
+    /// In-layer helper only; carries no vtable opcode and does not change `SDK_SCHEMA_HASH`.
+    fn job_state_lease_id() -> u64
     /// Low-level raw handle publish backing `marrow.terrain_plan_publish` / `terrain_plan_clear`.
     /// Returns `.Some(old_handle)` on success (or `.None` when denied or table full).
     fn terrain_plan_publish_raw(dim: i32, seed: u64, data_revision: u64, handle: u64) -> Option<u64>
