@@ -264,6 +264,34 @@ final class Mc264BlockScene {
             this.dirty = true;
         }
 
+        void appendData(int flags, int addCount, short[] addXs, short[] addYs, short[] addZs, int[] addStateIds, int[] addTints) {
+            int oldCount = this.count;
+            int nc = oldCount + addCount;
+            ensureCapacity(nc);
+            if (addCount > 0) {
+                System.arraycopy(addXs, 0, this.xs, oldCount, addCount);
+                System.arraycopy(addYs, 0, this.ys, oldCount, addCount);
+                System.arraycopy(addZs, 0, this.zs, oldCount, addCount);
+                System.arraycopy(addStateIds, 0, this.stateIds, oldCount, addCount);
+                System.arraycopy(addTints, 0, this.tints, oldCount, addCount);
+                for (int i = 0; i < addCount; i++) {
+                    if (addStateIds[i] != 0 && (addTints[i] & 0xFF) != 0) {
+                        expandBounds(addXs[i], addYs[i], addZs[i]);
+                    }
+                }
+            }
+            this.flags = flags;
+            this.count = nc;
+            this.posIndex = null;
+            this.hasDuplicateCoords = false;
+            this.beIndexBuilt = false;
+            this.dirtySections.clear();
+            this.allSectionsDirty = true;
+            this.revision++;
+            enqueueGpuClose();
+            this.dirty = true;
+        }
+
         Long2IntOpenHashMap ensurePosIndex() {
             if (posIndex == null) {
                 Long2IntOpenHashMap map = new Long2IntOpenHashMap(Math.max(16, count));
@@ -1117,18 +1145,7 @@ final class Mc264BlockScene {
         }
         int oldCount = sc.count;
         if (append && oldCount > 0) {
-            int nc = oldCount + count;
-            short[] nxs = Arrays.copyOf(sc.xs, nc);
-            short[] nys = Arrays.copyOf(sc.ys, nc);
-            short[] nzs = Arrays.copyOf(sc.zs, nc);
-            int[] nst = Arrays.copyOf(sc.stateIds, nc);
-            int[] nti = Arrays.copyOf(sc.tints, nc);
-            System.arraycopy(xs, 0, nxs, oldCount, count);
-            System.arraycopy(ys, 0, nys, oldCount, count);
-            System.arraycopy(zs, 0, nzs, oldCount, count);
-            System.arraycopy(stateIds, 0, nst, oldCount, count);
-            System.arraycopy(tints, 0, nti, oldCount, count);
-            sc.setData(keepFlags, nc, nxs, nys, nzs, nst, nti);
+            sc.appendData(keepFlags, count, xs, ys, zs, stateIds, tints);
             totalBlocks += count;
         } else {
             if (!append) {

@@ -40,6 +40,7 @@ public final class Mc264BlockSceneTest {
             testBlockColliderCompressions2199();
             testBlockColliderTiltedSlopes2275();
             testBlockColliderAirborneCarry2276();
+            testSceneAppendGrowth3147();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -2325,6 +2326,68 @@ public final class Mc264BlockSceneTest {
             check(!srv.hasAirCarry(), "i2276: server never tracks airborne carry");
         } finally {
             srv.reset();
+        }
+    }
+
+    private static void testSceneAppendGrowth3147() {
+        Mc264BlockScene.reset();
+        try {
+            int slot = 3, sid = 3147;
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_CULL_NEIGHBORS, new int[0][]), "i3147: empty init");
+            byte[] homeReq = new byte[ClientVfxCodec.BLOCK_SCENE_HOME_SYNC_BYTES];
+            HostCallCodec.putLe32(homeReq, 0, slot);
+            HostCallCodec.putLe32(homeReq, 4, sid);
+            HostCallCodec.putLe32(homeReq, 8, 32);
+            HostCallCodec.putLe32(homeReq, 12, 64);
+            HostCallCodec.putLe32(homeReq, 16, -16);
+            byte[] out1 = new byte[1];
+            check(Mc264BlockScene.handleSyncCallUncheckedThread(
+                ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME, homeReq, homeReq.length, out1, 1) == 1 && out1[0] == 1,
+                "i3147: set home");
+
+            long revBefore = Mc264BlockScene.sceneRevision(slot, sid);
+            int batches = 64, perBatch = 64;
+            for (int b = 0; b < batches; b++) {
+                int[][] blk = new int[perBatch][5];
+                for (int i = 0; i < perBatch; i++) {
+                    int idx = b * perBatch + i;
+                    blk[i][0] = idx & 15;
+                    blk[i][1] = (idx >>> 4) & 15;
+                    blk[i][2] = (idx >>> 8) & 15;
+                    blk[i][3] = 1 + (idx & 7);
+                    blk[i][4] = 0xFFFFFFFF;
+                }
+                check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_APPEND | ClientVfxCodec.SCENE_CULL_NEIGHBORS, blk),
+                    "i3147: append batch " + b);
+            }
+            check(Mc264BlockScene.sceneBlockCount(slot, sid) == batches * perBatch, "i3147: count 4096");
+            check(Mc264BlockScene.sceneRevision(slot, sid) == revBefore + batches, "i3147: rev bumped per append");
+            int[] home = Mc264BlockScene.sceneHome(slot, sid);
+            check(home != null && home[0] == 32 && home[1] == 64 && home[2] == -16, "i3147: home preserved");
+
+            // Invisible (alpha=0) and stateId=0 appends must not expand bounds; visible negative/positive must.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_APPEND, new int[][] {
+                { -500, 0, 0, 2, 0xFFFFFF00 },
+                { 500, 0, 0, 0, 0xFFFFFFFF },
+                { -3, 20, -7, 5, 0xFF00FF80 },
+            }), "i3147: append bounds probe");
+            Mc264BlockScene.PosedSyncDelta d = Mc264BlockScene.pollPosedDelta(slot, sid, -1L, false);
+            check(d != null && d.changed() && d.allDirty() && d.count() == 4099, "i3147: full delta count");
+            check(d.hasBounds() && d.minX() == -3 && d.maxX() == 16 && d.minY() == 0 && d.maxY() == 21
+                && d.minZ() == -7 && d.maxZ() == 16, "i3147: incremental bounds exact");
+
+            // Duplicate-coordinate append preserves last-write-wins and invalidates posIndex for later patch.
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_APPEND, new int[][] {
+                { 0, 0, 0, 77, 0x112233FF },
+            }), "i3147: dup append");
+            check(Mc264BlockScene.sceneBlockState(slot, sid, 0, 0, 0) == 77, "i3147: dup last-write-wins");
+            check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 0, 0, 88, 0x445566FF },
+            }), "i3147: patch after dup append");
+            check(Mc264BlockScene.sceneBlockState(slot, sid, 0, 0, 0) == 88, "i3147: patched dup state");
+            check(Mc264BlockScene.sceneBlockCount(slot, sid) == 4099, "i3147: patch collapses dup");
+        } finally {
+            Mc264BlockScene.reset();
         }
     }
 }
