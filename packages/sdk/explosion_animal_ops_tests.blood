@@ -1206,3 +1206,39 @@ test "issue_2483_entity_set_age_rejects_negative_for_non_baby_species" {
         assert (ci.flags & ENTITY_FLAG_BABY) != 0u32
     }
 }
+
+test "issue_2484_entity_despawn_retires_animal_breeding_record" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    let pos: Vec3d = Vec3d { x: 1.0f64, y: 63.0f64, z: 1.0f64 }
+    let wheat: u64 = std.hash.xxh64("minecraft:wheat", 0u64)
+
+    let cow: ai.EntityId = sim_add_entity(sim, "minecraft:cow", 0i32, pos, 0.45f32, 1.4f32, 10.0f32)
+    let keeper: ai.EntityId = sim_add_entity(sim, "minecraft:cow", 0i32, pos, 0.45f32, 1.4f32, 10.0f32)
+    sim_set_animal_breedable(sim, cow, wheat, true)
+    sim_set_animal_breedable(sim, keeper, wheat, true)
+
+    provide { SimHost(sim) } {
+        assert WorldRead.animal_can_breed_with(cow, wheat, 0u32)
+        assert WorldWrite.entity_despawn(cow)
+        assert WorldRead.entity_get(cow) is .None
+
+        // Removed cow is rejected by breeding, love, age, ambient sound, and panic APIs.
+        assert !WorldRead.animal_can_breed_with(cow, wheat, 0u32)
+        assert !WorldWrite.animal_set_in_love(cow, 0u32, 10i32)
+        assert !WorldWrite.entity_set_age(cow, -300i32)
+        assert !WorldWrite.entity_set_age(cow, 0i32)
+        assert !WorldWrite.entity_play_ambient_sound(cow)
+        assert !WorldWrite.entity_panic(cow, ai.ENTITY_NULL, 20i32)
+
+        // Unrelated live cow keeps its breeding record, and a reused slot starts unregistered.
+        assert WorldRead.animal_can_breed_with(keeper, wheat, 0u32)
+        let fresh: ai.EntityId = sim_add_entity(sim, "minecraft:cow", 0i32, pos, 0.45f32, 1.4f32, 10.0f32)
+        assert !WorldRead.animal_can_breed_with(fresh, wheat, 0u32)
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        assert st.expl_animal.animals.len() == 1u64
+        assert st.expl_animal.animals[0u64].entity_bits == keeper.bits
+    })
+}

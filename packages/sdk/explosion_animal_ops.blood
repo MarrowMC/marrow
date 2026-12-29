@@ -370,6 +370,23 @@ pub fn sim_set_animal_breedable(
     })
 }
 
+@budget(max_heap_allocs: 0)
+priv fn sim_animal_breed_remove_locked(mut ea: SimExplosionAnimalState, entity_bits: u64) {
+    let i: u64 = 0u64
+    while i < ea.animals.len() {
+        if ea.animals[i].entity_bits == entity_bits {
+            let _rm = ea.animals.swap_remove(i) ?? SimAnimalBreedEntry {
+                entity_bits: 0u64,
+                food_hash: 0u64,
+                ready: false,
+                love_ticks: 0i32,
+            }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
 /// Locked `SimExplosionAnimalState` implementation of `WorldRead.animal_can_breed_with`.
 pub fn sim_animal_can_breed_with_locked(ea: SimExplosionAnimalState, entity: ai.EntityId, item_hash: u64, meta_id: u32) -> bool {
     if entity.bits == 0u64 || meta_id == META_ID_INVALID { return false }
