@@ -833,19 +833,27 @@ public final class ClientArrivalAccel {
         int initSize;
         int[] recHeap = new int[0];
         int recSize;
+        boolean heapified;
+        int pollsOnView;
 
-        void reset() {
+        void clearSlots() {
             if (slotCount > 0) {
                 Arrays.fill(slotTask, 0, slotCount, null);
             }
-            list = null;
-            view = null;
             firstTask = null;
             lastTask = null;
             trackedSize = 0;
             slotCount = 0;
             initSize = 0;
             recSize = 0;
+            heapified = false;
+        }
+
+        void reset() {
+            clearSlots();
+            list = null;
+            view = null;
+            pollsOnView = 0;
         }
 
         private void ensureSlotCap(int need) {
@@ -890,29 +898,37 @@ public final class ClientArrivalAccel {
             heap[k] = slot;
         }
 
+        private void siftDown(int[] heap, int n, int k, int x) {
+            int half = n >>> 1;
+            while (k < half) {
+                int c = (k << 1) + 1;
+                int cs = heap[c];
+                int r = c + 1;
+                if (r < n && less(heap[r], cs)) {
+                    c = r;
+                    cs = heap[r];
+                }
+                if (!less(cs, x)) {
+                    break;
+                }
+                heap[k] = cs;
+                k = c;
+            }
+            heap[k] = x;
+        }
+
+        private void heapify(int[] heap, int n) {
+            for (int k = (n >>> 1) - 1; k >= 0; k--) {
+                siftDown(heap, n, k, heap[k]);
+            }
+        }
+
         private int popHeap(boolean recompile) {
             int[] heap = recompile ? recHeap : initHeap;
             int n = recompile ? --recSize : --initSize;
             int top = heap[0];
             if (n > 0) {
-                int x = heap[n];
-                int k = 0;
-                int half = n >>> 1;
-                while (k < half) {
-                    int c = (k << 1) + 1;
-                    int cs = heap[c];
-                    int r = c + 1;
-                    if (r < n && less(heap[r], cs)) {
-                        c = r;
-                        cs = heap[r];
-                    }
-                    if (!less(cs, x)) {
-                        break;
-                    }
-                    heap[k] = cs;
-                    k = c;
-                }
-                heap[k] = x;
+                siftDown(heap, n, 0, heap[n]);
             }
             return top;
         }
@@ -924,7 +940,8 @@ public final class ClientArrivalAccel {
             double camX,
             double camY,
             double camZ,
-            PriorityView v
+            PriorityView v,
+            boolean pushToHeap
         ) {
             ensureSlotCap(slotCount + (to - from));
             Object[] raw = tasks instanceof ObjectArrayList<?> oal ? oal.elements() : null;
@@ -936,10 +953,71 @@ public final class ClientArrivalAccel {
                 slotTask[slot] = task;
                 slotListIdx[slot] = i;
                 listToSlot[i] = slot;
+                boolean rec = task.isRecompile();
                 if (task instanceof TaskStateAccess tsa && tsa.marrow$isCancelled()) {
                     slotScore[slot] = Double.NEGATIVE_INFINITY;
                     slotInFrustum[slot] = 0;
-                    pushHeap(task.isRecompile(), slot);
+                } else {
+                    BlockPos origin = task.getRenderOrigin();
+                    int ox = origin.getX();
+                    int oy = origin.getY();
+                    int oz = origin.getZ();
+                    boolean inFrustum = v == null || isSectionInSideFrustum(ox, oy, oz, v, FRUSTUM_BOX_MARGIN);
+                    slotScore[slot] = scoreSection(ox, oy, oz, camX, camY, camZ, v, inFrustum);
+                    slotInFrustum[slot] = inFrustum ? (byte) 1 : (byte) 0;
+                }
+                if (pushToHeap) {
+                    pushHeap(rec, slot);
+                } else if (rec) {
+                    recHeap[recSize++] = slot;
+                } else {
+                    initHeap[initSize++] = slot;
+                }
+            }
+            trackedSize = to;
+        }
+
+        /**
+         * Scores all live tasks into flat arrays and selects the winning task in one linear pass
+         * with zero heap comparisons. Defers Floyd {@code O(n)} bottom-up {@link #heapify} until a
+         * second poll arrives for the same camera and view.
+         */
+        private SectionRenderDispatcher.RenderSection.SectionTask rebuildFlatAndPoll(
+            TaskQueueAccess queueAccess,
+            List<SectionRenderDispatcher.RenderSection.SectionTask> tasks,
+            int size,
+            double camX,
+            double camY,
+            double camZ,
+            PriorityView v,
+            int ep,
+            int newPollsOnView
+        ) {
+            clearSlots();
+            list = tasks;
+            view = v;
+            camXBits = Double.doubleToRawLongBits(camX);
+            camYBits = Double.doubleToRawLongBits(camY);
+            camZBits = Double.doubleToRawLongBits(camZ);
+            epoch = ep;
+            pollsOnView = newPollsOnView;
+            ensureSlotCap(size);
+
+            int cancelled = 0;
+            int bestInitPos = -1;
+            double bestInitScore = Double.POSITIVE_INFINITY;
+            int bestRecPos = -1;
+            double bestRecScore = Double.POSITIVE_INFINITY;
+            int i = 0;
+            while (i < size) {
+                SectionRenderDispatcher.RenderSection.SectionTask task = tasks.get(i);
+                if (task instanceof TaskStateAccess tsa && tsa.marrow$isCancelled()) {
+                    int last = --size;
+                    if (i != last) {
+                        tasks.set(i, tasks.get(last));
+                    }
+                    tasks.remove(last);
+                    cancelled++;
                     continue;
                 }
                 BlockPos origin = task.getRenderOrigin();
@@ -947,31 +1025,62 @@ public final class ClientArrivalAccel {
                 int oy = origin.getY();
                 int oz = origin.getZ();
                 boolean inFrustum = v == null || isSectionInSideFrustum(ox, oy, oz, v, FRUSTUM_BOX_MARGIN);
-                slotScore[slot] = scoreSection(ox, oy, oz, camX, camY, camZ, v, inFrustum);
-                slotInFrustum[slot] = inFrustum ? (byte) 1 : (byte) 0;
-                pushHeap(task.isRecompile(), slot);
+                double sc = scoreSection(ox, oy, oz, camX, camY, camZ, v, inFrustum);
+                slotTask[i] = task;
+                slotListIdx[i] = i;
+                listToSlot[i] = i;
+                slotScore[i] = sc;
+                slotInFrustum[i] = inFrustum ? (byte) 1 : (byte) 0;
+                if (task.isRecompile()) {
+                    int pos = recSize++;
+                    recHeap[pos] = i;
+                    if (bestRecPos < 0 || sc < bestRecScore) {
+                        bestRecPos = pos;
+                        bestRecScore = sc;
+                    }
+                } else {
+                    int pos = initSize++;
+                    initHeap[pos] = i;
+                    if (bestInitPos < 0 || sc < bestInitScore) {
+                        bestInitPos = pos;
+                        bestInitScore = sc;
+                    }
+                }
+                i++;
             }
-            trackedSize = to;
-        }
+            slotCount = size;
+            trackedSize = size;
+            if (cancelled > 0) {
+                STAT_Q_CANCELLED_DROPPED.addAndGet(cancelled);
+            }
 
-        private void rebuild(
-            List<SectionRenderDispatcher.RenderSection.SectionTask> tasks,
-            int size,
-            double camX,
-            double camY,
-            double camZ,
-            PriorityView v,
-            int ep
-        ) {
-            reset();
-            list = tasks;
-            view = v;
-            camXBits = Double.doubleToRawLongBits(camX);
-            camYBits = Double.doubleToRawLongBits(camY);
-            camZBits = Double.doubleToRawLongBits(camZ);
-            epoch = ep;
-            addRange(tasks, 0, size, camX, camY, camZ, v);
+            boolean hasRec = bestRecPos >= 0;
+            boolean hasInit = bestInitPos >= 0;
+            int quota = queueAccess.marrow$getRecompileQuota();
+            boolean pickRec = hasRec && (!hasInit || (quota > 0 && bestRecScore < bestInitScore));
+            int chosenSlot;
+            if (pickRec) {
+                queueAccess.marrow$setRecompileQuota(quota - 1);
+                chosenSlot = recHeap[bestRecPos];
+                recHeap[bestRecPos] = recHeap[--recSize];
+            } else {
+                queueAccess.marrow$setRecompileQuota(MAX_RECOMPILE_QUOTA);
+                if (!hasInit) {
+                    reset();
+                    return null;
+                }
+                chosenSlot = initHeap[bestInitPos];
+                initHeap[bestInitPos] = initHeap[--initSize];
+            }
+            boolean inFrustum = slotInFrustum[chosenSlot] != 0;
+            SectionRenderDispatcher.RenderSection.SectionTask chosen = removeSlot(tasks, chosenSlot);
             refreshSentinels(tasks);
+            if (inFrustum) {
+                STAT_Q_IN_FRUSTUM.incrementAndGet();
+            } else {
+                STAT_Q_OUT_FRUSTUM.incrementAndGet();
+            }
+            return chosen;
         }
 
         private void refreshSentinels(List<SectionRenderDispatcher.RenderSection.SectionTask> tasks) {
@@ -1062,29 +1171,58 @@ public final class ClientArrivalAccel {
             long cx = Double.doubleToRawLongBits(camX);
             long cy = Double.doubleToRawLongBits(camY);
             long cz = Double.doubleToRawLongBits(camZ);
-            boolean hit = list == tasks && epoch == ep
+            boolean sameListEpoch = list == tasks && epoch == ep;
+            boolean sameKey = sameListEpoch
                 && camXBits == cx && camYBits == cy && camZBits == cz
-                && trackedSize > 0 && size >= trackedSize
-                && tasks.get(0) == firstTask && tasks.get(trackedSize - 1) == lastTask
                 && sameView(view, v);
+            boolean hit = sameKey
+                && trackedSize > 0 && size >= trackedSize
+                && tasks.get(0) == firstTask && tasks.get(trackedSize - 1) == lastTask;
             if (!hit) {
-                rebuild(tasks, size, camX, camY, camZ, v, ep);
-            } else if (size > trackedSize) {
+                if (!sameKey && sameListEpoch && pollsOnView == 1) {
+                    // Previous view served only one poll before the camera moved: skip cache-array
+                    // writes and run the direct scan, remembering this view so a second poll on it
+                    // populates the cache.
+                    clearSlots();
+                    view = v;
+                    camXBits = cx;
+                    camYBits = cy;
+                    camZBits = cz;
+                    pollsOnView = 1;
+                    SectionRenderDispatcher.RenderSection.SectionTask chosen =
+                        pollPrioritizedDirect(queueAccess, tasks, size, camX, camY, camZ, v);
+                    if (tasks.isEmpty()) {
+                        reset();
+                    }
+                    return chosen;
+                }
+                return rebuildFlatAndPoll(
+                    queueAccess, tasks, size, camX, camY, camZ, v, ep, sameKey ? pollsOnView + 1 : 1);
+            }
+            if (size > trackedSize) {
                 int added = size - trackedSize;
                 if (slotCount + added > MAX_CACHED_QUEUE_TASKS) {
-                    rebuild(tasks, size, camX, camY, camZ, v, ep);
-                } else {
-                    addRange(tasks, trackedSize, size, camX, camY, camZ, v);
+                    return rebuildFlatAndPoll(
+                        queueAccess, tasks, size, camX, camY, camZ, v, ep, pollsOnView + 1);
                 }
+                addRange(tasks, trackedSize, size, camX, camY, camZ, v, heapified);
             }
+            if (!heapified) {
+                heapify(initHeap, initSize);
+                heapify(recHeap, recSize);
+                heapified = true;
+            }
+            pollsOnView++;
 
             cancelledScratch[0] = 0;
             int initSlot = peekLive(tasks, false, cancelledScratch);
             int recSlot = initSlot == -2 ? -2 : peekLive(tasks, true, cancelledScratch);
             if (initSlot == -2 || recSlot == -2) {
-                rebuild(tasks, tasks.size(), camX, camY, camZ, v, ep);
-                initSlot = peekLive(tasks, false, cancelledScratch);
-                recSlot = peekLive(tasks, true, cancelledScratch);
+                if (cancelledScratch[0] > 0) {
+                    STAT_Q_CANCELLED_DROPPED.addAndGet(cancelledScratch[0]);
+                }
+                return rebuildFlatAndPoll(
+                    queueAccess, tasks, tasks.size(), camX, camY, camZ, v, ep, pollsOnView);
             }
             if (cancelledScratch[0] > 0) {
                 STAT_Q_CANCELLED_DROPPED.addAndGet(cancelledScratch[0]);
@@ -1115,6 +1253,18 @@ public final class ClientArrivalAccel {
                 STAT_Q_OUT_FRUSTUM.incrementAndGet();
             }
             return chosen;
+        }
+    }
+
+    static boolean isQueueCacheHeapifiedForTest() {
+        synchronized (Q_CACHE) {
+            return Q_CACHE.heapified;
+        }
+    }
+
+    static int queueCacheTrackedSizeForTest() {
+        synchronized (Q_CACHE) {
+            return Q_CACHE.trackedSize;
         }
     }
 

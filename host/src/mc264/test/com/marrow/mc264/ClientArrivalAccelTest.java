@@ -682,6 +682,100 @@ public final class ClientArrivalAccelTest {
             "single-inversion 1024 stays on insertion sort");
     }
 
+    private static void testMovingCameraLazyHeap() {
+        // #3540: First poll for a view scores flat without heapifying; repeated 1-poll camera
+        // moves bypass cache-array writes via direct scan; a second poll on the same view
+        // heapifies bottom-up and preserves exact scores, cancellation, quota, and appends.
+        final SectionRenderDispatcher.RenderSection dummy;
+        try {
+            // BlockPos.<clinit> (via Vec3i) requires netty-codec, which is absent on the 18-JAR slim CP.
+            Class.forName("io.netty.handler.codec.DecoderException");
+            Class<?> uc = Class.forName("sun.misc.Unsafe");
+            java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            dummy = (SectionRenderDispatcher.RenderSection) uc.getMethod("allocateInstance", Class.class)
+                .invoke(uf.get(null), SectionRenderDispatcher.RenderSection.class);
+        } catch (ReflectiveOperationException | LinkageError e) {
+            System.out.println("[ClientArrivalAccelTest] NOTE: skipping lazy-heap stub test: " + e.getClass().getSimpleName());
+            return;
+        }
+        final int[] reads = { 0 };
+        final class StubTask extends SectionRenderDispatcher.RenderSection.SectionTask implements TaskStateAccess {
+            final BlockPos origin;
+            StubTask(int ox, int oy, int oz, boolean rec) {
+                dummy.super(rec);
+                this.origin = new BlockPos(ox, oy, oz);
+            }
+            @Override public BlockPos getRenderOrigin() { reads[0]++; return origin; }
+            @Override public boolean marrow$isCancelled() { return isCancelled; }
+            @Override protected SectionTaskResult doTask(net.minecraft.client.renderer.SectionBufferBuilderPack b) {
+                throw new AssertionError();
+            }
+            @Override protected void complete() { throw new AssertionError(); }
+        }
+        boolean prevRebuild = RenderpearlTerrainAccel.terrainRebuildEnabled;
+        try {
+            RenderpearlTerrainAccel.terrainRebuildEnabled = true;
+            ClientArrivalAccel.onLevelReset();
+            StubQueueAccess qa = new StubQueueAccess();
+            qa.quota = 2;
+            ObjectArrayList<SectionRenderDispatcher.RenderSection.SectionTask> list = new ObjectArrayList<>();
+            for (int i = 0; i < 8; i++) {
+                list.add(new StubTask(i * 16, 64, -16, false));
+            }
+            // 1. First poll: flat scan, not heapified.
+            var v0 = makeForwardZNegView(0.0, 64.0, 0.0);
+            var p0 = ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(0.0, 64.0, 0.0), v0);
+            check(p0 != null && !ClientArrivalAccel.isQueueCacheHeapifiedForTest()
+                && ClientArrivalAccel.queueCacheTrackedSizeForTest() == 7,
+                "first poll scores flat without heapifying");
+            // 2. Camera moves after 1 poll: enters direct-scan bypass (trackedSize == 0, not heapified).
+            var v1 = makeForwardZNegView(1.0, 64.0, 0.0);
+            var p1 = ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(1.0, 64.0, 0.0), v1);
+            check(p1 != null && !ClientArrivalAccel.isQueueCacheHeapifiedForTest()
+                && ClientArrivalAccel.queueCacheTrackedSizeForTest() == 0,
+                "second 1-poll camera move uses direct scan bypass");
+            // 3. Camera stops at v1: poll 2 populates flat, poll 3 heapifies with 0 extra origin reads.
+            var p2 = ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(1.0, 64.0, 0.0), v1);
+            check(p2 != null && !ClientArrivalAccel.isQueueCacheHeapifiedForTest()
+                && ClientArrivalAccel.queueCacheTrackedSizeForTest() == 5,
+                "second poll at stopped view populates flat cache");
+            int beforeHeapify = reads[0];
+            var p3 = ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(1.0, 64.0, 0.0), v1);
+            check(p3 != null && ClientArrivalAccel.isQueueCacheHeapifiedForTest() && reads[0] == beforeHeapify,
+                "third poll at stopped view heapifies with 0 extra origin reads");
+            // 4. Next view after a multi-poll view starts flat again, then heapifies on poll 2 (with append + cancel).
+            var v2 = makeForwardZNegView(2.0, 64.0, 0.0);
+            ((StubTask) list.get(0)).cancel();
+            var p4 = ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(2.0, 64.0, 0.0), v2);
+            check(p4 != null && !ClientArrivalAccel.isQueueCacheHeapifiedForTest() && list.size() == 2,
+                "flat rebuild drops cancelled task without heapifying");
+            list.add(new StubTask(320, 64, -16, false));
+            int beforeAppend = reads[0];
+            var p5 = ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(2.0, 64.0, 0.0), v2);
+            check(p5 != null && ClientArrivalAccel.isQueueCacheHeapifiedForTest() && reads[0] == beforeAppend + 1,
+                "poll 2 after flat rebuild scores only appended task and heapifies");
+            // Drain remaining and verify cache clears.
+            while (!list.isEmpty()) {
+                ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(2.0, 64.0, 0.0), v2);
+            }
+            check(ClientArrivalAccel.queueCacheTrackedSizeForTest() == 0
+                && !ClientArrivalAccel.isQueueCacheHeapifiedForTest(),
+                "empty drain resets lazy-heap cache");
+            // 5. All-cancelled queue returns null and resets recompile quota.
+            StubTask dead = new StubTask(0, 64, 0, true);
+            dead.cancel();
+            list.add(dead);
+            qa.quota = 0;
+            check(ClientArrivalAccel.pollPrioritizedWithView(qa, list, new Vec3(0.0, 64.0, 0.0), v0) == null
+                && qa.quota == 2 && list.isEmpty(),
+                "all-cancelled flat rebuild returns null and resets quota");
+            ClientArrivalAccel.onLevelReset();
+        } finally {
+            RenderpearlTerrainAccel.terrainRebuildEnabled = prevRebuild;
+        }
+    }
+
     /** Test suite entrypoint invoked by {@code build-core.sh} and {@code build-core.ps1}. */
     public static void main(String[] args) {
         testLightPollBudget();
@@ -689,6 +783,7 @@ public final class ClientArrivalAccelTest {
         testTaskQueueScoring();
         testQueueGateAndEmptyPoll();
         testOpaqueKeySortDisorder();
+        testMovingCameraLazyHeap();
         System.out.println("[ClientArrivalAccelTest] OK (" + checks + " checks)");
     }
 }
