@@ -475,7 +475,24 @@ public final class Mc264BuilderOpsTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_TOAST_SUPPRESS), "229 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SCREEN_BUTTON_HIDE), "230 in debug sync range");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CREATE_WORLD_SEED), "231 in debug sync range");
-        check(!DebugScreenCodec.isDebugSyncOp(232), "232 outside debug sync range");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_GAMEPAD_STATE_GET), "232 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(233), "233 outside debug sync range");
+        {
+            byte[] gpReq = new byte[4];
+            byte[] gpOut = new byte[32];
+            checkEq(-1, Mc264Gamepad.handleSyncGet(null, null, null, 4, gpOut, 32), "i3418: null req");
+            checkEq(-1, Mc264Gamepad.handleSyncGet(null, null, gpReq, 3, gpOut, 32), "i3418: short req");
+            checkEq(-1, Mc264Gamepad.handleSyncGet(null, null, gpReq, 4, gpOut, 31), "i3418: short out");
+            checkEq(-1, Mc264Gamepad.handleSyncGet(null, null, gpReq, 4, null, 32), "i3418: null out");
+            gpReq[0] = 4;
+            checkEq(-1, Mc264Gamepad.handleSyncGet(null, null, gpReq, 4, gpOut, 32), "i3418: oob slot 4");
+            gpReq[0] = 0;
+            java.util.Arrays.fill(gpOut, (byte) 0x55);
+            checkEq(32, Mc264Gamepad.handleSyncGet(null, null, gpReq, 4, gpOut, 32), "i3418: null ad -> disconnected 32 B");
+            checkEq(0, gpOut[0] & 0xFF, "i3418: disconnected flag 0");
+            checkEq(0, gpOut[31] & 0xFF, "i3418: disconnected tail 0");
+            Mc264Gamepad.reset();
+        }
         {
             byte[] cwReq = new byte[DebugScreenCodec.SET_CREATE_WORLD_SEED_SYNC_BYTES];
             byte[] cwOut = new byte[4];

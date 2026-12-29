@@ -2363,6 +2363,22 @@ pub layer BmodInputLayer(ctx: VtableCallCtx): Input needs { VtableInvoker } {
         }
         decode_chat_input(resp[0u64..n])
     }
+    fn gamepad_state(slot: u32) -> GamepadState {
+        if !bmod_can_call(ctx, abi_vtable.SVC_INPUT) {
+            return gamepad_state_empty()
+        }
+        if slot >= GAMEPAD_MAX_SLOTS {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_INPUT, OP_INPUT_GAMEPAD_STATE, abi_vtable.SVC_ERR_BAD_ARG)
+            return gamepad_state_empty()
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, slot)
+        let resp: [u8; 32] = [0u8; 32]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_INPUT, OP_INPUT_GAMEPAD_STATE, req, mut resp) else {
+            return gamepad_state_empty()
+        }
+        decode_gamepad_state(resp[0u64..n]) ?? gamepad_state_empty()
+    }
     fn keybind_down(id_hash: u64) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_INPUT) {
             return false

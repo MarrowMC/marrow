@@ -5323,6 +5323,8 @@ priv fn svc_dispatch_input(
         svc_reply_bool(out_ptr, out_cap, focused)
     } else if op == marrow.OP_INPUT_CHAT_INPUT {
         rt_dispatch_input_chat_input(bh, in_bytes, out_ptr, out_cap)
+    } else if op == marrow.OP_INPUT_GAMEPAD_STATE {
+        rt_dispatch_input_gamepad_state(bh, in_bytes, out_ptr, out_cap)
     } else if op == marrow.OP_INPUT_DEBUG_KEY_EVENT {
         if in_bytes.len() != 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap > 0u32 && out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }

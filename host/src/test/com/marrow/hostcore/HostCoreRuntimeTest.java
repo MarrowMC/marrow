@@ -4195,6 +4195,8 @@ public final class HostCoreRuntimeTest {
                 "i1758: dedicated server denies SCREEN_BUTTON_HIDE");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_SET_CREATE_WORLD_SEED, new byte[8], 8, new byte[4], 4),
                 "i2212: dedicated server denies SET_CREATE_WORLD_SEED");
+            checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_GAMEPAD_STATE_GET, new byte[4], 4, new byte[32], 32),
+                "i3418: dedicated server denies GAMEPAD_STATE_GET");
             checkEq(0, calls.get(), "i663: dedicated server never invokes adapter handler");
             rt.shutdown();
         }

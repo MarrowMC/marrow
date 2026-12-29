@@ -1,0 +1,175 @@
+namespace marrow
+
+@budget(max_heap_allocs: 0)
+priv fn i3418_codec_roundtrip_zero_alloc(sample: GamepadState) -> Option<GamepadState> {
+    let buf: [u8; 32] = [0u8; 32]
+    if !encode_gamepad_state(mut buf, sample) {
+        return .None
+    }
+    decode_gamepad_state(buf)
+}
+
+test "issue_3418_gamepad_codec_normalize_and_rejections" {
+    assert OP_INPUT_GAMEPAD_STATE == 0x011Du32
+    assert GAMEPAD_MAX_SLOTS == 4u32
+    assert GAMEPAD_STATE_REQ_BYTES == 4u64
+    assert GAMEPAD_STATE_WIRE_BYTES == 32u64
+    assert GAMEPAD_BUTTON_MASK == 0x03FF_FFFFu32
+
+    let sample: GamepadState = GamepadState {
+        connected: true,
+        buttons: GAMEPAD_BTN_SOUTH | GAMEPAD_BTN_RIGHT_SHOULDER | GAMEPAD_BTN_DPAD_UP | GAMEPAD_BTN_TOUCHPAD,
+        left_x: -0.25f32,
+        left_y: 0.75f32,
+        right_x: 0.125f32,
+        right_y: -1.0f32,
+        left_trigger: 0.0f32,
+        right_trigger: 0.625f32,
+    }
+    assert i3418_codec_roundtrip_zero_alloc(sample) == .Some(sample)
+
+    // Clamping, masking, NaN/Inf, and -0.0 normalization.
+    let nan: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let inf: f32 = std.f32.from_bits(0x7F80_0000u32)
+    let neg_zero: f32 = std.f32.from_bits(0x8000_0000u32)
+    let dirty: GamepadState = GamepadState {
+        connected: true,
+        buttons: 0xFFFF_FFFFu32,
+        left_x: -3.0f32,
+        left_y: nan,
+        right_x: inf,
+        right_y: neg_zero,
+        left_trigger: -0.2f32,
+        right_trigger: 4.0f32,
+    }
+    let norm: GamepadState = gamepad_state_normalize(dirty)
+    assert norm.connected
+    assert norm.buttons == GAMEPAD_BUTTON_MASK
+    assert norm.left_x == -1.0f32
+    assert norm.left_y == 0.0f32
+    assert norm.right_x == 0.0f32
+    assert std.f32.to_bits(norm.right_y) == 0u32
+    assert norm.left_trigger == 0.0f32
+    assert norm.right_trigger == 1.0f32
+
+    // Disconnected snapshots collapse to all zeros.
+    let disc: GamepadState = GamepadState {
+        connected: false,
+        buttons: GAMEPAD_BTN_SOUTH,
+        left_x: 0.9f32,
+        left_y: -0.9f32,
+        right_x: 0.5f32,
+        right_y: 0.5f32,
+        left_trigger: 1.0f32,
+        right_trigger: 1.0f32,
+    }
+    assert i3418_codec_roundtrip_zero_alloc(disc) == .Some(gamepad_state_empty())
+
+    // Strict wire rejection checks.
+    let short: [u8; 31] = [0u8; 31]
+    assert !encode_gamepad_state(mut short, sample)
+    assert decode_gamepad_state(short) is .None
+    let long: [u8; 33] = [0u8; 33]
+    assert decode_gamepad_state(long) is .None
+
+    let buf: [u8; 32] = [0u8; 32]
+    assert encode_gamepad_state(mut buf, sample)
+    assert gamepad_state_wire_valid(buf)
+    buf[0u64] = 2u8
+    assert !gamepad_state_wire_valid(buf)
+    buf[0u64] = 1u8
+    buf[2u64] = 1u8
+    assert !gamepad_state_wire_valid(buf)
+    buf[2u64] = 0u8
+    wire.put_u32_le(mut buf, 4u64, 1u32 << 26u32)
+    assert !gamepad_state_wire_valid(buf)
+    wire.put_u32_le(mut buf, 4u64, 0u32)
+    wire.put_u32_le(mut buf, 8u64, std.f32.to_bits(1.5f32))
+    assert !gamepad_state_wire_valid(buf)
+    wire.put_u32_le(mut buf, 8u64, std.f32.to_bits(nan))
+    assert !gamepad_state_wire_valid(buf)
+    wire.put_u32_le(mut buf, 8u64, 0u32)
+    wire.put_u32_le(mut buf, 24u64, std.f32.to_bits(-0.1f32))
+    assert !gamepad_state_wire_valid(buf)
+    wire.put_u32_le(mut buf, 24u64, 0u32)
+    // Disconnected with non-zero button byte is rejected.
+    buf[0u64] = 0u8
+    buf[4u64] = 1u8
+    assert !gamepad_state_wire_valid(buf)
+}
+
+test "issue_3418_sim_host_gamepad_fixture_focus_and_cap_gating" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    let p0: GamepadState = GamepadState {
+        connected: true,
+        buttons: GAMEPAD_BTN_SOUTH | GAMEPAD_BTN_LEFT_STICK,
+        left_x: 0.35f32,
+        left_y: -0.8f32,
+        right_x: -0.15f32,
+        right_y: 0.4f32,
+        left_trigger: 0.25f32,
+        right_trigger: 0.9f32,
+    }
+    let p3: GamepadState = GamepadState {
+        connected: true,
+        buttons: GAMEPAD_BTN_START,
+        left_x: -0.5f32,
+        left_y: 0.0f32,
+        right_x: 0.0f32,
+        right_y: 0.0f32,
+        left_trigger: 0.0f32,
+        right_trigger: 1.0f32,
+    }
+    assert sim_set_gamepad(s, 0u32, p0)
+    assert sim_set_gamepad(s, 3u32, p3)
+    assert !sim_set_gamepad(s, 4u32, p0)
+
+    provide { SimHost(s) } {
+        assert Input.gamepad_state(0u32) == p0
+        assert Input.gamepad_state(1u32) == gamepad_state_empty()
+        assert Input.gamepad_state(3u32) == p3
+        assert Input.gamepad_state(4u32) == gamepad_state_empty()
+
+        // Focus loss returns a neutral disconnected snapshot while preserving the fixture.
+        sim_set_window_focused(s, false)
+        assert Input.gamepad_state(0u32) == gamepad_state_empty()
+        sim_set_window_focused(s, true)
+        assert Input.gamepad_state(0u32) == p0
+
+        // Clearing SVC_BIT_INPUT returns a neutral disconnected snapshot while preserving the fixture.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_INPUT)
+        })
+        assert Input.gamepad_state(0u32) == gamepad_state_empty()
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_INPUT
+        })
+        assert Input.gamepad_state(0u32) == p0
+
+        // Analog resolution is preserved across 101 distinct samples (0.00..=1.00).
+        let prev: f32 = -1.0f32
+        for i in 0u64..101u64 {
+            let v: f32 = i.to_f32() / 100.0f32
+            let cur: GamepadState = GamepadState {
+                connected: true,
+                buttons: 0u32,
+                left_x: v,
+                left_y: -v,
+                right_x: 0.0f32,
+                right_y: 0.0f32,
+                left_trigger: 0.0f32,
+                right_trigger: v,
+            }
+            assert sim_set_gamepad(s, 0u32, cur)
+            let got: GamepadState = Input.gamepad_state(0u32)
+            assert got.left_x > prev
+            prev = got.left_x
+        }
+
+        sim_clear_gamepads(s)
+        assert Input.gamepad_state(0u32) == gamepad_state_empty()
+        assert Input.gamepad_state(3u32) == gamepad_state_empty()
+    }
+}

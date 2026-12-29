@@ -1363,6 +1363,13 @@ pub shareable service Input {
     /// Gated on `.Input` (rather than `.Hud`) because reading the chat box exposes unsent text the
     /// player is typing. Denied on `.Server` hooks with `SVC_ERR_DENIED`.
     fn chat_input() -> Option<ChatInput>
+    /// Returns a fixed-size normalized snapshot of gamepad `slot` (`0..GAMEPAD_MAX_SLOTS`, where
+    /// `0` is the first connected SDL3 gamepad). Returns `gamepad_state_empty()` (`connected == false`,
+    /// all axes and buttons zero) when disconnected, when the game window is unfocused, in headless
+    /// mode, off the client thread, on a dedicated server, when `slot >= GAMEPAD_MAX_SLOTS`, or when
+    /// `Input` is unavailable. No dead zone is applied by the host. Denied on `.Server` hooks with
+    /// `SVC_ERR_DENIED`.
+    fn gamepad_state(slot: u32) -> GamepadState
 }
 
 /// Service `2` (`abi_vtable.SVC_ASSETS`): read-only pack asset reads, localization lookup,

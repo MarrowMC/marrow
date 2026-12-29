@@ -3937,6 +3937,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
         })
     }
+    fn gamepad_state(slot: u32) -> GamepadState {
+        if slot >= GAMEPAD_MAX_SLOTS {
+            return gamepad_state_empty()
+        }
+        std.sync.Shared.with_mutex<SimState, GamepadState>(s, |mut st: SimState| -> GamepadState {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 || !st.window_focused {
+                return gamepad_state_empty()
+            }
+            gamepad_state_normalize(st.gamepads[slot.to_u64()])
+        })
+    }
     fn debug_key_event() -> Option<DebugKeyEvent> {
         std.sync.Shared.with_mutex<SimState, Option<DebugKeyEvent>>(s, |mut st: SimState| -> Option<DebugKeyEvent> {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_INPUT) == 0u64 {

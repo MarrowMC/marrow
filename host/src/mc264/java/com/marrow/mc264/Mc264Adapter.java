@@ -1595,6 +1595,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264MimicModels.reset();
             Mc264Clipboard.reset();
             Mc264ScreenshotClipboard.reset();
+            Mc264Gamepad.reset();
             Mc264ClientVoices.reset();
             Mc264ClientVoices.clearAllSoundWatches();
         Mc264HeldItemTint.resetFirstPersonOffsets();
@@ -9299,7 +9300,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return windowFocused && windowHandle != 0L && sdlKeyboardFocus == windowHandle;
     }
 
-    private boolean sampleWindowFocused(Minecraft mc) {
+    boolean sampleWindowFocused(Minecraft mc) {
         if (runtime.isDedicatedServer() || mc == null) {
             return false;
         }

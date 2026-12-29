@@ -112,6 +112,7 @@ public final class DedicatedServerTest {
         "Mc264WeatherControl",
         "Mc264Clipboard",
         "Mc264ScreenshotClipboard",
+        "Mc264Gamepad",
         "Mc264DetachedCamera",
         "Mc264EntityItemRenderer",
         "Mc264PatternedRenderer",

@@ -1927,6 +1927,8 @@ pub struct SimState {
     pub cursor_grabbed: bool
     /// Whether the simulated game window currently holds input focus (defaults to `true`).
     pub window_focused: bool
+    /// Simulated normalized gamepad snapshots for slots `0..GAMEPAD_MAX_SLOTS` (`Input.gamepad_state`).
+    pub gamepads: [GamepadState; 4]
     /// Recorded log entries emitted via `Host.log`.
     pub logs: Vec<(LogLevel, str)>
     /// When `true`, `Core.dev_emit` records events into `dev_events` (simulates `--agent`).
@@ -3110,6 +3112,7 @@ pub fn SimState.new() -> SimState {
         scroll: 0.0f32
         cursor_grabbed: false
         window_focused: true
+        gamepads: [gamepad_state_empty(); 4]
         logs: Vec.new<(LogLevel, str)>()
         agent_active: false
         dev_events: Vec.new<SimDevEvent>()

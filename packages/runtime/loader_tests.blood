@@ -737,7 +737,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 1024u32
+        assert total_ops == 1025u32
 
         // Contiguous Core opcodes through OP_CORE_TERRAIN_SCRATCH_DRAIN (0x0031) and bounds check at 0x0032.
         let core_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_CORE)
@@ -814,7 +814,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_INPUT_WRITE, marrow.OP_INPUT_WRITE_EDITOR_INSERT) == abi_vtable.SVC_BIT_INPUT_WRITE
         assert required_cap_for_op(abi_vtable.SVC_INPUT_WRITE, 0x0B17u32) == 0u64
 
-        // Contiguous Input opcodes through OP_INPUT_CHAT_INPUT (0x011C) and bounds check at 0x011D.
+        // Contiguous Input opcodes through OP_INPUT_GAMEPAD_STATE (0x011D) and bounds check at 0x011E.
         let in_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_INPUT)
         assert required_cap_for_op(abi_vtable.SVC_INPUT, marrow.OP_INPUT_SCREEN_MOUSE_EVENT) == in_bit
         assert required_cap_for_op(abi_vtable.SVC_INPUT, marrow.OP_INPUT_KEYBIND_DOWN) == in_bit
@@ -832,7 +832,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_INPUT, marrow.OP_INPUT_TAKE_CAPTURED_LOOK) == abi_vtable.SVC_BIT_INPUT
         assert required_cap_for_op(abi_vtable.SVC_INPUT, marrow.OP_INPUT_WINDOW_FOCUSED) == in_bit
         assert required_cap_for_op(abi_vtable.SVC_INPUT, marrow.OP_INPUT_CHAT_INPUT) == in_bit
-        assert required_cap_for_op(abi_vtable.SVC_INPUT, 0x011Du32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_INPUT, marrow.OP_INPUT_GAMEPAD_STATE) == in_bit
+        assert required_cap_for_op(abi_vtable.SVC_INPUT, 0x011Eu32) == 0u64
 
         // Contiguous MenuWrite opcodes through OP_MW_MENU_SELECT_BUNDLE_ITEM (0x0C08) and bounds check at 0x0C09.
         let mw_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_MENU_WRITE)

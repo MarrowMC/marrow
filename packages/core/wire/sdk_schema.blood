@@ -91,10 +91,10 @@ pub struct SdkSchema {
     pub ops: Vec<SdkOpSpec>
 }
 
-/// Returns the canonical Marrow SDK v3 schema (17 services, 1024 opcodes).
+/// Returns the canonical Marrow SDK v3 schema (17 services, 1025 opcodes).
 pub fn canonical_sdk_schema() -> SdkSchema {
     let svcs: Vec<SdkServiceSpec> = Vec.with_capacity<SdkServiceSpec>(17u64)
-    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(1024u64)
+    let ops: Vec<SdkOpSpec> = Vec.with_capacity<SdkOpSpec>(1025u64)
     svcs.push(SdkServiceSpec { id: 0u32, name: "Core", side: .Common, cap_bit: 1u64 << 0u64, op_count: 49u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 1u32, name: "OP_CORE_TICK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 2u32, name: "OP_CORE_DT", wire_rev: 1u32 })
@@ -145,7 +145,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 47u32, name: "OP_CORE_TERRAIN_SCRATCH_TAKE", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 48u32, name: "OP_CORE_TERRAIN_SCRATCH_PUT", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 0u32, local_idx: 49u32, name: "OP_CORE_TERRAIN_SCRATCH_DRAIN", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 1u32, name: "Input", side: .Client, cap_bit: 1u64 << 1u64, op_count: 28u32 })
+    svcs.push(SdkServiceSpec { id: 1u32, name: "Input", side: .Client, cap_bit: 1u64 << 1u64, op_count: 29u32 })
     ops.push(SdkOpSpec { svc_id: 1u32, local_idx: 1u32, name: "OP_INPUT_KEY_DOWN", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 1u32, local_idx: 2u32, name: "OP_INPUT_MOUSE_POS", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 1u32, local_idx: 3u32, name: "OP_INPUT_MOUSE_BUTTONS", wire_rev: 1u32 })
@@ -174,6 +174,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 1u32, local_idx: 26u32, name: "OP_INPUT_TAKE_CAPTURED_LOOK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 1u32, local_idx: 27u32, name: "OP_INPUT_WINDOW_FOCUSED", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 1u32, local_idx: 28u32, name: "OP_INPUT_CHAT_INPUT", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 1u32, local_idx: 29u32, name: "OP_INPUT_GAMEPAD_STATE", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 2u32, name: "Assets", side: .Common, cap_bit: 1u64 << 2u64, op_count: 4u32 })
     ops.push(SdkOpSpec { svc_id: 2u32, local_idx: 1u32, name: "OP_ASSETS_READ_ASSET", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 2u32, local_idx: 2u32, name: "OP_ASSETS_LOCALIZE", wire_rev: 1u32 })
@@ -1337,6 +1338,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 1024-opcode ABI v4 snapshot (17 services, prior main 5966f4a3f, 0x04654E99C8738E17).
+    let p1024_counts: [u32; 17] = [49u32, 28u32, 4u32, 22u32, 6u32, 181u32, 128u32, 252u32, 263u32, 6u32, 23u32, 22u32, 9u32, 11u32, 5u32, 6u32, 9u32]
+    if sdk_schema_hash_prefix(schema, p1024_counts) is .Some(h1024) {
+        if !out.contains(h1024) {
+            out.push(h1024)
+        }
     }
     // 1023-opcode ABI v4 snapshot (17 services, prior main 926aafce2, 0x3B1F7607FA65DEB8).
     let p1023_counts: [u32; 17] = [49u32, 28u32, 4u32, 22u32, 6u32, 181u32, 128u32, 251u32, 263u32, 6u32, 23u32, 22u32, 9u32, 11u32, 5u32, 6u32, 9u32]
@@ -3973,7 +3981,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(1024u32)
+    assert validate_sdk_schema(schema) == .Ok(1025u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -4744,7 +4752,9 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_GPU_TEX_UPLOAD_R8: u32 = 0x067Fu32")
     assert emitted.contains("pub const OP_GPU_TEX_WRITE_R8: u32 = 0x0680u32")
     assert emitted.contains("pub const OP_WR_HEIGHTMAP_Y_BATCH: u32 = 0x07FCu32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1024u32")
+    assert emitted.contains("pub const OP_INPUT_GAMEPAD_STATE: u32 = 0x011Du32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1025u32")
+    assert emitted.contains("0x04654E99C8738E17u64 => true,")
     assert emitted.contains("0x3B1F7607FA65DEB8u64 => true,")
     assert emitted.contains("0x7D9B8EE7B4FF08E8u64 => true,")
     assert emitted.contains("0x29D2A9B094A9095Au64 => true,")

@@ -367,6 +367,8 @@ public final class Mc264DebugScreen {
                 Mc264HudPhases.handleSetCreateWorldSeed(mc, in, inLen, out, outCap);
             case DebugScreenCodec.SYNC_OP_CONTEXTUAL_BAR ->
                 Mc264HudPhases.handleContextualBar(mc, inLen, out, outCap);
+            case DebugScreenCodec.SYNC_OP_GAMEPAD_STATE_GET ->
+                Mc264Gamepad.handleSyncGet(ad, mc, in, inLen, out, outCap);
             default -> -1;
         };
     }

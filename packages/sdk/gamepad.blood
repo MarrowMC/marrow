@@ -1,0 +1,222 @@
+namespace marrow
+
+/// Maximum number of client gamepad slots readable via `Input.gamepad_state` (`0..GAMEPAD_MAX_SLOTS`).
+pub const GAMEPAD_MAX_SLOTS: u32 = 4u32
+/// Fixed request byte length for `OP_INPUT_GAMEPAD_STATE` (`slot: u32`).
+pub const GAMEPAD_STATE_REQ_BYTES: u64 = 4u64
+/// Fixed response byte length for `OP_INPUT_GAMEPAD_STATE` (`connected: u8, pad: [u8; 3], buttons: u32, 6 x f32`).
+pub const GAMEPAD_STATE_WIRE_BYTES: u64 = 32u64
+/// Number of SDL3 standard gamepad buttons packed into `GamepadState.buttons` (bits `0..25`).
+pub const GAMEPAD_BUTTON_COUNT: u32 = 26u32
+/// Bitmask of all valid `GamepadState.buttons` bits (`0x03FF_FFFF`).
+pub const GAMEPAD_BUTTON_MASK: u32 = 0x03FF_FFFFu32
+
+/// Bottom face button (A / Cross), SDL3 `SDL_GAMEPAD_BUTTON_SOUTH`.
+pub const GAMEPAD_BTN_SOUTH: u32 = 1u32 << 0u32
+/// Right face button (B / Circle), SDL3 `SDL_GAMEPAD_BUTTON_EAST`.
+pub const GAMEPAD_BTN_EAST: u32 = 1u32 << 1u32
+/// Left face button (X / Square), SDL3 `SDL_GAMEPAD_BUTTON_WEST`.
+pub const GAMEPAD_BTN_WEST: u32 = 1u32 << 2u32
+/// Top face button (Y / Triangle), SDL3 `SDL_GAMEPAD_BUTTON_NORTH`.
+pub const GAMEPAD_BTN_NORTH: u32 = 1u32 << 3u32
+/// Back / View / Select button, SDL3 `SDL_GAMEPAD_BUTTON_BACK`.
+pub const GAMEPAD_BTN_BACK: u32 = 1u32 << 4u32
+/// Guide / Home button, SDL3 `SDL_GAMEPAD_BUTTON_GUIDE`.
+pub const GAMEPAD_BTN_GUIDE: u32 = 1u32 << 5u32
+/// Start / Menu / Options button, SDL3 `SDL_GAMEPAD_BUTTON_START`.
+pub const GAMEPAD_BTN_START: u32 = 1u32 << 6u32
+/// Left thumbstick click (L3), SDL3 `SDL_GAMEPAD_BUTTON_LEFT_STICK`.
+pub const GAMEPAD_BTN_LEFT_STICK: u32 = 1u32 << 7u32
+/// Right thumbstick click (R3), SDL3 `SDL_GAMEPAD_BUTTON_RIGHT_STICK`.
+pub const GAMEPAD_BTN_RIGHT_STICK: u32 = 1u32 << 8u32
+/// Left shoulder bumper (LB / L1), SDL3 `SDL_GAMEPAD_BUTTON_LEFT_SHOULDER`.
+pub const GAMEPAD_BTN_LEFT_SHOULDER: u32 = 1u32 << 9u32
+/// Right shoulder bumper (RB / R1), SDL3 `SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER`.
+pub const GAMEPAD_BTN_RIGHT_SHOULDER: u32 = 1u32 << 10u32
+/// D-pad up button, SDL3 `SDL_GAMEPAD_BUTTON_DPAD_UP`.
+pub const GAMEPAD_BTN_DPAD_UP: u32 = 1u32 << 11u32
+/// D-pad down button, SDL3 `SDL_GAMEPAD_BUTTON_DPAD_DOWN`.
+pub const GAMEPAD_BTN_DPAD_DOWN: u32 = 1u32 << 12u32
+/// D-pad left button, SDL3 `SDL_GAMEPAD_BUTTON_DPAD_LEFT`.
+pub const GAMEPAD_BTN_DPAD_LEFT: u32 = 1u32 << 13u32
+/// D-pad right button, SDL3 `SDL_GAMEPAD_BUTTON_DPAD_RIGHT`.
+pub const GAMEPAD_BTN_DPAD_RIGHT: u32 = 1u32 << 14u32
+/// Primary miscellaneous button (Share / Capture / Mic), SDL3 `SDL_GAMEPAD_BUTTON_MISC1`.
+pub const GAMEPAD_BTN_MISC1: u32 = 1u32 << 15u32
+/// Upper-right rear paddle, SDL3 `SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1`.
+pub const GAMEPAD_BTN_RIGHT_PADDLE1: u32 = 1u32 << 16u32
+/// Upper-left rear paddle, SDL3 `SDL_GAMEPAD_BUTTON_LEFT_PADDLE1`.
+pub const GAMEPAD_BTN_LEFT_PADDLE1: u32 = 1u32 << 17u32
+/// Lower-right rear paddle, SDL3 `SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2`.
+pub const GAMEPAD_BTN_RIGHT_PADDLE2: u32 = 1u32 << 18u32
+/// Lower-left rear paddle, SDL3 `SDL_GAMEPAD_BUTTON_LEFT_PADDLE2`.
+pub const GAMEPAD_BTN_LEFT_PADDLE2: u32 = 1u32 << 19u32
+/// Touchpad click button, SDL3 `SDL_GAMEPAD_BUTTON_TOUCHPAD`.
+pub const GAMEPAD_BTN_TOUCHPAD: u32 = 1u32 << 20u32
+
+/// Fixed-size normalized snapshot of one client gamepad slot returned by `Input.gamepad_state`.
+///
+/// No dead zone or response curve is applied by the host; mods apply their own in Blood.
+/// Stick axes are in `[-1.0, 1.0]` with SDL3 sign convention (negative X = left, positive X = right,
+/// negative Y = up, positive Y = down). Triggers are in `[0.0, 1.0]`.
+@derive(Copy, Eq)
+pub struct GamepadState {
+    /// `true` when a gamepad is connected in this slot and the game window is focused.
+    pub connected: bool
+    /// Bitmask of currently held `GAMEPAD_BTN_*` buttons (bits `0..25`, masked by `GAMEPAD_BUTTON_MASK`).
+    pub buttons: u32
+    /// Normalized left stick horizontal axis in `[-1.0, 1.0]` (negative = left, positive = right).
+    pub left_x: f32
+    /// Normalized left stick vertical axis in `[-1.0, 1.0]` (negative = up, positive = down).
+    pub left_y: f32
+    /// Normalized right stick horizontal axis in `[-1.0, 1.0]` (negative = left, positive = right).
+    pub right_x: f32
+    /// Normalized right stick vertical axis in `[-1.0, 1.0]` (negative = up, positive = down).
+    pub right_y: f32
+    /// Normalized left analog trigger in `[0.0, 1.0]`.
+    pub left_trigger: f32
+    /// Normalized right analog trigger in `[0.0, 1.0]`.
+    pub right_trigger: f32
+}
+
+/// Returns a neutral, disconnected `GamepadState` with all axes and buttons zeroed.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn gamepad_state_empty() -> GamepadState {
+    GamepadState {
+        connected: false,
+        buttons: 0u32,
+        left_x: 0.0f32,
+        left_y: 0.0f32,
+        right_x: 0.0f32,
+        right_y: 0.0f32,
+        left_trigger: 0.0f32,
+        right_trigger: 0.0f32,
+    }
+}
+
+@inline
+@budget(max_heap_allocs: 0)
+priv fn gamepad_clamp_axis(v: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(v) || v == 0.0f32 {
+        return 0.0f32
+    }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// Normalizes `state`: returns `gamepad_state_empty()` when disconnected, masks `buttons` to
+/// `GAMEPAD_BUTTON_MASK`, replaces non-finite floats and `-0.0` with `0.0`, clamps stick axes to
+/// `[-1.0, 1.0]`, and clamps triggers to `[0.0, 1.0]`.
+@budget(max_heap_allocs: 0)
+pub fn gamepad_state_normalize(state: GamepadState) -> GamepadState {
+    if !state.connected {
+        return gamepad_state_empty()
+    }
+    GamepadState {
+        connected: true,
+        buttons: state.buttons & GAMEPAD_BUTTON_MASK,
+        left_x: gamepad_clamp_axis(state.left_x, -1.0f32, 1.0f32),
+        left_y: gamepad_clamp_axis(state.left_y, -1.0f32, 1.0f32),
+        right_x: gamepad_clamp_axis(state.right_x, -1.0f32, 1.0f32),
+        right_y: gamepad_clamp_axis(state.right_y, -1.0f32, 1.0f32),
+        left_trigger: gamepad_clamp_axis(state.left_trigger, 0.0f32, 1.0f32),
+        right_trigger: gamepad_clamp_axis(state.right_trigger, 0.0f32, 1.0f32),
+    }
+}
+
+/// Encodes a normalized `GamepadState` into `out` (`GAMEPAD_STATE_WIRE_BYTES` = `32` bytes,
+/// little-endian). Returns `false` when `out.len() < 32`.
+@budget(max_heap_allocs: 0)
+pub fn encode_gamepad_state(mut out: [u8], state: GamepadState) -> bool {
+    if out.len() < GAMEPAD_STATE_WIRE_BYTES {
+        return false
+    }
+    let s: GamepadState = gamepad_state_normalize(state)
+    out[0u64] = if s.connected { 1u8 } else { 0u8 }
+    out[1u64] = 0u8
+    out[2u64] = 0u8
+    out[3u64] = 0u8
+    wire.put_u32_le(mut out, 4u64, s.buttons)
+    wire.put_u32_le(mut out, 8u64, std.f32.to_bits(s.left_x))
+    wire.put_u32_le(mut out, 12u64, std.f32.to_bits(s.left_y))
+    wire.put_u32_le(mut out, 16u64, std.f32.to_bits(s.right_x))
+    wire.put_u32_le(mut out, 20u64, std.f32.to_bits(s.right_y))
+    wire.put_u32_le(mut out, 24u64, std.f32.to_bits(s.left_trigger))
+    wire.put_u32_le(mut out, 28u64, std.f32.to_bits(s.right_trigger))
+    true
+}
+
+/// Strictly decodes a `32`-byte `OP_INPUT_GAMEPAD_STATE` response. Returns `.None` when `src`
+/// has the wrong length, invalid `connected` flag, non-zero padding, unknown button bits,
+/// non-finite or out-of-range axes, or non-zero payload bytes on a disconnected snapshot.
+@budget(max_heap_allocs: 0)
+pub fn decode_gamepad_state(src: [u8]) -> Option<GamepadState> {
+    if src.len() != GAMEPAD_STATE_WIRE_BYTES {
+        return .None
+    }
+    let conn: u8 = src[0u64]
+    if conn > 1u8 || src[1u64] != 0u8 || src[2u64] != 0u8 || src[3u64] != 0u8 {
+        return .None
+    }
+    let buttons: u32 = wire.get_u32_le(src, 4u64)
+    if (buttons & (~GAMEPAD_BUTTON_MASK)) != 0u32 {
+        return .None
+    }
+    if conn == 0u8 {
+        let i: u64 = 4u64
+        while i < GAMEPAD_STATE_WIRE_BYTES {
+            if src[i] != 0u8 { return .None }
+            i += 1u64
+        }
+        return .Some(gamepad_state_empty())
+    }
+    let lx: f32 = std.f32.from_bits(wire.get_u32_le(src, 8u64))
+    let ly: f32 = std.f32.from_bits(wire.get_u32_le(src, 12u64))
+    let rx: f32 = std.f32.from_bits(wire.get_u32_le(src, 16u64))
+    let ry: f32 = std.f32.from_bits(wire.get_u32_le(src, 20u64))
+    let lt: f32 = std.f32.from_bits(wire.get_u32_le(src, 24u64))
+    let rt: f32 = std.f32.from_bits(wire.get_u32_le(src, 28u64))
+    if !std.f32.is_finite(lx) || lx < -1.0f32 || lx > 1.0f32 { return .None }
+    if !std.f32.is_finite(ly) || ly < -1.0f32 || ly > 1.0f32 { return .None }
+    if !std.f32.is_finite(rx) || rx < -1.0f32 || rx > 1.0f32 { return .None }
+    if !std.f32.is_finite(ry) || ry < -1.0f32 || ry > 1.0f32 { return .None }
+    if !std.f32.is_finite(lt) || lt < 0.0f32 || lt > 1.0f32 { return .None }
+    if !std.f32.is_finite(rt) || rt < 0.0f32 || rt > 1.0f32 { return .None }
+    .Some(gamepad_state_normalize(GamepadState {
+        connected: true,
+        buttons,
+        left_x: lx,
+        left_y: ly,
+        right_x: rx,
+        right_y: ry,
+        left_trigger: lt,
+        right_trigger: rt,
+    }))
+}
+
+/// Returns `true` when `src` is a strictly valid `32`-byte `OP_INPUT_GAMEPAD_STATE` response.
+@inline
+@budget(max_heap_allocs: 0)
+pub fn gamepad_state_wire_valid(src: [u8]) -> bool {
+    decode_gamepad_state(src).is_some()
+}
+
+/// Sets the simulated `GamepadState` fixture for `slot` (`0..GAMEPAD_MAX_SLOTS`), normalizing
+/// axes, triggers, and button bits. Returns `false` when `slot >= GAMEPAD_MAX_SLOTS`.
+pub fn sim_set_gamepad(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32, state: GamepadState) -> bool {
+    if slot >= GAMEPAD_MAX_SLOTS {
+        return false
+    }
+    let norm: GamepadState = gamepad_state_normalize(state)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.gamepads[slot.to_u64()] = norm
+    })
+    true
+}
+
+/// Resets all simulated gamepad slots (`0..GAMEPAD_MAX_SLOTS`) to `gamepad_state_empty()`.
+pub fn sim_clear_gamepads(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.gamepads = [gamepad_state_empty(); 4]
+    })
+}

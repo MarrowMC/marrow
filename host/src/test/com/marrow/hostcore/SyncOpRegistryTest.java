@@ -632,6 +632,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_CREATE_WORLD_SEED"), "set_create_world_seed must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CHAT_HISTORY_GET"), "chat_history_get must be read-only");
         check(readOnlyOps.contains("SYNC_OP_CONTEXTUAL_BAR"), "contextual_bar must be read-only");
+        check(readOnlyOps.contains("SYNC_OP_GAMEPAD_STATE_GET"), "gamepad_state_get must be read-only");
         check(mutatingOps.contains("SYNC_OP_CLIPBOARD_SET_SCREENSHOT"), "clipboard_set_screenshot must be mutating");
         check(readOnlyOps.contains("SYNC_OP_CHAT_INPUT_GET"), "chat_input_get must stay read-only");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CHAT_INPUT_GET), "chat_input_get routed to debugSync");
@@ -651,6 +652,7 @@ public final class SyncOpRegistryTest {
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_TOAST_SUPPRESS), "set_toast_suppress routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SCREEN_BUTTON_HIDE), "screen_button_hide routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CREATE_WORLD_SEED), "set_create_world_seed routed to debugSync");
+        check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_GAMEPAD_STATE_GET), "gamepad_state_get routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_SET_CHAT_LINE_STYLE), "set_chat_line_style routed to debugSync");
         check(DebugScreenCodec.isDebugSyncOp(DebugScreenCodec.SYNC_OP_CLIPBOARD_SET_SCREENSHOT), "clipboard_set_screenshot routed to debugSync");
         check(mutatingOps.contains("SYNC_OP_EXPLODE"), "explode must be mutating");

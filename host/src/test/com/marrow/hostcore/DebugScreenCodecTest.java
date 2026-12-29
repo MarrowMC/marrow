@@ -44,7 +44,7 @@ public final class DebugScreenCodecTest {
 
     private static void testFlagsAndSoundParser() {
         check(DebugScreenCodec.isDebugSyncOp(200) && DebugScreenCodec.isDebugSyncOp(226), "sync op range");
-        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(232) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
+        check(!DebugScreenCodec.isDebugSyncOp(199) && !DebugScreenCodec.isDebugSyncOp(233) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_OPS_BASE) && !DebugScreenCodec.isDebugSyncOp(HostCallCodec.HC_BLOCK_TOOL_CHECK), "sync op outside");
         check(DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_DEFAULT_IN_OVERLAY | DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT), "valid left");
         check(!DebugScreenCodec.isValidEntryFlags(DebugScreenCodec.ENTRY_FLAG_PREFER_LEFT | DebugScreenCodec.ENTRY_FLAG_PREFER_RIGHT), "both sides rejected");
         check(!DebugScreenCodec.isValidEntryFlags(0x10), "reserved flag rejected");
@@ -351,6 +351,42 @@ public final class DebugScreenCodecTest {
         checkEq(12, DebugScreenCodec.SCREEN_BUTTON_HIDE_SYNC_BYTES, "SCREEN_BUTTON_HIDE_SYNC_BYTES");
         checkEq(231, DebugScreenCodec.SYNC_OP_SET_CREATE_WORLD_SEED, "SYNC_OP_SET_CREATE_WORLD_SEED");
         check(DebugScreenCodec.isDebugSyncOp(231), "i2212: 231 in debug sync range");
+        checkEq(232, DebugScreenCodec.SYNC_OP_GAMEPAD_STATE_GET, "SYNC_OP_GAMEPAD_STATE_GET");
+        check(DebugScreenCodec.isDebugSyncOp(232), "i3418: 232 in debug sync range");
+        check(!DebugScreenCodec.isDebugSyncOp(233), "i3418: 233 outside debug sync range");
+        checkEq(4, DebugScreenCodec.GAMEPAD_MAX_SLOTS, "GAMEPAD_MAX_SLOTS");
+        checkEq(4, DebugScreenCodec.GAMEPAD_STATE_REQ_BYTES, "GAMEPAD_STATE_REQ_BYTES");
+        checkEq(32, DebugScreenCodec.GAMEPAD_STATE_WIRE_BYTES, "GAMEPAD_STATE_WIRE_BYTES");
+        checkEq(26, DebugScreenCodec.GAMEPAD_BUTTON_COUNT, "GAMEPAD_BUTTON_COUNT");
+        checkEq(0x03FF_FFFF, DebugScreenCodec.GAMEPAD_BUTTON_MASK, "GAMEPAD_BUTTON_MASK");
+        check(DebugScreenCodec.normalizeGamepadStick(Short.MIN_VALUE) == -1.0f, "i3418: stick -32768 -> -1");
+        check(DebugScreenCodec.normalizeGamepadStick((short) 0) == 0.0f, "i3418: stick 0 -> 0");
+        check(DebugScreenCodec.normalizeGamepadStick(Short.MAX_VALUE) == 1.0f, "i3418: stick 32767 -> 1");
+        check(DebugScreenCodec.normalizeGamepadTrigger((short) -100) == 0.0f, "i3418: trigger neg -> 0");
+        check(DebugScreenCodec.normalizeGamepadTrigger((short) 0) == 0.0f, "i3418: trigger 0 -> 0");
+        check(DebugScreenCodec.normalizeGamepadTrigger(Short.MAX_VALUE) == 1.0f, "i3418: trigger 32767 -> 1");
+        {
+            byte[] gp = new byte[32];
+            checkEq(-1, DebugScreenCodec.encodeGamepadDisconnected(null, 32), "i3418: null out");
+            checkEq(-1, DebugScreenCodec.encodeGamepadDisconnected(gp, 31), "i3418: short out");
+            checkEq(32, DebugScreenCodec.encodeGamepadState(
+                gp, 32, true, 0xFFFF_FFFF, -2.0f, Float.NaN, 0.5f, -0.0f, -0.5f, 2.5f), "i3418: encode ok");
+            checkEq(1, gp[0] & 0xFF, "i3418: connected=1");
+            checkEq(0, gp[1] | gp[2] | gp[3], "i3418: pad=0");
+            java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(gp).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            checkEq(0x03FF_FFFF, bb.getInt(4), "i3418: buttons masked");
+            check(bb.getFloat(8) == -1.0f, "i3418: lx clamped -1");
+            check(bb.getFloat(12) == 0.0f, "i3418: ly NaN -> 0");
+            check(bb.getFloat(16) == 0.5f, "i3418: rx 0.5");
+            checkEq(0, bb.getInt(20), "i3418: ry -0.0 -> +0.0");
+            check(bb.getFloat(24) == 0.0f, "i3418: lt clamped 0");
+            check(bb.getFloat(28) == 1.0f, "i3418: rt clamped 1");
+            checkEq(32, DebugScreenCodec.encodeGamepadState(
+                gp, 32, false, 7, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f), "i3418: encode disconnected");
+            for (int i = 0; i < 32; i++) {
+                checkEq(0, gp[i] & 0xFF, "i3418: disconnected byte " + i + " zero");
+            }
+        }
         checkEq(8, DebugScreenCodec.SET_CREATE_WORLD_SEED_SYNC_BYTES, "SET_CREATE_WORLD_SEED_SYNC_BYTES");
         checkEq(0, DebugScreenCodec.CREATE_WORLD_SEED_UNAVAILABLE, "i2212: UNAVAILABLE=0");
         checkEq(1, DebugScreenCodec.CREATE_WORLD_SEED_APPLIED, "i2212: APPLIED=1");

@@ -124,6 +124,22 @@ public final class DebugScreenCodec {
     public static final int SYNC_OP_SCREEN_BUTTON_HIDE = 230;
     /** Client-only: apply a canonical signed decimal seed to an empty retained {@code CreateWorldScreen} field (8 B -> 4 B u32). */
     public static final int SYNC_OP_SET_CREATE_WORLD_SEED = 231;
+    /** Client-only read-only: sample one normalized SDL3 gamepad slot (4 B {@code slot:u32} -> 32 B snapshot). */
+    public static final int SYNC_OP_GAMEPAD_STATE_GET = 232;
+    /** Maximum supported gamepad slot count (exclusive, {@code 0..3}). */
+    public static final int GAMEPAD_MAX_SLOTS = 4;
+    /** Fixed request byte length for {@link #SYNC_OP_GAMEPAD_STATE_GET} ({@code slot:u32}). */
+    public static final int GAMEPAD_STATE_REQ_BYTES = 4;
+    /**
+     * Fixed response byte length for {@link #SYNC_OP_GAMEPAD_STATE_GET} and
+     * {@code OP_INPUT_GAMEPAD_STATE}: {@code connected:u8, pad:u8[3], buttons:u32,
+     * left_x:f32, left_y:f32, right_x:f32, right_y:f32, left_trigger:f32, right_trigger:f32}.
+     */
+    public static final int GAMEPAD_STATE_WIRE_BYTES = 32;
+    /** Number of SDL3 standard gamepad buttons mapped into {@code buttons} bits {@code 0..25}. */
+    public static final int GAMEPAD_BUTTON_COUNT = 26;
+    /** Bitmask of all valid {@code buttons} bits ({@code 0x03FF_FFFF}). */
+    public static final int GAMEPAD_BUTTON_MASK = (1 << GAMEPAD_BUTTON_COUNT) - 1;
     /** Fixed request byte length for {@link #SYNC_OP_SET_CREATE_WORLD_SEED} ({@code seed:i64}). */
     public static final int SET_CREATE_WORLD_SEED_SYNC_BYTES = 8;
     /** {@code Ui.set_create_world_seed}: denied, unbound, off-thread, or seed field not initialized. */
@@ -199,7 +215,83 @@ public final class DebugScreenCodec {
 
     /** Returns {@code true} when {@code op} belongs to the client-only debug-screen/clipboard/chat-input sync range. */
     public static boolean isDebugSyncOp(int op) {
-        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_SET_CREATE_WORLD_SEED;
+        return op >= SYNC_OP_DEBUG_OVERLAY_STATE && op <= SYNC_OP_GAMEPAD_STATE_GET;
+    }
+
+    /** Normalizes a signed 16-bit SDL3 gamepad stick axis ({@code -32768..32767}) into {@code [-1.0, 1.0]}. */
+    public static float normalizeGamepadStick(short raw) {
+        if (raw == 0) {
+            return 0.0f;
+        }
+        return raw < 0 ? Math.max(-1.0f, raw / 32768.0f) : Math.min(1.0f, raw / 32767.0f);
+    }
+
+    /** Normalizes a signed 16-bit SDL3 gamepad trigger axis ({@code 0..32767}) into {@code [0.0, 1.0]}. */
+    public static float normalizeGamepadTrigger(short raw) {
+        if (raw <= 0) {
+            return 0.0f;
+        }
+        return Math.min(1.0f, raw / 32767.0f);
+    }
+
+    /** Encodes a neutral disconnected 32-byte gamepad snapshot (all zero bytes), or {@code -1} if short. */
+    public static int encodeGamepadDisconnected(byte[] out, int outCap) {
+        if (out == null || outCap < GAMEPAD_STATE_WIRE_BYTES || out.length < GAMEPAD_STATE_WIRE_BYTES) {
+            return -1;
+        }
+        java.util.Arrays.fill(out, 0, GAMEPAD_STATE_WIRE_BYTES, (byte) 0);
+        return GAMEPAD_STATE_WIRE_BYTES;
+    }
+
+    /**
+     * Encodes a normalized 32-byte gamepad snapshot in little-endian order, clamping non-finite
+     * floats to {@code 0.0f}, sticks to {@code [-1.0, 1.0]}, triggers to {@code [0.0, 1.0]},
+     * and masking {@code buttons} to {@link #GAMEPAD_BUTTON_MASK}. Disconnected snapshots emit
+     * 32 zero bytes.
+     */
+    public static int encodeGamepadState(
+        byte[] out,
+        int outCap,
+        boolean connected,
+        int buttons,
+        float leftX,
+        float leftY,
+        float rightX,
+        float rightY,
+        float leftTrigger,
+        float rightTrigger
+    ) {
+        if (!connected) {
+            return encodeGamepadDisconnected(out, outCap);
+        }
+        if (out == null || outCap < GAMEPAD_STATE_WIRE_BYTES || out.length < GAMEPAD_STATE_WIRE_BYTES) {
+            return -1;
+        }
+        out[0] = 1;
+        out[1] = 0;
+        out[2] = 0;
+        out[3] = 0;
+        putLe32(out, 4, buttons & GAMEPAD_BUTTON_MASK);
+        putLe32(out, 8, Float.floatToRawIntBits(clampGamepadAxis(leftX, -1.0f, 1.0f)));
+        putLe32(out, 12, Float.floatToRawIntBits(clampGamepadAxis(leftY, -1.0f, 1.0f)));
+        putLe32(out, 16, Float.floatToRawIntBits(clampGamepadAxis(rightX, -1.0f, 1.0f)));
+        putLe32(out, 20, Float.floatToRawIntBits(clampGamepadAxis(rightY, -1.0f, 1.0f)));
+        putLe32(out, 24, Float.floatToRawIntBits(clampGamepadAxis(leftTrigger, 0.0f, 1.0f)));
+        putLe32(out, 28, Float.floatToRawIntBits(clampGamepadAxis(rightTrigger, 0.0f, 1.0f)));
+        return GAMEPAD_STATE_WIRE_BYTES;
+    }
+
+    private static float clampGamepadAxis(float v, float lo, float hi) {
+        if (!Float.isFinite(v) || v == 0.0f) {
+            return 0.0f;
+        }
+        if (v < lo) {
+            return lo;
+        }
+        if (v > hi) {
+            return hi;
+        }
+        return v;
     }
 
     /**

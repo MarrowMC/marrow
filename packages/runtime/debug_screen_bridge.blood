@@ -77,6 +77,8 @@ pub const SYNC_OP_SET_TOAST_SUPPRESS: u32 = 229u32
 pub const SYNC_OP_SCREEN_BUTTON_HIDE: u32 = 230u32
 /// Host sync opcode: client-only, mutating `Ui.set_create_world_seed` (`8 B -> 4 B u32`).
 pub const SYNC_OP_SET_CREATE_WORLD_SEED: u32 = 231u32
+/// `CFG_HOST_SYNC_CALL` opcode: sample one normalized SDL3 gamepad slot (`4 B -> 32 B`).
+pub const SYNC_OP_GAMEPAD_STATE_GET: u32 = 232u32
 
 priv const DBG_MAX_PENDING_OPS: u64 = 128u64
 priv const DBG_MAX_REQ_BYTES: u32 = 1024u32
@@ -767,6 +769,56 @@ pub fn rt_dispatch_input_chat_input(
     }
     let n: u64 = marrow.encode_chat_input_none(mut buf)
     svc_reply_bytes(out_ptr, out_cap, buf[0u64..n])
+}
+
+
+/// Dispatches `Input.gamepad_state` (`OP_INPUT_GAMEPAD_STATE`) for client hooks.
+/// Returns `SVC_ERR_DENIED` on `.Server` hooks and a `32`-byte neutral disconnected snapshot on
+/// dedicated servers, when the window is unfocused, or when the host sync handler returns an
+/// invalid or unavailable response.
+@budget(max_heap_allocs: 0)
+pub fn rt_dispatch_input_gamepad_state(
+    bh: u64,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if in_bytes.len() != marrow.GAMEPAD_STATE_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+    let slot: u32 = wire.get_u32_le(in_bytes, 0u64)
+    if slot >= marrow.GAMEPAD_MAX_SLOTS { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap > 0u32 && out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap.to_u64() < marrow.GAMEPAD_STATE_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+    let buf: [u8; 32] = [0u8; 32]
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if rt_chat_input_is_dedicated_server(b_sl[0u64], abi_vtable.SVC_BIT_INPUT)
+        || !rt_bridge_window_focused(b_sl[0u64])
+    {
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bytes(out_ptr, out_cap, buf)
+    }
+    let ctx: HostSyncCtx = rt_host_sync_ctx(b_sl[0u64])
+    if b_sl[0u64].frame_addr == 0u64 && ctx.fn_addr == 0u64 {
+        let _ok: bool = marrow.encode_gamepad_state(mut buf, b_sl[0u64].sim.gamepads[slot.to_u64()])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bytes(out_ptr, out_cap, buf)
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if ctx.fn_addr == 0u64 {
+        return svc_reply_bytes(out_ptr, out_cap, buf)
+    }
+    let req: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut req, 0u64, slot)
+    let rc: i32 = rt_host_sync_call_read_ctx(ctx, SYNC_OP_GAMEPAD_STATE_GET, req, mut buf)
+    if rc == marrow.GAMEPAD_STATE_WIRE_BYTES.to_i32() && marrow.gamepad_state_wire_valid(buf) {
+        return svc_reply_bytes(out_ptr, out_cap, buf)
+    }
+    let empty: [u8; 32] = [0u8; 32]
+    svc_reply_bytes(out_ptr, out_cap, empty)
 }
 
 /// Applies `InputWrite.chat_input_set` (`OP_INPUT_WRITE_CHAT_INPUT_SET`) after framing and
