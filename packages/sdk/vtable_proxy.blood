@@ -17362,11 +17362,13 @@ pub fn sim_set_unix_time(
     })
 }
 
-/// Sets the active `EventContext` returned by `Core.event_context` on `SimHost`.
+/// Sets the active `EventContext` returned by `Core.event_context` on `SimHost`,
+/// clearing per-event block-hit and command-text state from the previous event.
 pub fn sim_set_event_context(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev: EventContext) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.current_event = ev
         st.block_ops.event_hit = .None
+        st.current_command_text = ""
     })
 }
 

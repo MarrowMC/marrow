@@ -942,6 +942,8 @@ test "typed_events_and_craft_output_helpers" {
         let typed: CommandEvent = current_command_event()
         assert typed.sender_id == 7u32 && typed.text == "warp spawn" && typed.perm_level == 2u8
         sim_set_event_context(sim, EventContext { flags: 5u32, ..event_context_empty() })
+        assert current_command_event().text.is_empty()
+        sim_set_command_text(sim, "warp spawn")
         assert current_command_event().perm_level == 0u8
         sim_set_event_context(sim, EventContext { flags: 2u32, ..event_context_empty() })
         sim_set_command_text(sim, "")
@@ -954,6 +956,39 @@ test "typed_events_and_craft_output_helpers" {
     assert stack_handle_is_empty(none_out.result) && none_out.remainders.is_empty()
     assert port_domain_id("marrow:item") != port_domain_id("mymod:mana")
     std.sync.Shared.release_mutex<SimState>(move sim)
+}
+
+test "issue_2499_sim_set_event_context_clears_command_text" {
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        // Server command hook (39) cleared back to event_context_empty().
+        sim_set_event_context(s, EventContext { hook_id: 39u16, player_id: 7u32, flags: 2u32, ..event_context_empty() })
+        sim_set_command_text(s, "join blue")
+        let ev1: CommandEvent = current_command_event()
+        assert ev1.sender_id == 7u32 && ev1.text == "join blue" && ev1.perm_level == 2u8
+        sim_set_event_context(s, event_context_empty())
+        assert Core.event_context().hook_id == 0u16
+        assert Core.command_text().is_empty()
+        let cleared: CommandEvent = current_command_event()
+        assert cleared.text.is_empty() && cleared.perm_level == 0u8
+
+        // Client command hook (45) replaced by a non-command hook.
+        sim_set_event_context(s, EventContext { hook_id: 45u16, player_id: 7u32, ..event_context_empty() })
+        sim_set_command_text(s, "topui open")
+        assert Core.command_text() == "topui open"
+        sim_set_event_context(s, EventContext { hook_id: 22u16, flags: 2u32, ..event_context_empty() })
+        assert Core.command_text().is_empty()
+        let after_other: CommandEvent = current_command_event()
+        assert after_other.text.is_empty() && after_other.perm_level == 0u8
+
+        // Next command event does not inherit stale text from a prior command event.
+        sim_set_event_context(s, EventContext { hook_id: 39u16, player_id: 7u32, ..event_context_empty() })
+        sim_set_command_text(s, "join red")
+        sim_set_event_context(s, EventContext { hook_id: 39u16, player_id: 8u32, ..event_context_empty() })
+        assert Core.command_text().is_empty()
+        assert current_command_event().text.is_empty()
+    }
 }
 
 test "issue_1478_state_claim_type_mismatch_warns_once_per_slot_and_domain" {
