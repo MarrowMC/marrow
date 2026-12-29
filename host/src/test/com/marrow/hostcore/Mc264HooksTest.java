@@ -2445,9 +2445,18 @@ public final class Mc264HooksTest {
             "HANDLE_SAMPLER_NEAREST_REPEAT == 0x4000_0007");
         check(Long.valueOf(0x4000_0008L).equals(handles.get("HANDLE_SAMPLER_LINEAR_REPEAT")),
             "HANDLE_SAMPLER_LINEAR_REPEAT == 0x4000_0008");
+        check(Long.valueOf(0x4000_0014L).equals(handles.get("HANDLE_SAMPLER_NEAREST_REPEAT_U")),
+            "HANDLE_SAMPLER_NEAREST_REPEAT_U == 0x4000_0014");
+        check(Long.valueOf(0x4000_0015L).equals(handles.get("HANDLE_SAMPLER_LINEAR_REPEAT_U")),
+            "HANDLE_SAMPLER_LINEAR_REPEAT_U == 0x4000_0015");
+        check(Long.valueOf(0x4000_0016L).equals(handles.get("HANDLE_SAMPLER_NEAREST_REPEAT_V")),
+            "HANDLE_SAMPLER_NEAREST_REPEAT_V == 0x4000_0016");
+        check(Long.valueOf(0x4000_0017L).equals(handles.get("HANDLE_SAMPLER_LINEAR_REPEAT_V")),
+            "HANDLE_SAMPLER_LINEAR_REPEAT_V == 0x4000_0017");
 
         Set<String> samplerFields = Set.of(
-            "nearestSampler", "linearSampler", "nearestRepeatSampler", "linearRepeatSampler");
+            "nearestSampler", "linearSampler", "nearestRepeatSampler", "linearRepeatSampler",
+            "nearestRepeatUSampler", "linearRepeatUSampler", "nearestRepeatVSampler", "linearRepeatVSampler");
         Map<String, String> created = new HashMap<>();
         Map<Long, String> dispatched = new HashMap<>();
         Set<String> closedFields = new java.util.HashSet<>();
@@ -2541,6 +2550,14 @@ public final class Mc264HooksTest {
             "nearestRepeatSampler is repeat + nearest: " + created);
         check("REPEAT,REPEAT,LINEAR,LINEAR".equals(created.get("linearRepeatSampler")),
             "linearRepeatSampler is repeat + linear: " + created);
+        check("REPEAT,CLAMP_TO_EDGE,NEAREST,NEAREST".equals(created.get("nearestRepeatUSampler")),
+            "nearestRepeatUSampler is repeat-U/clamp-V + nearest: " + created);
+        check("REPEAT,CLAMP_TO_EDGE,LINEAR,LINEAR".equals(created.get("linearRepeatUSampler")),
+            "linearRepeatUSampler is repeat-U/clamp-V + linear: " + created);
+        check("CLAMP_TO_EDGE,REPEAT,NEAREST,NEAREST".equals(created.get("nearestRepeatVSampler")),
+            "nearestRepeatVSampler is clamp-U/repeat-V + nearest: " + created);
+        check("CLAMP_TO_EDGE,REPEAT,LINEAR,LINEAR".equals(created.get("linearRepeatVSampler")),
+            "linearRepeatVSampler is clamp-U/repeat-V + linear: " + created);
 
         check("nearestSampler".equals(dispatched.get(4L)), "sampler(4) -> nearestSampler");
         check("linearSampler".equals(dispatched.get(5L)), "sampler(5) -> linearSampler");
@@ -2548,9 +2565,17 @@ public final class Mc264HooksTest {
             "sampler(0x4000_0007) -> nearestRepeatSampler");
         check("linearRepeatSampler".equals(dispatched.get(0x4000_0008L)),
             "sampler(0x4000_0008) -> linearRepeatSampler");
+        check("nearestRepeatUSampler".equals(dispatched.get(0x4000_0014L)),
+            "sampler(0x4000_0014) -> nearestRepeatUSampler");
+        check("linearRepeatUSampler".equals(dispatched.get(0x4000_0015L)),
+            "sampler(0x4000_0015) -> linearRepeatUSampler");
+        check("nearestRepeatVSampler".equals(dispatched.get(0x4000_0016L)),
+            "sampler(0x4000_0016) -> nearestRepeatVSampler");
+        check("linearRepeatVSampler".equals(dispatched.get(0x4000_0017L)),
+            "sampler(0x4000_0017) -> linearRepeatVSampler");
 
-        check(closedFields.equals(samplerFields), "close() closes all 4 built-in samplers: " + closedFields);
-        check(clearedFields.equals(samplerFields), "close() clears all 4 built-in sampler fields: " + clearedFields);
+        check(closedFields.equals(samplerFields), "close() closes all 8 built-in samplers: " + closedFields);
+        check(clearedFields.equals(samplerFields), "close() clears all 8 built-in sampler fields: " + clearedFields);
         check(regGuarded && destroyGuarded, "registerSampler and destroySampler guard built-in repeat samplers");
 
         check(Long.valueOf(0x4000_0009L).equals(handles.get("HANDLE_PIPE_V32_CUTOUT")),

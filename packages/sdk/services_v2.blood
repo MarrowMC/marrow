@@ -3985,8 +3985,8 @@ pub const GPU_TEX_MAX_BYTES: u64 = 64u64 * 1024u64 * 1024u64
 pub const GPU_TEX_MAX_LIVE: u32 = 256u32
 /// Maximum total RGBA8 bytes (including full mipmap chains when `TEX_FLAG_MIPMAPS` is set) across all live custom textures (`512 MiB`).
 pub const GPU_TEX_MAX_TOTAL_BYTES: u64 = 512u64 * 1024u64 * 1024u64
-/// Canonical `TEX_FLAG_*` bitmask retained by `Gpu.texture_upload_rgba8` (`LINEAR | REPEAT | MIPMAPS`).
-pub const GPU_TEX_FLAG_MASK: u32 = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS
+/// Canonical `TEX_FLAG_*` bitmask retained by `Gpu.texture_upload_rgba8` and accepted by `Gpu.texture_from_sprite` (`LINEAR | REPEAT | MIPMAPS | REPEAT_U | REPEAT_V`).
+pub const GPU_TEX_FLAG_MASK: u32 = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V
 /// Highest valid terrain render pass index accepted by `Gpu.terrain_host_pass` and `Gpu.terrain_region_submit` (`4`).
 pub const GPU_TERRAIN_MAX_PASS_ID: u8 = 4u8
 /// Maximum payload byte length accepted by `Gpu.terrain_region_submit` (`16 MiB`).
@@ -4099,7 +4099,7 @@ pub shareable service Gpu {
     /// Animated sprites (fluid strips and sprites with `.png.mcmeta` `animation` metadata) upload
     /// static frame 0 (the top-left frame using the sprite's resolved frame size, or `w x w` for
     /// square vertical strips). `flags` accepts only `GPU_TEX_FLAG_MASK` (`TEX_FLAG_NEAREST`,
-    /// `TEX_FLAG_LINEAR`, `TEX_FLAG_REPEAT`, `TEX_FLAG_MIPMAPS`); unknown flag bits are rejected and return `0`.
+    /// `TEX_FLAG_LINEAR`, `TEX_FLAG_REPEAT`, `TEX_FLAG_MIPMAPS`, `TEX_FLAG_REPEAT_U`, `TEX_FLAG_REPEAT_V`); unknown flag bits are rejected and return `0`.
     ///
     /// Keeps the `GPU_SPRITE_TEX_MAX_DIM` (`2048`) per-axis limit and shares the `GPU_TEX_MAX_LIVE`
     /// (`256`) and `GPU_TEX_MAX_TOTAL_BYTES` (`512 MiB`, mip-inclusive) live

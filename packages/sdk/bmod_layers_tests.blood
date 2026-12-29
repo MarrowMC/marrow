@@ -7972,7 +7972,7 @@ test "issue_1050_bmod_texture_from_sprite_wire_and_gates" {
     }
     provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
         provide { marrow.Gpu = BmodGpuLayer(ctx) } {
-            for fl in [TEX_FLAG_NEAREST, TEX_FLAG_LINEAR, TEX_FLAG_REPEAT, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT, TEX_FLAG_MIPMAPS, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS] {
+            for fl in [TEX_FLAG_NEAREST, TEX_FLAG_LINEAR, TEX_FLAG_REPEAT, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT, TEX_FLAG_MIPMAPS, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS, TEX_FLAG_REPEAT_U, TEX_FLAG_REPEAT_V, TEX_FLAG_LINEAR | TEX_FLAG_REPEAT_U | TEX_FLAG_MIPMAPS, TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V, GPU_TEX_FLAG_MASK] {
                 assert Gpu.texture_from_sprite(k_heart, fl) == 202u32
                 let req: Vec<u8> = mock_last_req(s)
                 assert req.len() == 12u64
@@ -7984,7 +7984,7 @@ test "issue_1050_bmod_texture_from_sprite_wire_and_gates" {
             // Zero key and unknown flag bits fail closed without invoking the vtable.
             let before: u64 = mock_call_count(s)
             assert Gpu.texture_from_sprite(0u64, TEX_FLAG_NEAREST) == 0u32
-            assert Gpu.texture_from_sprite(k_heart, 1u32 << 3u32) == 0u32
+            assert Gpu.texture_from_sprite(k_heart, 1u32 << 5u32) == 0u32
             assert Gpu.texture_from_sprite(k_heart, TEX_FLAG_LINEAR | 0x8000_0000u32) == 0u32
             assert Gpu.texture_from_sprite(k_heart, 0xFFFF_FFFFu32) == 0u32
             assert mock_call_count(s) == before

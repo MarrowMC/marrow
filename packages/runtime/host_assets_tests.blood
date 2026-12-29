@@ -643,7 +643,7 @@ test "issue_1050_gpu_texture_from_sprite_mspr_anim_gates_quota_and_cleanup" {
         // Zero key, missing sprite, and unknown flags return 0 without allocating a texture.
         assert ha_t_call_tex_from_sprite(bh, 1u32, 0u64, 0u32, out_addr) == (4i32, 0u32)
         assert ha_t_call_tex_from_sprite(bh, 1u32, k_miss, 0u32, out_addr) == (4i32, 0u32)
-        assert ha_t_call_tex_from_sprite(bh, 1u32, k_heart, 1u32 << 3u32, out_addr) == (4i32, 0u32)
+        assert ha_t_call_tex_from_sprite(bh, 1u32, k_heart, 1u32 << 5u32, out_addr) == (4i32, 0u32)
         assert ha_t_call_tex_from_sprite(bh, 1u32, k_heart, marrow.TEX_FLAG_LINEAR | 0xF00u32, out_addr) == (4i32, 0u32)
 
         // Upload static heart and square-cropped animated water strip.

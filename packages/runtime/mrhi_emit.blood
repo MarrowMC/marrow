@@ -1556,16 +1556,22 @@ priv fn mrhi_find_mesh_tex_id(binds: [marrow.MeshTexBind], mesh_id: u32) -> u32 
     0u32
 }
 
-/// Selects the built-in `MRHI` sampler handle for `marrow.TEX_FLAG_*` bits (`LINEAR` and `REPEAT`).
-/// All four built-in Renderpearl samplers use `OptionalDouble.empty()` (`maxLod = 1000.0`, linear
+/// Selects the built-in `MRHI` sampler handle for `marrow.TEX_FLAG_*` bits (`LINEAR`, `REPEAT`,
+/// `REPEAT_U`, and `REPEAT_V`), combining `REPEAT` with the per-axis wrap bits by union.
+/// All eight built-in Renderpearl samplers use `OptionalDouble.empty()` (`maxLod = 1000.0`, linear
 /// mipmap filtering on Vulkan and Metal 3), so `TEX_FLAG_MIPMAPS` textures automatically sample
 /// their full `GpuTextureView` mip chain while 1-level textures read only level 0.
 @budget(max_heap_allocs: 0)
 pub fn mrhi_sampler_for_flags(flags: u32) -> u64 {
     let linear: bool = (flags & marrow.TEX_FLAG_LINEAR) != 0u32
-    let repeat: bool = (flags & marrow.TEX_FLAG_REPEAT) != 0u32
-    if repeat {
+    let repeat_u: bool = (flags & (marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_REPEAT_U)) != 0u32
+    let repeat_v: bool = (flags & (marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_REPEAT_V)) != 0u32
+    if repeat_u && repeat_v {
         if linear { rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT } else { rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT }
+    } else if repeat_u {
+        if linear { rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_U } else { rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_U }
+    } else if repeat_v {
+        if linear { rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_V } else { rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_V }
     } else {
         if linear { rhi.MRHI_HANDLE_SAMPLER_LINEAR } else { rhi.MRHI_HANDLE_SAMPLER_NEAREST }
     }

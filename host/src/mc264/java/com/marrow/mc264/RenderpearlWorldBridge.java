@@ -145,6 +145,14 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final long HANDLE_UI_MESH_DEPTH = 0x4000_0012L;
     /** Matches {@code rhi.MRHI_HANDLE_UI_MESH_UBO} (lazily allocated 3-frame ringed {@code 64 * 256} B UBO for {@code Ui.draw_mesh}). */
     public static final long HANDLE_UI_MESH_UBO = 0x4000_0013L;
+    /** Matches {@code rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_U} (nearest filtering, repeat U, clamp V). */
+    public static final long HANDLE_SAMPLER_NEAREST_REPEAT_U = 0x4000_0014L;
+    /** Matches {@code rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_U} (linear filtering, repeat U, clamp V). */
+    public static final long HANDLE_SAMPLER_LINEAR_REPEAT_U = 0x4000_0015L;
+    /** Matches {@code rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_V} (nearest filtering, clamp U, repeat V). */
+    public static final long HANDLE_SAMPLER_NEAREST_REPEAT_V = 0x4000_0016L;
+    /** Matches {@code rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_V} (linear filtering, clamp U, repeat V). */
+    public static final long HANDLE_SAMPLER_LINEAR_REPEAT_V = 0x4000_0017L;
     /** Per-slot byte capacity of {@link #HANDLE_UI_MESH_UBO} (matches {@code rhi.MRHI_UI_MESH_UBO_BYTES}). */
     public static final int UI_MESH_UBO_BYTES = 64 * 256;
     /** Per-slot byte capacity of the UI {@link #HANDLE_DYN_INST_VBO} ring ({@code 64 * 112} B). */
@@ -299,8 +307,13 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     public static final int TEX_FLAG_REPEAT = 2;
     /** Matches {@code marrow.TEX_FLAG_MIPMAPS}. */
     public static final int TEX_FLAG_MIPMAPS = 4;
-    /** Matches {@code marrow.GPU_TEX_FLAG_MASK} ({@code LINEAR | REPEAT | MIPMAPS}). */
-    public static final int TEX_FLAG_MASK = TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS;
+    /** Matches {@code marrow.TEX_FLAG_REPEAT_U}. */
+    public static final int TEX_FLAG_REPEAT_U = 8;
+    /** Matches {@code marrow.TEX_FLAG_REPEAT_V}. */
+    public static final int TEX_FLAG_REPEAT_V = 16;
+    /** Matches {@code marrow.GPU_TEX_FLAG_MASK} ({@code LINEAR | REPEAT | MIPMAPS | REPEAT_U | REPEAT_V}). */
+    public static final int TEX_FLAG_MASK =
+        TEX_FLAG_LINEAR | TEX_FLAG_REPEAT | TEX_FLAG_MIPMAPS | TEX_FLAG_REPEAT_U | TEX_FLAG_REPEAT_V;
     /** Maximum width or height in texels for {@link #RES_CREATE_TEXTURE_RGBA8} (matches {@code marrow.GPU_TEX_MAX_DIM}). */
     public static final int MAX_USER_TEX_DIM = 4096;
     /** Maximum total RGBA8 bytes (including mip chains) across live {@link #NS_TEXTURE} handles (matches {@code marrow.GPU_TEX_MAX_TOTAL_BYTES}, 512 MiB). */
@@ -312,6 +325,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         | GpuTexture.USAGE_RENDER_ATTACHMENT;
     private static final int TERRAIN_TEX_FLAG_LINEAR = TEX_FLAG_LINEAR;
     private static final int TERRAIN_TEX_FLAG_REPEAT = TEX_FLAG_REPEAT;
+    private static final int TERRAIN_TEX_FLAG_REPEAT_U = TEX_FLAG_REPEAT_U;
+    private static final int TERRAIN_TEX_FLAG_REPEAT_V = TEX_FLAG_REPEAT_V;
     private static final int TERRAIN_TEX_FLAG_MASK = TEX_FLAG_MASK;
     private static final java.util.function.Supplier<String> DBG_USER_MIPGEN = () -> "marrow:mipgen";
     /** {@code CMD_MRHI_RESOURCE} sub-op: 512-byte {@code BSV2} Bloodstream v2 shader state packet. */
@@ -504,6 +519,10 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     private GpuSampler linearSampler;
     private GpuSampler nearestRepeatSampler;
     private GpuSampler linearRepeatSampler;
+    private GpuSampler nearestRepeatUSampler;
+    private GpuSampler linearRepeatUSampler;
+    private GpuSampler nearestRepeatVSampler;
+    private GpuSampler linearRepeatVSampler;
     private GpuTexture whiteTex;
     private GpuTextureView whiteTexView;
     private GpuBuffer dummyTerrainUbo;
@@ -1026,7 +1045,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     }
 
     private static boolean isBuiltinRepeatSampler(long handle) {
-        return handle == HANDLE_SAMPLER_NEAREST_REPEAT || handle == HANDLE_SAMPLER_LINEAR_REPEAT;
+        return handle == HANDLE_SAMPLER_NEAREST_REPEAT || handle == HANDLE_SAMPLER_LINEAR_REPEAT
+            || handle == HANDLE_SAMPLER_NEAREST_REPEAT_U || handle == HANDLE_SAMPLER_LINEAR_REPEAT_U
+            || handle == HANDLE_SAMPLER_NEAREST_REPEAT_V || handle == HANDLE_SAMPLER_LINEAR_REPEAT_V;
     }
 
     public void registerSampler(long handle, GpuSampler sampler) {
@@ -2672,7 +2693,9 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         }
         if (plan.hasTextureBinding() && (dummyTerrainTexView == null || dummyTerrainTexView.isClosed()
             || nearestSampler == null || linearSampler == null
-            || nearestRepeatSampler == null || linearRepeatSampler == null)) {
+            || nearestRepeatSampler == null || linearRepeatSampler == null
+            || nearestRepeatUSampler == null || linearRepeatUSampler == null
+            || nearestRepeatVSampler == null || linearRepeatVSampler == null)) {
             return true;
         }
         return false;
@@ -2721,7 +2744,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     }
 
     // OptionalDouble.empty() maps to maxLod = 1000.0f and LINEAR mipmap filtering on both
-    // VulkanGpuSampler and Metal 3 (metal_dispatch.m), so these four samplers handle both
+    // VulkanGpuSampler and Metal 3 (metal_dispatch.m), so these eight samplers handle both
     // 1-level textures and full-chain TEX_FLAG_MIPMAPS textures without duplicate handles.
     private void ensureBuiltinSamplers(GpuDevice device) {
         if (nearestSampler == null) {
@@ -2748,14 +2771,43 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 FilterMode.LINEAR, FilterMode.LINEAR, 1, OptionalDouble.empty()
             );
         }
+        if (nearestRepeatUSampler == null) {
+            nearestRepeatUSampler = device.createSampler(
+                AddressMode.REPEAT, AddressMode.CLAMP_TO_EDGE,
+                FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty()
+            );
+        }
+        if (linearRepeatUSampler == null) {
+            linearRepeatUSampler = device.createSampler(
+                AddressMode.REPEAT, AddressMode.CLAMP_TO_EDGE,
+                FilterMode.LINEAR, FilterMode.LINEAR, 1, OptionalDouble.empty()
+            );
+        }
+        if (nearestRepeatVSampler == null) {
+            nearestRepeatVSampler = device.createSampler(
+                AddressMode.CLAMP_TO_EDGE, AddressMode.REPEAT,
+                FilterMode.NEAREST, FilterMode.NEAREST, 1, OptionalDouble.empty()
+            );
+        }
+        if (linearRepeatVSampler == null) {
+            linearRepeatVSampler = device.createSampler(
+                AddressMode.CLAMP_TO_EDGE, AddressMode.REPEAT,
+                FilterMode.LINEAR, FilterMode.LINEAR, 1, OptionalDouble.empty()
+            );
+        }
     }
 
     private GpuSampler samplerForTerrainTexFlags(int texFlags) {
         boolean linear = (texFlags & TERRAIN_TEX_FLAG_LINEAR) != 0;
-        boolean repeat = (texFlags & TERRAIN_TEX_FLAG_REPEAT) != 0;
+        boolean repeatU = (texFlags & (TERRAIN_TEX_FLAG_REPEAT | TERRAIN_TEX_FLAG_REPEAT_U)) != 0;
+        boolean repeatV = (texFlags & (TERRAIN_TEX_FLAG_REPEAT | TERRAIN_TEX_FLAG_REPEAT_V)) != 0;
         GpuSampler s;
-        if (repeat) {
+        if (repeatU && repeatV) {
             s = linear ? linearRepeatSampler : nearestRepeatSampler;
+        } else if (repeatU) {
+            s = linear ? linearRepeatUSampler : nearestRepeatUSampler;
+        } else if (repeatV) {
+            s = linear ? linearRepeatVSampler : nearestRepeatVSampler;
         } else {
             s = linear ? linearSampler : nearestSampler;
         }
@@ -4062,6 +4114,10 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (handle == HANDLE_SAMPLER_LINEAR) return linearSampler;
         if (handle == HANDLE_SAMPLER_NEAREST_REPEAT) return nearestRepeatSampler;
         if (handle == HANDLE_SAMPLER_LINEAR_REPEAT) return linearRepeatSampler;
+        if (handle == HANDLE_SAMPLER_NEAREST_REPEAT_U) return nearestRepeatUSampler;
+        if (handle == HANDLE_SAMPLER_LINEAR_REPEAT_U) return linearRepeatUSampler;
+        if (handle == HANDLE_SAMPLER_NEAREST_REPEAT_V) return nearestRepeatVSampler;
+        if (handle == HANDLE_SAMPLER_LINEAR_REPEAT_V) return linearRepeatVSampler;
         return samplers.get(handle);
     }
 
@@ -4359,6 +4415,10 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         if (linearSampler != null) { linearSampler.close(); linearSampler = null; }
         if (nearestRepeatSampler != null) { nearestRepeatSampler.close(); nearestRepeatSampler = null; }
         if (linearRepeatSampler != null) { linearRepeatSampler.close(); linearRepeatSampler = null; }
+        if (nearestRepeatUSampler != null) { nearestRepeatUSampler.close(); nearestRepeatUSampler = null; }
+        if (linearRepeatUSampler != null) { linearRepeatUSampler.close(); linearRepeatUSampler = null; }
+        if (nearestRepeatVSampler != null) { nearestRepeatVSampler.close(); nearestRepeatVSampler = null; }
+        if (linearRepeatVSampler != null) { linearRepeatVSampler.close(); linearRepeatVSampler = null; }
         worldRingAdvancedThisFrame = false;
         sawLightsWriteThisFrame = false;
         uboEpochAdvancedByBeginFrame = false;

@@ -59,9 +59,16 @@ pub const TEX_FLAG_NEAREST: u32 = 0u32
 /// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit selecting bilinear filtering.
 pub const TEX_FLAG_LINEAR: u32 = 1u32 << 0u32
 /// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit selecting repeating texture wrap on both axes.
+/// Combines by union with `TEX_FLAG_REPEAT_U` and `TEX_FLAG_REPEAT_V`.
 pub const TEX_FLAG_REPEAT: u32 = 1u32 << 1u32
 /// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit that allocates, builds, and samples a full mipmap chain.
 pub const TEX_FLAG_MIPMAPS: u32 = 1u32 << 2u32
+/// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit selecting repeating texture wrap on the U (horizontal) axis.
+/// Leaves V clamped to edge unless `TEX_FLAG_REPEAT_V` or `TEX_FLAG_REPEAT` is also set.
+pub const TEX_FLAG_REPEAT_U: u32 = 1u32 << 3u32
+/// `Gpu.texture_upload_rgba8` and `Gpu.texture_from_sprite` flag bit selecting repeating texture wrap on the V (vertical) axis.
+/// Leaves U clamped to edge unless `TEX_FLAG_REPEAT_U` or `TEX_FLAG_REPEAT` is also set.
+pub const TEX_FLAG_REPEAT_V: u32 = 1u32 << 4u32
 
 /// `WorldWrite.player_set_move` flag persistently enabling creative-style flight capability (`Abilities.mayfly`).
 /// Without `MOVE_UPDATE_FLIGHT`, omitting this bit leaves `mayfly` unchanged; pair with `MOVE_UPDATE_FLIGHT` to clear it.

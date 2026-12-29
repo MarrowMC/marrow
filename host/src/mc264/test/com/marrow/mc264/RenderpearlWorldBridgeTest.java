@@ -113,15 +113,33 @@ public final class RenderpearlWorldBridgeTest {
     }
 
     private static final class FakeSampler implements GpuSampler {
+        private final AddressMode addrU;
+        private final AddressMode addrV;
+        private final FilterMode minF;
+        private final FilterMode magF;
+        private final OptionalDouble maxLod;
         private boolean closed;
         int closeCount;
 
-        @Override public AddressMode getAddressModeU() { return AddressMode.CLAMP_TO_EDGE; }
-        @Override public AddressMode getAddressModeV() { return AddressMode.CLAMP_TO_EDGE; }
-        @Override public FilterMode getMinFilter() { return FilterMode.NEAREST; }
-        @Override public FilterMode getMagFilter() { return FilterMode.NEAREST; }
+        FakeSampler() {
+            this(AddressMode.CLAMP_TO_EDGE, AddressMode.CLAMP_TO_EDGE,
+                FilterMode.NEAREST, FilterMode.NEAREST, OptionalDouble.empty());
+        }
+
+        FakeSampler(AddressMode addrU, AddressMode addrV, FilterMode minF, FilterMode magF, OptionalDouble maxLod) {
+            this.addrU = addrU;
+            this.addrV = addrV;
+            this.minF = minF;
+            this.magF = magF;
+            this.maxLod = maxLod;
+        }
+
+        @Override public AddressMode getAddressModeU() { return addrU; }
+        @Override public AddressMode getAddressModeV() { return addrV; }
+        @Override public FilterMode getMinFilter() { return minF; }
+        @Override public FilterMode getMagFilter() { return magF; }
         @Override public int getMaxAnisotropy() { return 1; }
-        @Override public OptionalDouble getMaxLod() { return OptionalDouble.empty(); }
+        @Override public OptionalDouble getMaxLod() { return maxLod; }
         @Override public boolean isClosed() { return closed; }
         @Override public void close() { closed = true; closeCount++; }
     }
@@ -1889,7 +1907,7 @@ public final class RenderpearlWorldBridgeTest {
             bridge.enqueueResourceCommand(resTerrainBindings(2, ventoKey, null, null, null));
             bridge.enqueueResourceCommand(resTerrainBindings(0, 0L, new int[] {2, 0, 0, 0}, null, new int[] {uh, 0, 0, 0}));
             bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {2, 0, 0, 0}, null, new int[] {th, 0, 0, 0}));
-            bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {1, 0, 0, 0}, new int[] {8, 0, 0, 0}, new int[] {th, 0, 0, 0}));
+            bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {1, 0, 0, 0}, new int[] {32, 0, 0, 0}, new int[] {th, 0, 0, 0}));
             bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {3, 0, 0, 0}, null, new int[] {uh, 0, 0, 0}));
             bridge.enqueueResourceCommand(resTerrainBindings(0, ventoKey, new int[] {3, 0, 0, 0}, null, new int[] {0, 0, 0, 0}));
             byte[] badRes = resTerrainBindings(0, ventoKey, new int[] {2, 0, 0, 0}, null, new int[] {uh, 0, 0, 0});
@@ -5628,10 +5646,10 @@ public final class RenderpearlWorldBridgeTest {
         try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
             bridge.setMipDownPipelineForTest(fakePipe);
 
-            // 1. Unknown flag bit (1 << 3) and invalid packet lengths (18, 24) are rejected fail-closed.
+            // 1. Unknown flag bit (1 << 5) and invalid packet lengths (18, 24) are rejected fail-closed.
             int hBad = (int) (RenderpearlWorldBridge.NS_TEXTURE | 100L);
-            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, 1 << 3));
-            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | 0x10));
+            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, 1 << 5));
+            bridge.enqueueResourceCommand(resCreateTex(hBad, 8, 8, RenderpearlWorldBridge.TEX_FLAG_MIPMAPS | 0x20));
             bridge.enqueueResourceCommand(ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
                 .putInt(RenderpearlWorldBridge.RES_CREATE_TEXTURE_RGBA8).putInt(hBad).putInt(8).putInt(8).putInt(4).putInt(0).array());
             bridge.enqueueResourceCommand(ByteBuffer.allocate(18).order(ByteOrder.LITTLE_ENDIAN)
@@ -6435,6 +6453,136 @@ public final class RenderpearlWorldBridgeTest {
             "bridge.close() closes shadowDynInstVboRing");
     }
 
+    private static void testIssue2932PerAxisRepeatSamplers() {
+        check(RenderpearlWorldBridge.TEX_FLAG_REPEAT_U == 8, "i2932: TEX_FLAG_REPEAT_U == 8");
+        check(RenderpearlWorldBridge.TEX_FLAG_REPEAT_V == 16, "i2932: TEX_FLAG_REPEAT_V == 16");
+        check(RenderpearlWorldBridge.TEX_FLAG_MASK == 31, "i2932: TEX_FLAG_MASK == 31");
+        check(RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_U == 0x4000_0014L, "i2932: NEAREST_REPEAT_U handle");
+        check(RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT_U == 0x4000_0015L, "i2932: LINEAR_REPEAT_U handle");
+        check(RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_V == 0x4000_0016L, "i2932: NEAREST_REPEAT_V handle");
+        check(RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT_V == 0x4000_0017L, "i2932: LINEAR_REPEAT_V handle");
+
+        String vsh = """
+            // @marrow bind 0 sampler2D
+            uniform sampler2D uGlobe;
+            void marrow_terrain_vertex(inout MarrowTerrainVertex v) {
+                v.localPos.xy += textureLod(uGlobe, vec2(0.5), 0.0).xy;
+            }
+            """;
+        TerrainShaderHooks.Plan plan = TerrainShaderHooks.buildPlan(
+            List.of(new TerrainShaderHooks.RawHook("globe", vsh, null)),
+            List.of("globe"), TerrainShaderHooks.MAX_GLOBAL_BINDINGS, null, null);
+        long globeKey = com.marrow.hostcore.Xxh64.hash("globe", 0L);
+
+        List<RecordingBuffer> created = new ArrayList<>();
+        int[] submits = {0};
+        int[] texWrites = {0};
+        int[] bufWrites = {0};
+        var baseDev = makeRecordingDevice(created, submits, texWrites, bufWrites);
+        List<FakeSampler> createdSamplers = new ArrayList<>();
+        ClassLoader cl = RenderpearlWorldBridgeTest.class.getClassLoader();
+        var dev = (com.mojang.renderpearl.api.device.GpuDevice) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.device.GpuDevice.class},
+            (pr, m, a) -> {
+                if ("createSampler".equals(m.getName())) {
+                    FakeSampler fs = new FakeSampler(
+                        (AddressMode) a[0], (AddressMode) a[1],
+                        (FilterMode) a[2], (FilterMode) a[3], (OptionalDouble) a[5]);
+                    createdSamplers.add(fs);
+                    return fs;
+                }
+                return m.invoke(baseDev, a);
+            });
+        java.util.Map<String, GpuSampler> boundSamp = new java.util.HashMap<>();
+        var pass = (com.mojang.renderpearl.api.commands.RenderPass) Proxy.newProxyInstance(
+            cl, new Class<?>[] {com.mojang.renderpearl.api.commands.RenderPass.class},
+            (pr, m, a) -> {
+                if ("setUniform".equals(m.getName()) && a.length == 3) {
+                    boundSamp.put((String) a[0], (GpuSampler) a[2]);
+                }
+                return null;
+            });
+        FakeTextureView color = new FakeTextureView(new FakeTexture("main_color", 32, 32));
+
+        try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            TerrainShaderHooks.installPlanForTest(plan);
+            int hU = (int) (RenderpearlWorldBridge.NS_TEXTURE | 1L);
+            int hV = (int) (RenderpearlWorldBridge.NS_TEXTURE | 2L);
+            int hAll = (int) (RenderpearlWorldBridge.NS_TEXTURE | 3L);
+            int hBad = (int) (RenderpearlWorldBridge.NS_TEXTURE | 4L);
+            bridge.enqueueResourceCommand(resCreateTex(hU, 4, 2,
+                RenderpearlWorldBridge.TEX_FLAG_LINEAR | RenderpearlWorldBridge.TEX_FLAG_REPEAT_U | RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
+            bridge.enqueueResourceCommand(resCreateTex(hV, 4, 2,
+                RenderpearlWorldBridge.TEX_FLAG_REPEAT_V | RenderpearlWorldBridge.TEX_FLAG_MIPMAPS));
+            bridge.enqueueResourceCommand(resCreateTex(hAll, 4, 2, RenderpearlWorldBridge.TEX_FLAG_MASK));
+            bridge.enqueueResourceCommand(resCreateTex(hBad, 4, 2, 1 << 5));
+            bridge.flushPendingResources(dev, color, null, null);
+            check(bridge.textureView(hU) != null && bridge.textureView(hV) != null && bridge.textureView(hAll) != null,
+                "i2932: RES_CREATE_TEXTURE_RGBA8 accepts REPEAT_U/REPEAT_V/TEX_FLAG_MASK with MIPMAPS");
+            check(bridge.textureView(hBad) == null, "i2932: RES_CREATE_TEXTURE_RGBA8 rejects bit 1 << 5");
+            check(createdSamplers.size() == 8, "i2932: all 8 built-in samplers created");
+
+            long[] builtinRepeat = {
+                RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT,
+                RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT,
+                RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_U,
+                RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT_U,
+                RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_V,
+                RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT_V,
+            };
+            for (long bh : builtinRepeat) {
+                boolean rejected = false;
+                try { bridge.registerSampler(bh, new FakeSampler()); }
+                catch (IllegalArgumentException ex) { rejected = true; }
+                check(rejected, "i2932: registerSampler rejects built-in handle " + Long.toHexString(bh));
+                check(!bridge.destroySampler(bh), "i2932: destroySampler ignores built-in handle " + Long.toHexString(bh));
+            }
+
+            GpuSampler sNRU = bridge.sampler(RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_U);
+            GpuSampler sLRU = bridge.sampler(RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT_U);
+            GpuSampler sNRV = bridge.sampler(RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_V);
+            GpuSampler sLRV = bridge.sampler(RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT_V);
+            check(sNRU.getAddressModeU() == AddressMode.REPEAT && sNRU.getAddressModeV() == AddressMode.CLAMP_TO_EDGE
+                && sNRU.getMinFilter() == FilterMode.NEAREST && sNRU.getMagFilter() == FilterMode.NEAREST
+                && sNRU.getMaxLod().isEmpty(), "i2932: NEAREST_REPEAT_U descriptor");
+            check(sLRU.getAddressModeU() == AddressMode.REPEAT && sLRU.getAddressModeV() == AddressMode.CLAMP_TO_EDGE
+                && sLRU.getMinFilter() == FilterMode.LINEAR && sLRU.getMagFilter() == FilterMode.LINEAR
+                && sLRU.getMaxLod().isEmpty(), "i2932: LINEAR_REPEAT_U descriptor");
+            check(sNRV.getAddressModeU() == AddressMode.CLAMP_TO_EDGE && sNRV.getAddressModeV() == AddressMode.REPEAT
+                && sNRV.getMinFilter() == FilterMode.NEAREST && sNRV.getMagFilter() == FilterMode.NEAREST
+                && sNRV.getMaxLod().isEmpty(), "i2932: NEAREST_REPEAT_V descriptor");
+            check(sLRV.getAddressModeU() == AddressMode.CLAMP_TO_EDGE && sLRV.getAddressModeV() == AddressMode.REPEAT
+                && sLRV.getMinFilter() == FilterMode.LINEAR && sLRV.getMagFilter() == FilterMode.LINEAR
+                && sLRV.getMaxLod().isEmpty(), "i2932: LINEAR_REPEAT_V descriptor");
+
+            // All 32 flag combinations select the matching union-of-axes sampler in terrain bindings.
+            for (int fl = 0; fl < 32; fl++) {
+                bridge.enqueueResourceCommand(resTerrainBindings(
+                    0, globeKey, new int[] {1, 0, 0, 0}, new int[] {fl, 0, 0, 0}, new int[] {hU, 0, 0, 0}));
+                bridge.flushPendingResources(dev, color, null, null);
+                boundSamp.clear();
+                bridge.bindTerrainUniforms(pass, plan);
+                boolean lin = (fl & RenderpearlWorldBridge.TEX_FLAG_LINEAR) != 0;
+                boolean ru = (fl & (RenderpearlWorldBridge.TEX_FLAG_REPEAT | RenderpearlWorldBridge.TEX_FLAG_REPEAT_U)) != 0;
+                boolean rv = (fl & (RenderpearlWorldBridge.TEX_FLAG_REPEAT | RenderpearlWorldBridge.TEX_FLAG_REPEAT_V)) != 0;
+                long wantH = (ru && rv)
+                    ? (lin ? RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT : RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT)
+                    : ru
+                        ? (lin ? RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT_U : RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_U)
+                        : rv
+                            ? (lin ? RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR_REPEAT_V : RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST_REPEAT_V)
+                            : (lin ? RenderpearlWorldBridge.HANDLE_SAMPLER_LINEAR : RenderpearlWorldBridge.HANDLE_SAMPLER_NEAREST);
+                check(boundSamp.get("MarrowTerrainB0") == bridge.sampler(wantH),
+                    "i2932: terrain binding sampler for flags=" + fl);
+            }
+        } finally {
+            TerrainShaderHooks.installPlanForTest(TerrainShaderHooks.Plan.EMPTY);
+        }
+        for (FakeSampler fs : createdSamplers) {
+            check(fs.isClosed() && fs.closeCount == 1, "i2932: close() closes each built-in sampler once");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testBlendPresetMultiplyAndAudit();
@@ -6466,6 +6614,7 @@ public final class RenderpearlWorldBridgeTest {
         testIssue2194PreTranslucentQueueAndSplit();
         testIssue2200BloodstreamV32Gbuffer();
         testIssue2201BloodstreamV32Shadow();
+        testIssue2932PerAxisRepeatSamplers();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

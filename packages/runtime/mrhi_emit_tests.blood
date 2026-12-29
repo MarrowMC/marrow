@@ -1044,8 +1044,8 @@ test "mrhi world stream selects sampler from TEX_FLAG_LINEAR and TEX_FLAG_REPEAT
     assert mrhi_sampler_for_flags(marrow.TEX_FLAG_LINEAR) == rhi.MRHI_HANDLE_SAMPLER_LINEAR
     assert mrhi_sampler_for_flags(marrow.TEX_FLAG_REPEAT) == rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT
     assert mrhi_sampler_for_flags(marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT) == rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT
-    assert mrhi_sampler_for_flags(0xFFFF_FFFCu32) == rhi.MRHI_HANDLE_SAMPLER_NEAREST
-    assert mrhi_sampler_for_flags(marrow.TEX_FLAG_LINEAR | 0xFFFF_FFFCu32) == rhi.MRHI_HANDLE_SAMPLER_LINEAR
+    assert mrhi_sampler_for_flags(0xFFFF_FFE4u32) == rhi.MRHI_HANDLE_SAMPLER_NEAREST
+    assert mrhi_sampler_for_flags(marrow.TEX_FLAG_LINEAR | 0xFFFF_FFE4u32) == rhi.MRHI_HANDLE_SAMPLER_LINEAR
 
     let tex_flags: Map<u32, u32> = Map.new<u32, u32>()
     // Handle 0 is the built-in 1x1 white texture and must always stay nearest-clamp.
@@ -1116,6 +1116,83 @@ test "mrhi world stream selects sampler from TEX_FLAG_LINEAR and TEX_FLAG_REPEAT
     assert binds[10u64] == (mrhi_test_tex_h(4u32), rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT)
     assert binds[11u64] == (rhi.MRHI_HANDLE_TEX_WHITE, rhi.MRHI_HANDLE_SAMPLER_NEAREST)
     assert binds[12u64] == (mrhi_test_tex_h(99u32), rhi.MRHI_HANDLE_SAMPLER_NEAREST)
+}
+
+test "issue_2932_mrhi_sampler_per_axis_repeat_and_union" {
+    let fl: u32 = 0u32
+    while fl < 32u32 {
+        let lin: bool = (fl & marrow.TEX_FLAG_LINEAR) != 0u32
+        let ru: bool = (fl & (marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_REPEAT_U)) != 0u32
+        let rv: bool = (fl & (marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_REPEAT_V)) != 0u32
+        let want: u64 = if ru && rv {
+            if lin { rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT } else { rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT }
+        } else if ru {
+            if lin { rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_U } else { rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_U }
+        } else if rv {
+            if lin { rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_V } else { rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_V }
+        } else {
+            if lin { rhi.MRHI_HANDLE_SAMPLER_LINEAR } else { rhi.MRHI_HANDLE_SAMPLER_NEAREST }
+        }
+        assert mrhi_sampler_for_flags(fl) == want
+        assert mrhi_sampler_for_flags(fl | 0xFFFF_FFE0u32) == want
+        fl += 1u32
+    }
+
+    let tex_flags: Map<u32, u32> = Map.new<u32, u32>()
+    let _ = tex_flags.insert(1u32, marrow.TEX_FLAG_REPEAT_U)
+    let _ = tex_flags.insert(2u32, marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT_U | marrow.TEX_FLAG_MIPMAPS)
+    let _ = tex_flags.insert(3u32, marrow.TEX_FLAG_REPEAT_V)
+    let _ = tex_flags.insert(4u32, marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT_V | marrow.TEX_FLAG_MIPMAPS)
+    let _ = tex_flags.insert(5u32, marrow.TEX_FLAG_REPEAT_U | marrow.TEX_FLAG_REPEAT_V)
+    let _ = tex_flags.insert(6u32, marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_REPEAT_U)
+
+    let mesh_indices: Map<u32, u32> = Map.new<u32, u32>()
+    let mesh_draws: Vec<marrow.MeshDrawCall> = Vec.new<marrow.MeshDrawCall>()
+    let ready_textures: Set<u32> = Set.new<u32>()
+    let vfx: marrow.SimGpuVfxState = marrow.SimGpuVfxState.new()
+    let verts: [u8; 72] = [0u8; 72]
+    let mi: u32 = 1u32
+    while mi <= 6u32 {
+        let _ = mesh_indices.insert(mi, 3u32)
+        let insts: Vec<marrow.MeshInstance> = Vec.new<marrow.MeshInstance>()
+        insts.push(mrhi_test_unit_instance())
+        mesh_draws.push(marrow.MeshDrawCall { mesh_id: mi, instances: move insts })
+        let _ = ready_textures.insert(rhi.MRHI_NS_TEXTURE | mi)
+        assert marrow.SimGpuVfxState.push_vfx(mut vfx, marrow.GPU_MAT_VFX_ALPHA, mi, verts, [0u32, 1u32, 2u32])
+        mi += 1u32
+    }
+    let mesh_textures: [marrow.MeshTexBind; 6] = [
+        marrow.MeshTexBind { mesh_id: 1u32, tex_id: 1u32 },
+        marrow.MeshTexBind { mesh_id: 2u32, tex_id: 2u32 },
+        marrow.MeshTexBind { mesh_id: 3u32, tex_id: 3u32 },
+        marrow.MeshTexBind { mesh_id: 4u32, tex_id: 4u32 },
+        marrow.MeshTexBind { mesh_id: 5u32, tex_id: 5u32 },
+        marrow.MeshTexBind { mesh_id: 6u32, tex_id: 6u32 },
+    ]
+    let no_bones: Vec<marrow.BoneUpload> = Vec.new<marrow.BoneUpload>()
+    let mesh_flags: Map<u32, u32> = Map.new<u32, u32>()
+    let buf: Vec<u8> = Vec.filled<u8>(16384u64, 0u8)
+    let n: u64 = build_mrhi_world_stream(
+        vfx, no_bones.view_of(), mesh_draws.view_of(), mesh_indices, mesh_flags, mesh_textures, tex_flags, ready_textures, 1280u32, 720u32, 0.0f32, 0.0f32, mut buf,
+    )
+    assert n > rhi.MRHI_HEADER_BYTES && (n & 7u64) == 0u64
+    let binds: Vec<(u64, u64)> = mrhi_test_collect_slot1_tex_binds(buf.view_of(), n)
+    assert binds.len() == 12u64
+    let expected: [u64; 6] = [
+        rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_U,
+        rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_U,
+        rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT_V,
+        rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT_V,
+        rhi.MRHI_HANDLE_SAMPLER_NEAREST_REPEAT,
+        rhi.MRHI_HANDLE_SAMPLER_LINEAR_REPEAT,
+    ]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let th: u64 = mrhi_test_tex_h((i + 1u64).to_u32())
+        assert binds[i] == (th, expected[i])
+        assert binds[i + 6u64] == (th, expected[i])
+        i += 1u64
+    }
 }
 
 test "mrhi texture sampler flags persist across frames, update on re-upload, and clear on free" {
@@ -4506,7 +4583,7 @@ test "issue_1907_mrhi_tex_mipmaps_create_packet_and_flags" {
             let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
             let a: u32 = svc_gpu_alloc_custom_tex_rgba8(mut sl[0u64], 1u32, 2u32, 2u32, marrow.TEX_FLAG_LINEAR, px)
-            let fl: u32 = (marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_MIPMAPS | (1u32 << 3u32)) & marrow.GPU_TEX_FLAG_MASK
+            let fl: u32 = (marrow.TEX_FLAG_LINEAR | marrow.TEX_FLAG_REPEAT | marrow.TEX_FLAG_MIPMAPS | (1u32 << 5u32)) & marrow.GPU_TEX_FLAG_MASK
             let b: u32 = svc_gpu_alloc_custom_tex_rgba8(mut sl[0u64], 1u32, 2u32, 2u32, fl, px)
             mrhi_stage_and_drain_resources(mut sl[0u64])
             assert sl[0u64].mrhi_tex_flags.lookup(a) == .Some(marrow.TEX_FLAG_LINEAR)
