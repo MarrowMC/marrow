@@ -1076,6 +1076,34 @@ public final class Mc264BlockOps {
         }
     }
 
+    /** Per-build direct-mapped cache size for reusing identical {@link MbxStateEntry} tuples. */
+    static final int MBX1_STATE_CACHE_SLOTS = 128;
+
+    /**
+     * Returns a cached {@link MbxStateEntry} when all four tuple fields match, or allocates and
+     * stores a new entry in the caller-owned per-build {@code cache}.
+     */
+    static MbxStateEntry reuseMbxStateEntry(
+        MbxStateEntry[] cache,
+        int blockId,
+        int lightEmission,
+        int stateFlags,
+        int fluidIndex1Based
+    ) {
+        int slot = ((lightEmission & 0x0F) << 3) | (stateFlags & 0x07);
+        MbxStateEntry cached = cache[slot];
+        if (cached != null
+            && cached.blockId() == blockId
+            && cached.lightEmission() == lightEmission
+            && cached.stateFlags() == stateFlags
+            && cached.fluidIndex1Based() == fluidIndex1Based) {
+            return cached;
+        }
+        MbxStateEntry created = new MbxStateEntry(blockId, lightEmission, stateFlags, fluidIndex1Based);
+        cache[slot] = created;
+        return created;
+    }
+
     static byte[] buildMbx1(RegistryAccess access, boolean componentsBound) {
         int stateCount = Block.BLOCK_STATE_REGISTRY.size();
         int blockCount = BuiltInRegistries.BLOCK.size();
@@ -1143,6 +1171,7 @@ public final class Mc264BlockOps {
         IdentityHashMap<Fluid, Integer> fluidIdxMap = new IdentityHashMap<>();
         ArrayList<MbxFluidEntry> fluids = new ArrayList<>();
         ArrayList<MbxStateEntry> states = new ArrayList<>(stateCount);
+        MbxStateEntry[] stateCache = new MbxStateEntry[MBX1_STATE_CACHE_SLOTS];
         ArrayList<MbxPlantEntry> plants = new ArrayList<>(256);
         ArrayList<HostCallCodec.MbxCloneOverride> cloneOverrides =
             (componentsBound && Mc264CraftBlockOps.hasAnyStateCloneItems()) ? new ArrayList<>() : null;
@@ -1193,7 +1222,7 @@ public final class Mc264BlockOps {
                 }
             }
             int light = Math.clamp(st.getLightEmission(), 0, 15);
-            states.add(new MbxStateEntry(bid, light, sfl, fidx));
+            states.add(reuseMbxStateEntry(stateCache, bid, light, sfl, fidx));
 
             MbxPlantEntry pe = buildPlantEntry(sid, st, b, cropAgeProps);
             if (pe != null) {
