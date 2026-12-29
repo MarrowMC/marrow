@@ -30,6 +30,8 @@ pub struct WorldSaveBlobs {
     /// Opaque `u64`-keyed byte blobs per slot (`0..1023`).
     pub buckets: Vec<Map<u64, Vec<u8>>>
     priv slot_write_seqs: Vec<u64>
+    /// Tracked sum of payload byte lengths in `buckets[slot]` for O(1) admission checks.
+    priv slot_payload_bytes: Vec<u64>
     priv key_write_seqs: Vec<Map<u64, u64>>
     priv next_write_seq: u64
     priv bound_world_dir: str
@@ -53,6 +55,7 @@ pub fn WorldSaveBlobs.new() -> WorldSaveBlobs {
         mod_ids: Vec.new<str>(),
         buckets: Vec.new<Map<u64, Vec<u8>>>(),
         slot_write_seqs: Vec.new<u64>(),
+        slot_payload_bytes: Vec.new<u64>(),
         key_write_seqs: Vec.new<Map<u64, u64>>(),
         next_write_seq: 0u64,
         bound_world_dir: "",
@@ -74,9 +77,24 @@ priv fn wsave_ensure_slot(mut blobs: WorldSaveBlobs, idx: u64) -> bool {
         blobs.mod_ids.push("")
         blobs.buckets.push(Map.new<u64, Vec<u8>>())
         blobs.slot_write_seqs.push(0u64)
+        blobs.slot_payload_bytes.push(0u64)
         blobs.key_write_seqs.push(Map.new<u64, u64>())
     }
     true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wsave_sum_bucket_payload_bytes(bucket: Map<u64, Vec<u8>>) -> u64 {
+    let keys: [u64] = bucket.keys_view()
+    let total: u64 = 0u64
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if bucket.get_view(keys[i]) is .Some(v) {
+            total = std.u64.saturating_add(total, v.len())
+        }
+        i += 1u64
+    }
+    total
 }
 
 @budget(max_heap_allocs: 0)
@@ -273,6 +291,9 @@ priv fn wsave_reset_slot(mut blobs: WorldSaveBlobs, idx: u64) {
     }
     if idx < blobs.slot_write_seqs.len() {
         blobs.slot_write_seqs[idx] = 0u64
+    }
+    if idx < blobs.slot_payload_bytes.len() {
+        blobs.slot_payload_bytes[idx] = 0u64
     }
     if idx < blobs.key_write_seqs.len() {
         blobs.key_write_seqs[idx].clear()
@@ -635,8 +656,9 @@ pub fn rt_world_port_slots(
 /// Stores `data` under `(slot, key)` in `blobs`, binds `mod_id` to `slot`,
 /// and marks `slot` dirty in `dirty`.
 ///
-/// Rejects invalid `mod_id` values, slots owned by another mod, and bindings whose
-/// `mod_id` is already owned by a different slot.
+/// Rejects invalid `mod_id` values, slots owned by another mod, bindings whose
+/// `mod_id` is already owned by a different slot, and writes that would push the
+/// slot's raw `.msav` region past the raw envelope limit (leaving the bucket intact).
 pub fn rt_save_blob_put_store(
     mut blobs: WorldSaveBlobs,
     mut dirty: save.DirtySaveTracker,
@@ -661,6 +683,43 @@ pub fn rt_save_blob_put_store(
     if rt_save_find_other_slot(blobs, mod_id, slot).is_some() {
         return false
     }
+    let max_raw_env: u64 = wsave_raw_envelope_limit()
+    let id_bytes: [u8] = mod_id
+    let mod_id_len: u64 = id_bytes.len()
+    if data.len() > 0xFFFF_FFFFu64 || !wsave_raw_envelope_fits(0u64, mod_id_len, max_raw_env) {
+        return false
+    }
+    let max_region: u64 = max_raw_env - (save.WORLD_SAVE_HEADER_BYTES + mod_id_len)
+    if save.REGION_HEADER_BYTES > max_region {
+        return false
+    }
+    let (cur_count, cur_payload, had_key, old_len): (u64, u64, bool, u64) = if idx < blobs.buckets.len() {
+        let cc: u64 = blobs.buckets[idx].len()
+        let cp: u64 = if cc == 0u64 {
+            0u64
+        } else if idx < blobs.slot_payload_bytes.len() {
+            blobs.slot_payload_bytes[idx]
+        } else {
+            0u64
+        }
+        match blobs.buckets[idx].get_view(key) {
+            .Some(prev) => (cc, cp, true, prev.len()),
+            .None => (cc, cp, false, 0u64),
+        }
+    } else {
+        (0u64, 0u64, false, 0u64)
+    }
+    let next_count: u64 = if had_key { cur_count } else { std.u64.saturating_add(cur_count, 1u64) }
+    let rem_after_hdr: u64 = max_region - save.REGION_HEADER_BYTES
+    if next_count > rem_after_hdr / save.REGION_INDEX_STRIDE {
+        return false
+    }
+    let base_payload: u64 = if cur_payload >= old_len { cur_payload - old_len } else { 0u64 }
+    let max_payload: u64 = rem_after_hdr - next_count * save.REGION_INDEX_STRIDE
+    if base_payload > max_payload || data.len() > max_payload - base_payload {
+        return false
+    }
+    let next_payload: u64 = base_payload + data.len()
     if !wsave_ensure_slot(mut blobs, idx) {
         return false
     }
@@ -674,6 +733,7 @@ pub fn rt_save_blob_put_store(
         blobs.mod_ids[idx] = mod_id.clone()
     }
     blobs.buckets[idx].insert(key, move copied)
+    blobs.slot_payload_bytes[idx] = next_payload
     wsave_record_slot_seq(mut blobs, idx, seq)
     wsave_record_key_seq(mut blobs, idx, key, seq)
     save.DirtySaveTracker.mark_dirty(mut dirty, idx)
@@ -1381,6 +1441,9 @@ priv fn wsave_flush_dirty_to_dir(
                         let canon: u64 = dup_slots[0u64]
                         core.save_blobs.mod_ids[canon] = mod_id.clone()
                         core.save_blobs.buckets[canon] = move merged
+                        if canon < core.save_blobs.slot_payload_bytes.len() {
+                            core.save_blobs.slot_payload_bytes[canon] = wsave_sum_bucket_payload_bytes(core.save_blobs.buckets[canon])
+                        }
                         core.save_blobs.async_cache_token = 0u64
                         wsave_record_slot_seq(mut core.save_blobs, canon, max_seq)
                         if canon < core.save_blobs.key_write_seqs.len() {
@@ -1656,6 +1719,7 @@ priv fn wsave_install_loaded_slot(
         ""
     }
     blobs.buckets[idx] = move bucket
+    blobs.slot_payload_bytes[idx] = wsave_sum_bucket_payload_bytes(blobs.buckets[idx])
     blobs.async_cache_token = 0u64
     if old_id.len() > 0u64 {
         wsave_owner_index_recompute(mut blobs, old_id)
@@ -2262,6 +2326,7 @@ pub fn rt_save_blobs_restore_snapshot(
                 wsave_record_key_seq(mut blobs, idx, k, kseq)
                 ei += 1u64
             }
+            blobs.slot_payload_bytes[idx] = wsave_sum_bucket_payload_bytes(blobs.buckets[idx])
             if mark_dirty && snap.slots[i].mod_id.len() > 0u64 {
                 let _md: bool = save.DirtySaveTracker.mark_dirty(mut dirty, idx)
             }

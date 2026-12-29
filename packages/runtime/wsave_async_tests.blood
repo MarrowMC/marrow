@@ -781,3 +781,60 @@ test "wsave_issue_3175_delta_snapshot_copies_only_changed_keys" {
         assert wsave_async_cached_base_bytes() == 0u64
     }
 }
+test "wsave_issue_3525_rejects_over_budget_put_and_keeps_commits_working" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let wdir: str = rt_test_temp_dir("wsave_budget_3525")
+        defer lt_rm_tree_quiet(wdir)
+        let save_dir: str = path_join(wdir, save.WORLD_SAVE_REL_DIR)
+        std.sys.Fs.make_dir_all(save_dir)?
+        let .Some(paths) = save.build_world_save_journal_paths(wdir, "skyhold") else {
+            assert false
+            return
+        }
+
+        let max_raw_env: u64 = wsave_raw_envelope_limit()
+        let max_region: u64 = max_raw_env - (save.WORLD_SAVE_HEADER_BYTES + 7u64)
+        let max_one_key: u64 = max_region - save.REGION_HEADER_BYTES - save.REGION_INDEX_STRIDE
+        let max_two_keys: u64 = max_region - save.REGION_HEADER_BYTES - 2u64 * save.REGION_INDEX_STRIDE
+
+        // Rejected oversized first write does not materialize slot vectors or mark dirty.
+        let blobs: WorldSaveBlobs = WorldSaveBlobs.new()
+        let dirty: save.DirtySaveTracker = save.DirtySaveTracker.new()
+        let too_big: Vec<u8> = Vec.filled<u8>(max_one_key + 1u64, 7u8)
+        assert !rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "skyhold", 1u64, too_big.view_of())
+        assert blobs.mod_ids.len() == 0u64
+        assert !save.DirtySaveTracker.any_dirty(dirty)
+
+        // Seed 1-byte progress key 0 and fill key 1 to the exact 2-key raw envelope limit.
+        assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "skyhold", 0u64, [1u8])
+        let exact_k1: u64 = max_two_keys - 1u64
+        assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "skyhold", 1u64, too_big.view_of()[0u64..exact_k1])
+        save.DirtySaveTracker.clear_all(mut dirty)
+
+        // Adding even a 0-byte 3rd key or growing key 1 by 1 byte is rejected without mutating state.
+        let empty_b: [u8; 0] = []
+        assert !rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "skyhold", 2u64, empty_b)
+        assert !rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "skyhold", 1u64, too_big.view_of()[0u64..(exact_k1 + 1u64)])
+        assert !rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "skyhold", 0u64, [2u8, 3u8])
+        assert blobs.buckets[0u64].len() == 2u64
+        assert !save.DirtySaveTracker.is_dirty(dirty, 0u64)
+
+        // Same-size 1-byte update to key 0 still succeeds and commits cleanly to disk.
+        assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "skyhold", 0u64, [2u8])
+        assert wsave_encode_and_commit_bucket("skyhold", 2u64, blobs.buckets[0u64], paths)
+
+        // Shrinking key 1 frees tracked payload bytes so key 2 can now be inserted.
+        assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "skyhold", 1u64, [9u8])
+        assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "skyhold", 2u64, [4u8, 5u8])
+        assert blobs.slot_payload_bytes[0u64] == 4u64
+
+        // Verify the committed .msav at the exact boundary preserved key 0 == [2].
+        let raw: Vec<u8> = std.sys.Fs.read(paths.primary)?
+        let env: save.WorldSaveEnvelope =
+            save.decode_world_save_envelope(raw.view_of(), "skyhold", WORLD_SAVE_MAX_BYTES)?
+        let decoded: Map<u64, Vec<u8>> = Map.new<u64, Vec<u8>>()
+        assert wsave_decode_region_slice_into(env.payload.view_of(), mut decoded)
+        assert decoded.len() == 2u64
+        assert decoded.get_view(0u64) is .Some(v0) && v0.len() == 1u64 && v0[0u64] == 2u8
+    }
+}
