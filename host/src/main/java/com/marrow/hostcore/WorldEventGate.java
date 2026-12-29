@@ -102,6 +102,8 @@ public final class WorldEventGate {
      * Applied strictly on {@link #EV_BLOCK_BREAK}.
      */
     public static final int EV_FLAG_QUEUED = 1 << 20;
+    /** {@code EventContext.flags} bit 21: dispatched during a deferred {@code synthetic_player_act_later} action. */
+    public static final int EV_FLAG_SYNTHETIC = 1 << 21;
 
     private final long[] ringTick = new long[DEDUP_SLOTS];
     private final int[] ringKind = new int[DEDUP_SLOTS];

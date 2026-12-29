@@ -831,3 +831,109 @@ test "issue_2507_sim_fluid_pickup_uses_updated_bucket_mapping" {
         })
     }
 }
+
+test "issue_4013_synthetic_player_act_later_and_take_sim_and_codec" {
+    assert OP_WW_SYNTHETIC_PLAYER_ACT_LATER == 0x01080Au32
+    assert OP_WW_SYNTHETIC_PLAYER_ACT_TAKE == 0x01080Bu32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+    assert EV_FLAG_SYNTHETIC == (1u32 << 21u32)
+    assert (EV_FLAG_SYNTHETIC & EV_STATE_META_MASK) == 0u32
+    assert (EV_FLAG_SYNTHETIC & EV_FLAG_ITEM_SUBEVENT_MASK) == 0u32
+
+    let ev: EventContext = event_context_empty()
+    ev.hook_id = 35u16
+    ev.flags = EV_FLAG_SYNTHETIC
+    assert event_is_synthetic(ev)
+    assert event_is_plain_item_use(ev)
+
+    // Submit codec round-trip and invariant checks.
+    let sbuf: [u8; 16] = [0u8; 16]
+    assert encode_synthetic_act_submit(mut sbuf, SyntheticActSubmit { ticket: 99u64, status: SYNTH_STATUS_PENDING })
+    assert decode_synthetic_act_submit(sbuf) == .Some(SyntheticActSubmit { ticket: 99u64, status: SYNTH_STATUS_PENDING })
+    assert encode_synthetic_act_submit(mut sbuf, SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_QUEUE_FULL })
+    assert decode_synthetic_act_submit(sbuf) == .Some(SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_QUEUE_FULL })
+    assert encode_synthetic_act_submit(mut sbuf, SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_PENDING })
+    assert decode_synthetic_act_submit(sbuf).is_none()
+    assert encode_synthetic_act_submit(mut sbuf, SyntheticActSubmit { ticket: 5u64, status: SYNTH_STATUS_DENIED })
+    assert decode_synthetic_act_submit(sbuf).is_none()
+
+    // SimHost enqueue -> PENDING -> drain -> once-only take with overflow -> INVALID on replay.
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let can_h: u64 = std.hash.xxh64("demo:watering_can", 0u64)
+    let drop_h: u64 = std.hash.xxh64("minecraft:wheat_seeds", 0u64)
+    let held: StackHandle = StackHandle { key: resource.key_from_bits(can_h), amount: 1i64, aux_val: 3u64 }
+    let seed: StackHandle = StackHandle { key: resource.key_from_bits(drop_h), amount: 2i64, aux_val: 0u64 }
+    let req: SyntheticActReq = synthetic_act_req_empty()
+    req.held = held
+    req.actor_pos = Vec3d { x: 4.5f64, y: 64.0f64, z: 8.5f64 }
+    req.hit_x = 4i32
+    req.hit_y = 63i32
+    req.hit_z = 6i32
+    req.hit_face = 1u8
+    req.hit_pos = Vec3d { x: 4.5f64, y: 64.0f64, z: 6.5f64 }
+
+    let sub1: SyntheticActSubmit = provide { SimHost(s) } {
+        let bad: SyntheticActReq = synthetic_act_req_empty()
+        bad.kind = 0u8
+        assert WorldWrite.synthetic_player_act_later(bad, 4u32) == SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_INVALID }
+        let ov0: [StackHandle; 4] = [stack_handle_empty(); 4]
+        assert WorldWrite.synthetic_player_act_take(0u64, mut ov0).status == SYNTH_STATUS_INVALID
+        WorldWrite.synthetic_player_act_later(req, 4u32)
+    }
+    assert sub1.ticket == 1u64 && sub1.status == SYNTH_STATUS_PENDING
+    assert sim_pending_synthetic_act_count(s) == 1u64
+
+    provide { SimHost(s) } {
+        let ov: [StackHandle; 4] = [stack_handle_empty(); 4]
+        let p: SyntheticActResult = WorldWrite.synthetic_player_act_take(sub1.ticket, mut ov)
+        assert p.status == SYNTH_STATUS_PENDING && p.main_hand == held
+    }
+
+    let want_res: SyntheticActResult = SyntheticActResult {
+        status: SYNTH_STATUS_CONSUMED,
+        main_hand: StackHandle { key: resource.key_from_bits(can_h), amount: 1i64, aux_val: 4u64 },
+        overflow_count: 1u32,
+        placed_state_id: 14u32,
+    }
+    sim_set_next_synth_reply(s, want_res, [seed])
+    assert sim_drain_synthetic_acts(s) == 1u32
+    assert sim_pending_synthetic_act_count(s) == 0u64
+
+    provide { SimHost(s) } {
+        let ov: [StackHandle; 4] = [stack_handle_empty(); 4]
+        let got: SyntheticActResult = WorldWrite.synthetic_player_act_take(sub1.ticket, mut ov)
+        assert got == want_res && ov[0u64] == seed
+        // Replay must not return the consumed result again.
+        assert WorldWrite.synthetic_player_act_take(sub1.ticket, mut ov).status == SYNTH_STATUS_INVALID
+    }
+
+    // Queue-full bound (64), per-drain cap (16), and cancel preserving held stack.
+    let first_t: u64 = 0u64
+    provide { SimHost(s) } {
+        let i: u64 = 0u64
+        while i < SYNTH_ACT_MAX_PENDING {
+            let r: SyntheticActSubmit = WorldWrite.synthetic_player_act_later(req, 0u32)
+            assert r.status == SYNTH_STATUS_PENDING && r.ticket != 0u64
+            if i == 16u64 { first_t = r.ticket }
+            i += 1u64
+        }
+        assert WorldWrite.synthetic_player_act_later(req, 0u32) == SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_QUEUE_FULL }
+    }
+    assert sim_drain_synthetic_acts(s) == SYNTH_ACT_MAX_PER_DRAIN.to_u32()
+    assert sim_pending_synthetic_act_count(s) == SYNTH_ACT_MAX_PENDING - SYNTH_ACT_MAX_PER_DRAIN
+    assert sim_cancel_synthetic_acts(s) == (SYNTH_ACT_MAX_PENDING - SYNTH_ACT_MAX_PER_DRAIN).to_u32()
+    provide { SimHost(s) } {
+        let ov: [StackHandle; 0] = []
+        let c: SyntheticActResult = WorldWrite.synthetic_player_act_take(first_t, mut ov)
+        assert c.status == SYNTH_STATUS_CANCELLED && c.main_hand == held
+    }
+
+    // Depth cap (SYNTH_ACT_MAX_DEPTH = 4) rejects chained enqueue with DENIED.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.automation.synth_depth = SYNTH_ACT_MAX_DEPTH
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.synthetic_player_act_later(req, 0u32) == SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_DENIED }
+    }
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

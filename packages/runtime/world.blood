@@ -10308,6 +10308,24 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_synthetic_player_act(mut b_sl[0u64], req, mut overflow_out)
     }
+    fn synthetic_player_act_later(req: marrow.SyntheticActReq, max_overflow: u32) -> marrow.SyntheticActSubmit {
+        if h == 0u64 {
+            return marrow.SyntheticActSubmit { ticket: 0u64, status: marrow.SYNTH_STATUS_INVALID }
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_synthetic_player_act_later(mut b_sl[0u64], req, max_overflow)
+    }
+    fn synthetic_player_act_take(ticket: u64, mut overflow_out: [marrow.StackHandle]) -> marrow.SyntheticActResult {
+        if h == 0u64 {
+            return marrow.SyntheticActResult { status: marrow.SYNTH_STATUS_INVALID, main_hand: marrow.stack_handle_empty(), overflow_count: 0u32, placed_state_id: 0u32 }
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_synthetic_player_act_take(mut b_sl[0u64], ticket, mut overflow_out)
+    }
     fn apply_damage_ex(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId, flags: u32, looting_level: u8) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

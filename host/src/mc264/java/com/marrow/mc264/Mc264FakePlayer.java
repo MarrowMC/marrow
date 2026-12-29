@@ -137,6 +137,8 @@ public final class Mc264FakePlayer {
         }
         java.util.Arrays.fill(LOOTING_SWORDS, null);
         cachedSwordServer = null;
+        DEFERRED.clear();
+        deferredDrainScheduled = false;
         Mc264FluidWorldOps.reset();
     }
 
@@ -718,6 +720,332 @@ public final class Mc264FakePlayer {
                 IN_SYNTH.remove();
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // SYNC_OP_SYNTH_ACT_LATER / SYNC_OP_SYNTH_ACT_TAKE (deferred post-dispatch)
+    // -----------------------------------------------------------------------
+
+    record DeferredSynthEntry(long ticket, byte[] req, int depth) {}
+
+    private record CompletedSynthEntry(byte[] reply, long completedTick) {}
+
+    /**
+     * Bounded, pure-Java FIFO queue and once-only result store for deferred synthetic actions.
+     * Triggers zero Minecraft class initializers so it runs cleanly on compile-only classpaths.
+     */
+    static final class DeferredSynthQueue {
+        private final ArrayDeque<DeferredSynthEntry> pending = new ArrayDeque<>();
+        private final java.util.LinkedHashMap<Long, CompletedSynthEntry> completed = new java.util.LinkedHashMap<>();
+        private long nextTicket = 1L;
+        private long epoch = 1L;
+        private boolean draining;
+
+        synchronized long epoch() {
+            return epoch;
+        }
+
+        synchronized boolean isDraining() {
+            return draining;
+        }
+
+        synchronized void setDraining(boolean v) {
+            draining = v;
+        }
+
+        synchronized boolean isEmpty() {
+            return pending.isEmpty();
+        }
+
+        synchronized int pendingSize() {
+            return pending.size();
+        }
+
+        synchronized int completedSize() {
+            return completed.size();
+        }
+
+        /**
+         * Enqueues a 128-byte {@code SyntheticActReq}. Returns a positive ticket ID on success, or
+         * {@code -SYNTH_STATUS_DENIED} / {@code -SYNTH_STATUS_QUEUE_FULL} / {@code -SYNTH_STATUS_INVALID}.
+         */
+        synchronized long enqueue(byte[] req128, int parentDepth, long nowTick) {
+            pruneExpiredLocked(nowTick);
+            if (req128 == null || req128.length < HostCallCodec.SYNTH_ACT_REQ_BYTES || parentDepth < 0) {
+                return -HostCallCodec.SYNTH_STATUS_INVALID;
+            }
+            if (parentDepth >= HostCallCodec.SYNTH_ACT_MAX_DEPTH) {
+                return -HostCallCodec.SYNTH_STATUS_DENIED;
+            }
+            if (pending.size() >= HostCallCodec.SYNTH_ACT_MAX_PENDING) {
+                return -HostCallCodec.SYNTH_STATUS_QUEUE_FULL;
+            }
+            long ticket = nextTicket;
+            nextTicket = (ticket == Long.MAX_VALUE) ? 1L : (ticket + 1L);
+            byte[] copy = java.util.Arrays.copyOf(req128, HostCallCodec.SYNTH_ACT_REQ_BYTES);
+            pending.addLast(new DeferredSynthEntry(ticket, copy, parentDepth + 1));
+            return ticket;
+        }
+
+        synchronized DeferredSynthEntry poll() {
+            return pending.pollFirst();
+        }
+
+        synchronized void complete(long ticket, byte[] reply, int replyLen, long nowTick) {
+            pruneExpiredLocked(nowTick);
+            if (reply == null || replyLen < 28 || replyLen > reply.length) {
+                return;
+            }
+            while (completed.size() >= HostCallCodec.SYNTH_ACT_MAX_COMPLETED) {
+                java.util.Iterator<Long> it = completed.keySet().iterator();
+                if (!it.hasNext()) break;
+                it.next();
+                it.remove();
+            }
+            completed.put(Long.valueOf(ticket), new CompletedSynthEntry(java.util.Arrays.copyOf(reply, replyLen), nowTick));
+        }
+
+        synchronized int cancelAllPending(long nowTick) {
+            int n = 0;
+            byte[] buf = new byte[28];
+            while (!pending.isEmpty()) {
+                DeferredSynthEntry e = pending.pollFirst();
+                long heldHash = HostCallCodec.getLe64(e.req, 96);
+                int heldCount = HostCallCodec.getLe32(e.req, 104);
+                int heldMeta = HostCallCodec.getLe32(e.req, 108);
+                writeSynthReply(null, buf, 28, HostCallCodec.SYNTH_STATUS_CANCELLED, 0, heldHash, heldCount, heldMeta);
+                complete(e.ticket, buf, 28, nowTick);
+                n++;
+            }
+            return n;
+        }
+
+        synchronized int take(long ticket, byte[] out, int outCap, long nowTick) {
+            if (out == null || outCap < 28 || out.length < outCap) {
+                return HostCallCodec.HC_ERR_TOO_SMALL;
+            }
+            pruneExpiredLocked(nowTick);
+            if (ticket <= 0L) {
+                return writeSynthReply(null, out, outCap, HostCallCodec.SYNTH_STATUS_INVALID, 0, 0L, 0, 0);
+            }
+            for (DeferredSynthEntry e : pending) {
+                if (e.ticket == ticket) {
+                    long heldHash = HostCallCodec.getLe64(e.req, 96);
+                    int heldCount = HostCallCodec.getLe32(e.req, 104);
+                    int heldMeta = HostCallCodec.getLe32(e.req, 108);
+                    return writeSynthReply(null, out, outCap, HostCallCodec.SYNTH_STATUS_PENDING, 0, heldHash, heldCount, heldMeta);
+                }
+            }
+            CompletedSynthEntry done = completed.remove(Long.valueOf(ticket));
+            if (done == null) {
+                return writeSynthReply(null, out, outCap, HostCallCodec.SYNTH_STATUS_INVALID, 0, 0L, 0, 0);
+            }
+            int ovCnt = HostCallCodec.getLe32(done.reply, 4);
+            int maxFit = Math.min(ovCnt, (outCap - 28) / 16);
+            int copyLen = 28 + maxFit * 16;
+            System.arraycopy(done.reply, 0, out, 0, copyLen);
+            HostCallCodec.putLe32(out, 4, maxFit);
+            return copyLen;
+        }
+
+        synchronized void clear() {
+            pending.clear();
+            completed.clear();
+            draining = false;
+            epoch++;
+        }
+
+        private void pruneExpiredLocked(long nowTick) {
+            if (completed.isEmpty()) return;
+            java.util.Iterator<Map.Entry<Long, CompletedSynthEntry>> it = completed.entrySet().iterator();
+            while (it.hasNext()) {
+                CompletedSynthEntry e = it.next().getValue();
+                if (nowTick - e.completedTick > HostCallCodec.SYNTH_ACT_RESULT_TTL_TICKS) {
+                    it.remove();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    private static final DeferredSynthQueue DEFERRED = new DeferredSynthQueue();
+    private static volatile boolean deferredDrainScheduled;
+
+    /** Pure validation of a 128-byte {@code SyntheticActReq} without triggering MC {@code <clinit>}. */
+    static boolean isValidSynthReqBytes(byte[] in) {
+        if (in == null || in.length < HostCallCodec.SYNTH_ACT_REQ_BYTES) return false;
+        int kind = in[0] & 0xFF;
+        int face = in[1] & 0xFF;
+        int maxOverflow = HostCallCodec.getLe16(in, 2);
+        int flags = HostCallCodec.getLe32(in, 4);
+        double ax = Double.longBitsToDouble(HostCallCodec.getLe64(in, 40));
+        double ay = Double.longBitsToDouble(HostCallCodec.getLe64(in, 48));
+        double az = Double.longBitsToDouble(HostCallCodec.getLe64(in, 56));
+        float yaw = Float.intBitsToFloat(HostCallCodec.getLe32(in, 64));
+        float pitch = Float.intBitsToFloat(HostCallCodec.getLe32(in, 68));
+        double hx = Double.longBitsToDouble(HostCallCodec.getLe64(in, 72));
+        double hy = Double.longBitsToDouble(HostCallCodec.getLe64(in, 80));
+        double hz = Double.longBitsToDouble(HostCallCodec.getLe64(in, 88));
+        long heldHash = HostCallCodec.getLe64(in, 96);
+        int heldCount = HostCallCodec.getLe32(in, 104);
+        int heldMeta = HostCallCodec.getLe32(in, 108);
+        long targetBits = HostCallCodec.getLe64(in, 112);
+        long rsv = HostCallCodec.getLe64(in, 120);
+        if (rsv != 0L || !isValidSynthKindAndFlags(kind, flags, face, maxOverflow)
+            || !isValidWorldCoord(ax, ay, az) || !isValidWorldCoord(hx, hy, hz)
+            || !Float.isFinite(yaw) || !Float.isFinite(pitch)
+            || heldCount < 0 || heldCount > 99
+            || (heldHash != 0L && heldCount > 0 && heldMeta == ComponentInternBridge.META_ID_INVALID)) {
+            return false;
+        }
+        return !((kind == HostCallCodec.SYNTH_ACT_INTERACT_ENTITY || kind == HostCallCodec.SYNTH_ACT_ATTACK_ENTITY)
+            && targetBits == 0L);
+    }
+
+    private static int writeSynthSubmit(byte[] out, long ticket, int status) {
+        HostCallCodec.putLe64(out, 0, ticket);
+        HostCallCodec.putLe64(out, 8, 0L);
+        out[8] = (byte) status;
+        return HostCallCodec.SYNTH_ACT_LATER_RESP_BYTES;
+    }
+
+    /** Server-only, mutating handler for {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_SYNTH_ACT_LATER}. */
+    static int hcSyntheticPlayerActLater(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != HostCallCodec.SYNTH_ACT_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < HostCallCodec.SYNTH_ACT_LATER_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (!isValidSynthReqBytes(in)) {
+            return writeSynthSubmit(out, 0L, HostCallCodec.SYNTH_STATUS_INVALID);
+        }
+        MinecraftServer srv = ad != null ? ad.server() : null;
+        com.marrow.hostcore.HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (srv == null || !srv.isSameThread() || ad.isServerStoppingOrStopped() || (rt != null && rt.isShutdown())) {
+            return writeSynthSubmit(out, 0L, HostCallCodec.SYNTH_STATUS_INVALID);
+        }
+        if (Mc264StagedChunkGen.isInChunkGen(ad)) {
+            return writeSynthSubmit(out, 0L, HostCallCodec.SYNTH_STATUS_DENIED);
+        }
+        int parentDepth = rt != null ? rt.syntheticActionDepth() : 0;
+        long nowTick = Integer.toUnsignedLong(srv.getTickCount());
+        long res = DEFERRED.enqueue(in, parentDepth, nowTick);
+        if (res <= 0L) {
+            return writeSynthSubmit(out, 0L, (int) (-res));
+        }
+        if (rt != null && !DEFERRED.isDraining() && !deferredDrainScheduled) {
+            deferredDrainScheduled = true;
+            final long scheduledEpoch = DEFERRED.epoch();
+            rt.deferPostDispatch(() -> {
+                if (DEFERRED.epoch() == scheduledEpoch) {
+                    drainDeferredSyntheticActs(srv, ad);
+                }
+            });
+        }
+        return writeSynthSubmit(out, res, HostCallCodec.SYNTH_STATUS_PENDING);
+    }
+
+    /** Server-only, mutating handler for {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_SYNTH_ACT_TAKE}. */
+    static int hcSyntheticPlayerActTake(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != HostCallCodec.SYNTH_ACT_TAKE_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 28 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        MinecraftServer srv = ad != null ? ad.server() : null;
+        if (srv == null || !srv.isSameThread()) {
+            return writeSynthReply(null, out, outCap, HostCallCodec.SYNTH_STATUS_INVALID, 0, 0L, 0, 0);
+        }
+        long ticket = HostCallCodec.getLe64(in, 0);
+        return DEFERRED.take(ticket, out, outCap, Integer.toUnsignedLong(srv.getTickCount()));
+    }
+
+    /**
+     * Iteratively drains up to {@link HostCallCodec#SYNTH_ACT_MAX_PER_DRAIN} queued
+     * {@code WorldWrite.synthetic_player_act_later} entries on the server thread outside native
+     * dispatch and host calls, so {@code HOOK_ITEM_ACTION} fires with {@code EV_FLAG_SYNTHETIC}
+     * and zero native re-entrancy.
+     */
+    static int drainDeferredSyntheticActs(MinecraftServer srv, Mc264Adapter ad) {
+        long nowTick = srv != null ? Integer.toUnsignedLong(srv.getTickCount()) : 0L;
+        if (ad != null && ad.isServerStoppingOrStopped()) {
+            DEFERRED.cancelAllPending(nowTick);
+            deferredDrainScheduled = false;
+            return 0;
+        }
+        if (srv == null || !srv.isSameThread() || ad == null || Mc264StagedChunkGen.isInChunkGen(ad)) {
+            return 0;
+        }
+        MinecraftServer boundSrv = ad.server();
+        if (boundSrv != null && boundSrv != srv) {
+            return 0;
+        }
+        com.marrow.hostcore.HostCoreRuntime rt = ad.runtime();
+        if (rt != null && rt.isShutdown()) {
+            DEFERRED.clear();
+            deferredDrainScheduled = false;
+            return 0;
+        }
+        if (rt != null && (rt.isInHostCall() || rt.isInNativeDispatch())) {
+            return 0;
+        }
+        if (isInSyntheticAction() || DEFERRED.isDraining()) {
+            return 0;
+        }
+        deferredDrainScheduled = false;
+        if (DEFERRED.isEmpty()) {
+            return 0;
+        }
+        final long startEpoch = DEFERRED.epoch();
+        DEFERRED.setDraining(true);
+        int processed = 0;
+        byte[] replyBuf = new byte[28 + HostCallCodec.SYNTH_MAX_OVERFLOW * 16];
+        try {
+            while (processed < HostCallCodec.SYNTH_ACT_MAX_PER_DRAIN) {
+                if (DEFERRED.epoch() != startEpoch) {
+                    break;
+                }
+                if (ad.isServerStoppingOrStopped()) {
+                    DEFERRED.cancelAllPending(Integer.toUnsignedLong(srv.getTickCount()));
+                    break;
+                }
+                if (rt != null && rt.isShutdown()) {
+                    DEFERRED.clear();
+                    break;
+                }
+                DeferredSynthEntry entry = DEFERRED.poll();
+                if (entry == null) {
+                    break;
+                }
+                processed++;
+                int rc;
+                if (rt != null) {
+                    rc = rt.runAtSyntheticActionDepth(
+                        entry.depth,
+                        () -> hcSyntheticPlayerAct(ad, entry.req, HostCallCodec.SYNTH_ACT_REQ_BYTES, replyBuf, replyBuf.length)
+                    );
+                } else {
+                    rc = hcSyntheticPlayerAct(ad, entry.req, HostCallCodec.SYNTH_ACT_REQ_BYTES, replyBuf, replyBuf.length);
+                }
+                if (rc < 28) {
+                    long heldHash = HostCallCodec.getLe64(entry.req, 96);
+                    int heldCount = HostCallCodec.getLe32(entry.req, 104);
+                    int heldMeta = HostCallCodec.getLe32(entry.req, 108);
+                    rc = writeSynthReply(null, replyBuf, replyBuf.length, HostCallCodec.SYNTH_STATUS_INVALID, 0, heldHash, heldCount, heldMeta);
+                }
+                if (DEFERRED.epoch() == startEpoch) {
+                    DEFERRED.complete(entry.ticket, replyBuf, rc, Integer.toUnsignedLong(srv.getTickCount()));
+                }
+            }
+        } finally {
+            if (DEFERRED.epoch() == startEpoch) {
+                DEFERRED.setDraining(false);
+            }
+        }
+        return processed;
     }
 
     // -----------------------------------------------------------------------

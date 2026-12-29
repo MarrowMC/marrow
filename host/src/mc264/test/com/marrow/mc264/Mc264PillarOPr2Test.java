@@ -365,6 +365,94 @@ public final class Mc264PillarOPr2Test {
             check(!Mc264FakePlayer.isInSyntheticAction(),
                 "i859: pre-check case " + i + " leaves IN_SYNTH cleared");
         }
+        testIssue4013DeferredSynthQueueAndFraming();
+    }
+
+    private static void testIssue4013DeferredSynthQueueAndFraming() {
+        byte[] valid = synthReq(
+            HostCallCodec.SYNTH_ACT_USE_ON_BLOCK, 1, 2, 0, 0,
+            4, 63, 6, 4.5, 64.0, 8.5, 0.0f, 0.0f, 4.5, 64.0, 6.5,
+            0x1234L, 1, 7, 0L, 0L);
+        byte[] badEnt = synthReq(
+            HostCallCodec.SYNTH_ACT_INTERACT_ENTITY, 1, 0, 0, 0,
+            0, 64, 0, 0.5, 64.0, 0.5, 0.0f, 0.0f, 0.5, 64.0, 0.5,
+            0L, 0, 0, 0L, 0L);
+        check(Mc264FakePlayer.isValidSynthReqBytes(valid), "i4013: valid req bytes");
+        check(!Mc264FakePlayer.isValidSynthReqBytes(badEnt), "i4013: entity req requires non-zero target");
+
+        byte[] subOut = new byte[16];
+        byte[] takeOut = new byte[668];
+        byte[] takeIn = new byte[8];
+        check(Mc264FakePlayer.hcSyntheticPlayerActLater(null, null, 128, subOut, 16) == HostCallCodec.HC_ERR_BAD_ARG, "i4013: later null in");
+        check(Mc264FakePlayer.hcSyntheticPlayerActLater(null, valid, 127, subOut, 16) == HostCallCodec.HC_ERR_BAD_ARG, "i4013: later short in");
+        check(Mc264FakePlayer.hcSyntheticPlayerActLater(null, valid, 128, subOut, 15) == HostCallCodec.HC_ERR_TOO_SMALL, "i4013: later short out");
+        check(Mc264FakePlayer.hcSyntheticPlayerActLater(null, valid, 128, subOut, 16) == 16
+            && HostCallCodec.getLe64(subOut, 0) == 0L
+            && (subOut[8] & 0xFF) == HostCallCodec.SYNTH_STATUS_INVALID, "i4013: later null adapter -> INVALID");
+        check(Mc264FakePlayer.hcSyntheticPlayerActTake(null, null, 8, takeOut, 28) == HostCallCodec.HC_ERR_BAD_ARG, "i4013: take null in");
+        check(Mc264FakePlayer.hcSyntheticPlayerActTake(null, takeIn, 7, takeOut, 28) == HostCallCodec.HC_ERR_BAD_ARG, "i4013: take short in");
+        check(Mc264FakePlayer.hcSyntheticPlayerActTake(null, takeIn, 8, takeOut, 27) == HostCallCodec.HC_ERR_TOO_SMALL, "i4013: take short out");
+        check(Mc264FakePlayer.hcSyntheticPlayerActTake(null, takeIn, 8, takeOut, 28) == 28
+            && (takeOut[0] & 0xFF) == HostCallCodec.SYNTH_STATUS_INVALID, "i4013: take null adapter -> INVALID");
+        check(Mc264FakePlayer.drainDeferredSyntheticActs(null, null) == 0, "i4013: drain null -> 0");
+
+        // Pure DeferredSynthQueue: FIFO, PENDING (non-destructive), once-only take with overflow,
+        // queue-full, depth cap, cancel preserving held stack, TTL expiry, and clear/epoch bump.
+        var q = new Mc264FakePlayer.DeferredSynthQueue();
+        long t1 = q.enqueue(valid, 0, 100L);
+        check(t1 == 1L && q.pendingSize() == 1, "i4013: enqueue t1");
+        int prc = q.take(t1, takeOut, 668, 100L);
+        check(prc == 28 && (takeOut[0] & 0xFF) == HostCallCodec.SYNTH_STATUS_PENDING
+            && HostCallCodec.getLe64(takeOut, 12) == 0x1234L
+            && HostCallCodec.getLe32(takeOut, 24) == 7, "i4013: pending preserves held");
+        check(q.pendingSize() == 1, "i4013: pending take does not remove");
+
+        var e1 = q.poll();
+        check(e1 != null && e1.ticket() == t1 && e1.depth() == 1, "i4013: poll t1 depth=1");
+        byte[] rep = new byte[44];
+        rep[0] = (byte) HostCallCodec.SYNTH_STATUS_CONSUMED;
+        HostCallCodec.putLe32(rep, 4, 1);
+        HostCallCodec.putLe32(rep, 8, 14);
+        HostCallCodec.putLe64(rep, 12, 0x1234L);
+        HostCallCodec.putLe32(rep, 20, 1);
+        HostCallCodec.putLe32(rep, 24, 8);
+        HostCallCodec.putLe64(rep, 28, 0x9999L);
+        HostCallCodec.putLe32(rep, 36, 2);
+        HostCallCodec.putLe32(rep, 40, 0);
+        q.complete(t1, rep, 44, 100L);
+        int trc = q.take(t1, takeOut, 668, 105L);
+        check(trc == 44 && (takeOut[0] & 0xFF) == HostCallCodec.SYNTH_STATUS_CONSUMED
+            && HostCallCodec.getLe32(takeOut, 4) == 1
+            && HostCallCodec.getLe64(takeOut, 28) == 0x9999L, "i4013: take returns consumed + overflow");
+        int trc2 = q.take(t1, takeOut, 668, 105L);
+        check(trc2 == 28 && (takeOut[0] & 0xFF) == HostCallCodec.SYNTH_STATUS_INVALID, "i4013: replay returns INVALID");
+
+        // Depth cap.
+        check(q.enqueue(valid, HostCallCodec.SYNTH_ACT_MAX_DEPTH, 105L) == -HostCallCodec.SYNTH_STATUS_DENIED,
+            "i4013: depth cap rejects with DENIED");
+        // Queue-full cap.
+        long firstPending = 0L;
+        for (int i = 0; i < HostCallCodec.SYNTH_ACT_MAX_PENDING; i++) {
+            long tk = q.enqueue(valid, 0, 105L);
+            check(tk > 0L, "i4013: fill pending " + i);
+            if (i == 0) firstPending = tk;
+        }
+        check(q.enqueue(valid, 0, 105L) == -HostCallCodec.SYNTH_STATUS_QUEUE_FULL, "i4013: queue full");
+        check(q.cancelAllPending(106L) == HostCallCodec.SYNTH_ACT_MAX_PENDING && q.isEmpty(), "i4013: cancelAllPending");
+        int crc = q.take(firstPending, takeOut, 668, 106L);
+        check(crc == 28 && (takeOut[0] & 0xFF) == HostCallCodec.SYNTH_STATUS_CANCELLED
+            && HostCallCodec.getLe64(takeOut, 12) == 0x1234L, "i4013: cancelled preserves held");
+
+        // TTL expiry.
+        long tExp = q.enqueue(valid, 0, 200L);
+        q.poll();
+        q.complete(tExp, rep, 44, 200L);
+        int erc = q.take(tExp, takeOut, 668, 200L + HostCallCodec.SYNTH_ACT_RESULT_TTL_TICKS + 1L);
+        check(erc == 28 && (takeOut[0] & 0xFF) == HostCallCodec.SYNTH_STATUS_INVALID, "i4013: expired ticket -> INVALID");
+
+        long ep0 = q.epoch();
+        q.clear();
+        check(q.epoch() == ep0 + 1L && q.pendingSize() == 0 && q.completedSize() == 0, "i4013: clear bumps epoch");
     }
 
     private static boolean canThrow(Instruction insn) {

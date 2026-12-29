@@ -13843,6 +13843,31 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         while k < ov.len() && k < overflow_out.len() { overflow_out[k] = ov[k]; k += 1u64 }
         res
     }
+    fn synthetic_player_act_later(req: SyntheticActReq, max_overflow: u32) -> SyntheticActSubmit {
+        std.sync.Shared.with_mutex<SimState, SyntheticActSubmit>(s, |mut st: SimState| -> SyntheticActSubmit {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_DENIED }
+            }
+            sim_synthetic_player_act_later_locked(mut st.automation, req, max_overflow)
+        })
+    }
+    fn synthetic_player_act_take(ticket: u64, mut overflow_out: [StackHandle]) -> SyntheticActResult {
+        let cap: u64 = if overflow_out.len() > SYNTH_MAX_OVERFLOW { SYNTH_MAX_OVERFLOW } else { overflow_out.len() }
+        let (res, ov): (SyntheticActResult, Vec<StackHandle>) = std.sync.Shared.with_mutex<SimState, (SyntheticActResult, Vec<StackHandle>)>(s, |mut st: SimState| -> (SyntheticActResult, Vec<StackHandle>) {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return (SyntheticActResult { status: SYNTH_STATUS_DENIED, main_hand: stack_handle_empty(), overflow_count: 0u32, placed_state_id: 0u32 }, Vec.new<StackHandle>())
+            }
+            let tmp: [StackHandle; 40] = [stack_handle_empty(); 40]
+            let r: SyntheticActResult = sim_synthetic_player_act_take_locked(mut st.automation, ticket, mut tmp[0u64..cap])
+            let v: Vec<StackHandle> = Vec.with_capacity<StackHandle>(r.overflow_count.to_u64())
+            let i: u64 = 0u64
+            while i < r.overflow_count.to_u64() { v.push(tmp[i]); i += 1u64 }
+            (r, move v)
+        })
+        let k: u64 = 0u64
+        while k < ov.len() && k < overflow_out.len() { overflow_out[k] = ov[k]; k += 1u64 }
+        res
+    }
     fn apply_damage_ex(target: ai.EntityId, damage_type: u64, amount: f32, attacker: ai.EntityId, flags: u32, looting_level: u8) -> bool {
         if target.bits == 0u64 || !amount.is_finite() || amount < 0.0f32 || (flags & (~DMG_EX_FLAGS_MASK)) != 0u32 { return false }
         let loot: u8 = if looting_level > DMG_EX_MAX_LOOTING { DMG_EX_MAX_LOOTING } else { looting_level }

@@ -1870,6 +1870,7 @@ public final class HostCoreRuntime {
         ThreadLocal.withInitial(java.util.ArrayDeque::new);
     private final ThreadLocal<int[]> deferredPostDispatchGuard = ThreadLocal.withInitial(() -> new int[1]);
     private final ThreadLocal<int[]> playerUseBlockDepth = ThreadLocal.withInitial(() -> new int[1]);
+    private final ThreadLocal<int[]> syntheticActionDepth = ThreadLocal.withInitial(() -> new int[1]);
     // rt_apply_block_appearance_region, rt_apply_biome_tints_region, and
     // rt_apply_client_recipes_region copy synchronously into owned native Vec<u8> buffers inside
     // setConfig and never retain the raw address, so superseded/cleared regions close immediately.
@@ -8980,6 +8981,7 @@ public final class HostCoreRuntime {
         activeServerCommandActor.remove();
         deferredPostDispatch.get().clear();
         playerUseBlockDepth.get()[0] = 0;
+        syntheticActionDepth.get()[0] = 0;
         registeredNetChannels.clear();
         pendingItemActionSnapshot.remove();
         this.lastNativeShaderSyncFrame = Long.MIN_VALUE;
@@ -13927,7 +13929,8 @@ public final class HostCoreRuntime {
         }
         int interactFlags = EV_FLAG_ENTITY_INTERACT
             | (sneaking ? WorldEventGate.EV_FLAG_SNEAKING : 0)
-            | ((handOrdinal & 1) != 0 ? WorldEventGate.EV_FLAG_OFFHAND : 0);
+            | ((handOrdinal & 1) != 0 ? WorldEventGate.EV_FLAG_OFFHAND : 0)
+            | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0);
         int out;
         synchronized (eventContextLock) {
             OffHeapRegion frame = this.hostFrame;
@@ -14367,7 +14370,8 @@ public final class HostCoreRuntime {
         int interactFlags = (sneaking ? WorldEventGate.EV_FLAG_SNEAKING : 0)
             | ((handOrdinal & 1) != 0 ? WorldEventGate.EV_FLAG_OFFHAND : 0)
             | (creative ? WorldEventGate.EV_FLAG_CREATIVE : 0)
-            | (extraFlags & WorldEventGate.EV_FLAG_USE_FIRST);
+            | (extraFlags & WorldEventGate.EV_FLAG_USE_FIRST)
+            | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0);
         int metaId = resolveHeldStackMeta(heldStack);
         long pos64 = inAir ? 0L : WorldEventGate.packBlockPos(x, y, z);
         int clampedFace = (!inAir && face >= 0 && face <= 5) ? face : -1;
@@ -14470,7 +14474,8 @@ public final class HostCoreRuntime {
         int interactFlags = sub
             | (sneaking ? WorldEventGate.EV_FLAG_SNEAKING : 0)
             | ((handOrdinal & 1) != 0 ? WorldEventGate.EV_FLAG_OFFHAND : 0)
-            | (creative ? WorldEventGate.EV_FLAG_CREATIVE : 0);
+            | (creative ? WorldEventGate.EV_FLAG_CREATIVE : 0)
+            | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0);
         int safeMeta = metaId == ComponentInternBridge.META_ID_INVALID
             ? ComponentInternBridge.META_ID_EMPTY : metaId;
         int out;
@@ -14844,7 +14849,7 @@ public final class HostCoreRuntime {
             return;
         }
         int clampedFace = (face >= 0 && face <= 5) ? face : -1;
-        int clampedFlags = interactFlags & (WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE | EV_FLAG_ITEM_USE_MASK | WorldEventGate.EV_FLAG_USE_FIRST);
+        int clampedFlags = interactFlags & (WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE | EV_FLAG_ITEM_USE_MASK | WorldEventGate.EV_FLAG_USE_FIRST | WorldEventGate.EV_FLAG_SYNTHETIC);
         pendingItemActionSnapshot.set(new ItemActionSnapshot(
             actorId, itemHash, pos64, clampedFace, clampedFlags, Math.max(0, count), metaId, targetBlockHash
         ));
@@ -19767,6 +19772,7 @@ public final class HostCoreRuntime {
      * is suppressed once within {@code 0..1} ticks (inside Minecraft's 4-tick {@code rightClickDelay}).
      */
     public void recordHandledItemUseOn(int playerId, int handOrdinal, long gameTime) {
+        if (isInSyntheticAction()) return;
         putUseOnLatch(playerId, handOrdinal & 1, gameTime);
     }
 
@@ -19776,6 +19782,7 @@ public final class HostCoreRuntime {
      * {@code useItem} packet is suppressed once.
      */
     public void recordSuppressedOffhandUse(int playerId, long gameTime) {
+        if (isInSyntheticAction()) return;
         putUseOnLatch(playerId, USE_ON_SLOT_OFFHAND_USE_ON, gameTime);
         putUseOnLatch(playerId, USE_ON_SLOT_OFFHAND_USE_ITEM, gameTime);
     }
@@ -24841,6 +24848,35 @@ public final class HostCoreRuntime {
         slot[0] = parentDepth;
         try {
             return action.getAsBoolean();
+        } finally {
+            slot[0] = prev;
+        }
+    }
+
+    /** Returns the calling thread's active deferred synthetic-action depth ({@code 0} outside synthetic execution). */
+    public int syntheticActionDepth() {
+        return syntheticActionDepth.get()[0];
+    }
+
+    /** Returns {@code true} while the calling thread is executing a deferred synthetic-player action. */
+    public boolean isInSyntheticAction() {
+        return syntheticActionDepth.get()[0] > 0;
+    }
+
+    /**
+     * Runs {@code action} with the calling thread's synthetic-action depth set to {@code depth}
+     * ({@code 1..HostCallCodec.SYNTH_ACT_MAX_DEPTH}), tagging {@code HOOK_ITEM_ACTION} dispatches
+     * with {@link WorldEventGate#EV_FLAG_SYNTHETIC} and restoring the previous depth in {@code finally}.
+     */
+    public int runAtSyntheticActionDepth(int depth, java.util.function.IntSupplier action) {
+        if (action == null || depth < 1 || depth > HostCallCodec.SYNTH_ACT_MAX_DEPTH) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int[] slot = syntheticActionDepth.get();
+        int prev = slot[0];
+        slot[0] = depth;
+        try {
+            return action.getAsInt();
         } finally {
             slot[0] = prev;
         }

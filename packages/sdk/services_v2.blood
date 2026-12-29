@@ -401,6 +401,17 @@ pub const EV_STATE_META_MASK: u32 = 0x0FFFu32 << 8u32
 /// `8..=19` so it never overlaps block state metadata). Hammers, vein miners, and tree axes should
 /// skip expanding when this bit is set.
 pub const EV_FLAG_QUEUED: u32 = 1u32 << 20u32
+/// `EventContext.flags` bit 21 on `HOOK_ITEM_ACTION`: the event was dispatched during a deferred
+/// `WorldWrite.synthetic_player_act_later` execution (using Marrow's cached offline `[Marrow]`
+/// `ServerPlayer`). Placed above `EV_STATE_META_MASK` (`8..=19`) and excluded from
+/// `EV_FLAG_ITEM_SUBEVENT_MASK` so `event_is_plain_item_use` remains `true` for plain synthetic uses.
+pub const EV_FLAG_SYNTHETIC: u32 = 1u32 << 21u32
+
+/// Returns `true` when `EV_FLAG_SYNTHETIC` is set on `ev` (dispatched by a deferred synthetic player action).
+@budget(max_heap_allocs: 0)
+pub fn event_is_synthetic(ev: EventContext) -> bool {
+    (ev.flags & EV_FLAG_SYNTHETIC) != 0u32
+}
 
 /// Returns `ev.meta_id` on a block event `EventContext` when `EV_FLAG_ITEM_META` is set and the
 /// handle is not `META_ID_INVALID`, or `META_ID_EMPTY` (`0`) otherwise.
@@ -9867,6 +9878,32 @@ pub shareable service WorldWrite {
     /// and rejects operator-only blocks/items. Returns the updated main-hand stack and copies extra
     /// inventory stacks into `overflow_out` (dropping any beyond `overflow_out.len()` at `actor_pos`). Server-only.
     fn synthetic_player_act(req: SyntheticActReq, mut overflow_out: [StackHandle]) -> SyntheticActResult
+    /// Queues one bounded synthetic-player action (`SYNTH_ACT_*`) to run on the server thread
+    /// immediately after the active native hook callback exits (via post-dispatch drain, with a
+    /// per-tick drain fallback), so modded item hooks (`HOOK_ITEM_ACTION`, tagged with
+    /// `EV_FLAG_SYNTHETIC`) execute without re-entering native dispatch.
+    ///
+    /// Re-checks loaded chunks, world border, spawn protection, `mayInteract`, operator-only
+    /// blocks/items, and held-stack validity at execution time. Captures up to
+    /// `min(max_overflow, SYNTH_MAX_OVERFLOW)` overflow stacks (dropping any excess at `actor_pos`).
+    /// Bounded by `SYNTH_ACT_MAX_PENDING` (`64`), `SYNTH_ACT_MAX_PER_DRAIN` (`16`), and
+    /// `SYNTH_ACT_MAX_DEPTH` (`4`) for chained actions queued from inside a synthetic hook.
+    /// Returns `SyntheticActSubmit { ticket, status: SYNTH_STATUS_PENDING }` (`ticket != 0`) when
+    /// queued, or `ticket == 0` with `SYNTH_STATUS_QUEUE_FULL`, `SYNTH_STATUS_DENIED`, or
+    /// `SYNTH_STATUS_INVALID` when rejected. Collect the result once with
+    /// `WorldWrite.synthetic_player_act_take`. Server-only.
+    fn synthetic_player_act_later(req: SyntheticActReq, max_overflow: u32) -> SyntheticActSubmit
+    /// Polls and consumes the result of a ticket returned by `WorldWrite.synthetic_player_act_later`.
+    ///
+    /// Returns `SYNTH_STATUS_PENDING` (leaving the ticket queued) while the action has not yet
+    /// executed. Once finished, removes the ticket so consumption is never replayed and returns the
+    /// final `SyntheticActResult` (`SYNTH_STATUS_PASS`, `SYNTH_STATUS_CONSUMED`,
+    /// `SYNTH_STATUS_DENIED`, `SYNTH_STATUS_THREW`, `SYNTH_STATUS_CANCELLED`, or
+    /// `SYNTH_STATUS_INVALID`), copying up to `overflow_out.len()` captured overflow stacks (pass a
+    /// slice at least as large as the `max_overflow` supplied to `synthetic_player_act_later`).
+    /// Unknown, already-taken, or expired (`SYNTH_ACT_RESULT_TTL_TICKS`) tickets return
+    /// `SYNTH_STATUS_INVALID`. Server-only.
+    fn synthetic_player_act_take(ticket: u64, mut overflow_out: [StackHandle]) -> SyntheticActResult
     /// Deals `amount` damage of `damage_type` (`0` defaults to `player_attack` when attributed to a
     /// player, else `generic`) to `target`. With `DMG_EX_AS_PLAYER` and `attacker == ai.ENTITY_NULL`,
     /// attributes the hit to the cached offline synthetic `ServerPlayer` for `LAST_DAMAGE_PLAYER` loot

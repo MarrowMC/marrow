@@ -40,6 +40,10 @@ pub const HC_PLAYER_GIVE: u32 = 193u32
 pub const HC_FURNACE_AWARD_EXPERIENCE: u32 = 196u32
 /// Host sync opcode: anger nearby idle piglins at a live player via `PiglinAi.angerNearbyPiglins`.
 pub const HC_ANGER_PIGLINS: u32 = 197u32
+/// Host sync opcode: enqueue a deferred post-dispatch synthetic-player action (`ServerPolicyCodec`).
+pub const SYNC_OP_SYNTH_ACT_LATER: u32 = 965u32
+/// Host sync opcode: poll and consume a deferred synthetic-player action result (`ServerPolicyCodec`).
+pub const SYNC_OP_SYNTH_ACT_TAKE: u32 = 966u32
 
 /// Returns `true` when `op` is a PR 2 `WorldRead` automation opcode.
 @budget(max_heap_allocs: 0)
@@ -55,6 +59,8 @@ pub fn rt_is_ww_automation_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_GIVE
         || op == marrow.OP_WW_FURNACE_AWARD_EXPERIENCE
         || op == marrow.OP_WW_ANGER_PIGLINS
+        || op == marrow.OP_WW_SYNTHETIC_PLAYER_ACT_LATER
+        || op == marrow.OP_WW_SYNTHETIC_PLAYER_ACT_TAKE
 }
 
 priv fn rtw_block_tool_check_for(b: HostBridge, item_hash: u64, meta_id: u32, state_id: u32) -> u32 needs { sys.SysC } {
@@ -106,6 +112,54 @@ priv fn rtw_synthetic_player_act(
     if !rt_host_sync_mut_allowed(b) { return inv }
     let resp: [u8; 668] = [0u8; 668]
     let rc: i32 = rt_host_sync_call_mut(b, HC_SYNTHETIC_PLAYER_ACT, raw, mut resp)
+    if rc < 28i32 { return inv }
+    marrow.decode_synthetic_act_resp(resp[0u64..rc.to_u64()], mut overflow_out) ?? inv
+}
+
+priv fn rtw_synthetic_player_act_later(
+    mut b: HostBridge,
+    req: marrow.SyntheticActReq,
+    max_overflow: u32,
+) -> marrow.SyntheticActSubmit needs { sys.SysC } {
+    let inv: marrow.SyntheticActSubmit = marrow.SyntheticActSubmit { ticket: 0u64, status: marrow.SYNTH_STATUS_INVALID }
+    let mo: u64 = if max_overflow.to_u64() > marrow.SYNTH_MAX_OVERFLOW { marrow.SYNTH_MAX_OVERFLOW } else { max_overflow.to_u64() }
+    let raw: [u8; 128] = [0u8; 128]
+    if !marrow.encode_synthetic_act_req(mut raw, req, mo) { return inv }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return inv }
+        return marrow.sim_synthetic_player_act_later_locked(mut b.sim.automation, req, mo.to_u32())
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return marrow.SyntheticActSubmit { ticket: 0u64, status: marrow.SYNTH_STATUS_DENIED }
+    }
+    let resp: [u8; 16] = [0u8; 16]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SYNTH_ACT_LATER, raw, mut resp)
+    if rc != 16i32 { return inv }
+    marrow.decode_synthetic_act_submit(resp) ?? inv
+}
+
+priv fn rtw_synthetic_player_act_take(
+    mut b: HostBridge,
+    ticket: u64,
+    mut overflow_out: [marrow.StackHandle],
+) -> marrow.SyntheticActResult needs { sys.SysC } {
+    let inv: marrow.SyntheticActResult = marrow.SyntheticActResult {
+        status: marrow.SYNTH_STATUS_INVALID, main_hand: marrow.stack_handle_empty(), overflow_count: 0u32, placed_state_id: 0u32,
+    }
+    if ticket == 0u64 { return inv }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return inv }
+        return marrow.sim_synthetic_player_act_take_locked(mut b.sim.automation, ticket, mut overflow_out)
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return marrow.SyntheticActResult {
+            status: marrow.SYNTH_STATUS_DENIED, main_hand: marrow.stack_handle_empty(), overflow_count: 0u32, placed_state_id: 0u32,
+        }
+    }
+    let raw: [u8; 8] = [0u8; 8]
+    wire.put_u64_le(mut raw, 0u64, ticket)
+    let resp: [u8; 668] = [0u8; 668]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SYNTH_ACT_TAKE, raw, mut resp)
     if rc < 28i32 { return inv }
     marrow.decode_synthetic_act_resp(resp[0u64..rc.to_u64()], mut overflow_out) ?? inv
 }
@@ -485,6 +539,36 @@ pub fn rt_dispatch_ww_automation_raw(
         let cap_mo: u64 = if mo.to_u64() < max_fit { mo.to_u64() } else { max_fit }
         let ov: [marrow.StackHandle; 40] = [marrow.stack_handle_empty(); 40]
         let res: marrow.SyntheticActResult = rtw_synthetic_player_act(mut b_sl[0u64], req, mut ov[0u64..cap_mo])
+        let resp: [u8; 668] = [0u8; 668]
+        let wn: u64 = marrow.encode_synthetic_act_resp(mut resp, res, ov[0u64..res.overflow_count.to_u64()])
+        if wn == 0u64 || wn > out_cap.to_u64() { return abi_vtable.SVC_ERR_TOO_SMALL }
+        sys.SysC.msys_mem_write(out_ptr, resp[0u64..wn])
+        return wn.to_i32()
+    }
+    if op == marrow.OP_WW_SYNTHETIC_PLAYER_ACT_LATER {
+        if out_cap < 16u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 128u32 || in_ptr == 0u64 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let raw: [u8; 128] = [0u8; 128]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let .Some((req, mo)) = marrow.decode_synthetic_act_req(raw) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let sub: marrow.SyntheticActSubmit = rtw_synthetic_player_act_later(mut b_sl[0u64], req, mo.to_u32())
+        let resp: [u8; 16] = [0u8; 16]
+        if !marrow.encode_synthetic_act_submit(mut resp, sub) { return abi_vtable.SVC_ERR_TOO_SMALL }
+        sys.SysC.msys_mem_write(out_ptr, resp)
+        return 16i32
+    }
+    if op == marrow.OP_WW_SYNTHETIC_PLAYER_ACT_TAKE {
+        if out_cap < 28u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 8u32 || in_ptr == 0u64 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let raw: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let ticket: u64 = wire.get_u64_le(raw, 0u64)
+        let max_fit: u64 = (out_cap.to_u64() - 28u64) / marrow.SYNTH_STACK_BYTES
+        let cap_mo: u64 = if max_fit > marrow.SYNTH_MAX_OVERFLOW { marrow.SYNTH_MAX_OVERFLOW } else { max_fit }
+        let ov: [marrow.StackHandle; 40] = [marrow.stack_handle_empty(); 40]
+        let res: marrow.SyntheticActResult = rtw_synthetic_player_act_take(mut b_sl[0u64], ticket, mut ov[0u64..cap_mo])
         let resp: [u8; 668] = [0u8; 668]
         let wn: u64 = marrow.encode_synthetic_act_resp(mut resp, res, ov[0u64..res.overflow_count.to_u64()])
         if wn == 0u64 || wn > out_cap.to_u64() { return abi_vtable.SVC_ERR_TOO_SMALL }

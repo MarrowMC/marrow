@@ -21804,6 +21804,65 @@ public final class HostCoreRuntimeTest {
             }
         }
 
+        // #4013: runAtSyntheticActionDepth + deferPostDispatch delivers HOOK_ITEM_ACTION with EV_FLAG_SYNTHETIC
+        // and zero HOOK_REENTRY_SKIPPED, and skips real-player same-tick useOn/offhand suppression latches.
+        {
+            Path syDir = Files.createDirectories(tmp.resolve("i4013-synth-act-later"));
+            MockBackend syBe = new MockBackend();
+            syBe.hooksMask = HostAbi.HOOK_SERVER_TICK | HostAbi.HOOK_ITEM_ACTION;
+            HostCoreRuntime syRt = new HostCoreRuntime(syBe, syDir, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG, syRt.runAtSyntheticActionDepth(0, () -> 1), "i4013: depth 0 rejected");
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    syRt.runAtSyntheticActionDepth(HostCallCodec.SYNTH_ACT_MAX_DEPTH + 1, () -> 1), "i4013: depth > max rejected");
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG, syRt.runAtSyntheticActionDepth(1, null), "i4013: null action rejected");
+                check(!syRt.isInSyntheticAction() && syRt.syntheticActionDepth() == 0, "i4013: initially depth 0");
+
+                AtomicInteger itemCalls = new AtomicInteger();
+                AtomicInteger seenFlags = new AtomicInteger();
+                AtomicInteger seenDepth = new AtomicInteger();
+                AtomicInteger handledFlag = new AtomicInteger();
+                syBe.onDispatchHook = (fa, hb) -> {
+                    if (hb == HostAbi.HOOK_SERVER_TICK) {
+                        syRt.deferPostDispatch(() -> {
+                            check(!syRt.isInNativeDispatch() && !syRt.isInHostCall() && !syRt.holdsEventContextLockForTest(),
+                                "i4013: drained outside native dispatch, host call, and eventContextLock");
+                            int rc = syRt.runAtSyntheticActionDepth(1, () -> {
+                                boolean handled = syRt.dispatchItemAction(
+                                    99L, 0, 4, 63, 6, 1, 14, 0, false, 0xCAFEBABEL, 1, null, false, false, 0x1111L
+                                );
+                                syRt.recordHandledItemUseOn(99, 0, 500L);
+                                syRt.recordSuppressedOffhandUse(99, 500L);
+                                return handled ? 1 : 0;
+                            });
+                            handledFlag.set(rc);
+                        });
+                        return 0;
+                    }
+                    if (hb == HostAbi.HOOK_ITEM_ACTION) {
+                        itemCalls.incrementAndGet();
+                        seenFlags.set(syRt.hostFrame().getInt(HostAbi.HF_INTERACT_FLAGS));
+                        seenDepth.set(syRt.syntheticActionDepth());
+                        return HostAbi.OUT_CANCEL_EVENT;
+                    }
+                    return 0;
+                };
+                check(syRt.init(0L), "i4013: init");
+                syRt.dispatchIfActive(HostAbi.HOOK_SERVER_TICK);
+                checkEq(1, itemCalls.get(), "i4013: HOOK_ITEM_ACTION delivered once post-dispatch");
+                checkEq(1, handledFlag.get(), "i4013: OUT_CANCEL_EVENT reports handled");
+                check((seenFlags.get() & WorldEventGate.EV_FLAG_SYNTHETIC) != 0, "i4013: EV_FLAG_SYNTHETIC set");
+                checkEq(1, seenDepth.get(), "i4013: syntheticActionDepth == 1 inside hook");
+                checkEq(0, syRt.syntheticActionDepth(), "i4013: syntheticActionDepth restored to 0");
+                check(!syRt.consumeHandledItemUseOn(99, 0, 500L), "i4013: synthetic useOn does not latch");
+                check(!syRt.consumeSuppressedOffhandUseOn(99, 500L), "i4013: synthetic offhand does not latch");
+                checkEq(0L, countDiagCode(syRt, HostCoreRuntime.DIAG_HOOK_REENTRY_SKIPPED),
+                    "i4013: zero HOOK_REENTRY_SKIPPED");
+            } finally {
+                syRt.shutdown();
+            }
+        }
+
         // #1346: runAtPlayerUseBlockParentDepth, releaseBlockInteractDedup, and immediate drain after dispatchEntityInteract.
         {
             Path dDir = Files.createDirectories(tmp.resolve("i1346-use-block-later"));
@@ -23442,6 +23501,12 @@ public final class HostCoreRuntimeTest {
         checkEq(962, ServerPolicyCodec.SYNC_OP_DIMENSION_IS_DAY, "i4001: SYNC_OP_DIMENSION_IS_DAY == 962");
         checkEq(963, ServerPolicyCodec.SYNC_OP_DROP_CONTAINER_STACK, "i4002: SYNC_OP_DROP_CONTAINER_STACK == 963");
         checkEq(964, ServerPolicyCodec.SYNC_OP_COMMAND_SEND_SUCCESS, "i4004: SYNC_OP_COMMAND_SEND_SUCCESS == 964");
+        checkEq(965, ServerPolicyCodec.SYNC_OP_SYNTH_ACT_LATER, "i4013: SYNC_OP_SYNTH_ACT_LATER == 965");
+        checkEq(966, ServerPolicyCodec.SYNC_OP_SYNTH_ACT_TAKE, "i4013: SYNC_OP_SYNTH_ACT_TAKE == 966");
+        checkEq(1 << 21, WorldEventGate.EV_FLAG_SYNTHETIC, "i4013: EV_FLAG_SYNTHETIC == 1 << 21");
+        check(VersionPolicy.checkClotCompat("prev-1032.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xDF7F229B016B7353L, 0L, 5141, "0.3.25"),
+            HostAbi.MC_26_4_1, true).ok(), "i4013: prior 1032-op SDK_SCHEMA_HASH stays compatible");
         checkEq(16384, ServerPolicyCodec.COMMAND_SEND_SUCCESS_MAX_BYTES, "i4004: max 16 KiB");
         check(VersionPolicy.checkClotCompat("prev-1029.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x674E4AA3222DAAADL, 0L, 5141, "0.3.25"),

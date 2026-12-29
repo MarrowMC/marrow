@@ -893,6 +893,10 @@ public final class ServerPolicyCodec {
     public static final int COMMAND_SEND_SUCCESS_MAX_BYTES = CombatEntityCodec.CHAT_MESSAGE_JSON_MAX_BYTES;
     /** {@link #SYNC_OP_COMMAND_SEND_SUCCESS} flag bit 0: broadcast to admins via {@code CommandSourceStack.sendSuccess}. */
     public static final int COMMAND_SEND_SUCCESS_FLAG_BROADCAST = 1;
+    /** {@code WorldWrite.synthetic_player_act_later} (server-only, mutating; {@code 128 B} req -> {@code 16 B} submit). */
+    public static final int SYNC_OP_SYNTH_ACT_LATER = 965;
+    /** {@code WorldWrite.synthetic_player_act_take} (server-only, mutating; {@code 8 B} ticket -> {@code 28..=668 B} result). */
+    public static final int SYNC_OP_SYNTH_ACT_TAKE = 966;
 
     /**
      * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla

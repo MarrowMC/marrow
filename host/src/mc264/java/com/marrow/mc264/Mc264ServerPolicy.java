@@ -838,6 +838,10 @@ public final class Mc264ServerPolicy {
                 hcDropContainerStack(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_COMMAND_SEND_SUCCESS ->
                 Mc264Brigadier.hcCommandSendSuccess(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SYNTH_ACT_LATER ->
+                Mc264FakePlayer.hcSyntheticPlayerActLater(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SYNTH_ACT_TAKE ->
+                Mc264FakePlayer.hcSyntheticPlayerActTake(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->

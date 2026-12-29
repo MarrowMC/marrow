@@ -16824,6 +16824,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264CropQueryOps.drainDeferred(ad, srv);
             ad.playerOps.drainDeferredUseBlocks(srv, ad);
             ad.playerOps.drainDeferredBreakBlocks(srv, ad);
+            Mc264FakePlayer.drainDeferredSyntheticActs(srv, ad);
             Mc264StagedChunkGen.flushPendingBiomeResends(ad, srv);
             if (!ad.timelineSidecar.isJobActive() && !ad.timelineSidecar.isFlushPending()) {
                 ad.playerOps.flushPendingPlayerSaves(srv, ad);

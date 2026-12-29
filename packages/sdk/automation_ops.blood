@@ -43,6 +43,27 @@ pub const SYNTH_STATUS_DENIED: u8 = 2u8
 pub const SYNTH_STATUS_THREW: u8 = 3u8
 /// `SyntheticActResult.status`: invalid arguments, re-entrant call, or unavailable server.
 pub const SYNTH_STATUS_INVALID: u8 = 4u8
+/// `SyntheticActSubmit.status` / `SyntheticActResult.status`: queued action has not drained yet.
+pub const SYNTH_STATUS_PENDING: u8 = 5u8
+/// `SyntheticActResult.status`: queued action was cancelled before execution (for example server stop); `main_hand` holds the original stack.
+pub const SYNTH_STATUS_CANCELLED: u8 = 6u8
+/// `SyntheticActSubmit.status`: rejected because the deferred synthetic-action queue is full.
+pub const SYNTH_STATUS_QUEUE_FULL: u8 = 7u8
+
+/// Maximum pending `WorldWrite.synthetic_player_act_later` entries queued globally (`64`).
+pub const SYNTH_ACT_MAX_PENDING: u64 = 64u64
+/// Maximum retained uncollected `WorldWrite.synthetic_player_act_later` results (`256`).
+pub const SYNTH_ACT_MAX_COMPLETED: u64 = 256u64
+/// Maximum deferred synthetic actions executed per drain pass (`16`).
+pub const SYNTH_ACT_MAX_PER_DRAIN: u64 = 16u64
+/// Maximum chained depth for `WorldWrite.synthetic_player_act_later` called inside a synthetic hook (`4`).
+pub const SYNTH_ACT_MAX_DEPTH: u32 = 4u32
+/// Retention window in server ticks for uncollected deferred synthetic-action results (`1200`, 60 s).
+pub const SYNTH_ACT_RESULT_TTL_TICKS: u64 = 1200u64
+/// Fixed little-endian reply size of `OP_WW_SYNTHETIC_PLAYER_ACT_LATER` (`16` bytes: `ticket: u64`, `status: u8`, 7 zero bytes).
+pub const SYNTH_ACT_LATER_RESP_BYTES: u64 = 16u64
+/// Fixed little-endian request size of `OP_WW_SYNTHETIC_PLAYER_ACT_TAKE` (`8` bytes: `ticket: u64`).
+pub const SYNTH_ACT_TAKE_REQ_BYTES: u64 = 8u64
 
 /// Fixed little-endian wire size of `SyntheticActReq` (`128` bytes).
 pub const SYNTH_ACT_REQ_BYTES: u64 = 128u64
@@ -435,6 +456,38 @@ pub struct SyntheticActResult {
     pub placed_state_id: u32
 }
 
+/// Submission outcome returned by `WorldWrite.synthetic_player_act_later`.
+@derive(Copy, Eq)
+pub struct SyntheticActSubmit {
+    /// Non-zero ticket ID when queued (`status == SYNTH_STATUS_PENDING`), or `0` when rejected.
+    pub ticket: u64
+    /// `SYNTH_STATUS_PENDING` when queued, or `SYNTH_STATUS_QUEUE_FULL` / `SYNTH_STATUS_DENIED` / `SYNTH_STATUS_INVALID`.
+    pub status: u8
+}
+
+/// Pending deferred synthetic action stored in `SimAutomationState`.
+@derive(Copy)
+pub struct SimDeferredSynthReq {
+    /// Assigned non-zero ticket ID.
+    pub ticket: u64
+    /// Original request queued via `WorldWrite.synthetic_player_act_later`.
+    pub req: SyntheticActReq
+    /// Clamped overflow stack capture limit (`0..=SYNTH_MAX_OVERFLOW`).
+    pub max_overflow: u32
+    /// Execution depth (`1..=SYNTH_ACT_MAX_DEPTH`).
+    pub depth: u32
+}
+
+/// Completed deferred synthetic action result stored in `SimAutomationState`.
+pub struct SimDeferredSynthDone {
+    /// Assigned non-zero ticket ID.
+    pub ticket: u64
+    /// Final `SyntheticActResult` awaiting `WorldWrite.synthetic_player_act_take`.
+    pub result: SyntheticActResult
+    /// Captured overflow stacks.
+    pub overflow: Vec<StackHandle>
+}
+
 /// Result returned by `WorldWrite.fluid_pickup_block`.
 @derive(Copy, Eq)
 pub struct FluidPickupResult {
@@ -585,7 +638,7 @@ priv fn decode_synth_stack(src: [u8], off: u64) -> StackHandle {
 pub fn decode_synthetic_act_resp(src: [u8], mut overflow_out: [StackHandle]) -> Option<SyntheticActResult> {
     if src.len() < SYNTH_ACT_RESP_HDR_BYTES { return .None }
     let status: u8 = src[0u64]
-    if status > SYNTH_STATUS_INVALID { return .None }
+    if status > SYNTH_STATUS_QUEUE_FULL { return .None }
     let ov_cnt: u64 = wire.get_u32_le(src, 4u64).to_u64()
     if ov_cnt > SYNTH_MAX_OVERFLOW || src.len() < SYNTH_ACT_RESP_HDR_BYTES + ov_cnt * SYNTH_STACK_BYTES {
         return .None
@@ -735,6 +788,14 @@ pub struct SimAutomationState {
     pub next_synth_reply: Option<SyntheticActResult>
     /// Optional programmed overflow stacks paired with `next_synth_reply`.
     pub next_synth_overflow: Vec<StackHandle>
+    /// Next monotonic ticket ID assigned by `WorldWrite.synthetic_player_act_later`.
+    pub next_synth_ticket: u64
+    /// Pending deferred `WorldWrite.synthetic_player_act_later` requests.
+    pub synth_pending: Vec<SimDeferredSynthReq>
+    /// Completed deferred `WorldWrite.synthetic_player_act_later` results awaiting `take`.
+    pub synth_completed: Vec<SimDeferredSynthDone>
+    /// Active simulated deferred synthetic-action depth (`0..=SYNTH_ACT_MAX_DEPTH`).
+    pub synth_depth: u32
     /// Recorded `apply_damage_ex` calls.
     pub damage_ex_calls: Vec<SimDamageExCall>
     /// Recorded `entity_teleport` calls.
@@ -767,6 +828,10 @@ pub fn sim_automation_state_new() -> SimAutomationState {
         synth_calls: Vec.new<SyntheticActReq>(),
         next_synth_reply: .None,
         next_synth_overflow: Vec.new<StackHandle>(),
+        next_synth_ticket: 1u64,
+        synth_pending: Vec.new<SimDeferredSynthReq>(),
+        synth_completed: Vec.new<SimDeferredSynthDone>(),
+        synth_depth: 0u32,
         damage_ex_calls: Vec.new<SimDamageExCall>(),
         teleport_calls: Vec.new<SimEntityTeleportCall>(),
         spawn_after_break_calls: Vec.new<SimSpawnAfterBreakCall>(),
@@ -1577,6 +1642,153 @@ pub fn sim_synthetic_player_act_locked(
         return SyntheticActResult { status: rep.status, main_hand: rep.main_hand, overflow_count: n.to_u32(), placed_state_id: rep.placed_state_id }
     }
     SyntheticActResult { status: SYNTH_STATUS_PASS, main_hand: req.held, overflow_count: 0u32, placed_state_id: 0u32 }
+}
+
+/// Encodes a `SyntheticActSubmit` into `dst` (`16` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_synthetic_act_submit(mut dst: [u8], sub: SyntheticActSubmit) -> bool {
+    if dst.len() < SYNTH_ACT_LATER_RESP_BYTES { return false }
+    wire.put_u64_le(mut dst, 0u64, sub.ticket)
+    wire.put_u64_le(mut dst, 8u64, 0u64)
+    dst[8u64] = sub.status
+    true
+}
+
+/// Decodes a `SyntheticActSubmit` from `src` (`16` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_synthetic_act_submit(src: [u8]) -> Option<SyntheticActSubmit> {
+    if src.len() < SYNTH_ACT_LATER_RESP_BYTES { return .None }
+    let ticket: u64 = wire.get_u64_le(src, 0u64)
+    let status: u8 = src[8u64]
+    if status > SYNTH_STATUS_QUEUE_FULL { return .None }
+    if (status == SYNTH_STATUS_PENDING) != (ticket != 0u64) { return .None }
+    .Some(SyntheticActSubmit { ticket, status })
+}
+
+/// Evaluates `WorldWrite.synthetic_player_act_later` against `SimAutomationState`.
+pub fn sim_synthetic_player_act_later_locked(
+    mut st: SimAutomationState,
+    req: SyntheticActReq,
+    max_overflow: u32,
+) -> SyntheticActSubmit {
+    if !synthetic_act_req_valid(req) {
+        return SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_INVALID }
+    }
+    if st.synth_depth >= SYNTH_ACT_MAX_DEPTH {
+        return SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_DENIED }
+    }
+    if st.synth_pending.len() >= SYNTH_ACT_MAX_PENDING {
+        return SyntheticActSubmit { ticket: 0u64, status: SYNTH_STATUS_QUEUE_FULL }
+    }
+    let ticket: u64 = if st.next_synth_ticket == 0u64 { 1u64 } else { st.next_synth_ticket }
+    st.next_synth_ticket = if ticket == std.u64.MAX { 1u64 } else { ticket + 1u64 }
+    let mo: u32 = if max_overflow.to_u64() > SYNTH_MAX_OVERFLOW { SYNTH_MAX_OVERFLOW.to_u32() } else { max_overflow }
+    st.synth_pending.push(SimDeferredSynthReq { ticket, req, max_overflow: mo, depth: st.synth_depth + 1u32 })
+    SyntheticActSubmit { ticket, status: SYNTH_STATUS_PENDING }
+}
+
+/// Evaluates `WorldWrite.synthetic_player_act_take` against `SimAutomationState`.
+pub fn sim_synthetic_player_act_take_locked(
+    mut st: SimAutomationState,
+    ticket: u64,
+    mut overflow_out: [StackHandle],
+) -> SyntheticActResult {
+    let inv: SyntheticActResult = SyntheticActResult {
+        status: SYNTH_STATUS_INVALID, main_hand: stack_handle_empty(), overflow_count: 0u32, placed_state_id: 0u32,
+    }
+    if ticket == 0u64 { return inv }
+    let pi: u64 = 0u64
+    while pi < st.synth_pending.len() {
+        if st.synth_pending[pi].ticket == ticket {
+            return SyntheticActResult {
+                status: SYNTH_STATUS_PENDING,
+                main_hand: st.synth_pending[pi].req.held,
+                overflow_count: 0u32,
+                placed_state_id: 0u32,
+            }
+        }
+        pi += 1u64
+    }
+    let ci: u64 = 0u64
+    while ci < st.synth_completed.len() {
+        if st.synth_completed[ci].ticket == ticket {
+            let done: SimDeferredSynthDone = try { st.synth_completed.remove(ci)? } catch { std.NotFound { .. } => return inv }
+            let n: u64 = if done.overflow.len() < overflow_out.len() { done.overflow.len() } else { overflow_out.len() }
+            let k: u64 = 0u64
+            while k < n {
+                overflow_out[k] = done.overflow[k]
+                k += 1u64
+            }
+            return SyntheticActResult {
+                status: done.result.status,
+                main_hand: done.result.main_hand,
+                overflow_count: n.to_u32(),
+                placed_state_id: done.result.placed_state_id,
+            }
+        }
+        ci += 1u64
+    }
+    inv
+}
+
+priv fn sim_push_synth_completed(mut st: SimAutomationState, move done: SimDeferredSynthDone) {
+    while st.synth_completed.len() >= SYNTH_ACT_MAX_COMPLETED {
+        try { let _evicted: SimDeferredSynthDone = st.synth_completed.remove(0u64)? } catch { std.NotFound { .. } => break }
+    }
+    st.synth_completed.push(move done)
+}
+
+/// Drains up to `SYNTH_ACT_MAX_PER_DRAIN` queued `WorldWrite.synthetic_player_act_later` entries in `SimHost`
+/// using `sim_synthetic_player_act_locked`, returning the number executed.
+pub fn sim_drain_synthetic_acts(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        let ran: u64 = 0u64
+        while ran < SYNTH_ACT_MAX_PER_DRAIN && st.automation.synth_pending.len() > 0u64 {
+            let entry: SimDeferredSynthReq = try { st.automation.synth_pending.remove(0u64)? } catch { std.NotFound { .. } => break }
+            let prev_d: u32 = st.automation.synth_depth
+            st.automation.synth_depth = entry.depth
+            let tmp: [StackHandle; 40] = [stack_handle_empty(); 40]
+            let cap: u64 = entry.max_overflow.to_u64()
+            let res: SyntheticActResult = sim_synthetic_player_act_locked(mut st.automation, entry.req, mut tmp[0u64..cap])
+            st.automation.synth_depth = prev_d
+            let ov: Vec<StackHandle> = Vec.with_capacity<StackHandle>(res.overflow_count.to_u64())
+            let i: u64 = 0u64
+            while i < res.overflow_count.to_u64() {
+                ov.push(tmp[i])
+                i += 1u64
+            }
+            sim_push_synth_completed(mut st.automation, SimDeferredSynthDone { ticket: entry.ticket, result: res, overflow: move ov })
+            ran += 1u64
+        }
+        ran.to_u32()
+    })
+}
+
+/// Cancels all pending `WorldWrite.synthetic_player_act_later` entries in `SimHost`, storing
+/// `SYNTH_STATUS_CANCELLED` results with each original `held` stack preserved.
+pub fn sim_cancel_synthetic_acts(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        let n: u32 = 0u32
+        while st.automation.synth_pending.len() > 0u64 {
+            let entry: SimDeferredSynthReq = try { st.automation.synth_pending.remove(0u64)? } catch { std.NotFound { .. } => break }
+            let res: SyntheticActResult = SyntheticActResult {
+                status: SYNTH_STATUS_CANCELLED,
+                main_hand: entry.req.held,
+                overflow_count: 0u32,
+                placed_state_id: 0u32,
+            }
+            sim_push_synth_completed(mut st.automation, SimDeferredSynthDone { ticket: entry.ticket, result: res, overflow: Vec.new<StackHandle>() })
+            n += 1u32
+        }
+        n
+    })
+}
+
+/// Returns the number of pending `WorldWrite.synthetic_player_act_later` entries in `SimHost`.
+pub fn sim_pending_synthetic_act_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.automation.synth_pending.len()
+    })
 }
 
 @budget(max_heap_allocs: 0)
