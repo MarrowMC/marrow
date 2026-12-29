@@ -5331,7 +5331,7 @@ priv fn rt_has_open_marrow_panel(core: RuntimeCore) -> bool needs { RtC } {
 }
 
 priv fn rt_sync_agent_state_telemetry(mut core: RuntimeCore) needs { sys.SysC, RtC } {
-    sync_agent_mod_health(mut core)
+    ensure_agent_mod_health(mut core)
     rt_sync_agent_shader_telemetry(mut core)
     let was_synced: bool = core.agent.has_ring_counters
     let bh_md: u64 = bridge_handle()

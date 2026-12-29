@@ -2086,6 +2086,14 @@ pub struct RuntimeCore {
     pub active_ext_topo_order: Vec<u16>
     /// Snapshot of `loader.topo_order_gen` when `active_ext_topo_order` was last rebuilt.
     pub active_dyn_slots_topo_gen: u64
+    /// `true` when `agent.active_mods` matches the cached loader/trap health snapshot.
+    pub mod_health_valid: bool
+    /// Snapshot of `loader.hook_subs_gen` when `agent.active_mods` was last recounted.
+    pub mod_health_subs_gen: u64
+    /// Snapshot of `loader.quarantined_count` when `agent.active_mods` was last recounted.
+    pub mod_health_loader_q: u32
+    /// Snapshot of `agent.traps.quarantined_count` when `agent.active_mods` was last recounted.
+    pub mod_health_agent_q: u32
     /// `true` when `active_dyn_slots` matches the current `loader.slots` table.
     pub active_dyn_slots_valid: bool
     /// 1024-bit mask of dynamic mod slots that emitted visible `UiLayer.Popover` nodes or rects on the last `HOOK_HUD_2D` pass.
@@ -3837,6 +3845,10 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         active_dyn_slots_subs_gen: 0u64,
         active_ext_topo_order: Vec.new<u16>(),
         active_dyn_slots_topo_gen: 0u64,
+        mod_health_valid: false,
+        mod_health_subs_gen: 0u64,
+        mod_health_loader_q: 0u32,
+        mod_health_agent_q: 0u32,
         active_dyn_slots_valid: false,
         hud_popover_slots: [0u64; 16],
         hud_focus_slot: NO_ACTIVE_MOD_SLOT,
@@ -12206,6 +12218,7 @@ pub fn build_mod_info(mods: [ModMeta], slot: u32) -> marrow.ModInfo {
 }
 
 /// Updates `core.agent.active_mods` and `core.agent.failed_mods` from live loader state.
+@budget(max_heap_allocs: 0)
 pub fn sync_agent_mod_health(mut core: RuntimeCore) {
     let active: u32 = 0u32
     let si: u64 = 0u64
@@ -12221,6 +12234,26 @@ pub fn sync_agent_mod_health(mut core: RuntimeCore) {
         si += 1u64
     }
     core.agent.active_mods = active
+    core.agent.failed_mods = core.loader.failed_mod_ids.len().to_u32()
+    core.mod_health_subs_gen = core.loader.hook_subs_gen
+    core.mod_health_loader_q = core.loader.quarantined_count
+    core.mod_health_agent_q = core.agent.traps.quarantined_count
+    core.mod_health_valid = true
+}
+
+/// Refreshes `core.agent.active_mods` only when loader subscription generation or quarantine counts
+/// changed since the last `sync_agent_mod_health`, and always updates `core.agent.failed_mods`.
+@budget(max_heap_allocs: 0)
+pub fn ensure_agent_mod_health(mut core: RuntimeCore) {
+    if !core.mod_health_valid
+        || !core.loader.hook_subs_valid
+        || core.mod_health_subs_gen != core.loader.hook_subs_gen
+        || core.mod_health_loader_q != core.loader.quarantined_count
+        || core.mod_health_agent_q != core.agent.traps.quarantined_count
+    {
+        sync_agent_mod_health(mut core)
+        return
+    }
     core.agent.failed_mods = core.loader.failed_mod_ids.len().to_u32()
 }
 
@@ -12253,6 +12286,7 @@ pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
         i += 1u64
     }
     loader_rebuild_hook_subscribers(mut core.loader)
+    core.mod_health_subs_gen = core.loader.hook_subs_gen
     if (core.loader.active_ext_hooks_mask & wire.EXT_HOOK_SCREENSHOT_SAVED) != 0u64 {
         let has_local_ss: bool = false
         let si: u64 = 0u64

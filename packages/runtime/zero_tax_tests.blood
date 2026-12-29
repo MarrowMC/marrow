@@ -835,3 +835,40 @@ test "compute_active_hooks_with_caps_matches_paired" {
         i += 1u64
     }
 }
+
+test "ensure_agent_mod_health_caches_until_health_change" {
+    let core: RuntimeCore = RuntimeCore.new()
+    assert !core.mod_health_valid
+    core.loader.slots[0u64].active = true
+    core.loader.slots[0u64].enabled = true
+    core.loader.slots[0u64].hooks_mask = wire.HOOK_HUD_2D
+    core.loader.slots[5u64].active = true
+    core.loader.slots[5u64].enabled = true
+    core.loader.slots[5u64].hooks_mask = wire.HOOK_SERVER_TICK
+    loader_refresh_hooks(mut core.loader)
+
+    ensure_agent_mod_health(mut core)
+    assert core.mod_health_valid
+    assert core.agent.active_mods == 2u32
+    assert core.agent.failed_mods == 0u32
+
+    // Steady-state call does not rescan slots, while still refreshing failed_mods.
+    core.agent.active_mods = 99u32
+    core.loader.failed_mod_ids.push("broken_mod")
+    ensure_agent_mod_health(mut core)
+    assert core.agent.active_mods == 99u32
+    assert core.agent.failed_mods == 1u32
+
+    // Quarantine + loader_refresh_hooks invalidates and recounts.
+    core.loader.slots[0u64].quarantined = true
+    core.loader.quarantined_count = 1u32
+    loader_refresh_hooks(mut core.loader)
+    ensure_agent_mod_health(mut core)
+    assert core.agent.active_mods == 1u32
+
+    // Agent-side quarantine count change also invalidates and recounts.
+    core.agent.traps.quarantined[5u64] = true
+    core.agent.traps.quarantined_count = 1u32
+    ensure_agent_mod_health(mut core)
+    assert core.agent.active_mods == 0u32
+}
