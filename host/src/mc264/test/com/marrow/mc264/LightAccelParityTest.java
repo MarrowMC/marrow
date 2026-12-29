@@ -237,6 +237,25 @@ public final class LightAccelParityTest {
         }
         check(live.remove(k3) == d3 && !live.contains(k3) && snap2.get(k3) == d3, "remove isolates snap2");
 
+        // #2943: Removing a missing section from a populated bucket does not dirty the bucket,
+        // preserves preexisting dirty bits, and still marks dirty when removing a null-valued key.
+        LightAccelRuntime.CowBuckets snap3 = live.snapshot();
+        long absentInK1 = packSecPos(3, 19, -2);
+        check(live.remove(absentInK1) == null, "remove missing key returns null");
+        check(live.snapshot().buckets == snap3.buckets, "remove missing key reuses previous snapshot buckets");
+        live.put(absentInK1, null);
+        LightAccelRuntime.CowBuckets snapNull = live.snapshot();
+        check(snapNull.contains(absentInK1), "null-valued entry present in snapshot");
+        check(live.remove(absentInK1) == null && !live.contains(absentInK1), "remove null-valued entry clears key");
+        LightAccelRuntime.CowBuckets snapAfterNull = live.snapshot();
+        check(snapAfterNull.buckets != snapNull.buckets && !snapAfterNull.contains(absentInK1)
+            && snapNull.contains(absentInK1), "remove null-valued entry dirties bucket and isolates old snapshot");
+        live.put(k2, d1);
+        check(live.remove(absentInK1) == null, "missing remove after put returns null");
+        LightAccelRuntime.CowBuckets snapDirty = live.snapshot();
+        check(snapDirty.get(k2) == d1 && snapAfterNull.get(k2) == d2,
+            "missing remove preserves preexisting dirty bit");
+
         // #2928: CowBuckets.bucketOf spreads rows, columns, (x, x) diagonals, 8x8 squares, and
         // 32-chunk-strided diagonals across all 64 buckets while keeping every Y in a column together.
         long rowMask = 0L, colMask = 0L, diagMask = 0L, sq8Mask = 0L, str32Mask = 0L;

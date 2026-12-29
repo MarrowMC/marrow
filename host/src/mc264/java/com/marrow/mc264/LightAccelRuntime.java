@@ -1124,8 +1124,12 @@ public final class LightAccelRuntime {
             if (m == null) {
                 return null;
             }
-            dirtyMask |= (1L << b);
-            return m.remove(key);
+            int before = m.size();
+            DataLayer prev = m.remove(key);
+            if (m.size() != before) {
+                dirtyMask |= (1L << b);
+            }
+            return prev;
         }
 
         DataLayer copyDataLayer(long key) {
