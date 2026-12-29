@@ -1,0 +1,109 @@
+namespace agent
+
+test "issue_3420_input_record_auth_guards_capture_and_replay_roundtrip" {
+    let port: u32 = 41250u32
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, port)
+    srv.ready = true
+    srv.host_synth_input = true
+    srv.bindings_revision = 7u64
+    let frame: wire.HostFrame = make_frame()
+    wire.put_f32_le(mut frame.bytes, wire.HF_CAM_YAW, 0.0f32)
+    wire.put_f32_le(mut frame.bytes, wire.HF_CAM_PITCH, 0.0f32)
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    // 1. 401/403/405 firewall on all three routes; idle GET does not allocate.
+    for p in ["/input-record", "/input-record/start", "/input-record/stop"] {
+        let m: str = if p == "/input-record" { "GET" } else { "POST" }
+        let r401: Vec<u8> = make_req(m, p, port, "deadbeef", "", "")
+        assert split_resp(dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, r401.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 401u16
+        let r403: Vec<u8> = make_req(m, p, port, TEST_TOKEN, "Origin: https://evil.example\r\n", "")
+        assert split_resp(dispatch_http_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, 1i32, 0u64, r403.view_of()).unwrap_or(Vec.new<u8>()).view_of()).0 == 403u16
+    }
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record", 0u64, "").0 == 405u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/input-record/start", 0u64, "").0 == 405u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/input-record/stop", 0u64, "").0 == 405u16
+    let (ci, bi) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/input-record", 0u64, "")
+    assert ci == 200u16 && bi.contains("\"status\":\"idle\"") && srv.rec_input_ext.is_empty()
+
+    // 2. Reject start while a GUI screen is open.
+    srv.client_screen_open = true
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 409u16
+    srv.client_screen_open = false
+
+    // 3. Start recording, seed held key D (68), capture gameplay events, exclude EV_CHAR & repeat.
+    let (cs, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "")
+    assert cs == 200u16 && bs.contains("\"bindings_revision\":7") && has_active_input_recording(srv)
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 409u16
+
+    let bm: [u64; 8] = [0u64; 8]
+    bm[1u64] = 1u64 << 4u64 // 64 + 4 = 68 (D)
+    seed_input_recording_held_bitmap(mut srv, bm)
+    assert !input_recording_needs_seed(srv)
+
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_KEY, mods: 0u16, a: 87i32, b: 1i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_KEY, mods: 0u16, a: 87i32, b: 2i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_CHAR, mods: 0u16, a: 119i32, b: 0i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_KEY, mods: 0u16, a: -1i32, b: 1i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_MOUSE_BTN, mods: 0u16, a: 31i32, b: 1i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_SCROLL, mods: 0u16, a: 0i32, b: 1i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+    record_gameplay_mouse_delta(mut srv, 4.0f32, -2.0f32)
+
+    wire.put_f32_le(mut frame.bytes, wire.HF_CAM_YAW, 45.0f32)
+    step_input_recording(mut srv, frame)
+
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_KEY, mods: 0u16, a: 87i32, b: 0i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_MOUSE_BTN, mods: 0u16, a: 31i32, b: 0i32, c: 0u32 }, false, false, 10.0f32, 20.0f32)
+
+    let (ce, be) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/stop", 0u64, "")
+    assert ce == 200u16 && !has_active_input_recording(srv)
+    assert be.contains("\"status\":\"stopped\"") && be.contains("\"stop_reason\":\"stopped\"")
+    assert be.contains("\"bindings_revision\":7") && be.contains("\"truncated\":false") && be.contains("\"unsupported_count\":1")
+    assert be.contains("\"start_held\":{\"keys\":[68],\"buttons\":[]}")
+    assert be.contains("\"end_held\":{\"keys\":[68],\"buttons\":[]}")
+
+    let seq_json: str = try {
+        let raw_seq: [u8] = std.json.Cursor.new(be).field("sequence")?.raw()?
+        std.text.from_utf8_lossy(raw_seq)
+    } catch {
+        std.json.Bad { .. } => "",
+    }
+    assert seq_json.len() > 0u64
+    let (cr, br) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, seq_json)
+    assert cr == 200u16 && br.contains("\"count\":7")
+    assert cancel_input_sequence(mut srv, "done", false)
+
+    // 4. Auto-stop on capture_typing (gui_open), focus_lost, max_steps, and max_ticks.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 200u16
+    record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_KEY, mods: 0u16, a: 87i32, b: 1i32, c: 0u32 }, false, true, 0.0f32, 0.0f32)
+    assert !has_active_input_recording(srv)
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/input-record", 0u64, "").1.contains("\"stop_reason\":\"gui_open\"")
+
+    assert set_client_state_json(mut srv, "{\"ready\":true,\"window_focused\":true}")
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 200u16
+    assert set_client_state_json(mut srv, "{\"ready\":true,\"window_focused\":false}")
+    assert !has_active_input_recording(srv)
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/input-record", 0u64, "").1.contains("\"stop_reason\":\"focus_lost\"")
+
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 200u16
+    for i in 0u64..(INPUT_SEQ_MAX_STEPS + 1u64) {
+        let act: i32 = if (i & 1u64) == 0u64 { 1i32 } else { 0i32 }
+        record_gameplay_input_event(mut srv, wire.EventRecord { kind: wire.EV_KEY, mods: 0u16, a: 87i32, b: act, c: 0u32 }, false, false, 0.0f32, 0.0f32)
+    }
+    assert !has_active_input_recording(srv)
+    let (_, bms) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/input-record", 0u64, "")
+    assert bms.contains("\"truncated\":true") && bms.contains("\"stop_reason\":\"max_steps\"")
+
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/input-record/start", 0u64, "").0 == 200u16
+    for _t in 0u32..(INPUT_SEQ_MAX_TICK + 1u32) {
+        step_input_recording(mut srv, frame)
+    }
+    assert !has_active_input_recording(srv)
+    let (_, bmt) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/input-record", 0u64, "")
+    assert bmt.contains("\"truncated\":true") && bmt.contains("\"stop_reason\":\"max_ticks\"")
+
+    provide { std.sys.MemFs } {
+        reset_server_stopped(mut srv)
+    }
+    assert !has_active_input_recording(srv) && srv.rec_input_ext.is_empty()
+}

@@ -1,0 +1,593 @@
+namespace agent
+
+// Opt-in, lazily allocated, strictly bounded in-world gameplay input recorder
+// exporting directly replayable `POST /act` `sequence` steps (#3420).
+//
+// Routes (all behind the standard `dispatch_http_pure` 401/403 firewall):
+// - `POST /input-record/start`
+// - `POST /input-record/stop`
+// - `GET /input-record`
+//
+// Bounded to the existing sequence budget (`INPUT_SEQ_MAX_STEPS` = 64 steps,
+// `INPUT_SEQ_MAX_TICK` = 200 relative client ticks). Excludes text (`EV_CHAR`)
+// and GUI input, stops automatically on focus loss, GUI entry, loading screen,
+// or disconnect, and allocates zero bytes when idle.
+
+priv const INPUT_REC_MAX_HELD_KEYS: u64 = 128u64
+priv const INPUT_REC_LOOK_EPS_DEG: f32 = 0.001f32
+
+@derive(Copy, Eq)
+priv enum InputRecStatus {
+    Idle,
+    Recording,
+    Stopped,
+}
+
+@derive(Copy)
+priv enum RecActionKind {
+    Key(u32, bool),
+    Button(u8, bool, f32, f32),
+    Scroll(f32, f32),
+    MouseDelta(f32, f32),
+    Look(f32, f32),
+}
+
+@derive(Copy)
+priv struct RecAction {
+    pub tick: u32
+    pub kind: RecActionKind
+}
+
+/// Lazily allocated (0 or 1 item on `AgentServer`) state for gameplay input recording.
+priv struct InputRecExt {
+    priv next_id: u64
+    priv rec_id: u64
+    priv status: InputRecStatus
+    priv stop_reason: str
+    priv elapsed_ticks: u32
+    priv bindings_revision: u64
+    priv truncated: bool
+    priv unsupported_count: u32
+    priv needs_seed: bool
+    priv saw_focused: bool
+    priv saw_player: bool
+    priv has_prev_look: bool
+    priv prev_yaw: f32
+    priv prev_pitch: f32
+    priv start_held_keys: Vec<u32>
+    priv cur_held_keys: Vec<u32>
+    priv start_held_buttons: u32
+    priv cur_held_buttons: u32
+    priv actions: Vec<RecAction>
+}
+
+priv fn input_rec_ext_new() -> InputRecExt {
+    InputRecExt {
+        next_id: 1u64,
+        rec_id: 0u64,
+        status: .Idle,
+        stop_reason: "",
+        elapsed_ticks: 0u32,
+        bindings_revision: 0u64,
+        truncated: false,
+        unsupported_count: 0u32,
+        needs_seed: false,
+        saw_focused: false,
+        saw_player: false,
+        has_prev_look: false,
+        prev_yaw: 0.0f32,
+        prev_pitch: 0.0f32,
+        start_held_keys: Vec.new<u32>(),
+        cur_held_keys: Vec.new<u32>(),
+        start_held_buttons: 0u32,
+        cur_held_buttons: 0u32,
+        actions: Vec.new<RecAction>(),
+    }
+}
+
+priv fn input_rec_status_name(st: InputRecStatus) -> str {
+    match st {
+        .Idle => "idle",
+        .Recording => "recording",
+        .Stopped => "stopped",
+    }
+}
+
+/// Returns `true` while an opt-in gameplay input recording is actively capturing on `srv`.
+@budget(max_heap_allocs: 0)
+pub fn has_active_input_recording(srv: AgentServer) -> bool {
+    srv.rec_input_active
+}
+
+/// Returns `true` when an active recording still needs its initial held-key bitmap seeded.
+@budget(max_heap_allocs: 0)
+pub fn input_recording_needs_seed(srv: AgentServer) -> bool {
+    srv.rec_input_active && !srv.rec_input_ext.is_empty() && srv.rec_input_ext[0u64].needs_seed
+}
+
+/// Clears any active or retained gameplay input recording state (for init/shutdown).
+pub fn reset_input_recording(mut srv: AgentServer) {
+    srv.rec_input_active = false
+    if !srv.rec_input_ext.is_empty() {
+        srv.rec_input_ext.clear()
+    }
+}
+
+priv fn rec_key_add(mut keys: Vec<u32>, code: u32) {
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if keys[i] == code { return }
+        i += 1u64
+    }
+    if keys.len() < INPUT_REC_MAX_HELD_KEYS {
+        keys.push(code)
+    }
+}
+
+priv fn rec_key_remove(mut keys: Vec<u32>, code: u32) {
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if keys[i] == code {
+            try { let _ = keys.swap_remove(i)? } catch { std.NotFound { .. } => () }
+            return
+        }
+        i += 1u64
+    }
+}
+
+/// Seeds `start_held.keys` (and the running held-key set) from the runtime's 512-bit `keys_down`
+/// bitmap on the first tick or event after `POST /input-record/start`.
+pub fn seed_input_recording_held_bitmap(mut srv: AgentServer, keys_down: [u64; 8]) {
+    if !input_recording_needs_seed(srv) {
+        return
+    }
+    let st: InputRecExt = std.mem.replace<InputRecExt>(mut srv.rec_input_ext[0u64], input_rec_ext_new())
+    st.needs_seed = false
+    st.start_held_keys.clear()
+    st.cur_held_keys.clear()
+    let w: u64 = 0u64
+    while w < 8u64 {
+        let word: u64 = keys_down[w]
+        if word != 0u64 {
+            let b: u64 = 0u64
+            while b < 64u64 {
+                if (word & (1u64 << b)) != 0u64 {
+                    let code: u32 = (w * 64u64 + b).to_u32()
+                    if is_supported_glfw_key_code(code) {
+                        rec_key_add(mut st.start_held_keys, code)
+                        rec_key_add(mut st.cur_held_keys, code)
+                    }
+                }
+                b += 1u64
+            }
+        }
+        w += 1u64
+    }
+    srv.rec_input_ext[0u64] = move st
+}
+
+/// Stops the active gameplay input recording (if any) with `reason`, keeping the captured steps
+/// available for `GET /input-record`. Returns `true` when an active recording was stopped.
+pub fn stop_input_recording(mut srv: AgentServer, reason: str) -> bool {
+    if !srv.rec_input_active || srv.rec_input_ext.is_empty() {
+        return false
+    }
+    srv.rec_input_active = false
+    srv.rec_input_ext[0u64].status = .Stopped
+    srv.rec_input_ext[0u64].stop_reason = reason.clone()
+    srv.rec_input_ext[0u64].needs_seed = false
+    true
+}
+
+priv fn rec_push_action(mut st: InputRecExt, kind: RecActionKind) -> bool {
+    if st.elapsed_ticks > INPUT_SEQ_MAX_TICK {
+        st.truncated = true
+        st.status = .Stopped
+        st.stop_reason = "max_ticks"
+        st.needs_seed = false
+        return false
+    }
+    if st.actions.len() >= INPUT_SEQ_MAX_STEPS {
+        st.truncated = true
+        st.status = .Stopped
+        st.stop_reason = "max_steps"
+        st.needs_seed = false
+        return false
+    }
+    st.actions.push(RecAction { tick: st.elapsed_ticks, kind: kind })
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rec_clamp_coord(v: f32) -> f32 {
+    if !std.f32.is_finite(v) || v < 0.0f32 {
+        0.0f32
+    } else if v > 16384.0f32 {
+        16384.0f32
+    } else {
+        v
+    }
+}
+
+/// Records one raw client `wire.EventRecord` while a gameplay input recording is active.
+///
+/// Excludes `EV_CHAR` text input and stops immediately with `"gui_open"` when `capture_typing`
+/// is set or a screen/loading screen is open. Key repeats are skipped so exported steps use
+/// explicit `down`/`up` pairs. Unmapped keys or buttons increment `unsupported_count`.
+pub fn record_gameplay_input_event(
+    mut srv: AgentServer,
+    ev: wire.EventRecord,
+    scroll_is_f32_bits: bool,
+    capture_typing: bool,
+    mouse_x: f32,
+    mouse_y: f32,
+) {
+    if !srv.rec_input_active || srv.rec_input_ext.is_empty() {
+        return
+    }
+    if capture_typing || srv.client_screen_open {
+        let _ = stop_input_recording(mut srv, "gui_open")
+        return
+    }
+    if srv.client_loading_screen {
+        let _ = stop_input_recording(mut srv, "world_changed")
+        return
+    }
+    if ev.kind == wire.EV_CHAR {
+        return
+    }
+    if ev.kind != wire.EV_KEY && ev.kind != wire.EV_MOUSE_BTN && ev.kind != wire.EV_SCROLL {
+        return
+    }
+    let st: InputRecExt = std.mem.replace<InputRecExt>(mut srv.rec_input_ext[0u64], input_rec_ext_new())
+    st.needs_seed = false
+    let keep_active: bool = true
+    if ev.kind == wire.EV_KEY {
+        let act_code: u32 = wire.unpack_input_event_action(ev.b)
+        if act_code == 0u32 || act_code == 1u32 {
+            if ev.a < 0i32 || !is_supported_glfw_key_code(ev.a.to_u32()) {
+                st.unsupported_count = std.u32.saturating_add(st.unsupported_count, 1u32)
+            } else {
+                let code: u32 = ev.a.to_u32()
+                let is_down: bool = act_code == 1u32
+                if rec_push_action(mut st, .Key(code, is_down)) {
+                    if is_down {
+                        rec_key_add(mut st.cur_held_keys, code)
+                    } else {
+                        rec_key_remove(mut st.cur_held_keys, code)
+                    }
+                } else {
+                    keep_active = false
+                }
+            }
+        }
+    } else if ev.kind == wire.EV_MOUSE_BTN {
+        let act_code: u32 = wire.unpack_input_event_action(ev.b)
+        if act_code == 0u32 || act_code == 1u32 {
+            if ev.a < 0i32 || ev.a >= 32i32 {
+                st.unsupported_count = std.u32.saturating_add(st.unsupported_count, 1u32)
+            } else {
+                let btn: u8 = ev.a.to_u8()
+                let is_down: bool = act_code == 1u32
+                let mx: f32 = rec_clamp_coord(mouse_x)
+                let my: f32 = rec_clamp_coord(mouse_y)
+                if rec_push_action(mut st, .Button(btn, is_down, mx, my)) {
+                    let bit: u32 = 1u32 << btn.to_u32()
+                    if is_down {
+                        st.cur_held_buttons = st.cur_held_buttons | bit
+                    } else {
+                        st.cur_held_buttons = st.cur_held_buttons & (~bit)
+                    }
+                } else {
+                    keep_active = false
+                }
+            }
+        }
+    } else if ev.kind == wire.EV_SCROLL {
+        let dx: f32 = if scroll_is_f32_bits {
+            let tx: [u8; 4] = [0u8; 4]
+            wire.put_i32_le(mut tx, 0u64, ev.a)
+            wire.get_f32_le(tx, 0u64)
+        } else {
+            ev.a.to_f32()
+        }
+        let dy: f32 = if scroll_is_f32_bits {
+            let ty: [u8; 4] = [0u8; 4]
+            wire.put_i32_le(mut ty, 0u64, ev.b)
+            wire.get_f32_le(ty, 0u64)
+        } else {
+            ev.b.to_f32()
+        }
+        if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) {
+            st.unsupported_count = std.u32.saturating_add(st.unsupported_count, 1u32)
+        } else if dx != 0.0f32 || dy != 0.0f32 {
+            if !rec_push_action(mut st, .Scroll(dx, dy)) {
+                keep_active = false
+            }
+        }
+    }
+    srv.rec_input_active = keep_active
+    srv.rec_input_ext[0u64] = move st
+}
+
+/// Records a relative pointer motion delta `(dx, dy)` as a replayable `mouse_move` sequence step
+/// while a gameplay input recording is active.
+pub fn record_gameplay_mouse_delta(mut srv: AgentServer, dx: f32, dy: f32) {
+    if !srv.rec_input_active || srv.rec_input_ext.is_empty() {
+        return
+    }
+    if srv.client_screen_open {
+        let _ = stop_input_recording(mut srv, "gui_open")
+        return
+    }
+    if !std.f32.is_finite(dx) || !std.f32.is_finite(dy) {
+        srv.rec_input_ext[0u64].unsupported_count = std.u32.saturating_add(srv.rec_input_ext[0u64].unsupported_count, 1u32)
+        return
+    }
+    if dx == 0.0f32 && dy == 0.0f32 {
+        return
+    }
+    let st: InputRecExt = std.mem.replace<InputRecExt>(mut srv.rec_input_ext[0u64], input_rec_ext_new())
+    st.needs_seed = false
+    let keep_active: bool = rec_push_action(mut st, .MouseDelta(dx, dy))
+    srv.rec_input_active = keep_active
+    srv.rec_input_ext[0u64] = move st
+}
+
+/// Advances the active gameplay input recording by one client tick, emitting a `look` step when
+/// the camera yaw or pitch changed and stopping with `truncated = true` past `INPUT_SEQ_MAX_TICK`.
+pub fn step_input_recording(mut srv: AgentServer, frame: wire.HostFrame) {
+    if !srv.rec_input_active || srv.rec_input_ext.is_empty() {
+        return
+    }
+    if srv.client_screen_open {
+        let _ = stop_input_recording(mut srv, "gui_open")
+        return
+    }
+    if srv.client_loading_screen {
+        let _ = stop_input_recording(mut srv, "world_changed")
+        return
+    }
+    let st: InputRecExt = std.mem.replace<InputRecExt>(mut srv.rec_input_ext[0u64], input_rec_ext_new())
+    st.needs_seed = false
+    let yaw: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_YAW)
+    let pitch: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_PITCH)
+    let keep_active: bool = true
+    if std.f32.is_finite(yaw) && std.f32.is_finite(pitch) {
+        if st.has_prev_look {
+            let dyaw_r: f32 = yaw - st.prev_yaw
+            let dpitch_r: f32 = pitch - st.prev_pitch
+            let dyaw: f32 = if dyaw_r < 0.0f32 { 0.0f32 - dyaw_r } else { dyaw_r }
+            let dpitch: f32 = if dpitch_r < 0.0f32 { 0.0f32 - dpitch_r } else { dpitch_r }
+            if dyaw > INPUT_REC_LOOK_EPS_DEG || dpitch > INPUT_REC_LOOK_EPS_DEG {
+                if rec_push_action(mut st, .Look(yaw, pitch)) {
+                    st.prev_yaw = yaw
+                    st.prev_pitch = pitch
+                } else {
+                    keep_active = false
+                }
+            }
+        } else {
+            st.has_prev_look = true
+            st.prev_yaw = yaw
+            st.prev_pitch = pitch
+        }
+    }
+    if keep_active {
+        st.elapsed_ticks = std.u32.saturating_add(st.elapsed_ticks, 1u32)
+        if st.elapsed_ticks > INPUT_SEQ_MAX_TICK {
+            st.truncated = true
+            st.status = .Stopped
+            st.stop_reason = "max_ticks"
+            keep_active = false
+        }
+    }
+    srv.rec_input_active = keep_active
+    srv.rec_input_ext[0u64] = move st
+}
+
+/// Observes a fresh client telemetry snapshot and stops any active input recording on
+/// loading screen entry, GUI screen entry, player disappearance, or focus loss.
+priv fn observe_input_recording_client_state(mut srv: AgentServer, raw: [u8]) {
+    if !srv.rec_input_active || srv.rec_input_ext.is_empty() {
+        return
+    }
+    if srv.client_loading_screen {
+        let _ = stop_input_recording(mut srv, "world_changed")
+        return
+    }
+    if srv.client_screen_open {
+        let _ = stop_input_recording(mut srv, "gui_open")
+        return
+    }
+    if srv.client_has_player {
+        srv.rec_input_ext[0u64].saw_player = true
+    } else if srv.rec_input_ext[0u64].saw_player {
+        let _ = stop_input_recording(mut srv, "disconnected")
+        return
+    }
+    let focused_opt: Option<bool> = try {
+        match std.json.Cursor.new(raw).opt_field("window_focused")? {
+            .Some(fc) => .Some(fc.as_bool()?),
+            .None => .None,
+        }
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    if focused_opt is .Some(fv) {
+        if fv {
+            srv.rec_input_ext[0u64].saw_focused = true
+        } else if srv.rec_input_ext[0u64].saw_focused {
+            let _ = stop_input_recording(mut srv, "focus_lost")
+        }
+    }
+}
+
+priv fn handle_input_record_start(mut srv: AgentServer, frame: wire.HostFrame) -> std.bytes.Bytes {
+    if is_dedicated_server_host(srv, frame) {
+        return build_json_response(409u16, "{\"error\":\"dedicated_server\",\"message\":\"input recording is unavailable on a dedicated server\"}")
+    }
+    if srv.client_loading_screen {
+        return build_json_response(409u16, "{\"error\":\"loading_screen\",\"message\":\"cannot start input recording during a loading screen\"}")
+    }
+    if srv.client_screen_open {
+        return build_json_response(409u16, "{\"error\":\"gui_open\",\"message\":\"cannot start input recording while a GUI screen is open\"}")
+    }
+    if srv.rec_input_active && !srv.rec_input_ext.is_empty() {
+        return build_json_response(409u16, "{\"error\":\"recording_active\",\"message\":\"an input recording is already active; stop it first\"}")
+    }
+    if srv.rec_input_ext.is_empty() {
+        srv.rec_input_ext.push(input_rec_ext_new())
+    }
+    let rid: u64 = srv.rec_input_ext[0u64].next_id
+    let yaw: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_YAW)
+    let pitch: f32 = wire.get_f32_le(frame.bytes, wire.HF_CAM_PITCH)
+    let has_look: bool = std.f32.is_finite(yaw) && std.f32.is_finite(pitch)
+    let btns: u32 = wire.get_u32_le(frame.bytes, wire.HF_MOUSE_BUTTONS)
+    let saw_focused: bool = seq_client_window_focused(srv.client_state_json) == .Some(true)
+    let saw_player: bool = srv.client_has_player
+    let brev: u64 = srv.bindings_revision
+
+    srv.rec_input_ext[0u64].next_id = std.u64.saturating_add(rid, 1u64)
+    srv.rec_input_ext[0u64].rec_id = rid
+    srv.rec_input_ext[0u64].status = .Recording
+    srv.rec_input_ext[0u64].stop_reason = ""
+    srv.rec_input_ext[0u64].elapsed_ticks = 0u32
+    srv.rec_input_ext[0u64].bindings_revision = brev
+    srv.rec_input_ext[0u64].truncated = false
+    srv.rec_input_ext[0u64].unsupported_count = 0u32
+    srv.rec_input_ext[0u64].needs_seed = true
+    srv.rec_input_ext[0u64].saw_focused = saw_focused
+    srv.rec_input_ext[0u64].saw_player = saw_player
+    srv.rec_input_ext[0u64].has_prev_look = has_look
+    srv.rec_input_ext[0u64].prev_yaw = if has_look { yaw } else { 0.0f32 }
+    srv.rec_input_ext[0u64].prev_pitch = if has_look { pitch } else { 0.0f32 }
+    srv.rec_input_ext[0u64].start_held_keys.clear()
+    srv.rec_input_ext[0u64].cur_held_keys.clear()
+    srv.rec_input_ext[0u64].start_held_buttons = btns
+    srv.rec_input_ext[0u64].cur_held_buttons = btns
+    srv.rec_input_ext[0u64].actions.clear()
+    srv.rec_input_active = true
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("{\"ok\":true,\"rec_id\":")
+    push_dec_u64(mut out, rid)
+    out.push_str(",\"status\":\"recording\",\"bindings_revision\":")
+    push_dec_u64(mut out, brev)
+    out.push_str(",\"max_steps\":")
+    push_dec_u64(mut out, INPUT_SEQ_MAX_STEPS)
+    out.push_str(",\"max_tick\":")
+    push_dec_u64(mut out, INPUT_SEQ_MAX_TICK.to_u64())
+    out.push_byte('}')
+    build_json_response(200u16, finish_utf8(out))
+}
+
+priv fn push_held_state_json(mut out: std.bytes.Bytes, keys: [u32], buttons_mask: u32) {
+    out.push_str("{\"keys\":[")
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if i > 0u64 { out.push_byte(',') }
+        push_dec_u64(mut out, keys[i].to_u64())
+        i += 1u64
+    }
+    out.push_str("],\"buttons\":[")
+    let first: bool = true
+    let b: u32 = 0u32
+    while b < 32u32 {
+        if (buttons_mask & (1u32 << b)) != 0u32 {
+            if !first { out.push_byte(',') }
+            push_dec_u64(mut out, b.to_u64())
+            first = false
+        }
+        b += 1u32
+    }
+    out.push_str("]}")
+}
+
+priv fn handle_input_record_status(srv: AgentServer) -> std.bytes.Bytes {
+    if srv.rec_input_ext.is_empty() {
+        return build_json_response(
+            200u16,
+            "{\"active\":false,\"rec_id\":0,\"status\":\"idle\",\"stop_reason\":null,\"elapsed_ticks\":0,\"bindings_revision\":0,\"truncated\":false,\"unsupported_count\":0,\"start_held\":{\"keys\":[],\"buttons\":[]},\"end_held\":{\"keys\":[],\"buttons\":[]},\"sequence\":{\"type\":\"sequence\",\"actions\":[]}}",
+        )
+    }
+    let st: InputRecExt = srv.rec_input_ext[0u64]
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(288u64 + st.actions.len() * 64u64)
+    out.push_str("{\"active\":")
+    out.push_str(if srv.rec_input_active { "true" } else { "false" })
+    out.push_str(",\"rec_id\":")
+    push_dec_u64(mut out, st.rec_id)
+    out.push_str(",\"status\":\"")
+    out.push_str(input_rec_status_name(st.status))
+    out.push_str("\",\"stop_reason\":")
+    if st.stop_reason.len() == 0u64 {
+        out.push_str("null")
+    } else {
+        push_json_str(mut out, st.stop_reason, 64u64)
+    }
+    out.push_str(",\"elapsed_ticks\":")
+    push_dec_u64(mut out, st.elapsed_ticks.to_u64())
+    out.push_str(",\"bindings_revision\":")
+    push_dec_u64(mut out, st.bindings_revision)
+    out.push_str(",\"truncated\":")
+    out.push_str(if st.truncated { "true" } else { "false" })
+    out.push_str(",\"unsupported_count\":")
+    push_dec_u64(mut out, st.unsupported_count.to_u64())
+    out.push_str(",\"start_held\":")
+    push_held_state_json(mut out, st.start_held_keys.view_of(), st.start_held_buttons)
+    out.push_str(",\"end_held\":")
+    push_held_state_json(mut out, st.cur_held_keys.view_of(), st.cur_held_buttons)
+    out.push_str(",\"sequence\":{\"type\":\"sequence\",\"actions\":[")
+    let i: u64 = 0u64
+    while i < st.actions.len() {
+        if i > 0u64 { out.push_byte(',') }
+        let a: RecAction = st.actions[i]
+        out.push_str("{\"tick\":")
+        push_dec_u64(mut out, a.tick.to_u64())
+        match a.kind {
+            .Key(code, is_down) => {
+                out.push_str(",\"type\":\"key\",\"code\":")
+                push_dec_u64(mut out, code.to_u64())
+                out.push_str(if is_down { ",\"action\":\"down\"}" } else { ",\"action\":\"up\"}" })
+            },
+            .Button(btn, is_down, mx, my) => {
+                out.push_str(",\"type\":\"click\",\"x\":")
+                push_fixed_f32(mut out, mx)
+                out.push_str(",\"y\":")
+                push_fixed_f32(mut out, my)
+                out.push_str(",\"button\":")
+                push_dec_u64(mut out, btn.to_u64())
+                out.push_str(if is_down { ",\"action\":\"down\"}" } else { ",\"action\":\"up\"}" })
+            },
+            .Scroll(dx, dy) => {
+                out.push_str(",\"type\":\"scroll\",\"dx\":")
+                push_fixed_f32(mut out, dx)
+                out.push_str(",\"dy\":")
+                push_fixed_f32(mut out, dy)
+                out.push_byte('}')
+            },
+            .MouseDelta(dx, dy) => {
+                out.push_str(",\"type\":\"mouse_move\",\"dx\":")
+                push_fixed_f32(mut out, dx)
+                out.push_str(",\"dy\":")
+                push_fixed_f32(mut out, dy)
+                out.push_byte('}')
+            },
+            .Look(yaw, pitch) => {
+                out.push_str(",\"type\":\"look\",\"yaw\":")
+                push_fixed_f32(mut out, yaw)
+                out.push_str(",\"pitch\":")
+                push_fixed_f32(mut out, pitch)
+                out.push_byte('}')
+            },
+        }
+        i += 1u64
+    }
+    out.push_str("]}}")
+    build_json_response(200u16, finish_utf8(out))
+}
+
+priv fn handle_input_record_stop(mut srv: AgentServer) -> std.bytes.Bytes {
+    let _ = stop_input_recording(mut srv, "stopped")
+    handle_input_record_status(srv)
+}

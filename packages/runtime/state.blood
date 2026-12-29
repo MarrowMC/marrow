@@ -5345,6 +5345,14 @@ priv fn apply_client_event_ex(
     capture_typing: bool,
 ) -> bool {
     let saw_typing: bool = false
+    if agent.has_active_input_recording(core.agent) {
+        if agent.input_recording_needs_seed(core.agent) {
+            agent.seed_input_recording_held_bitmap(mut core.agent, core.keys_down)
+        }
+        let rec_mx: f32 = wire.get_f32_le(core.frame.bytes, wire.HF_MOUSE_X)
+        let rec_my: f32 = wire.get_f32_le(core.frame.bytes, wire.HF_MOUSE_Y)
+        agent.record_gameplay_input_event(mut core.agent, ev, scroll_is_f32_bits, capture_typing, rec_mx, rec_my)
+    }
     if core.pending_raw_events.len() < marrow.MAX_RAW_INPUT_EVENTS {
         if rt_raw_event_from_wire(ev, scroll_is_f32_bits) is .Some(rev) {
             core.pending_raw_events.push(rev)

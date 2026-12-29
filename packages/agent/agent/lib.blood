@@ -538,6 +538,10 @@ pub struct AgentServer {
     priv seq_ext: Vec<InputSeqExt>
     /// `true` while a relative-tick input sequence is queued or running (fast zero-alloc idle check).
     priv seq_active: bool
+    /// Lazily allocated (0 or 1 item) state for `/input-record*` gameplay input capture.
+    priv rec_input_ext: Vec<InputRecExt>
+    /// `true` while an opt-in gameplay input recording is active (fast zero-alloc idle check).
+    priv rec_input_active: bool
     /// Current operating system process ID (truncated to `u32`).
     pub pid: u32
     /// Active clock progression mode (`Wall` or `Step`).
@@ -1832,6 +1836,8 @@ pub fn new_offline(game_dir: str, mc_ver: str, token: str, port: u32) -> AgentSe
         active_stream_count: 0u32,
         seq_ext: Vec.new<InputSeqExt>(),
         seq_active: false,
+        rec_input_ext: Vec.new<InputRecExt>(),
+        rec_input_active: false,
         world_probe_body: "",
         probe_blocks: Vec.new<ProbeBlockPos>(),
         probe_gen: 0u64,
@@ -1965,6 +1971,7 @@ priv fn reset_server_stopped(mut srv: AgentServer) needs { std.sys.Fs } {
     reset_mod_ext_on_stop(mut srv)
     reset_dev_ext_on_stop(mut srv)
     reset_input_sequence(mut srv)
+    reset_input_recording(mut srv)
     reset_bench_frames(mut srv)
     srv.java_block_entities = 0u64
     srv.java_block_entities_scope = JAVA_BE_SCOPE_UNAVAILABLE
@@ -2434,6 +2441,7 @@ pub fn set_client_state_json(mut srv: AgentServer, json_obj: str) -> bool {
         srv.client_player_pose = .None
         clear_client_readiness(mut srv)
         let _ = cancel_input_sequence(mut srv, "disconnected", false)
+        let _ = stop_input_recording(mut srv, "disconnected")
         close_raw_capture(mut srv, "disconnected")
         return true
     }
@@ -2444,6 +2452,7 @@ pub fn set_client_state_json(mut srv: AgentServer, json_obj: str) -> bool {
     srv.client_player_pose = parse_client_player_pose(srv.client_state_json)
     update_client_readiness(mut srv, raw)
     observe_input_sequence_client_state(mut srv, raw)
+    observe_input_recording_client_state(mut srv, raw)
     true
 }
 
@@ -7181,6 +7190,18 @@ priv fn dispatch_http_core(
     if eq_str_bytes("/act/sequence", path) {
         if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
         return .Reply(handle_input_sequence_status(srv))
+    }
+    if eq_str_bytes("/input-record", path) {
+        if !is_get { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_input_record_status(srv))
+    }
+    if eq_str_bytes("/input-record/start", path) {
+        if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_input_record_start(mut srv, frame))
+    }
+    if eq_str_bytes("/input-record/stop", path) {
+        if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }
+        return .Reply(handle_input_record_stop(mut srv))
     }
     if eq_str_bytes("/act", path) {
         if !is_post { return .Reply(build_json_response(405u16, "{\"error\":\"method_not_allowed\"}")) }

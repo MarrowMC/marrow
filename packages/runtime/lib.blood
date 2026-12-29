@@ -13206,6 +13206,16 @@ priv fn rt_dispatch_client_tick_pre(
     if agent.has_active_input_sequence(core.agent) {
         agent.step_input_sequence(mut core.agent, core.frame)
     }
+    if agent.has_active_input_recording(core.agent) {
+        if screen_consumed_before || panel_open_before {
+            let _ = agent.stop_input_recording(mut core.agent, "gui_open")
+        } else {
+            if agent.input_recording_needs_seed(core.agent) {
+                agent.seed_input_recording_held_bitmap(mut core.agent, core.keys_down)
+            }
+            agent.step_input_recording(mut core.agent, core.frame)
+        }
+    }
     let _cmds_ok: bool = drain_agent_actions(mut core)
     let (had_agent_key_down, had_agent_escape_raw): (bool, bool) = rt_gl_aux_take_agent_key_pending()
     let had_agent_typing: bool = core.agent_typing_key_pending
