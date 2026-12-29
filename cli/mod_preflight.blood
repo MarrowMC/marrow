@@ -2026,6 +2026,10 @@ pub fn check_mod_dir_manifest_hooks(mod_dir: str) -> Result<(), str> needs { std
                 .Ok { .. } => (),
                 .Err { error } => return .Err(move error),
             }
+            let dep_val: Result<(), manifest.ManifestError> = try manifest.validate_dep_reqs(value)
+            if dep_val is .Err { error } {
+                return .Err("${mp}: invalid version or dependency requirement (${format_manifest_err(error)})")
+            }
             if value.kind != manifest.PkgKind.Mod {
                 return .Ok(())
             }
@@ -3533,5 +3537,51 @@ test "issue_2334_preflight_validates_typed_hook_signatures" {
             assert j.contains("marrow.PlayerDeathEvent")
             assert !j.contains("fused_pack")
         }
+    }
+}
+
+test "issue_3020_check_rejects_malformed_dep_req" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        sys.SysC,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3020-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let d_bad: str = pjoin(base, "bad_dep")
+        assert fs_mkdir_all(d_bad)
+        assert fs_write_text(pjoin(d_bad, "package.blood"), "Package { name: \"app\", caps: [], deps: [] }\n")
+        assert fs_write_text(pjoin(d_bad, "lib.blood"), "namespace app\n")
+        assert fs_write_text(pjoin(d_bad, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] deps: [Dep { id: \"lib\" req: \">>2\" }] }\n")
+        match check_mod_dir_manifest_hooks(d_bad) {
+            .Err { error } => assert error.contains("invalid version or dependency requirement"),
+            .Ok { .. } => assert false,
+        }
+        assert cmd_check(["check", d_bad.clone(), "--strict-wiring", "--json"]) == 1u8
+        let j_bad: str = install_capture_take(out_cap)
+        assert j_bad.contains("\"ok\":false")
+
+        // Also rejects malformed optional_deps, breaks, and non-SemVer version, including on Library.
+        assert fs_write_text(pjoin(d_bad, "marrow.blood"), "Library { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] optional_deps: [Dep { id: \"lib\" req: \">>2\" }] }\n")
+        assert check_mod_dir_manifest_hooks(d_bad) is .Err { .. }
+        assert fs_write_text(pjoin(d_bad, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] breaks: [Dep { id: \"lib\" req: \"<<1\" }] }\n")
+        assert check_mod_dir_manifest_hooks(d_bad) is .Err { .. }
+        assert fs_write_text(pjoin(d_bad, "marrow.blood"), "Mod { id: \"app\" version: \"1.0\" mc: [\"26.4.1\"] }\n")
+        assert check_mod_dir_manifest_hooks(d_bad) is .Err { .. }
+
+        // Valid dependency range still passes.
+        assert fs_write_text(pjoin(d_bad, "marrow.blood"), "Mod { id: \"app\" version: \"1.0.0\" mc: [\"26.4.1\"] deps: [Dep { id: \"lib\" req: \"^2.0.0\" }] }\n")
+        assert check_mod_dir_manifest_hooks(d_bad) is .Ok { .. }
     }
 }
