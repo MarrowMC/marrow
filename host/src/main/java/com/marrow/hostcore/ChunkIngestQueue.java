@@ -544,18 +544,35 @@ public final class ChunkIngestQueue {
         return flags;
     }
 
-    private void cancelPendingSectionsLocked(ColumnKey col, long range) {
+    private int cancelPendingSectionsLocked(ColumnKey col, long range) {
+        Integer pendObj = pendingPerColumn.get(col);
+        if (pendObj == null || pendObj <= 0) {
+            return 0;
+        }
+        int start = pendObj;
+        int remaining = start;
         int minSy = unpackMinSy(range);
         int maxSy = unpackMaxSy(range);
+        int dim = col.dim();
+        int cx = col.cx();
+        int cz = col.cz();
         for (int sy = minSy; sy <= maxSy; sy++) {
-            SectionKey key = new SectionKey(col.dim(), col.cx(), sy, col.cz());
-            boolean removed = pendingPriority.remove(key);
-            removed |= pendingLoads.remove(key);
+            SectionKey key = new SectionKey(dim, cx, sy, cz);
+            boolean removed = (!pendingPriority.isEmpty() && pendingPriority.remove(key))
+                || (!pendingLoads.isEmpty() && pendingLoads.remove(key));
             if (removed) {
                 sectionReasons.remove(key);
-                decPendingColLocked(col);
+                if (--remaining <= 0) {
+                    break;
+                }
             }
         }
+        if (remaining <= 0) {
+            pendingPerColumn.remove(col);
+        } else if (remaining != start) {
+            pendingPerColumn.put(col, remaining);
+        }
+        return start - remaining;
     }
 
     private void deferColumnLocked(ColumnKey col, long range) {
@@ -979,7 +996,9 @@ public final class ChunkIngestQueue {
                 transientColumns.put(col, range);
                 return;
             }
-            cancelPendingSectionsLocked(col, range);
+            if (pend != null && pend > 0) {
+                cancelPendingSectionsLocked(col, range);
+            }
         }
         Long tr = transientColumns.remove(col);
         if (tr != null) {
