@@ -1527,3 +1527,56 @@ test "issue_2869_fluid_pool_equalize_pair_is_nearest_and_symmetric" {
         }
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn t2874_remove_no_alloc(mut p: FluidPool, mut g: HeatGrid, a: u32, b: u32) -> (bool, bool) {
+    (FluidPool.remove_link(mut p, a, b), HeatGrid.remove_link(mut g, a, b))
+}
+
+test "issue_2874_remove_link_preserves_order_and_node_state" {
+    let p: FluidPool = FluidPool.with_capacity(4u64, 5u64)
+    let a: u32 = FluidPool.add_tank(mut p, DROPLETS_PER_BUCKET, DROPLETS_PER_BUCKET, 1u32, 1_000i64)
+    let b: u32 = FluidPool.add_tank(mut p, DROPLETS_PER_BUCKET, 0i64, FLUID_EMPTY, 100i64)
+    let c: u32 = FluidPool.add_tank(mut p, DROPLETS_PER_BUCKET, 0i64, FLUID_EMPTY, 100i64)
+    let d: u32 = FluidPool.add_tank(mut p, DROPLETS_PER_BUCKET, 0i64, FLUID_EMPTY, 100i64)
+    FluidPool.add_link(mut p, a, c, 7i64)
+    FluidPool.add_link(mut p, a, b, 0i64)
+    FluidPool.add_link(mut p, b, a, 50i64)
+    FluidPool.add_link(mut p, a, d, 11i64)
+
+    let g: HeatGrid = HeatGrid.with_capacity(4u64, 5u64)
+    let ha: u32 = HeatGrid.add_node(mut g, 300_000i64, 3i64, 1i64, INSULATION_PERFECT, 0i64)
+    let hb: u32 = HeatGrid.add_node(mut g, 300_000i64, 3i64, 1i64, INSULATION_PERFECT, 0i64)
+    let hc: u32 = HeatGrid.add_node(mut g, 300_000i64, 3i64, 1i64, INSULATION_PERFECT, 0i64)
+    let hd: u32 = HeatGrid.add_node(mut g, 300_000i64, 3i64, 1i64, INSULATION_PERFECT, 0i64)
+    HeatGrid.inject_heat_j(mut g, ha, 1i64)
+    HeatGrid.step(mut g, 1u32)
+    HeatGrid.inject_heat_j(mut g, ha, 5i64)
+    let e_before: i64 = HeatGrid.total_energy_j(g)
+    HeatGrid.add_link(mut g, ha, hc, 10i64)
+    HeatGrid.add_link(mut g, ha, hb, 100i64)
+    HeatGrid.add_link(mut g, hb, ha, 0i64)
+    HeatGrid.add_link(mut g, ha, hd, 20i64)
+    assert g.degree[0u64] == 3u32 && g.degree[1u64] == 1u32
+
+    let (rf, rh) = t2874_remove_no_alloc(mut p, mut g, b, a)
+    assert rf && rh
+    assert !FluidPool.remove_link(mut p, a, b)
+    assert !FluidPool.remove_link(mut p, a, a)
+    assert !FluidPool.remove_link(mut p, a, 99u32)
+    assert !HeatGrid.remove_link(mut g, ha, hb)
+    assert !HeatGrid.remove_link(mut g, ha, ha)
+    assert !HeatGrid.remove_link(mut g, ha, 99u32)
+
+    assert p.edge_a.len() == 2u64 && p.edge_b[0u64] == c && p.edge_rate[0u64] == 7i64
+    assert p.edge_b[1u64] == d && p.edge_rate[1u64] == 11i64
+    FluidPool.step_network(mut p, 1u32)
+    assert p.amount[1u64] == 0i64 && p.amount[2u64] == 7i64 && p.amount[3u64] == 11i64
+    assert FluidPool.total_of(p, 1u32) == DROPLETS_PER_BUCKET
+
+    assert HeatGrid.edge_count(g) == 2u32
+    assert g.edge_b[0u64] == hc && g.edge_conductance[0u64] == 10i64
+    assert g.edge_b[1u64] == hd && g.edge_conductance[1u64] == 20i64
+    assert g.degree[0u64] == 2u32 && g.degree[1u64] == 0u32
+    assert HeatGrid.total_energy_j(g) == e_before && g.delta_j[0u64] == 5i64
+}

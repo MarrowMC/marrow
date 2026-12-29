@@ -124,6 +124,54 @@ pub fn HeatGrid.add_link(mut g: HeatGrid, a: u32, b: u32, conductance: i64) {
     }
 }
 
+/// Removes all conductive links connecting the unordered node pair `(a, b)`, preserving the
+/// relative order of surviving links and leaving all node temperatures, pending `delta_j`,
+/// and sub-milli-Kelvin remainders intact.
+///
+/// Returns `true` if at least one link was removed, or `false` for absent or invalid endpoints.
+@budget(max_heap_allocs: 0)
+pub fn HeatGrid.remove_link(mut g: HeatGrid, a: u32, b: u32) -> bool {
+    let n: u64 = g.temp_mk.len()
+    let ia: u64 = a.to_u64()
+    let ib: u64 = b.to_u64()
+    if a == b || ia >= n || ib >= n {
+        return false
+    }
+    let m: u64 = min_u64(g.edge_a.len(), min_u64(g.edge_b.len(), g.edge_conductance.len()))
+    let w: u64 = 0u64
+    let r: u64 = 0u64
+    while r < m {
+        let ea: u32 = g.edge_a[r]
+        let eb: u32 = g.edge_b[r]
+        let cond: i64 = g.edge_conductance[r]
+        if (ea == a && eb == b) || (ea == b && eb == a) {
+            if cond > 0i64 {
+                if ia < g.degree.len() && g.degree[ia] > 0u32 {
+                    g.degree[ia] = g.degree[ia] - 1u32
+                }
+                if ib < g.degree.len() && g.degree[ib] > 0u32 {
+                    g.degree[ib] = g.degree[ib] - 1u32
+                }
+            }
+        } else {
+            if w != r {
+                g.edge_a[w] = ea
+                g.edge_b[w] = eb
+                g.edge_conductance[w] = cond
+            }
+            w += 1u64
+        }
+        r += 1u64
+    }
+    if w == m {
+        return false
+    }
+    g.edge_a.truncate(w)
+    g.edge_b.truncate(w)
+    g.edge_conductance.truncate(w)
+    true
+}
+
 /// Queues `joules` of heat into node `idx` (negative values remove heat).
 pub fn HeatGrid.inject_heat_j(mut g: HeatGrid, idx: u32, joules: i64) {
     let i: u64 = idx.to_u64()

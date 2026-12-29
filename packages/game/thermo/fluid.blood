@@ -95,6 +95,41 @@ pub fn FluidPool.add_link(mut p: FluidPool, a: u32, b: u32, rate: i64) {
     p.edge_rate.push(max_i64(0i64, rate))
 }
 
+/// Removes all pipe links connecting the unordered tank pair `(a, b)`, preserving the
+/// relative order of surviving links and leaving all tank state intact.
+///
+/// Returns `true` if at least one link was removed, or `false` for absent or invalid endpoints.
+@budget(max_heap_allocs: 0)
+pub fn FluidPool.remove_link(mut p: FluidPool, a: u32, b: u32) -> bool {
+    let n: u64 = p.capacity.len()
+    if a == b || a.to_u64() >= n || b.to_u64() >= n {
+        return false
+    }
+    let m: u64 = min_u64(p.edge_a.len(), min_u64(p.edge_b.len(), p.edge_rate.len()))
+    let w: u64 = 0u64
+    let r: u64 = 0u64
+    while r < m {
+        let ea: u32 = p.edge_a[r]
+        let eb: u32 = p.edge_b[r]
+        if !((ea == a && eb == b) || (ea == b && eb == a)) {
+            if w != r {
+                p.edge_a[w] = ea
+                p.edge_b[w] = eb
+                p.edge_rate[w] = p.edge_rate[r]
+            }
+            w += 1u64
+        }
+        r += 1u64
+    }
+    if w == m {
+        return false
+    }
+    p.edge_a.truncate(w)
+    p.edge_b.truncate(w)
+    p.edge_rate.truncate(w)
+    true
+}
+
 /// Inserts up to `amount` of `fluid_id` into tank `idx`, returning the accepted volume.
 pub fn FluidPool.insert(mut p: FluidPool, idx: u32, fluid_id: u32, amount: i64) -> i64 {
     let i: u64 = idx.to_u64()
