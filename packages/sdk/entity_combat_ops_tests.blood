@@ -1753,3 +1753,35 @@ test "issue_2520_sim_entity_effect_ex_respects_immunity" {
         assert ex_out[0u64].effect_hash == speed
     }
 }
+
+test "issue_2521_sim_entity_effect_ex_syncs_combat_resistance" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let a: ai.EntityId = sim_add_player(s, 7u32, 0i32, pos)
+    let b: ai.EntityId = sim_add_player(s, 8u32, 0i32, pos)
+    let r: u64 = std.hash.xxh64("minecraft:resistance", 0u64)
+    sim_register_def(s, content.TBL_EFFECT.to_u8(), r, combat.EFFECT_RESISTANCE.to_u32())
+    let effects: [ActiveEffect; 2] = [active_effect_empty(); 2]
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_effect_ex(a.bits, r, 100i32, 0u8, 0u8)
+        assert WorldWrite.player_effect(b.bits, r, 100i32, 0u8, false, false)
+        assert WorldRead.player_effects(7u32, mut effects) == 1u32
+        let first: ActiveEffect = effects[0u64]
+        assert WorldRead.player_effects(8u32, mut effects) == 1u32
+        assert effects[0u64] == first && first.effect_hash == r
+        assert WorldWrite.apply_damage(a, 0u64, 10.0f32, ai.ENTITY_NULL).final_damage == 8.0f32
+        assert WorldWrite.apply_damage(b, 0u64, 10.0f32, ai.ENTITY_NULL).final_damage == 8.0f32
+
+        // Removing player_effect-granted Resistance via entity_effect_ex drops mitigation.
+        assert WorldWrite.entity_effect_ex(b.bits, r, 0i32, 0u8, 0u8)
+        assert WorldRead.player_effects(8u32, mut effects) == 0u32
+        assert WorldWrite.apply_damage(b, 0u64, 10.0f32, ai.ENTITY_NULL).final_damage == 10.0f32
+
+        // REPLACE_SHORTER downgrades a longer Resistance II to a shorter Resistance I in combat state.
+        assert WorldWrite.entity_effect_ex(a.bits, r, 200i32, 1u8, 0u8)
+        assert WorldWrite.apply_damage(a, 0u64, 10.0f32, ai.ENTITY_NULL).final_damage == 6.0f32
+        assert WorldWrite.entity_effect_ex(a.bits, r, 50i32, 0u8, EFFECT_APPLY_REPLACE_SHORTER)
+        assert WorldWrite.apply_damage(a, 0u64, 10.0f32, ai.ENTITY_NULL).final_damage == 8.0f32
+    }
+}

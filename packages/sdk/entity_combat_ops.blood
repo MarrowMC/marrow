@@ -455,7 +455,35 @@ pub fn sim_entity_effect_ex_locked(
         return true
     }
     let replace_shorter: bool = (flags & EFFECT_APPLY_REPLACE_SHORTER) != 0u8
+    let combat_changed: bool = false
     let active_changed: bool = if find_player_idx_by_entity(st, eid) is .Some(pi) {
+        if st.def_ids.lookup(def_lookup_key(content.TBL_EFFECT.to_u8(), effect_hash)) is .Some(def_id) {
+            if def_id > 0u32 && def_id <= 0xFFFFu32 {
+                let eid16: u16 = def_id.to_u16()
+                if duration_ticks <= 0i32 {
+                    combat_changed = combat.EffectMap.remove(mut st.players[pi].effects, eid16)
+                } else {
+                    if replace_shorter {
+                        let ci: u64 = 0u64
+                        while ci < st.players[pi].effects.entries.len() {
+                            let ce: combat.ActiveEffect = st.players[pi].effects.entries[ci]
+                            if ce.id == eid16 && ce.duration_ticks > duration_ticks {
+                                let _ = combat.EffectMap.remove(mut st.players[pi].effects, eid16)
+                                break
+                            }
+                            ci += 1u64
+                        }
+                    }
+                    combat_changed = combat.EffectMap.apply(mut st.players[pi].effects, combat.ActiveEffect {
+                        id: eid16
+                        amplifier
+                        duration_ticks
+                        ambient: (flags & EFFECT_APPLY_AMBIENT) != 0u8
+                        show_particles: (flags & EFFECT_APPLY_SHOW_PARTICLES) != 0u8
+                    })
+                }
+            }
+        }
         sim_apply_player_active_effect_locked(mut st, pi, effect_hash, duration_ticks, amplifier, replace_shorter)
     } else {
         false
@@ -484,7 +512,7 @@ pub fn sim_entity_effect_ex_locked(
         i += 1u64
     }
     if duration_ticks <= 0i32 {
-        return active_changed || ei_changed
+        return active_changed || ei_changed || combat_changed
     }
     st.entity_combat.entity_effects_ex.push(SimEntityEffectEx { entity_id: eid, effect_hash, duration_ticks, amplifier, flags })
     true
