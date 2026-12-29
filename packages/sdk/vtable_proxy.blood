@@ -6187,6 +6187,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn set_terrain_subdivision(class_mask: u32) -> bool {
         if !terrain_subdiv_mask_valid(class_mask) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             if !sim_terrain_subdiv_set(mut st.terrain_subdiv, slot, class_mask) {
                 return false

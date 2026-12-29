@@ -152,3 +152,51 @@ test "BmodGpuLayer.set_terrain_subdivision gates on SVC_BIT_GPU and validates ma
         }
     }
 }
+
+test "issue_2727_sim_host_terrain_subdiv_gates_server_domain_and_gpu_cap" {
+    // Fresh fixtures reject server domain and zero host_caps_mask without scheduling rebuilds.
+    let s_srv = sim_new()
+    defer sim_close(move s_srv)
+    sim_set_active_state_domain(s_srv, STATE_DOMAIN_SERVER)
+    provide { SimHost(s_srv) } {
+        assert !Gpu.set_terrain_subdivision(TERRAIN_SUBDIV_CROP)
+        assert !Gpu.set_terrain_subdivision(TERRAIN_SUBDIV_NONE)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s_srv, |mut st: SimState| {
+        assert st.terrain_subdiv_mask == 0u32
+        assert st.terrain_subdiv_rebuilds == 0u32
+    })
+
+    let s_nocap = sim_new()
+    defer sim_close(move s_nocap)
+    std.sync.Shared.with_mutex<SimState, ()>(s_nocap, |mut st: SimState| {
+        st.host_caps_mask = 0u64
+    })
+    provide { SimHost(s_nocap) } {
+        assert !Gpu.set_terrain_subdivision(TERRAIN_SUBDIV_CROP)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s_nocap, |mut st: SimState| {
+        assert st.terrain_subdiv_mask == 0u32
+        assert st.terrain_subdiv_rebuilds == 0u32
+    })
+
+    // Refused calls also preserve an existing active mask and rebuild count.
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+    provide { SimHost(s) } {
+        assert Gpu.set_terrain_subdivision(TERRAIN_SUBDIV_CROP)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert !Gpu.set_terrain_subdivision(TERRAIN_SUBDIV_FLOWER)
+        assert !Gpu.set_terrain_subdivision(TERRAIN_SUBDIV_NONE)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_GPU)
+        })
+        assert !Gpu.set_terrain_subdivision(TERRAIN_SUBDIV_FLOWER)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.terrain_subdiv_mask == TERRAIN_SUBDIV_CROP
+        assert st.terrain_subdiv_rebuilds == 1u32
+    })
+}
