@@ -1816,3 +1816,29 @@ test "issue_2522_sim_player_effect_syncs_entity_effects_ex" {
         assert WorldRead.entity_effects_ex(p, mut ex_out) == 0u32
     }
 }
+
+test "issue_2552_sim_apply_effect_preserves_registered_category" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let poison: u64 = std.hash.xxh64("minecraft:poison", 0u64)
+    let speed: u64 = std.hash.xxh64("minecraft:speed", 0u64)
+    let glow: u64 = std.hash.xxh64("minecraft:glowing", 0u64)
+    sim_set_effect_info(s, poison, .Some(EffectInfo { category: EFFECT_CAT_HARMFUL, color: 0x779933FFu32, instant: false }))
+    sim_set_effect_info(s, speed, .Some(EffectInfo { category: EFFECT_CAT_BENEFICIAL, color: 0x33EBFF00u32, instant: false }))
+    let ex_out: [EntityEffectEx; 4] = [entity_effect_ex_empty(); 4]
+    let base_out: [EntityEffect; 4] = [entity_effect_empty(); 4]
+    provide { SimHost(s) } {
+        assert WorldWrite.entity_effect_ex(p.bits, poison, 100i32, 0u8, 0u8)
+        assert WorldWrite.player_effect(p.bits, speed, 100i32, 0u8, false, true)
+        assert WorldWrite.entity_effect_ex(p.bits, glow, 100i32, 0u8, 0u8)
+        assert WorldRead.entity_effects_ex(p, mut ex_out) == 3u32
+        assert ex_out[0u64].effect_hash == poison && ex_out[0u64].category == EFFECT_CAT_HARMFUL
+        assert ex_out[1u64].effect_hash == speed && ex_out[1u64].category == EFFECT_CAT_BENEFICIAL
+        assert ex_out[2u64].effect_hash == glow && ex_out[2u64].category == EFFECT_CAT_NEUTRAL
+        assert WorldRead.entity_effects(p, mut base_out) == 3u32
+        assert entity_effect_category_from_flags(base_out[0u64].flags) == .Some(EFFECT_CAT_HARMFUL)
+        assert entity_effect_category_from_flags(base_out[1u64].flags) == .Some(EFFECT_CAT_BENEFICIAL)
+        assert entity_effect_category_from_flags(base_out[2u64].flags) == .Some(EFFECT_CAT_NEUTRAL)
+    }
+}

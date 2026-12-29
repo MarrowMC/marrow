@@ -548,6 +548,12 @@ priv fn sim_apply_ei_effect_locked(
     let amp: i32 = amplifier.to_i32()
     let vis: u32 = sim_effect_apply_vis_flags(flags)
     let max_e: u64 = ENTITY_MAX_EFFECTS.to_u64()
+    let reg_cat: u8 = match sim_effect_info_locked(st, effect_hash) {
+        .Some(info) => info.category,
+        .None => EFFECT_CAT_NEUTRAL,
+    }
+    let reg_cat_flag_raw: u32 = entity_effect_category_flag(reg_cat)
+    let reg_cat_flag: u32 = if reg_cat_flag_raw != 0u32 { reg_cat_flag_raw } else { ENTITY_EFFECT_FLAG_NEUTRAL }
 
     // 1. Update st.ei.effects_ex (seeding from st.ei.effects only when no explicit effects_ex entry exists).
     let ex_list: Vec<EntityEffectEx> = Vec.new<EntityEffectEx>()
@@ -605,7 +611,7 @@ priv fn sim_apply_ei_effect_locked(
         i += 1u64
     }
     if !ex_found && duration_ticks > 0i32 && ex_list.len() < max_e {
-        ex_list.push(entity_effect_ex_new(effect_hash, amp, duration_ticks, EFFECT_CAT_NEUTRAL, vis, 0u64, 0u64))
+        ex_list.push(entity_effect_ex_new(effect_hash, amp, duration_ticks, reg_cat, vis, 0u64, 0u64))
         ex_changed = true
     }
     if ex_changed || (had_ex && ex_found && duration_ticks <= 0i32) {
@@ -644,7 +650,7 @@ priv fn sim_apply_ei_effect_locked(
                     || (amp == cur.amplifier && !cur_inf && duration_ticks >= cur.duration_ticks)
                 {
                     let cat_bit: u32 = cur.flags & ENTITY_EFFECT_FLAG_CATEGORY_MASK
-                    let eff_cat: u32 = if cat_bit != 0u32 { cat_bit } else { ENTITY_EFFECT_FLAG_NEUTRAL }
+                    let eff_cat: u32 = if cat_bit != 0u32 { cat_bit } else { reg_cat_flag }
                     base_list[i] = EntityEffect { effect_hash, amplifier: amp, duration_ticks, flags: vis | eff_cat }
                     base_changed = true
                 }
@@ -654,7 +660,7 @@ priv fn sim_apply_ei_effect_locked(
         i += 1u64
     }
     if !base_found && duration_ticks > 0i32 && base_list.len() < max_e {
-        base_list.push(EntityEffect { effect_hash, amplifier: amp, duration_ticks, flags: vis | ENTITY_EFFECT_FLAG_NEUTRAL })
+        base_list.push(EntityEffect { effect_hash, amplifier: amp, duration_ticks, flags: vis | reg_cat_flag })
         base_changed = true
     }
     if base_changed {
