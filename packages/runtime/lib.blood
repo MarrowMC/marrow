@@ -6500,6 +6500,17 @@ priv fn parse_bool_cfg(val: str) -> Option<bool> {
     }
 }
 
+/// Marks `slot_idx` (`0..1023`) dirty so the next `sync_bridge_mod_timings_dirty` copies its
+/// `last_us` and `traps` counters into `HostBridge.mods`.
+@budget(max_heap_allocs: 0)
+pub fn rt_mark_mod_timing_dirty(mut core: RuntimeCore, slot_idx: u64) {
+    if slot_idx < MAX_MOD_SLOTS.to_u64() {
+        let w: u64 = slot_idx >> 6u64
+        let b: u64 = slot_idx & 63u64
+        core.mod_timings_dirty[w] = core.mod_timings_dirty[w] | (1u64 << b)
+    }
+}
+
 /// Copies per-mod `last_us` timings and `traps` counts from `core.agent` into
 /// `bridge.mods` for all active entries without allocating or cloning `mod_ids`.
 @budget(max_heap_allocs: 0)
@@ -6514,6 +6525,55 @@ pub fn sync_bridge_mod_timings(core: RuntimeCore, mut bridge: HostBridge) {
             bridge.mods[i].traps = core.agent.traps.counts[idx]
         }
         i += 1u64
+    }
+}
+
+/// Copies `last_us` and `traps` only for slots marked in `core.mod_timings_dirty`, falling back to
+/// a full `sync_bridge_mod_timings` when `mod_timings_dirty_all` is set, `agent.traps.total_traps`
+/// changed, or `bridge.mods.len()` changed.
+@budget(max_heap_allocs: 0)
+pub fn sync_bridge_mod_timings_dirty(mut core: RuntimeCore, mut bridge: HostBridge) {
+    let count: u64 = bridge.mods.len()
+    if core.mod_timings_dirty_all
+        || core.mod_timings_total_traps != core.agent.traps.total_traps
+        || core.mod_timings_mods_len != count
+    {
+        sync_bridge_mod_timings(core, mut bridge)
+        core.mod_timings_dirty = [0u64; 16]
+        core.mod_timings_dirty_all = false
+        core.mod_timings_total_traps = core.agent.traps.total_traps
+        core.mod_timings_mods_len = count
+        return
+    }
+    let w: u64 = 0u64
+    while w < 16u64 {
+        let bits: u64 = core.mod_timings_dirty[w]
+        if bits != 0u64 {
+            core.mod_timings_dirty[w] = 0u64
+            let m: u64 = bits
+            while m != 0u64 {
+                let b: u64 = std.u64.trailing_zeros(m)
+                let idx: u64 = (w << 6u64) | b
+                let su: u32 = idx.to_u32()
+                if idx < count && bridge.mods[idx].slot == su {
+                    bridge.mods[idx].last_us = core.agent.mod_last_us[idx]
+                    bridge.mods[idx].traps = core.agent.traps.counts[idx]
+                } else {
+                    let i: u64 = 0u64
+                    while i < count {
+                        if bridge.mods[i].slot == su {
+                            bridge.mods[i].last_us = core.agent.mod_last_us[idx]
+                            bridge.mods[i].traps = core.agent.traps.counts[idx]
+                            i = count
+                        } else {
+                            i += 1u64
+                        }
+                    }
+                }
+                m = std.u64.clear_lowest(m)
+            }
+        }
+        w += 1u64
     }
 }
 
@@ -7760,6 +7820,7 @@ priv fn dispatch_dynamic_mods_mode(
                 core.loader.slots[li].last_us = dur_u32
                 if li < MAX_MOD_SLOTS.to_u64() {
                     core.agent.mod_last_us[li] = dur_u32
+                    rt_mark_mod_timing_dirty(mut core, li)
                 }
             }
             if trapped {
@@ -8310,6 +8371,7 @@ priv fn rt_dyn_finish_slot_boxed(
             core_sl[0u64].loader.slots[li].last_us = dur_u32
             if li < MAX_MOD_SLOTS.to_u64() {
                 core_sl[0u64].agent.mod_last_us[li] = dur_u32
+                rt_mark_mod_timing_dirty(mut core_sl[0u64], li)
             }
         }
     }
@@ -8763,6 +8825,7 @@ priv fn dispatch_dynamic_ext_mods_with(
                 core.loader.slots[li].last_us = dur_u32
                 if li < MAX_MOD_SLOTS.to_u64() {
                     core.agent.mod_last_us[li] = dur_u32
+                    rt_mark_mod_timing_dirty(mut core, li)
                 }
             }
             if trapped {
@@ -13551,7 +13614,7 @@ priv fn rt_dispatch_hud_pre(
                 }
             }
         }
-        sync_bridge_mod_timings(core, mut b_tm_sl67[0u64])
+        sync_bridge_mod_timings_dirty(mut core, mut b_tm_sl67[0u64])
         rt_box_put<HostBridge>(bh, move b_tm_bx67)
         if core.mvid.active && core.agent.rec.state != video.RecordState.Recording {
             mvid_finalize(mut core)
@@ -13819,7 +13882,7 @@ priv fn rt_dispatch_hud_post(
                 }
             }
         }
-        sync_bridge_mod_timings(core, mut b_tm_sl71[0u64])
+        sync_bridge_mod_timings_dirty(mut core, mut b_tm_sl71[0u64])
         rt_box_put<HostBridge>(bh, move b_tm_bx71)
 
         let need_font_warn: bool = if !ph.hud_hidden && uh != 0u64 {

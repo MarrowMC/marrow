@@ -2255,6 +2255,7 @@ priv fn ps_teardown_for_full_swap(mut core: RuntimeCore) needs { sys.SysC, RtC, 
         agent.clear_mod_quarantine(mut core.agent, ms)
         core.agent.mod_enabled[mi] = false
         core.agent.mod_last_us[mi] = 0u32
+        rt_mark_mod_timing_dirty(mut core, mi)
         ms += 1u32
     }
     agent.recompute_quarantined_count(mut core.agent.traps)
@@ -2842,6 +2843,7 @@ priv fn ps_abort_staging_reset(mut core: RuntimeCore) needs { sys.SysC, RtC } {
         agent.clear_mod_quarantine(mut core.agent, ms)
         core.agent.mod_enabled[mi] = false
         core.agent.mod_last_us[mi] = 0u32
+        rt_mark_mod_timing_dirty(mut core, mi)
         ms += 1u32
     }
     agent.recompute_quarantined_count(mut core.agent.traps)
@@ -3425,6 +3427,7 @@ priv fn ps_reset_mod_meta_slot(mut core: RuntimeCore, slot: u32) needs { RtC } {
     agent.clear_mod_quarantine(mut core.agent, slot)
     core.agent.mod_enabled[idx] = false
     core.agent.mod_last_us[idx] = 0u32
+    rt_mark_mod_timing_dirty(mut core, idx)
     agent.recompute_quarantined_count(mut core.agent.traps)
     let bh: u64 = bridge_handle()
     if bh != 0u64 {

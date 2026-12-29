@@ -2391,6 +2391,7 @@ pub fn record_mod_timing(
             dur
         }
         core.agent.mod_last_us[idx] = next
+        rt_mark_mod_timing_dirty(mut core, idx)
         diag.FrameProfiler.record_slot(mut core.agent.profiler, slot, dur)
         record_trace_span(mut core, t0_ns, t1_ns, slot.to_u16(), diag.TRACE_KIND_HOOK)
     }

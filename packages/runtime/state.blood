@@ -2094,6 +2094,14 @@ pub struct RuntimeCore {
     pub mod_health_loader_q: u32
     /// Snapshot of `agent.traps.quarantined_count` when `agent.active_mods` was last recounted.
     pub mod_health_agent_q: u32
+    /// Dirty bitset (1 bit per mod slot `0..1023`) for `agent.mod_last_us` updates pending copy into `HostBridge.mods`.
+    pub mod_timings_dirty: [u64; 16]
+    /// `true` when `sync_bridge_mod_timings_dirty` must perform a full `bridge.mods` sync.
+    pub mod_timings_dirty_all: bool
+    /// Snapshot of `agent.traps.total_traps` at the last `sync_bridge_mod_timings_dirty` or `sync_mod_tables`.
+    pub mod_timings_total_traps: u32
+    /// Snapshot of `bridge.mods.len()` at the last `sync_bridge_mod_timings_dirty` or `sync_mod_tables`.
+    pub mod_timings_mods_len: u64
     /// `true` when `active_dyn_slots` matches the current `loader.slots` table.
     pub active_dyn_slots_valid: bool
     /// 1024-bit mask of dynamic mod slots that emitted visible `UiLayer.Popover` nodes or rects on the last `HOOK_HUD_2D` pass.
@@ -3849,6 +3857,10 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         mod_health_subs_gen: 0u64,
         mod_health_loader_q: 0u32,
         mod_health_agent_q: 0u32,
+        mod_timings_dirty: [0u64; 16],
+        mod_timings_dirty_all: true,
+        mod_timings_total_traps: 0u32,
+        mod_timings_mods_len: 0u64,
         active_dyn_slots_valid: false,
         hud_popover_slots: [0u64; 16],
         hud_focus_slot: NO_ACTIVE_MOD_SLOT,
@@ -12285,6 +12297,10 @@ pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
         core.agent.mod_ids.push(bridge.mods[i].id.clone())
         i += 1u64
     }
+    core.mod_timings_dirty = [0u64; 16]
+    core.mod_timings_dirty_all = false
+    core.mod_timings_total_traps = core.agent.traps.total_traps
+    core.mod_timings_mods_len = bridge.mods.len()
     loader_rebuild_hook_subscribers(mut core.loader)
     core.mod_health_subs_gen = core.loader.hook_subs_gen
     if (core.loader.active_ext_hooks_mask & wire.EXT_HOOK_SCREENSHOT_SAVED) != 0u64 {
