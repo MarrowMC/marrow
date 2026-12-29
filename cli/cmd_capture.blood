@@ -39,7 +39,7 @@ priv const CAPTURE_MAX_STEPS: u64 = 256u64
 priv const CAPTURE_MAX_TOKEN_LEN: u64 = 128u64
 priv const CAPTURE_DEFAULT_TIMEOUT_MS: u32 = 15000u32
 priv const CAPTURE_WAIT_TIMEOUT_MS: u32 = 30000u32
-priv const CAPTURE_SHOT_MAX_RESP: u64 = 16777216u64
+priv const CAPTURE_SHOT_MAX_RESP: u64 = CLI_SCREENSHOT_MAX_RESP_BYTES
 priv const CAPTURE_TEXT_MAX_RESP: u64 = 1048576u64
 
 /// Media format produced by a single capture plan entry.

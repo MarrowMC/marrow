@@ -51,7 +51,7 @@ pub const MC_DRIVER_QUIT_WAIT_MS: u64 = 20_000u64
 priv const MC_DRIVER_USAGE: str = "usage: marrow mc-driver [--mc <26.4.1>] [--versions <list>] [--scenario <path>]... [--scenario-dir <dir>] [--prism <dir> | --marrow-games <dir>] [--world <dir>] [--clot <path>]... [--dll <path>] [--agent-jar <path>] [--agent-port <0..65535>] [--mvmap <path>] [--mcpt <path>] [--shaderpacks <dir>] [--audio-wav <path>] [--java <path>] [--out-dir <dir>] [--contact-sheet <path>] [--strict-input] [--strict-logs] [--fail-fast] [--width <u32>] [--height <u32>] [--timeout-sec <u32>] [--threshold <f64>] [--headless|--no-headless] [--update-snapshots] [--require-runtime] [--keep-gamedir] [--dry-run] [--json] [-h|--help]"
 
 priv const MC_DRIVER_HTTP_TEXT_MAX: u64 = 2_097_152u64
-priv const MC_DRIVER_HTTP_SHOT_MAX: u64 = 16_777_216u64
+priv const MC_DRIVER_HTTP_SHOT_MAX: u64 = CLI_SCREENSHOT_MAX_RESP_BYTES
 priv const MC_DRIVER_POLL_MS: i64 = 100i64
 
 /// The game log is read on every this many polls while the world loads.

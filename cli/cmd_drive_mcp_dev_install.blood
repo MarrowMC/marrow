@@ -1680,7 +1680,7 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
         }
     } else if is_shot_verb {
         is_shot = true
-        max_resp = 16777216u64
+        max_resp = CLI_SCREENSHOT_MAX_RESP_BYTES
         timeout_ms = if timeout_ms < 10000u32 { 10000u32 } else { timeout_ms }
         match out_opt {
             .Some(op) => {
@@ -6822,7 +6822,7 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
         }
     } else if tname == "mc_screenshot" {
         is_img = true
-        max_resp = 16777216u64
+        max_resp = CLI_SCREENSHOT_MAX_RESP_BYTES
         timeout_ms = 10000u32
         path = match mcp_build_screenshot_path(args_raw) {
             .Ok { value } => move value,

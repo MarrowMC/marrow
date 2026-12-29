@@ -3109,6 +3109,60 @@ priv fn parse_strict_http_response(raw: [u8]) -> Result<HttpResp, str> {
     .Ok(HttpResp { status: status, body: move out })
 }
 
+/// Maximum encoded PNG screenshot body bytes supported by the agent runtime (32 MiB).
+pub const CLI_SCREENSHOT_MAX_BODY_BYTES: u64 = 33_554_432u64
+/// Header headroom reserved above `CLI_SCREENSHOT_MAX_BODY_BYTES` for local HTTP responses (16 KiB).
+pub const CLI_SCREENSHOT_HTTP_HDR_HEADROOM: u64 = 16_384u64
+/// Shared bounded HTTP response buffer size for screenshot callers (32 MiB body + 16 KiB headers).
+pub const CLI_SCREENSHOT_MAX_RESP_BYTES: u64 = CLI_SCREENSHOT_MAX_BODY_BYTES + CLI_SCREENSHOT_HTTP_HDR_HEADROOM
+
+priv fn cli_http_peek_content_length(prefix: [u8]) -> Option<(u64, u64)> {
+    let scan_len: u64 = if prefix.len() > CLI_SCREENSHOT_HTTP_HDR_HEADROOM { CLI_SCREENSHOT_HTTP_HDR_HEADROOM } else { prefix.len() }
+    let slice: [u8] = prefix[0u64..scan_len]
+    let .Some((hdr_end, body_start)) = cli_http_find_crlf_end(slice) else {
+        return .None
+    }
+    let head: [u8] = slice[0u64..hdr_end]
+    let n: u64 = head.len()
+    let pos: u64 = 0u64
+    let line_idx: u64 = 0u64
+    while pos <= n {
+        let end: u64 = pos
+        while end < n && head[end] != 13u8 && head[end] != 10u8 {
+            end += 1u64
+        }
+        let line: [u8] = head[pos..end]
+        if end + 1u64 < n && head[end] == 13u8 && head[end + 1u64] == 10u8 {
+            pos = end + 2u64
+        } else {
+            pos = n + 1u64
+        }
+        if line_idx > 0u64 {
+            let colon: u64 = 0u64
+            while colon < line.len() && line[colon] != ':' {
+                colon += 1u64
+            }
+            if colon > 0u64 && colon < line.len() && cli_ascii_eq_ci_bytes(line[0u64..colon], "content-length") {
+                let val: [u8] = cli_http_trim_ows(line[(colon + 1u64)..line.len()])
+                if cli_http_parse_dec_u64(val) is .Some(cl) {
+                    return .Some((body_start, cl))
+                }
+            }
+        }
+        line_idx += 1u64
+    }
+    .None
+}
+
+priv fn cli_format_http_err_minus5(rbuf: [u8], cap: u64, port: u32) -> str {
+    if cli_http_peek_content_length(rbuf) is .Some((body_start, cl)) {
+        if cl > cap || body_start > cap - cl {
+            return "HTTP response from 127.0.0.1:${port} exceeds client limit of ${cap} bytes (declared Content-Length ${cl}; request a smaller region)"
+        }
+    }
+    "HTTP response from 127.0.0.1:${port} was malformed or exceeded client limit of ${cap} bytes (local HTTP error -5)"
+}
+
 priv fn http_local_request_strict(
     spec: LocalHttpRequest,
     max_resp: u64,
@@ -3130,6 +3184,8 @@ priv fn http_local_request_strict(
             return .Err("failed to send HTTP request to 127.0.0.1:${port}")
         } else if got == -4i32 {
             return .Err("timed out waiting for response from 127.0.0.1:${port}")
+        } else if got == -5i32 {
+            return .Err(cli_format_http_err_minus5(rbuf.view_of(), cap, port))
         }
         return .Err("local HTTP error ${got}")
     }
@@ -3138,6 +3194,38 @@ priv fn http_local_request_strict(
         return .Err("malformed HTTP response length")
     }
     parse_strict_http_response(rbuf.view_of()[0u64..got_u])
+}
+
+test "cli_issue_3331_screenshot_http_budget_and_oversize_error" {
+    // Shared screenshot budget covers the full 32 MiB runtime PNG body plus 16 KiB header headroom.
+    assert CLI_SCREENSHOT_MAX_BODY_BYTES == 33_554_432u64
+    assert CLI_SCREENSHOT_MAX_RESP_BYTES == 33_554_432u64 + 16_384u64
+    assert E2E_SHOT_MAX_RESP == CLI_SCREENSHOT_MAX_RESP_BYTES
+    assert CAPTURE_SHOT_MAX_RESP == CLI_SCREENSHOT_MAX_RESP_BYTES
+    assert MC_DRIVER_HTTP_SHOT_MAX == CLI_SCREENSHOT_MAX_RESP_BYTES
+
+    match parse_drive_args(["drive", "shot", "-o", "out.png"], ".") {
+        .Ok { value } => assert value.max_resp == CLI_SCREENSHOT_MAX_RESP_BYTES,
+        .Err { .. } => assert false,
+    }
+    match mcp_build_tool_request("mc_screenshot", "{}") {
+        .Ok { value } => assert value.max_resp == CLI_SCREENSHOT_MAX_RESP_BYTES,
+        .Err { .. } => assert false,
+    }
+
+    // -5 error formatting preserves declared Content-Length when headers show an oversize response.
+    let hdr_over: [u8] = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 40000000\r\n\r\n"
+    let msg_over: str = cli_format_http_err_minus5(hdr_over, CLI_SCREENSHOT_MAX_RESP_BYTES, 40100u32)
+    assert msg_over.contains("exceeds client limit of 33570816 bytes")
+    assert msg_over.contains("Content-Length 40000000")
+    assert msg_over.contains("smaller region")
+
+    // Exact 32 MiB body fits inside CLI_SCREENSHOT_MAX_RESP_BYTES; header overflow is detected when cap is tight.
+    let hdr_32: [u8] = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 33554432\r\n\r\n"
+    let msg_tight: str = cli_format_http_err_minus5(hdr_32, 33_554_432u64, 40100u32)
+    assert msg_tight.contains("Content-Length 33554432")
+    let msg_bad: str = cli_format_http_err_minus5("NOT HTTP", 4096u64, 40100u32)
+    assert msg_bad.contains("malformed or exceeded client limit") && msg_bad.contains("-5")
 }
 
 test "util_http_framing_paths_and_hex_parsing" {

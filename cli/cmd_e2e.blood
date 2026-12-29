@@ -35,7 +35,7 @@ pub const E2E_MAX_CMD_BYTES: u64 = 4096u64
 pub const E2E_TEXT_MAX_RESP: u64 = 2_097_152u64
 
 /// Default maximum HTTP response size in bytes for PNG screenshot responses.
-pub const E2E_SHOT_MAX_RESP: u64 = 16_777_216u64
+pub const E2E_SHOT_MAX_RESP: u64 = CLI_SCREENSHOT_MAX_RESP_BYTES
 
 /// Default BT.601 luma ceiling (`0..=255`) at or below which a pixel counts as dark.
 pub const E2E_DARK_LUMA_THRESHOLD: u32 = 8u32
@@ -7191,6 +7191,8 @@ priv fn e2e_http_send_bytes(
             return .Err("failed to send HTTP request to 127.0.0.1:${port}")
         } else if got == -4i32 {
             return .Err("timed out waiting for response from 127.0.0.1:${port}")
+        } else if got == -5i32 {
+            return .Err(cli_format_http_err_minus5(rbuf.view_of(), cap, port))
         }
         return .Err("local HTTP error ${got}")
     }
