@@ -489,7 +489,9 @@ priv fn sim_job_submit_in(mut js: SimJobState, mod_slot: u16, kind: u32, priorit
     if u.queued >= JOB_MAX_QUEUED_PER_MOD.to_u64() {
         return 0u64
     }
-    if u.done + u.unclaimed >= JOB_MAX_RETAINED_PER_MOD.to_u64() {
+    // Reserve a completion slot on admission for every queued and running job so
+    // overlapping completions or cancellations cannot exceed JOB_MAX_RETAINED_PER_MOD.
+    if u.queued + u.running + u.done + u.unclaimed >= JOB_MAX_RETAINED_PER_MOD.to_u64() {
         return 0u64
     }
     if in_len > js.budget_bytes || u.bytes > js.budget_bytes - in_len {

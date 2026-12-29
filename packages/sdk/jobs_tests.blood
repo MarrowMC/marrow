@@ -570,3 +570,50 @@ test "sdk_jobs_simhost_isolates_active_mod_slots" {
         assert Core.job_cancel(0u64)
     }
 }
+
+test "sdk_jobs_simhost_reserves_retention_for_inflight_jobs" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        let i: u32 = 0u32
+        while i < JOB_MAX_RETAINED_PER_MOD - 1u32 {
+            let id: u64 = Core.job_submit(1u32, 0u8, 0u32, "")
+            assert id != 0u64 && sim_complete_job(s, id, JOB_STATUS_OK, "", 1u32)
+            i += 1u32
+        }
+
+        // One slot left: first submission succeeds, overlapping queued submission is rejected.
+        let a: u64 = Core.job_submit(1u32, 0u8, 0u32, "")
+        assert a != 0u64
+        assert Core.job_submit(1u32, 0u8, 0u32, "") == 0u64
+
+        // Moving `a` to running keeps its completion slot reserved.
+        let .Some(popped) = sim_pop_queued_job(s) else { assert false; return }
+        assert popped.id == a
+        assert Core.job_submit(1u32, 0u8, 0u32, "") == 0u64
+
+        // Another mod slot is unaffected by slot 0's retention cap.
+        sim_set_active_mod_slot(s, 1u16)
+        let other: u64 = Core.job_submit(2u32, 0u8, 0u32, "")
+        assert other != 0u64
+        assert Core.job_cancel(0u64)
+        sim_set_active_mod_slot(s, 0u16)
+
+        // Completing `a` hits JOB_MAX_RETAINED_PER_MOD exactly without exceeding it.
+        assert sim_complete_job(s, a, JOB_STATUS_OK, "", 1u32)
+        assert Core.job_stats().mod_done == JOB_MAX_RETAINED_PER_MOD
+        assert Core.job_submit(1u32, 0u8, 0u32, "") == 0u64
+
+        // Polling one empty-output record frees one slot; cancelling the new job stays at the cap.
+        let one: [JobDone; 1] = [job_done_empty(); 1]
+        assert Core.job_poll(mut one) == 1u32
+        assert Core.job_stats().mod_done == JOB_MAX_RETAINED_PER_MOD - 1u32
+        let b: u64 = Core.job_submit(1u32, 0u8, 0u32, "")
+        assert b != 0u64
+        assert Core.job_submit(1u32, 0u8, 0u32, "") == 0u64
+        assert Core.job_cancel(b)
+        assert Core.job_stats().mod_done == JOB_MAX_RETAINED_PER_MOD
+        assert Core.job_cancel(0u64)
+    }
+}
