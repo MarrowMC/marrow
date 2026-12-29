@@ -7066,35 +7066,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return 0u32
         }
         if vol <= 64u64 {
-            let (tmp, cnt): ([u32; 64], u32) = std.sync.Shared.with_mutex<SimState, ([u32; 64], u32)>(
-                s,
-                |mut st: SimState| -> ([u32; 64], u32) {
-                    let buf: [u32; 64] = [BLOCK_UNLOADED; 64]
-                    let c: u32 = sim_get_blocks_locked(st, dim, x, y, z, size_x, size_y, size_z, mut buf[0u64..vol])
-                    (buf, c)
-                },
-            )
-            let i: u64 = 0u64
-            while i < cnt.to_u64() {
-                out[i] = tmp[i]
-                i += 1u64
-            }
-            return cnt
+            return sim_get_blocks_copy_64(s, dim, x, y, z, size_x, size_y, size_z, vol, mut out)
         }
-        let (tmp, cnt): (Vec<u32>, u32) = std.sync.Shared.with_mutex<SimState, (Vec<u32>, u32)>(
-            s,
-            |mut st: SimState| -> (Vec<u32>, u32) {
-                let buf: Vec<u32> = Vec.filled<u32>(vol, BLOCK_UNLOADED)
-                let c: u32 = sim_get_blocks_locked(st, dim, x, y, z, size_x, size_y, size_z, mut buf.view_of_mut())
-                (buf, c)
-            },
-        )
-        let i: u64 = 0u64
-        while i < cnt.to_u64() {
-            out[i] = tmp[i]
-            i += 1u64
+        if vol <= 256u64 {
+            return sim_get_blocks_copy_256(s, dim, x, y, z, size_x, size_y, size_z, vol, mut out)
         }
-        cnt
+        if vol <= 1024u64 {
+            return sim_get_blocks_copy_1024(s, dim, x, y, z, size_x, size_y, size_z, vol, mut out)
+        }
+        sim_get_blocks_copy_chunked_4096(s, dim, x, y, z, size_x, size_y, size_z, vol, mut out)
     }
     fn senses(player_id: u32) -> Option<Senses> {
         std.sync.Shared.with_mutex<SimState, Option<Senses>>(s, |mut st: SimState| -> Option<Senses> {

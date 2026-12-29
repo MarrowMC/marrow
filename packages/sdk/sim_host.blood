@@ -7053,6 +7053,7 @@ pub fn sim_block_break_ticks_locked(
 /// or an active plain/ticking chunk ticket) and Y coordinates outside `dim`'s configured
 /// `WorldInfo` bounds (default `-64..=319` when unconfigured or `height <= 0`), or coordinates
 /// overflowing `i32`, yield `BLOCK_UNLOADED`.
+@budget(max_heap_allocs: 0)
 pub fn sim_get_blocks_locked(
     st: SimState,
     dim: i32,
@@ -7067,6 +7068,35 @@ pub fn sim_get_blocks_locked(
     if size_x == 0u32 || size_y == 0u32 || size_z == 0u32 {
         return 0u32
     }
+    let xz: u64 = size_x.to_u64() * size_z.to_u64()
+    if xz > 0xFFFF_FFFFu64 / size_y.to_u64() {
+        return 0u32
+    }
+    let vol: u64 = xz * size_y.to_u64()
+    if vol > out.len() {
+        return 0u32
+    }
+    sim_get_blocks_range_locked(st, dim, x, y, z, size_x, size_y, size_z, 0u64, mut out[0u64..vol])
+}
+
+/// Fills `out` with up to `out.len()` consecutive cells of the `size_x * size_y * size_z` volume
+/// starting at linear X-fastest, then Z, then Y index `start` (zero heap allocations).
+@budget(max_heap_allocs: 0)
+priv fn sim_get_blocks_range_locked(
+    st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    size_x: u32,
+    size_y: u32,
+    size_z: u32,
+    start: u64,
+    mut out: [u32],
+) -> u32 {
+    if size_x == 0u32 || size_y == 0u32 || size_z == 0u32 {
+        return 0u32
+    }
     let sx_u: u64 = size_x.to_u64()
     let sy_u: u64 = size_y.to_u64()
     let sz_u: u64 = size_z.to_u64()
@@ -7075,19 +7105,21 @@ pub fn sim_get_blocks_locked(
         return 0u32
     }
     let vol: u64 = xz * sy_u
-    if vol > out.len() {
+    if start >= vol || out.len() == 0u64 {
         return 0u32
     }
+    let rem_vol: u64 = vol - start
+    let count: u64 = if out.len() < rem_vol { out.len() } else { rem_vol }
     let dim_idx: Option<u64> = find_dim_idx(st, dim)
     let has_any_ticket: bool = !st.block_policy.chunk_tickets.is_empty()
         || !st.block_policy.ticking_chunk_tickets.is_empty()
     if dim_idx.is_none() && !has_any_ticket {
         let i: u64 = 0u64
-        while i < vol {
+        while i < count {
             out[i] = BLOCK_UNLOADED
             i += 1u64
         }
-        return vol.to_u32()
+        return count.to_u32()
     }
     let i32_max: i64 = 2_147_483_647i64
     let (b_min_y, b_max_y) = sim_dim_y_bounds_locked(st, dim)
@@ -7100,17 +7132,18 @@ pub fn sim_get_blocks_locked(
     let cached_cx: i32 = 0i32
     let cached_cz: i32 = 0i32
     let cached_loaded: bool = false
+    let dy: u64 = start / xz
+    let rem_xz: u64 = start % xz
+    let dz: u64 = rem_xz / sx_u
+    let dx: u64 = rem_xz % sx_u
     let pos: u64 = 0u64
-    let dy: u64 = 0u64
-    while dy < sy_u {
+    while dy < sy_u && pos < count {
         let wy: i64 = y0 + dy.to_i64()
         let y_ok: bool = wy >= min_y && wy <= max_y
-        let dz: u64 = 0u64
-        while dz < sz_u {
+        while dz < sz_u && pos < count {
             let wz: i64 = z0 + dz.to_i64()
             let yz_ok: bool = y_ok && wz <= i32_max
-            let dx: u64 = 0u64
-            while dx < sx_u {
+            while dx < sx_u && pos < count {
                 let wx: i64 = x0 + dx.to_i64()
                 if !yz_ok || wx > i32_max {
                     out[pos] = BLOCK_UNLOADED
@@ -7138,11 +7171,119 @@ pub fn sim_get_blocks_locked(
                 pos += 1u64
                 dx += 1u64
             }
+            dx = 0u64
             dz += 1u64
         }
+        dz = 0u64
         dy += 1u64
     }
-    vol.to_u32()
+    pos.to_u32()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_get_blocks_copy_64(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32, x: i32, y: i32, z: i32,
+    size_x: u32, size_y: u32, size_z: u32,
+    vol: u64, mut out: [u32],
+) -> u32 {
+    let (tmp, cnt): ([u32; 64], u32) = std.sync.Shared.with_mutex<SimState, ([u32; 64], u32)>(
+        s,
+        |mut st: SimState| -> ([u32; 64], u32) {
+            let buf: [u32; 64] = [BLOCK_UNLOADED; 64]
+            let c: u32 = sim_get_blocks_range_locked(st, dim, x, y, z, size_x, size_y, size_z, 0u64, mut buf[0u64..vol])
+            (buf, c)
+        },
+    )
+    let n: u64 = cnt.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = tmp[i]
+        i += 1u64
+    }
+    cnt
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_get_blocks_copy_256(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32, x: i32, y: i32, z: i32,
+    size_x: u32, size_y: u32, size_z: u32,
+    vol: u64, mut out: [u32],
+) -> u32 {
+    let (tmp, cnt): ([u32; 256], u32) = std.sync.Shared.with_mutex<SimState, ([u32; 256], u32)>(
+        s,
+        |mut st: SimState| -> ([u32; 256], u32) {
+            let buf: [u32; 256] = [BLOCK_UNLOADED; 256]
+            let c: u32 = sim_get_blocks_range_locked(st, dim, x, y, z, size_x, size_y, size_z, 0u64, mut buf[0u64..vol])
+            (buf, c)
+        },
+    )
+    let n: u64 = cnt.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = tmp[i]
+        i += 1u64
+    }
+    cnt
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_get_blocks_copy_1024(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32, x: i32, y: i32, z: i32,
+    size_x: u32, size_y: u32, size_z: u32,
+    vol: u64, mut out: [u32],
+) -> u32 {
+    let (tmp, cnt): ([u32; 1024], u32) = std.sync.Shared.with_mutex<SimState, ([u32; 1024], u32)>(
+        s,
+        |mut st: SimState| -> ([u32; 1024], u32) {
+            let buf: [u32; 1024] = [BLOCK_UNLOADED; 1024]
+            let c: u32 = sim_get_blocks_range_locked(st, dim, x, y, z, size_x, size_y, size_z, 0u64, mut buf[0u64..vol])
+            (buf, c)
+        },
+    )
+    let n: u64 = cnt.to_u64()
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = tmp[i]
+        i += 1u64
+    }
+    cnt
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_get_blocks_copy_chunked_4096(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32, x: i32, y: i32, z: i32,
+    size_x: u32, size_y: u32, size_z: u32,
+    vol: u64, mut out: [u32],
+) -> u32 {
+    let done: u64 = 0u64
+    while done < vol {
+        let rem: u64 = vol - done
+        let take: u64 = if rem < 4096u64 { rem } else { 4096u64 }
+        let start: u64 = done
+        let (tmp, cnt): ([u32; 4096], u32) = std.sync.Shared.with_mutex<SimState, ([u32; 4096], u32)>(
+            s,
+            |mut st: SimState| -> ([u32; 4096], u32) {
+                let buf: [u32; 4096] = [BLOCK_UNLOADED; 4096]
+                let c: u32 = sim_get_blocks_range_locked(st, dim, x, y, z, size_x, size_y, size_z, start, mut buf[0u64..take])
+                (buf, c)
+            },
+        )
+        let n: u64 = cnt.to_u64()
+        if n == 0u64 {
+            break
+        }
+        let i: u64 = 0u64
+        while i < n {
+            out[done + i] = tmp[i]
+            i += 1u64
+        }
+        done += n
+    }
+    done.to_u32()
 }
 
 /// Simulated item-stack metadata stored in `SimState` for `WorldRead.player_item_*` and `Ui.menu_item_*`.

@@ -1209,3 +1209,71 @@ test "issue_2599_sim_net_unread_channel_expiry" {
         assert Net.recv(71u64, mut out) == .Some((20u32, 1u32)) && out[0u64] == 2u8
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn sc_3478_get_blocks_zero_alloc(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32, x: i32, y: i32, z: i32,
+    sx: u32, sy: u32, sz: u32,
+    mut out: [u32],
+) -> u32 {
+    provide { SimHost(s) } {
+        WorldRead.get_blocks(dim, x, y, z, sx, sy, sz, mut out)
+    }
+}
+
+test "issue_3478_sim_get_blocks_zero_alloc_above_64_cells" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    provide { SimHost(s) } {
+        WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, 11u32)
+        WorldWrite.set_block(0i32, 3i32, 65i32, 2i32, 22u32)
+        WorldWrite.set_block(0i32, 15i32, 79i32, 15i32, 33u32)
+        WorldWrite.set_block(0i32, 7i32, 85i32, 9i32, 44u32)
+    }
+
+    // All tiers (<=64, <=256, <=1024, <=4096, and >4096 multi-chunk) run with zero heap allocations.
+    let buf: Vec<u32> = Vec.filled<u32>(8192u64, 0xDEADu32)
+    let xs: [u32; 7] = [8u32, 13u32, 9u32, 15u32, 16u32, 15u32, 16u32]
+    let ys: [u32; 7] = [1u32, 1u32, 1u32, 1u32, 4u32, 8u32, 16u32]
+    let zs: [u32; 7] = [8u32, 5u32, 9u32, 15u32, 16u32, 15u32, 16u32]
+    let a0: u64 = std.perf.heap_allocs()
+    let b0: u64 = std.perf.heap_bytes()
+    for i in 0u64..7u64 {
+        let sx: u32 = xs[i]
+        let sy: u32 = ys[i]
+        let sz: u32 = zs[i]
+        let n: u32 = sx * sy * sz
+        assert sc_3478_get_blocks_zero_alloc(s, 0i32, 0i32, 64i32, 0i32, sx, sy, sz, mut buf.view_of_mut()) == n
+        assert buf[0u64] == 11u32
+    }
+    // Verify X-fastest, then Z, then Y ordering on the 16x16x16 read.
+    assert buf[(1u64 * 256u64) + (2u64 * 16u64) + 3u64] == 22u32
+    assert buf[4095u64] == 33u32
+
+    // Multi-chunk >4096 read (16x32x16 = 8,192 cells) spanning two 4,096-cell stack chunks,
+    // plus crossing into an unloaded neighbor chunk (x = 16) in a 17x1x5 = 85-cell read.
+    assert sc_3478_get_blocks_zero_alloc(s, 0i32, 0i32, 64i32, 0i32, 16u32, 32u32, 16u32, mut buf.view_of_mut()) == 8192u32
+    assert buf[0u64] == 11u32
+    assert buf[4095u64] == 33u32
+    assert buf[(21u64 * 256u64) + (9u64 * 16u64) + 7u64] == 44u32
+    assert buf[8191u64] == 0u32
+
+    // Non-multiple-of-4096 boundary across a chunk boundary (17x17x17 = 4,913 cells; x=16 and z=16 unloaded).
+    assert sc_3478_get_blocks_zero_alloc(s, 0i32, 0i32, 64i32, 0i32, 17u32, 17u32, 17u32, mut buf.view_of_mut()) == 4913u32
+    assert buf[0u64] == 11u32
+    assert buf[16u64] == BLOCK_UNLOADED
+    assert buf[16u64 * 17u64] == BLOCK_UNLOADED
+    assert buf[(15u64 * 289u64) + (15u64 * 17u64) + 15u64] == 33u32
+    assert buf[4912u64] == BLOCK_UNLOADED
+
+    // Short output slice, zero extent, and u32 overflow return 0 without allocating.
+    let short: [u32; 64] = [0u32; 64]
+    assert sc_3478_get_blocks_zero_alloc(s, 0i32, 0i32, 64i32, 0i32, 13u32, 1u32, 5u32, mut short) == 0u32
+    assert sc_3478_get_blocks_zero_alloc(s, 0i32, 0i32, 64i32, 0i32, 0u32, 1u32, 1u32, mut short) == 0u32
+    assert sc_3478_get_blocks_zero_alloc(s, 0i32, 0i32, 64i32, 0i32, 65536u32, 65536u32, 2u32, mut short) == 0u32
+
+    assert std.perf.heap_allocs() == a0
+    assert std.perf.heap_bytes() == b0
+}
