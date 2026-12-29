@@ -842,6 +842,10 @@ pub fn sim_player_ender_chest_transfer_locked(
     if slot != STORAGE_SLOT_ANY && slot.to_u32() >= ENDER_CHEST_SLOTS {
         return fail
     }
+    let .Some(pidx) = find_player_idx(st, player_id) else { return fail }
+    if !sim_player_inv_eligible_locked(st, pidx) {
+        return fail
+    }
     let ec_idx: Option<u64> = .None
     let i: u64 = 0u64
     while i < st.player_ops.ender_chests.len() {

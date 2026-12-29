@@ -37,6 +37,7 @@ test "automation_ops_codecs_and_simhost" {
     assert res_out == res_in && ov_out[0u64] == milk
 
     let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let _p7: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
     let empty_ec: [ContainerSlot; 0] = []
     assert sim_set_player_ender_chest(s, 7u32, empty_ec) == 1u64
     sim_set_fluid_block(s, water_h, 80u32, wbucket_h)
@@ -587,5 +588,80 @@ test "sim_advance_tick_moves_the_clock_and_carriers_together" {
         assert WorldRead.world_info(0i32) is .Some(w) && w.game_time == 105i64 && w.day_time == 45i64 && w.rain == 0.5f32
         assert WorldRead.world_info(-1i32) is .Some(n) && n.game_time == 105i64 && n.day_time == 0i64
         assert WorldRead.entity_get(cow) is .Some(e) && e.pos.x == 5.0f64
+    }
+}
+
+test "issue_2417_ender_chest_transfer_rejects_ineligible_players" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let emerald_h: u64 = std.hash.xxh64("minecraft:emerald", 0u64)
+    let pos: Vec3d = Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+    let empty_ec: [ContainerSlot; 0] = []
+
+    // Seeded chest without a player record fails closed on preview and commit.
+    assert sim_set_player_ender_chest(s, 9u32, empty_ec) == 1u64
+    provide { SimHost(s) } {
+        assert WorldWrite.player_ender_chest_transfer(9u32, 0u16, emerald_h, 0u32, 3i64, 0u16, true).moved == 0i64
+        assert WorldWrite.player_ender_chest_transfer(9u32, 0u16, emerald_h, 0u32, 3i64, 0u16, false).moved == 0i64
+        assert WorldRead.player_ender_chest_revision(9u32) == 1u64
+    }
+
+    // Live survival player deposits 5 emeralds (revision 1 -> 2).
+    let peid: ai.EntityId = sim_add_player(s, 7u32, 0i32, pos)
+    assert sim_set_player_ender_chest(s, 7u32, empty_ec) == 1u64
+    provide { SimHost(s) } {
+        assert WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, 5i64, 0u16, false).moved == 5i64
+        assert WorldRead.player_ender_chest_revision(7u32) == 2u64
+    }
+
+    // Spectator fails closed for preview and commit in both directions.
+    let spec: PlayerVitals = player_vitals_empty()
+    spec.health = 20.0f32
+    spec.game_mode = GAME_MODE_SPECTATOR
+    sim_set_player_vitals(s, 7u32, .Some(spec))
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_give(7u32, emerald_h, 0u32, 1u32)
+        let sim_in: TransferResult = WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, 3i64, 0u16, true)
+        assert sim_in.moved == 0i64 && sim_in.remaining == 3i64 && sim_in.simulated
+        let com_in: TransferResult = WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, 3i64, 0u16, false)
+        assert com_in.moved == 0i64 && com_in.remaining == 3i64 && !com_in.simulated
+        let sim_out: TransferResult = WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, -3i64, 0u16, true)
+        assert sim_out.moved == 0i64 && sim_out.remaining == -3i64 && sim_out.simulated
+        let com_out: TransferResult = WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, -3i64, 0u16, false)
+        assert com_out.moved == 0i64 && com_out.remaining == -3i64 && !com_out.simulated
+        assert WorldRead.player_ender_chest_revision(7u32) == 2u64
+    }
+
+    // Dead player (PLAYER_FLAG_DEAD and hp <= 0) also fails closed.
+    let dead_v: PlayerVitals = player_vitals_empty()
+    dead_v.health = 20.0f32
+    dead_v.game_mode = GAME_MODE_SURVIVAL
+    dead_v.flags = PLAYER_FLAG_DEAD
+    sim_set_player_vitals(s, 7u32, .Some(dead_v))
+    provide { SimHost(s) } {
+        assert WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, 2i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, -2i64, 0u16, false).moved == 0i64
+        assert WorldRead.player_ender_chest_revision(7u32) == 2u64
+    }
+    sim_set_player_vitals(s, 7u32, .None)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 0.0f32
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, 2i64, 0u16, false).moved == 0i64
+        assert WorldRead.player_ender_chest_revision(7u32) == 2u64
+    }
+
+    // Restored survival player can transfer again, then despawned backing entity fails closed.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players[0u64].hp = 20.0f32
+    })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, -2i64, 0u16, false).moved == -2i64
+        assert WorldRead.player_ender_chest_revision(7u32) == 3u64
+        assert WorldWrite.entity_despawn(peid)
+        assert WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, 1i64, 0u16, false).moved == 0i64
+        assert WorldWrite.player_ender_chest_transfer(7u32, 0u16, emerald_h, 0u32, -1i64, 0u16, false).moved == 0i64
+        assert WorldRead.player_ender_chest_revision(7u32) == 3u64
     }
 }
