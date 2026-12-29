@@ -20516,12 +20516,16 @@ public final class HostCoreRuntimeTest {
             check(Arrays.equals(full, deduped), "i3609: deduplicated graph fits exact budget byte-for-byte");
 
             // 16 MiB publication cap stops early while 2-arg 64 MiB default still encodes.
-            long[] opts64 = new long[64];
-            for (int i = 0; i < 64; i++) opts64[i] = 10_000L + i;
-            long[][] in8 = new long[8][];
-            Arrays.fill(in8, opts64);
+            // Use distinct per-slot ordered spans so #3725 span sharing does not collapse the graph.
             ArrayList<HostCoreRuntime.ExportedRecipe> big = new ArrayList<>(2048);
             for (int i = 0; i < 2048; i++) {
+                long[][] in8 = new long[8][64];
+                for (int s = 0; s < 8; s++) {
+                    for (int k = 0; k < 64; k++) {
+                        in8[s][k] = 10_000L + k;
+                    }
+                    in8[s][0] = 1_000_000L + (long) i * 8L + s;
+                }
                 big.add(new HostCoreRuntime.ExportedRecipe(
                     100_000L + i, typeH, 1, 0, 0, 0, 0f, in8, null, 500_000L + i, 1));
             }
@@ -20560,7 +20564,7 @@ public final class HostCoreRuntimeTest {
                 byte[] bClean = HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(rClean));
                 byte[] bNoisy = HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(rNoisy));
                 check(Arrays.equals(bClean, bNoisy), "i3610: shapeless exact parity n=" + n);
-                checkEq(n * 2, HostCallCodec.getLe32(bNoisy, 16), "i3610: atom count n=" + n);
+                checkEq(n, HostCallCodec.getLe32(bNoisy, 16), "i3610: shared atom count n=" + n);
 
                 // Shaped recipe with an all-zero slot between two wide slots (verifies remap).
                 var sClean = new HostCoreRuntime.ExportedRecipe(
@@ -20588,6 +20592,90 @@ public final class HostCoreRuntimeTest {
             }
             check(seen.probes < 24_576L * 3L, "i3610: probes linear, got " + seen.probes);
             System.out.println("[i3610] summary: 32x3x256 probes=" + seen.probes + " (vs 3133440 linear)");
+        }
+
+        // #3725: encodeCompactMrcp2 shares identical ordered atom spans across slots and recipes,
+        // keeps order sensitivity, preserves all inCsr edges and shaped remaps, and charges the
+        // byte budget only for newly stored atoms.
+        {
+            long shapelessH = Xxh64.hash("minecraft:crafting_shapeless");
+            long shapedH = Xxh64.hash("minecraft:crafting_shaped");
+            // Recipe 1: [A, B], [A, B] (noisy copy), [B, A] (reversed -> distinct span)
+            // Recipe 2 (shaped 2x2): [A, B], empty, [B, A], [C]
+            var r1 = new HostCoreRuntime.ExportedRecipe(
+                1L, shapelessH, 1, 0, 0, 0, 0f,
+                new long[][] {
+                    new long[] { 11L, 22L },
+                    new long[] { 0L, 11L, 22L, 11L },
+                    new long[] { 22L, 11L }
+                }, null, 301L, 1);
+            var r2 = new HostCoreRuntime.ExportedRecipe(
+                2L, shapedH, 0, 2, 2, 0, 0f,
+                new long[][] {
+                    new long[] { 11L, 22L },
+                    new long[] { 0L },
+                    new long[] { 22L, 11L },
+                    new long[] { 33L }
+                }, new int[] { 0, 1, 2, 3 }, 302L, 1);
+            byte[] g = HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(r2, r1));
+            int rn = HostCallCodec.getLe32(g, 8);
+            int sln = HostCallCodec.getLe32(g, 12);
+            int an = HostCallCodec.getLe32(g, 16);
+            int on = HostCallCodec.getLe32(g, 20);
+            int shn = HostCallCodec.getLe32(g, 24);
+            int okn = HostCallCodec.getLe32(g, 28);
+            int oen = HostCallCodec.getLe32(g, 32);
+            int ikn = HostCallCodec.getLe32(g, 36);
+            int ien = HostCallCodec.getLe32(g, 40);
+            checkEq(2, rn, "i3725: 2 recipes");
+            checkEq(6, sln, "i3725: 6 non-empty slots");
+            checkEq(5, an, "i3725: 5 shared atoms ([11,22], [22,11], [33]) instead of 11");
+            checkEq(g.length, HostCallCodec.getLe32(g, 60), "i3725: total length header");
+
+            int slotsOff = 64 + rn * 56;
+            int atomsOff = slotsOff + sln * 8;
+            // Verify slot atom_off and atom_len and slot_index.
+            int[] wantOff = { 0, 0, 2, 0, 2, 4 };
+            int[] wantLen = { 2, 2, 2, 2, 2, 1 };
+            int[] wantIdx = { 0, 1, 2, 0, 1, 2 };
+            for (int s = 0; s < 6; s++) {
+                int so = slotsOff + s * 8;
+                checkEq(wantOff[s], HostCallCodec.getLe32(g, so), "i3725: slot " + s + " atom_off");
+                checkEq(wantLen[s], (g[so + 4] & 0xFF) | ((g[so + 5] & 0xFF) << 8), "i3725: slot " + s + " atom_len");
+                checkEq(wantIdx[s], g[so + 6] & 0xFF, "i3725: slot " + s + " slot_index");
+            }
+            long[] wantAtoms = { 11L, 22L, 22L, 11L, 33L };
+            for (int a = 0; a < 5; a++) {
+                checkEq(wantAtoms[a], HostCallCodec.getLe64(g, atomsOff + a * 16), "i3725: atom " + a);
+            }
+            // Verify inCsr preserves edges for BOTH recipes on 11L and 22L, and recipe 1 (idx 1) on 33L.
+            checkEq(3, ikn, "i3725: 3 inCsr keys");
+            checkEq(5, ien, "i3725: 5 inCsr edges (11->[0,1], 22->[0,1], 33->[1])");
+            int ikOff = atomsOff + an * 16 + on * 16 + shn * 40 + okn * 8 + (okn + 1) * 4 + oen * 4;
+            int ikOffs = ikOff + ikn * 8;
+            int ikVals = ikOffs + (ikn + 1) * 4;
+            checkEq(0, HostCallCodec.getLe32(g, ikOffs), "i3725: inCsr off[0]");
+            checkEq(2, HostCallCodec.getLe32(g, ikOffs + 4), "i3725: inCsr off[1]");
+            checkEq(4, HostCallCodec.getLe32(g, ikOffs + 8), "i3725: inCsr off[2]");
+            checkEq(5, HostCallCodec.getLe32(g, ikOffs + 12), "i3725: inCsr off[3]");
+            checkEq(0, HostCallCodec.getLe32(g, ikVals), "i3725: 11->r0");
+            checkEq(1, HostCallCodec.getLe32(g, ikVals + 4), "i3725: 11->r1");
+            checkEq(1, HostCallCodec.getLe32(g, ikVals + 16), "i3725: 33->r1");
+
+            // Exact shared budget succeeds (even though unshared would be +96 B larger); budget - 1 fails.
+            check(Arrays.equals(g, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(r1, r2), g.length)),
+                "i3725: exact shared budget accepted");
+            checkEq(0, HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(r1, r2), g.length - 1).length,
+                "i3725: shared budget - 1 rejected");
+
+            // Rehash coverage: > 64 distinct spans interleaved with repeats.
+            long[][] many = new long[100][];
+            for (int i = 0; i < 100; i++) {
+                many[i] = new long[] { 10_000L + (i % 70), 20_000L + (i % 70) };
+            }
+            var rMany = new HostCoreRuntime.ExportedRecipe(9L, shapelessH, 1, 0, 0, 0, 0f, many, null, 999L, 1);
+            byte[] gMany = HostCoreRuntime.encodeCompactMrcp2(HostAbi.MC_26_4_1, List.of(rMany));
+            checkEq(140, HostCallCodec.getLe32(gMany, 16), "i3725: 70 distinct 2-atom spans after rehash");
         }
 
         // #3627: clientRecipes, keybinds, blockAppearance, and biomeTints regions use closeable FFM

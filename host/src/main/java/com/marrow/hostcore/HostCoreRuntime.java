@@ -25795,7 +25795,9 @@ public final class HostCoreRuntime {
         List<Integer> flatSlotIndex = new ArrayList<Integer>();
         long[] flatAtoms = new long[0];
         int flatAtomCount = 0;
+        int maxStoredSpanLen = 0;
         LongSlotSeenSet slotSeen = null;
+        AtomSpanInterner spanIntern = null;
         List<int[]> flatShaped = new ArrayList<int[]>();
 
         Map<Long, List<Integer>> outCsr = new HashMap<Long, List<Integer>>();
@@ -25814,6 +25816,7 @@ public final class HostCoreRuntime {
                 }
                 int aOff = flatAtomCount;
                 int aLen = 0;
+                int spanHash = 1;
                 boolean useSet = atoms.length > 8;
                 if (useSet) {
                     if (slotSeen == null) {
@@ -25839,8 +25842,9 @@ public final class HostCoreRuntime {
                         }
                     }
                     if (!dup) {
-                        runningBytes += MRCP2_COMPACT_ATOM_STRIDE;
-                        if (runningBytes > budget) {
+                        int nextLen = aLen + 1;
+                        if (nextLen > maxStoredSpanLen
+                                && runningBytes + (long) nextLen * MRCP2_COMPACT_ATOM_STRIDE > budget) {
                             return new byte[0];
                         }
                         if (flatAtomCount == flatAtoms.length) {
@@ -25848,23 +25852,41 @@ public final class HostCoreRuntime {
                             flatAtoms = Arrays.copyOf(flatAtoms, nextCap);
                         }
                         flatAtoms[flatAtomCount++] = ah;
+                        spanHash = 31 * spanHash + (int) (ah ^ (ah >>> 32));
                         runningBytes += addCsrEdge(inCsr, ah, ri);
                         if (runningBytes > budget) {
                             return new byte[0];
                         }
-                        aLen++;
+                        aLen = nextLen;
                     }
                 }
                 if (aLen == 0) {
                     remap[si] = MRCP2_NO_PATTERN;
                     continue;
                 }
+                if (spanIntern == null) {
+                    spanIntern = new AtomSpanInterner();
+                }
+                int slotAtomOff = spanIntern.intern(flatAtoms, aOff, aLen, spanHash);
+                if (slotAtomOff != aOff) {
+                    // Identical ordered span already stored; discard the tentative tail without
+                    // charging atom bytes (recipe-specific inCsr edges were still recorded above).
+                    flatAtomCount = aOff;
+                } else {
+                    runningBytes += (long) aLen * MRCP2_COMPACT_ATOM_STRIDE;
+                    if (runningBytes > budget) {
+                        return new byte[0];
+                    }
+                    if (aLen > maxStoredSpanLen) {
+                        maxStoredSpanLen = aLen;
+                    }
+                }
                 runningBytes += MRCP2_COMPACT_SLOT_STRIDE;
                 if (runningBytes > budget) {
                     return new byte[0];
                 }
                 remap[si] = localCount++;
-                flatSlots.add(new long[] { aOff, aLen });
+                flatSlots.add(new long[] { slotAtomOff, aLen });
                 flatSlotIndex.add(Integer.valueOf(r.kind == 0 ? (localCount - 1) : si));
             }
             recInOff[ri] = inOff;
@@ -25994,6 +26016,90 @@ public final class HostCoreRuntime {
         p = writeCsr(out, p, okKeys, outCsr);
         writeCsr(out, p, ikKeys, inCsr);
         return out;
+    }
+
+    /**
+     * Zero-boxing open-addressed intern table for ordered {@code long} atom spans stored in
+     * {@code flatAtoms}, used by {@link #encodeCompactMrcp2} to share identical ingredient spans
+     * across slots without copying or allocating per-slot key objects.
+     */
+    private static final class AtomSpanInterner {
+        private int[] offs;
+        private int[] lens;
+        private int[] hashes;
+        private int mask;
+        private int size;
+
+        AtomSpanInterner() {
+            int cap = 32;
+            this.offs = new int[cap];
+            Arrays.fill(this.offs, -1);
+            this.lens = new int[cap];
+            this.hashes = new int[cap];
+            this.mask = cap - 1;
+        }
+
+        private static int mix(int h) {
+            int x = h * 0x9E3779B1;
+            return x ^ (x >>> 16);
+        }
+
+        /**
+         * Returns the existing offset in {@code flatAtoms} of a previously interned span with
+         * identical length and ordered elements as {@code flatAtoms[off .. off + len)}, or inserts
+         * {@code (off, len)} and returns {@code off}.
+         */
+        int intern(long[] flatAtoms, int off, int len, int hash) {
+            if ((size + 1) << 1 > offs.length) {
+                rehash();
+            }
+            int idx = mix(hash) & mask;
+            while (true) {
+                int existingOff = offs[idx];
+                if (existingOff < 0) {
+                    offs[idx] = off;
+                    lens[idx] = len;
+                    hashes[idx] = hash;
+                    size++;
+                    return off;
+                }
+                if (lens[idx] == len && hashes[idx] == hash
+                        && Arrays.equals(flatAtoms, existingOff, existingOff + len, flatAtoms, off, off + len)) {
+                    return existingOff;
+                }
+                idx = (idx + 1) & mask;
+            }
+        }
+
+        private void rehash() {
+            int[] oldOffs = this.offs;
+            int[] oldLens = this.lens;
+            int[] oldHashes = this.hashes;
+            int nextCap = oldOffs.length << 1;
+            int[] newOffs = new int[nextCap];
+            Arrays.fill(newOffs, -1);
+            int[] newLens = new int[nextCap];
+            int[] newHashes = new int[nextCap];
+            int newMask = nextCap - 1;
+            for (int i = 0; i < oldOffs.length; i++) {
+                int o = oldOffs[i];
+                if (o < 0) {
+                    continue;
+                }
+                int h = oldHashes[i];
+                int idx = mix(h) & newMask;
+                while (newOffs[idx] >= 0) {
+                    idx = (idx + 1) & newMask;
+                }
+                newOffs[idx] = o;
+                newLens[idx] = oldLens[i];
+                newHashes[idx] = h;
+            }
+            this.offs = newOffs;
+            this.lens = newLens;
+            this.hashes = newHashes;
+            this.mask = newMask;
+        }
     }
 
     /**
