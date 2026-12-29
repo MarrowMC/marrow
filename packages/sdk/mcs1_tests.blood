@@ -886,6 +886,57 @@ test "issue_2414_sim_chunk_gen_index_monotonic_and_dim_isolated" {
     }
 }
 
+test "issue_2415_sim_loaded_chunks_cached_pages_zero_alloc_and_invalidation" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let n: u32 = 512u32
+    let i: u32 = 0u32
+    while i < n {
+        // Insert in descending signed order across negative and positive cx.
+        let cx: i32 = (n - i - 1u32).to_i32() - 256i32
+        sim_set_chunk_loaded(s, 0i32, cx, -3i32, true)
+        i += 1u32
+    }
+    provide { SimHost(s) } {
+        let page: [ChunkCoord; 64] = [chunk_coord_empty(); 64]
+        // Warm cache on first page.
+        assert WorldRead.loaded_chunks(0i32, 0u32, mut page) == 64u32
+        assert page[0u64].cx == -256i32 && page[63u64].cx == -193i32
+
+        // Subsequent 64-row pages hit the cache with zero heap allocations.
+        let a0: u64 = std.perf.heap_allocs()
+        for p in 0u32..8u32 {
+            let off: u32 = p * 64u32
+            assert WorldRead.loaded_chunks(0i32, off, mut page) == 64u32
+            assert page[0u64].cx == off.to_i32() - 256i32 && page[0u64].cz == -3i32
+            assert page[63u64].cx == off.to_i32() + 63i32 - 256i32
+        }
+        assert WorldRead.loaded_chunks(0i32, 512u32, mut page) == 0u32
+        assert std.perf.heap_allocs() == a0
+
+        // Block edit updates generation observed on the cached page without stale gen.
+        let g_before: u32 = page[0u64].generation
+        WorldWrite.set_block(0i32, 192i32 * 16i32, 64i32, -3i32 * 16i32, 5u32)
+        let one: [ChunkCoord; 1] = [chunk_coord_empty(); 1]
+        assert WorldRead.loaded_chunks(0i32, 448u32, mut one) == 1u32
+        assert one[0u64].cx == 192i32 && one[0u64].generation > g_before
+
+        // Overlapping force + ticket deduplicate; new ticket and expiry invalidate the cache.
+        assert WorldWrite.chunk_force(0i32, -256i32, -3i32, true)
+        assert WorldWrite.chunk_ticket(0i32, -500i32, 0i32, 0u8, 1u32)
+        assert WorldRead.loaded_chunks(0i32, 0u32, mut one) == 1u32
+        assert one[0u64].cx == -500i32 && one[0u64].cz == 0i32
+        assert WorldRead.loaded_chunks(0i32, 512u32, mut one) == 1u32
+        assert one[0u64].cx == 255i32
+        assert WorldRead.loaded_chunks(0i32, 513u32, mut one) == 0u32
+
+        sim_advance_tick(s)
+        assert WorldRead.loaded_chunks(0i32, 0u32, mut one) == 1u32
+        assert one[0u64].cx == -256i32
+        assert WorldRead.loaded_chunks(0i32, 512u32, mut one) == 0u32
+    }
+}
+
 test "issue_2099_sim_reserve_event_journals_zero_alloc_block_writes" {
     let s = sim_new()
 

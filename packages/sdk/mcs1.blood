@@ -1289,35 +1289,70 @@ pub fn sim_chunk_events_locked(mut st: SimState, after_seq: u64, mut out: [Chunk
     n.to_u32()
 }
 
-/// Copies up to `out.len()` simulated loaded chunks in `dim` sorted by ascending `(cx, cz)`,
-/// starting at `offset`.
-pub fn sim_loaded_chunks_locked(st: SimState, dim: i32, offset: u32, mut out: [ChunkCoord]) -> u32 {
-    if out.len() == 0u64 {
-        return 0u32
+@budget(max_heap_allocs: 0)
+priv fn sim_chunk_key_order(key: u64) -> u64 {
+    // Flip both 32-bit sign bits so unsigned comparison matches signed ascending (cx, cz).
+    key ^ 0x8000_0000_8000_0000u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_chunk_keys_sift_down(mut keys: Vec<u64>, start: u64, end: u64) {
+    let root: u64 = start
+    while root * 2u64 + 1u64 < end {
+        let child: u64 = root * 2u64 + 1u64
+        let swap_idx: u64 = root
+        if sim_chunk_key_order(keys[swap_idx]) < sim_chunk_key_order(keys[child]) {
+            swap_idx = child
+        }
+        if child + 1u64 < end && sim_chunk_key_order(keys[swap_idx]) < sim_chunk_key_order(keys[child + 1u64]) {
+            swap_idx = child + 1u64
+        }
+        if swap_idx == root {
+            return
+        }
+        let tmp: u64 = keys[root]
+        keys[root] = keys[swap_idx]
+        keys[swap_idx] = tmp
+        root = swap_idx
     }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_sort_chunk_keys(mut keys: Vec<u64>) {
+    let n: u64 = keys.len()
+    if n <= 1u64 {
+        return
+    }
+    let start: u64 = n / 2u64
+    while start > 0u64 {
+        start -= 1u64
+        sim_chunk_keys_sift_down(mut keys, start, n)
+    }
+    let end: u64 = n
+    while end > 1u64 {
+        end -= 1u64
+        let tmp: u64 = keys[0u64]
+        keys[0u64] = keys[end]
+        keys[end] = tmp
+        sim_chunk_keys_sift_down(mut keys, 0u64, end)
+    }
+}
+
+priv fn sim_collect_sorted_loaded_keys(st: SimState, dim: i32, now: u64) -> Vec<u64> {
     let dim_idx: Option<u64> = find_dim_idx(st, dim)
     let plain_tickets: u64 = st.block_policy.chunk_tickets.len()
     let total_tickets: u64 = plain_tickets + st.block_policy.ticking_chunk_tickets.len()
-    let has_tickets: bool = total_tickets > 0u64
-    if dim_idx.is_none() && !has_tickets {
-        return 0u32
+    let cap_hint: u64 = if dim_idx is .Some(idx) {
+        st.dims[idx].loaded_chunks.len() + st.dims[idx].forced_chunks.len()
+    } else {
+        0u64
     }
-    let (min_sy, max_sy): (i32, i32) = sim_dim_section_range(st, dim)
-    let sc: u16 = (max_sy - min_sy + 1i32).to_u16()
-    let list: Vec<ChunkCoord> = Vec.new<ChunkCoord>()
+    let keys: Vec<u64> = Vec.with_capacity<u64>(cap_hint)
     if dim_idx is .Some(idx) {
         let lc = st.dims[idx].loaded_chunks.items_view()
         let i: u64 = 0u64
         while i < lc.len() {
-            let key: u64 = lc[i]
-            let (cx, cz): (i32, i32) = sim_unpack_chunk_pos(key)
-            list.push(ChunkCoord {
-                cx: cx,
-                cz: cz,
-                generation: sim_chunk_gen_get(st, dim, key),
-                section_count: sc,
-                flags: 0u16,
-            })
+            keys.push(lc[i])
             i += 1u64
         }
         let fc = st.dims[idx].forced_chunks.items_view()
@@ -1325,21 +1360,13 @@ pub fn sim_loaded_chunks_locked(st: SimState, dim: i32, offset: u32, mut out: [C
         while j < fc.len() {
             let key: u64 = fc[j]
             if !st.dims[idx].loaded_chunks.contains(key) {
-                let (cx, cz): (i32, i32) = sim_unpack_chunk_pos(key)
-                list.push(ChunkCoord {
-                    cx: cx,
-                    cz: cz,
-                    generation: sim_chunk_gen_get(st, dim, key),
-                    section_count: sc,
-                    flags: 0u16,
-                })
+                keys.push(key)
             }
             j += 1u64
         }
     }
-    if has_tickets {
+    if total_tickets > 0u64 {
         let seen_t: Set<u64> = Set.new<u64>()
-        let now: u64 = st.frame
         let ti: u64 = 0u64
         while ti < total_tickets {
             let t: SimChunkTicket = if ti < plain_tickets {
@@ -1360,13 +1387,7 @@ pub fn sim_loaded_chunks_locked(st: SimState, dim: i32, offset: u32, mut out: [C
                             false
                         }
                         if !in_dim && seen_t.insert(key) {
-                            list.push(ChunkCoord {
-                                cx: tcx,
-                                cz: tcz,
-                                generation: sim_chunk_gen_get(st, dim, key),
-                                section_count: sc,
-                                flags: 0u16,
-                            })
+                            keys.push(key)
                         }
                         tcz += 1i32
                     }
@@ -1376,35 +1397,113 @@ pub fn sim_loaded_chunks_locked(st: SimState, dim: i32, offset: u32, mut out: [C
             ti += 1u64
         }
     }
+    sim_sort_chunk_keys(mut keys)
+    keys
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_loaded_chunks_cache_matches(st: SimState, dim: i32, now: u64) -> bool {
+    if !st.loaded_chunks_cache_valid
+        || st.loaded_chunks_cache_dim != dim
+        || st.loaded_chunks_cache_epoch != st.loaded_chunks_epoch
+    {
+        return false
+    }
+    let (lc_len, fc_len): (u64, u64) = if find_dim_idx(st, dim) is .Some(idx) {
+        (st.dims[idx].loaded_chunks.len(), st.dims[idx].forced_chunks.len())
+    } else {
+        (0u64, 0u64)
+    }
+    if st.loaded_chunks_cache_lc_len != lc_len || st.loaded_chunks_cache_fc_len != fc_len {
+        return false
+    }
+    let total_t: u64 = st.block_policy.chunk_tickets.len() + st.block_policy.ticking_chunk_tickets.len()
+    if st.loaded_chunks_cache_ticket_len != total_t {
+        return false
+    }
+    if total_t > 0u64 && st.loaded_chunks_cache_now != now {
+        return false
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_fill_loaded_chunks_page(
+    st: SimState,
+    dim: i32,
+    keys: [u64],
+    offset: u32,
+    mut out: [ChunkCoord],
+) -> u32 {
     let off: u64 = offset.to_u64()
-    if list.len() <= off {
+    if keys.len() <= off {
         return 0u32
     }
-    // Insertion sort is simple and deterministic; SimHost worlds have modest chunk counts.
-    let si: u64 = 1u64
-    while si < list.len() {
-        let item: ChunkCoord = list[si]
-        let k: u64 = si
-        while k > 0u64 {
-            let prev: ChunkCoord = list[k - 1u64]
-            if prev.cx > item.cx || (prev.cx == item.cx && prev.cz > item.cz) {
-                list[k] = prev
-                k -= 1u64
-            } else {
-                break
-            }
-        }
-        list[k] = item
-        si += 1u64
-    }
-    let avail: u64 = list.len() - off
+    let (min_sy, max_sy): (i32, i32) = sim_dim_section_range(st, dim)
+    let sc: u16 = (max_sy - min_sy + 1i32).to_u16()
+    let avail: u64 = keys.len() - off
     let n: u64 = if avail < out.len() { avail } else { out.len() }
     let wi: u64 = 0u64
     while wi < n {
-        out[wi] = list[off + wi]
+        let key: u64 = keys[off + wi]
+        let (cx, cz): (i32, i32) = sim_unpack_chunk_pos(key)
+        out[wi] = ChunkCoord {
+            cx: cx,
+            cz: cz,
+            generation: sim_chunk_gen_get(st, dim, key),
+            section_count: sc,
+            flags: 0u16,
+        }
         wi += 1u64
     }
     n.to_u32()
+}
+
+priv fn sim_loaded_chunks_cached_locked(mut st: SimState, dim: i32, offset: u32, mut out: [ChunkCoord]) -> u32 {
+    if out.len() == 0u64 {
+        return 0u32
+    }
+    let dim_idx: Option<u64> = find_dim_idx(st, dim)
+    let total_t: u64 = st.block_policy.chunk_tickets.len() + st.block_policy.ticking_chunk_tickets.len()
+    if dim_idx.is_none() && total_t == 0u64 {
+        return 0u32
+    }
+    let now: u64 = st.frame
+    if !sim_loaded_chunks_cache_matches(st, dim, now) {
+        let (lc_len, fc_len): (u64, u64) = if dim_idx is .Some(idx) {
+            (st.dims[idx].loaded_chunks.len(), st.dims[idx].forced_chunks.len())
+        } else {
+            (0u64, 0u64)
+        }
+        st.loaded_chunks_cache_keys = sim_collect_sorted_loaded_keys(st, dim, now)
+        st.loaded_chunks_cache_dim = dim
+        st.loaded_chunks_cache_epoch = st.loaded_chunks_epoch
+        st.loaded_chunks_cache_lc_len = lc_len
+        st.loaded_chunks_cache_fc_len = fc_len
+        st.loaded_chunks_cache_ticket_len = total_t
+        st.loaded_chunks_cache_now = now
+        st.loaded_chunks_cache_valid = true
+    }
+    sim_fill_loaded_chunks_page(st, dim, st.loaded_chunks_cache_keys.view_of(), offset, mut out)
+}
+
+/// Copies up to `out.len()` simulated loaded chunks in `dim` sorted by ascending `(cx, cz)`,
+/// starting at `offset`.
+pub fn sim_loaded_chunks_locked(st: SimState, dim: i32, offset: u32, mut out: [ChunkCoord]) -> u32 {
+    if out.len() == 0u64 {
+        return 0u32
+    }
+    let dim_idx: Option<u64> = find_dim_idx(st, dim)
+    let total_t: u64 = st.block_policy.chunk_tickets.len() + st.block_policy.ticking_chunk_tickets.len()
+    if dim_idx.is_none() && total_t == 0u64 {
+        return 0u32
+    }
+    let now: u64 = st.frame
+    if sim_loaded_chunks_cache_matches(st, dim, now) {
+        return sim_fill_loaded_chunks_page(st, dim, st.loaded_chunks_cache_keys.view_of(), offset, mut out)
+    }
+    let keys: Vec<u64> = sim_collect_sorted_loaded_keys(st, dim, now)
+    sim_fill_loaded_chunks_page(st, dim, keys.view_of(), offset, mut out)
 }
 
 priv fn sim_encode_loaded_chunk_mcs1(
@@ -1748,6 +1847,7 @@ priv fn sim_chunk_section_mask(st: SimState, dim: i32) -> (i16, u64) {
 }
 
 priv fn sim_emit_chunk_load_locked(mut st: SimState, dim: i32, cx: i32, cz: i32) {
+    st.loaded_chunks_epoch += 1u64
     let key: u64 = pack_chunk_pos(cx, cz)
     let (min_sy, mask): (i16, u64) = sim_chunk_section_mask(st, dim)
     sim_remove_evicting_chunk(mut st, dim, cx, cz)
@@ -1756,6 +1856,7 @@ priv fn sim_emit_chunk_load_locked(mut st: SimState, dim: i32, cx: i32, cz: i32)
 }
 
 priv fn sim_emit_chunk_unload_locked(mut st: SimState, dim: i32, cx: i32, cz: i32) {
+    st.loaded_chunks_epoch += 1u64
     let key: u64 = pack_chunk_pos(cx, cz)
     let (min_sy, mask): (i16, u64) = sim_chunk_section_mask(st, dim)
     let g: u32 = sim_chunk_gen_get(st, dim, key)

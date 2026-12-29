@@ -7277,7 +7277,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 s,
                 |mut st: SimState| -> (u32, [ChunkCoord; 64]) {
                     let tmp: [ChunkCoord; 64] = [chunk_coord_empty(); 64]
-                    let n: u32 = sim_loaded_chunks_locked(st, dim, offset, mut tmp[0u64..want])
+                    let n: u32 = sim_loaded_chunks_cached_locked(mut st, dim, offset, mut tmp[0u64..want])
                     (n, tmp)
                 },
             )
@@ -7293,7 +7293,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             s,
             |mut st: SimState| -> (u32, Vec<ChunkCoord>) {
                 let tmp: Vec<ChunkCoord> = Vec.filled<ChunkCoord>(want, chunk_coord_empty())
-                let n: u32 = sim_loaded_chunks_locked(st, dim, offset, mut tmp.view_of_mut())
+                let n: u32 = sim_loaded_chunks_cached_locked(mut st, dim, offset, mut tmp.view_of_mut())
                 (n, move tmp)
             },
         )

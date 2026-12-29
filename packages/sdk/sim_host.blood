@@ -2410,6 +2410,15 @@ pub struct SimState {
     pub chunk_gens: Vec<SimChunkGenEntry>
     /// Monotonic generation counter for simulated chunk columns.
     pub chunk_next_gen: u32
+    priv loaded_chunks_epoch: u64
+    priv loaded_chunks_cache_valid: bool
+    priv loaded_chunks_cache_dim: i32
+    priv loaded_chunks_cache_epoch: u64
+    priv loaded_chunks_cache_lc_len: u64
+    priv loaded_chunks_cache_fc_len: u64
+    priv loaded_chunks_cache_ticket_len: u64
+    priv loaded_chunks_cache_now: u64
+    priv loaded_chunks_cache_keys: Vec<u64>
     /// Simulated bounded unloading chunk-column grace list for `CHUNK_SNAPSHOT_ALLOW_UNLOADING`.
     pub evicting_chunks: Vec<SimEvictingChunk>
     /// Simulated standing, wall, and hanging signs read by `WorldRead.sign_text`.
@@ -3254,6 +3263,15 @@ pub fn SimState.new() -> SimState {
         chunk_events: SimChunkEventRing.new()
         chunk_gens: Vec.new<SimChunkGenEntry>()
         chunk_next_gen: 0u32
+        loaded_chunks_epoch: 0u64
+        loaded_chunks_cache_valid: false
+        loaded_chunks_cache_dim: 0i32
+        loaded_chunks_cache_epoch: 0u64
+        loaded_chunks_cache_lc_len: 0u64
+        loaded_chunks_cache_fc_len: 0u64
+        loaded_chunks_cache_ticket_len: 0u64
+        loaded_chunks_cache_now: 0u64
+        loaded_chunks_cache_keys: Vec.new<u64>()
         evicting_chunks: Vec.new<SimEvictingChunk>()
         signs: Vec.new<SimSignEntry>()
         entity_extras: Map.new<u64, SimEntityExtras>()
