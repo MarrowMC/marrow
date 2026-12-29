@@ -8140,6 +8140,8 @@ pub fn sim_entity_get_locked(st: SimState, entity: ai.EntityId) -> Option<Entity
         h
     } else if (flags & ENTITY_FLAG_PLAYER) != 0u32 {
         std.hash.xxh64("minecraft:player", 0u64)
+    } else if st.content_pack.len() > 0u64 && content.entity_at(st.content_pack.view_of(), st.entities.def_id[i]) is .Some(ed) {
+        ed.id_hash
     } else {
         0u64
     }

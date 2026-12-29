@@ -892,3 +892,63 @@ test "issue_2439_simhost_despawn_purges_nbt_xp_orb_and_visual_meta" {
         !st.client_vfx.entity_meta.contains(slime.bits)
     })
 }
+
+test "issue_2454_simhost_spawn_entity_preserves_content_pack_type_hash" {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b.add_entity("shoal", "ray", content.EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 2.0f32, height: 0.5f32, eye_height: 0.3f32, max_hp: 12.0f32,
+        move_speed: 0.2f32, attack_dmg: 1.0f32, armor: 0.0f32,
+        tracking_range: 8u16, update_interval: 3u8, spawn_group: 0u8,
+        flags: content.ENT_SUMMONABLE, model_id: 0u32,
+    })
+    let .Ok(pack) = content.ContentPackBuilder.finish_checked(move b) else { assert false; return }
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_content_pack(s, move pack)
+    sim_set_live_entities(s, true)
+
+    let pos: Vec3d = Vec3d { x: 7.0f64, y: 54.0f64, z: -3.0f64 }
+    let lo: Vec3d = Vec3d { x: 0.0f64, y: 50.0f64, z: -8.0f64 }
+    let hi: Vec3d = Vec3d { x: 9.0f64, y: 60.0f64, z: 1.0f64 }
+    let ray_h: u64 = std.hash.xxh64("shoal:ray", 0u64)
+
+    provide { SimHost(s) } {
+        let .Some(def_id) = Data.find_def_id(content.TBL_ENTITY.to_u8(), ray_h) else { assert false; return }
+        let first: ai.EntityId = WorldWrite.spawn_entity(def_id, 0i32, pos, 0.3f32, 1.0f32, 1.0f32)
+        sim_advance_frame(s)
+        let .Some(info) = WorldRead.entity_get(first) else { assert false; return }
+        assert info.health == 12.0f32 && info.bb_max.y == 54.5f64
+        assert info.type_hash == ray_h
+        assert entity_type(first) == .Some(ray_h)
+
+        let ids: [ai.EntityId; 4] = [ai.ENTITY_NULL; 4]
+        let infos: [EntityInfo; 4] = [entity_info_empty(); 4]
+        assert WorldRead.entity_query_infos(0i32, lo, hi, ray_h, mut ids, mut infos) == 1u32
+        assert ids[0u64] == first
+
+        let second: ai.EntityId = WorldWrite.spawn_entity_nbt_now(0i32, pos, ray_h, "{}")
+        assert second != first && entity_type(second) == .Some(ray_h)
+        assert WorldRead.entity_query_infos(0i32, lo, hi, ray_h, mut ids, mut infos) == 2u32
+    }
+
+    // Also works in default (non-live_entities) mode without prior sim_register_def.
+    let s2: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s2)
+    let b2: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    b2.add_entity("shoal", "ray", content.EntityDef {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32,
+        width: 2.0f32, height: 0.5f32, eye_height: 0.3f32, max_hp: 12.0f32,
+        move_speed: 0.2f32, attack_dmg: 1.0f32, armor: 0.0f32,
+        tracking_range: 8u16, update_interval: 3u8, spawn_group: 0u8,
+        flags: content.ENT_SUMMONABLE, model_id: 0u32,
+    })
+    let .Ok(pack2) = content.ContentPackBuilder.finish_checked(move b2) else { assert false; return }
+    sim_set_content_pack(s2, move pack2)
+    provide { SimHost(s2) } {
+        let .Some(def_id) = Data.find_def_id(content.TBL_ENTITY.to_u8(), ray_h) else { assert false; return }
+        let e: ai.EntityId = WorldWrite.spawn_entity(def_id, 0i32, pos, 0.3f32, 1.0f32, 1.0f32)
+        assert entity_type(e) == .Some(ray_h)
+    }
+}
