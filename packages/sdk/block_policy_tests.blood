@@ -2639,6 +2639,67 @@ test "issue_2948_sim_structure_find_opt_in_registry" {
     }
 }
 
+test "issue_2950_sim_structure_policy_rejects_client_domain_and_missing_world_write" {
+    let set_h: u64 = std.hash.xxh64("minecraft:villages", 0u64)
+    let entry_h: u64 = std.hash.xxh64("minecraft:village_plains", 0u64)
+    let area: StructureExclusion = StructureExclusion { x0: -32i32, z0: -64i32, x1: 16i32, z1: 24i32, structure_hash: entry_h }
+
+    for client in [true, false] {
+        let s = sim_new()
+        defer sim_close(move s)
+        if client {
+            sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        } else {
+            std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+                st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_WORLD_WRITE)
+            })
+        }
+        provide { SimHost(s) } {
+            assert !WorldWrite.set_structure_spacing(set_h, 3.25f32)
+            assert !WorldWrite.set_structure_salt(set_h, 119i32)
+            assert !WorldWrite.set_structure_enabled(set_h, false)
+            assert !WorldWrite.set_structure_entry_enabled(entry_h, false)
+            assert !WorldWrite.set_structure_exclusions(0i32, [area])
+        }
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert sim_eval_structure_spacing(s, set_h) is .None
+        assert sim_eval_structure_salt(s, set_h) is .None
+        assert sim_eval_structure_enabled(s, set_h)
+        assert sim_structure_entry_enabled(s, entry_h)
+        assert !sim_structure_start_excluded(s, 0i32, 0i32, 0i32, 8i32, 8i32, entry_h)
+    }
+
+    // STATE_DOMAIN_SHARED (init / config reload) and STATE_DOMAIN_SERVER still succeed,
+    // and subsequent denied client calls preserve the prior effective policy.
+    let s2 = sim_new()
+    defer sim_close(move s2)
+    provide { SimHost(s2) } {
+        sim_set_active_state_domain(s2, STATE_DOMAIN_SHARED)
+        assert WorldWrite.set_structure_spacing(set_h, 2.0f32)
+        assert WorldWrite.set_structure_salt(set_h, 42i32)
+        assert WorldWrite.set_structure_enabled(set_h, false)
+        assert WorldWrite.set_structure_entry_enabled(entry_h, false)
+        assert WorldWrite.set_structure_exclusions(0i32, [area])
+
+        sim_set_active_state_domain(s2, STATE_DOMAIN_CLIENT)
+        let empty_areas: [StructureExclusion; 0] = []
+        assert !WorldWrite.set_structure_spacing(set_h, 9.0f32)
+        assert !WorldWrite.set_structure_salt(set_h, 999i32)
+        assert !WorldWrite.set_structure_enabled(set_h, true)
+        assert !WorldWrite.set_structure_entry_enabled(entry_h, true)
+        assert !WorldWrite.set_structure_exclusions(0i32, empty_areas)
+
+        sim_set_active_state_domain(s2, STATE_DOMAIN_SERVER)
+        assert sim_eval_structure_spacing(s2, set_h) == .Some(2.0f32)
+        assert sim_eval_structure_salt(s2, set_h) == .Some(42i32)
+        assert !sim_eval_structure_enabled(s2, set_h)
+        assert !sim_structure_entry_enabled(s2, entry_h)
+        assert sim_structure_start_excluded(s2, 0i32, 0i32, 0i32, 8i32, 8i32, entry_h)
+        assert WorldWrite.set_structure_spacing(set_h, 3.5f32)
+        assert sim_eval_structure_spacing(s2, set_h) == .Some(3.5f32)
+    }
+}
+
 test "issue_1968_sim_host_structure_find_and_poll" {
     assert OP_WR_STRUCTURE_FIND == 0x07F0u32
     assert OP_WR_STRUCTURE_FIND_POLL == 0x07F1u32

@@ -13145,6 +13145,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 || st.active_state_domain == STATE_DOMAIN_CLIENT { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_structure_exclusions_locked(mut st.block_policy, slot, dim, areas)
         })
@@ -13154,6 +13155,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 || st.active_state_domain == STATE_DOMAIN_CLIENT { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_structure_entry_enabled_locked(mut st.block_policy, slot, structure_hash, enabled)
         })
@@ -13169,6 +13171,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     }
     fn set_structure_enabled(set_hash: u64, enabled: bool) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 || st.active_state_domain == STATE_DOMAIN_CLIENT { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_structure_enabled_locked(mut st.block_policy, slot, set_hash, enabled)
         })
@@ -13178,6 +13181,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 || st.active_state_domain == STATE_DOMAIN_CLIENT { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_structure_salt_locked(mut st.block_policy, slot, set_hash, salt)
         })
@@ -13187,6 +13191,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 || st.active_state_domain == STATE_DOMAIN_CLIENT { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_set_structure_spacing_locked(mut st.block_policy, slot, set_hash, factor)
         })
