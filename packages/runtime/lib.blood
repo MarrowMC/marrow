@@ -10377,35 +10377,48 @@ priv fn atlas_parse_sprite_entry(el: std.json.Cursor) -> Option<(str, AtlasSprit
         if el.kind()? != .Object {
             return .None
         }
-        let path: str = match el.opt_str("path")? {
-            .Some(s) => s,
-            .None => return .None,
+        let path: str = ""
+        let pidx: u64 = 0u64
+        let xv: u64 = 0u64
+        let yv: u64 = 0u64
+        let wv: u64 = 0u64
+        let hv: u64 = 0u64
+        // Presence bits: 1=path, 2=page (optional, defaults to 0), 4=x, 8=y, 16=w, 32=h.
+        // First occurrence wins for each key, matching `Cursor.opt_field`.
+        let have: u32 = 0u32
+        let it: std.json.Cursor = el
+        while have != 0x3Fu32 {
+            let .Some(f) = it.next_field()? else {
+                break
+            }
+            if (have & 1u32) == 0u32 && f.key_eq("path") {
+                path = f.value.as_str()?
+                if path.len() == 0u64 || path.len() > UI_PRELOAD_MAX_ATLAS_PATH_BYTES {
+                    return .None
+                }
+                have = have | 1u32
+            } else if (have & 2u32) == 0u32 && f.key_eq("page") {
+                pidx = if f.value.kind()? is .Null { 0u64 } else { f.value.as_u64()? }
+                if pidx >= UI_PRELOAD_MAX_ATLAS_PAGES {
+                    return .None
+                }
+                have = have | 2u32
+            } else if (have & 4u32) == 0u32 && f.key_eq("x") {
+                xv = f.value.as_u64()?
+                have = have | 4u32
+            } else if (have & 8u32) == 0u32 && f.key_eq("y") {
+                yv = f.value.as_u64()?
+                have = have | 8u32
+            } else if (have & 16u32) == 0u32 && f.key_eq("w") {
+                wv = f.value.as_u64()?
+                have = have | 16u32
+            } else if (have & 32u32) == 0u32 && f.key_eq("h") {
+                hv = f.value.as_u64()?
+                have = have | 32u32
+            }
         }
-        if path.len() == 0u64 || path.len() > UI_PRELOAD_MAX_ATLAS_PATH_BYTES {
+        if (have & 0x3Du32) != 0x3Du32 {
             return .None
-        }
-        let pidx: u64 = match el.opt_field("page")? {
-            .Some(pc) => pc.as_u64()?,
-            .None => 0u64,
-        }
-        if pidx >= UI_PRELOAD_MAX_ATLAS_PAGES {
-            return .None
-        }
-        let xv: u64 = match el.opt_u64("x")? {
-            .Some(v) => v,
-            .None => return .None,
-        }
-        let yv: u64 = match el.opt_u64("y")? {
-            .Some(v) => v,
-            .None => return .None,
-        }
-        let wv: u64 = match el.opt_u64("w")? {
-            .Some(v) => v,
-            .None => return .None,
-        }
-        let hv: u64 = match el.opt_u64("h")? {
-            .Some(v) => v,
-            .None => return .None,
         }
         if wv == 0u64 || hv == 0u64 || xv > 0xFFFF_FFFFu64 || yv > 0xFFFF_FFFFu64 || wv > 0xFFFF_FFFFu64 || hv > 0xFFFF_FFFFu64 {
             return .None

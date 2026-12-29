@@ -6777,3 +6777,71 @@ test "issue_3841_lazy_ui_sprite_reuses_mount_snapshot_and_invalidates_on_rev_cha
         }
     }
 }
+
+priv fn t3847_ref_parse(el: std.json.Cursor) -> Option<(str, AtlasSpriteRect)> {
+    try {
+        if el.kind()? != .Object { return .None }
+        let .Some(path) = el.opt_str("path")? else { return .None }
+        if path.len() == 0u64 || path.len() > UI_PRELOAD_MAX_ATLAS_PATH_BYTES { return .None }
+        let pidx: u64 = match el.opt_field("page")? { .Some(pc) => pc.as_u64()?, .None => 0u64 }
+        if pidx >= UI_PRELOAD_MAX_ATLAS_PAGES { return .None }
+        let .Some(xv) = el.opt_u64("x")? else { return .None }
+        let .Some(yv) = el.opt_u64("y")? else { return .None }
+        let .Some(wv) = el.opt_u64("w")? else { return .None }
+        let .Some(hv) = el.opt_u64("h")? else { return .None }
+        if wv == 0u64 || hv == 0u64 || xv > 0xFFFF_FFFFu64 || yv > 0xFFFF_FFFFu64 || wv > 0xFFFF_FFFFu64 || hv > 0xFFFF_FFFFu64 {
+            return .None
+        }
+        .Some((move path, AtlasSpriteRect { page: pidx.to_u32(), x: xv.to_u32(), y: yv.to_u32(), w: wv.to_u32(), h: hv.to_u32() }))
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+priv fn t3847_check_eq(raw: str) {
+    let got: Option<(str, AtlasSpriteRect)> = atlas_parse_sprite_entry(std.json.Cursor.new(raw))
+    let want: Option<(str, AtlasSpriteRect)> = t3847_ref_parse(std.json.Cursor.new(raw))
+    match (got, want) {
+        (.None, .None) => {},
+        (.Some((gp, gr)), .Some((wp, wr))) => {
+            assert gp == wp && gr == wr
+        },
+        _ => { assert false },
+    }
+}
+
+test "issue_3847_atlas_parse_sprite_entry_single_pass_parity" {
+    t3847_check_eq("{\"path\":\"assets/m/textures/gui/a.png\",\"page\":2,\"x\":4,\"y\":8,\"w\":16,\"h\":32}")
+    t3847_check_eq("{\"h\":8,\"w\":16,\"y\":0,\"x\":1,\"path\":\"m:textures/gui/b.png\"}")
+    t3847_check_eq("{\"meta\":{\"nested\":[1,true,{\"x\":999}]},\"path\":\"a.png\",\"x\":3,\"y\":4,\"w\":5,\"h\":6,\"extra\":{\"z\":1}}")
+    t3847_check_eq("{\"path\":\"a.png\",\"page\":63,\"x\":4294967295,\"y\":0,\"w\":1,\"h\":4294967295}")
+    t3847_check_eq("{\"path\":\"first.png\",\"path\":\"second.png\",\"x\":1,\"x\":2,\"y\":3,\"w\":4,\"h\":5,\"page\":1,\"page\":9}")
+    t3847_check_eq("{\"path\":\"a.png\",\"x\":\"bad\",\"x\":2,\"y\":3,\"w\":4,\"h\":5}")
+    t3847_check_eq("[]")
+    t3847_check_eq("{}")
+    t3847_check_eq("{\"path\":\"\",\"x\":0,\"y\":0,\"w\":1,\"h\":1}")
+    t3847_check_eq("{\"path\":\"a.png\",\"page\":64,\"x\":0,\"y\":0,\"w\":1,\"h\":1}")
+    t3847_check_eq("{\"path\":\"a.png\",\"page\":null,\"x\":0,\"y\":0,\"w\":1,\"h\":1}")
+    t3847_check_eq("{\"path\":\"a.png\",\"page\":null,\"page\":2,\"x\":0,\"y\":0,\"w\":1,\"h\":1}")
+    t3847_check_eq("{\"path\":\"a.png\",\"x\":0,\"y\":0,\"w\":0,\"h\":1}")
+    t3847_check_eq("{\"path\":\"a.png\",\"x\":0,\"y\":0,\"w\":1,\"h\":0}")
+    t3847_check_eq("{\"path\":\"a.png\",\"x\":4294967296,\"y\":0,\"w\":1,\"h\":1}")
+    t3847_check_eq("{\"path\":\"a.png\",\"x\":-1,\"y\":0,\"w\":1,\"h\":1}")
+    t3847_check_eq("{\"path\":\"a.png\",\"x\":0,\"y\":0,\"w\":1}")
+    t3847_check_eq("{\"path\":123,\"x\":0,\"y\":0,\"w\":1,\"h\":1}")
+    t3847_check_eq("{\"path\":\"a.png\",\"x\":0,")
+
+    let b512: std.bytes.Bytes = std.bytes.Bytes.new()
+    b512.push_str("{\"path\":\"")
+    let i: u64 = 0u64
+    while i < UI_PRELOAD_MAX_ATLAS_PATH_BYTES { b512.push_byte('p'); i += 1u64 }
+    b512.push_str("\",\"x\":0,\"y\":0,\"w\":1,\"h\":1}")
+    assert atlas_parse_sprite_entry(std.json.Cursor.new(b512.view_of())).is_some()
+
+    let b513: std.bytes.Bytes = std.bytes.Bytes.new()
+    b513.push_str("{\"path\":\"")
+    let j: u64 = 0u64
+    while j < UI_PRELOAD_MAX_ATLAS_PATH_BYTES + 1u64 { b513.push_byte('p'); j += 1u64 }
+    b513.push_str("\",\"x\":0,\"y\":0,\"w\":1,\"h\":1}")
+    assert atlas_parse_sprite_entry(std.json.Cursor.new(b513.view_of())) is .None
+}
