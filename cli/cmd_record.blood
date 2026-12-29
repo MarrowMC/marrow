@@ -220,6 +220,8 @@ pub struct RecordSweep {
     pub capture: bool
     /// Whether to call `POST /wait {"frames":1}` after each pose update before capturing.
     pub wait_frame: bool
+    /// Whether to skip the `t = 0` start pose (set on continuation segments of a keyframed sweep so shared interior keyframes are emitted once).
+    pub skip_start: bool
 }
 
 /// One parsed timeline step in a recording scenario.
@@ -377,6 +379,7 @@ priv fn rec_empty_sweep() -> RecordSweep {
         dim: 0i32,
         capture: true,
         wait_frame: true,
+        skip_start: false,
     }
 }
 
@@ -948,6 +951,7 @@ priv fn rec_parse_camera_sweep(
         dim: dim,
         capture: capture,
         wait_frame: wait_frame,
+        skip_start: false,
     }
     .Ok(move step)
 }
@@ -1358,6 +1362,7 @@ priv fn rec_make_kf_step(
         dim: dim,
         capture: capture,
         wait_frame: wait_frame,
+        skip_start: seg_idx > 0u64,
     }
     step
 }
@@ -1902,8 +1907,11 @@ priv fn rec_lerp_exact(a: f64, b: f64, u: f64) -> f64 {
 
 /// Evaluates `sweep` at frame index `frame_idx` within `total_frames` frames.
 /// Endpoints are bit-exact: for `total_frames <= 1` returns the end pose; for
-/// `total_frames >= 2`, `frame_idx == 0` returns the exact start pose and
-/// `frame_idx >= total_frames - 1` returns the exact end pose.
+/// `total_frames >= 2`, `frame_idx >= total_frames - 1` returns the exact end pose.
+/// When `sweep.skip_start` is `false`, `frame_idx == 0` returns the exact start pose
+/// (`t = frame_idx / (total_frames - 1)`). When `sweep.skip_start` is `true` (continuation
+/// segments of a keyframed sweep), samples `t = (frame_idx + 1) / total_frames` so the
+/// shared interior keyframe already emitted by the preceding segment is not repeated.
 pub fn interpolate_camera_sweep(
     sweep: RecordSweep,
     frame_idx: u64,
@@ -1911,6 +1919,8 @@ pub fn interpolate_camera_sweep(
 ) -> RecordPose {
     let t: f64 = if total_frames <= 1u64 || frame_idx + 1u64 >= total_frames {
         1.0f64
+    } else if sweep.skip_start {
+        (frame_idx + 1u64).to_f64() / total_frames.to_f64()
     } else if frame_idx == 0u64 {
         0.0f64
     } else {
@@ -3501,6 +3511,7 @@ test "cli_record_camera_sweep_easing_and_interpolation" {
         dim: 0i32,
         capture: true,
         wait_frame: true,
+        skip_start: false,
     }
     // Single-frame sweep returns exact end pose.
     let p_one: RecordPose = interpolate_camera_sweep(sw, 0u64, 1u64)
@@ -4173,4 +4184,101 @@ test "issue_2562_record_rejects_mixed_region_sizes" {
     let unk_full: str = "{\"steps\":[{\"type\":\"capture\",\"frames\":1,\"region\":[0,0,320,180]},{\"type\":\"capture\",\"frames\":1}]}"
     let .Ok(sc_uf) = parse_record_scenario_json(unk_full) else { assert false; return }
     assert rec_count_planned_frames(sc_uf, 30u32) == .Ok(2u64)
+}
+
+test "issue_3676_record_keyframe_no_duplicate_interior_poses" {
+    // 4 keyframes, 6 frames (segments 2, 2, 2): each interior boundary is emitted once, no holds.
+    let s6: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"easing\":\"linear\",\"frames\":6,\"keyframes\":[{\"yaw\":0},{\"yaw\":30},{\"yaw\":60},{\"yaw\":90}]}]}"
+    let .Ok(sc6) = parse_record_scenario_json(s6) else { assert false; return }
+    assert sc6.steps.len() == 3u64
+    assert !sc6.steps[0u64].sweep.skip_start
+    assert sc6.steps[1u64].sweep.skip_start
+    assert sc6.steps[2u64].sweep.skip_start
+    let want6: [f64; 6] = [0.0f64, 30.0f64, 45.0f64, 60.0f64, 75.0f64, 90.0f64]
+    let idx: u64 = 0u64
+    let si: u64 = 0u64
+    while si < sc6.steps.len() {
+        let .Ok(n) = resolve_step_frame_count(sc6.steps[si], 30u32) else { assert false; return }
+        let k: u64 = 0u64
+        while k < n {
+            let p: RecordPose = interpolate_camera_sweep(sc6.steps[si].sweep, k, n)
+            assert std.f64.abs(p.yaw - want6[idx]) < 0.0001f64
+            idx += 1u64
+            k += 1u64
+        }
+        si += 1u64
+    }
+    assert idx == 6u64
+
+    // 4 keyframes, 7 frames (segments 3, 2, 2 -> 2 intervals each): exact uniform 15 deg steps.
+    let s7: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"easing\":\"linear\",\"frames\":7,\"keyframes\":[{\"yaw\":0},{\"yaw\":30},{\"yaw\":60},{\"yaw\":90}]}]}"
+    let .Ok(sc7) = parse_record_scenario_json(s7) else { assert false; return }
+    idx = 0u64
+    si = 0u64
+    while si < sc7.steps.len() {
+        let .Ok(n) = resolve_step_frame_count(sc7.steps[si], 30u32) else { assert false; return }
+        let k: u64 = 0u64
+        while k < n {
+            let p: RecordPose = interpolate_camera_sweep(sc7.steps[si].sweep, k, n)
+            assert std.f64.abs(p.yaw - 15.0f64 * idx.to_f64()) < 0.0001f64
+            idx += 1u64
+            k += 1u64
+        }
+        si += 1u64
+    }
+    assert idx == 7u64
+
+    // 2-keyframe sweep stays unchanged (both endpoints included, skip_start == false).
+    let s2: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"easing\":\"linear\",\"frames\":6,\"keyframes\":[{\"yaw\":0},{\"yaw\":90}]}]}"
+    let .Ok(sc2) = parse_record_scenario_json(s2) else { assert false; return }
+    assert sc2.steps.len() == 1u64 && !sc2.steps[0u64].sweep.skip_start
+    let k2: u64 = 0u64
+    while k2 < 6u64 {
+        let p: RecordPose = interpolate_camera_sweep(sc2.steps[0u64].sweep, k2, 6u64)
+        assert std.f64.abs(p.yaw - 18.0f64 * k2.to_f64()) < 0.0001f64
+        k2 += 1u64
+    }
+
+    // Per-keyframe timing also skips the repeated shared boundary.
+    let sp: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"easing\":\"linear\",\"keyframes\":[{\"yaw\":0},{\"yaw\":30,\"frames\":3},{\"yaw\":60,\"frames\":2}]}]}"
+    let .Ok(scp) = parse_record_scenario_json(sp) else { assert false; return }
+    let wantp: [f64; 5] = [0.0f64, 15.0f64, 30.0f64, 45.0f64, 60.0f64]
+    idx = 0u64
+    si = 0u64
+    while si < scp.steps.len() {
+        let .Ok(n) = resolve_step_frame_count(scp.steps[si], 30u32) else { assert false; return }
+        let k: u64 = 0u64
+        while k < n {
+            let p: RecordPose = interpolate_camera_sweep(scp.steps[si].sweep, k, n)
+            assert std.f64.abs(p.yaw - wantp[idx]) < 0.0001f64
+            idx += 1u64
+            k += 1u64
+        }
+        si += 1u64
+    }
+    assert idx == 5u64
+
+    // ease_in_out 3-keyframe sweep stays strictly monotonic across the shared boundary.
+    let se: str = "{\"fps\":30,\"steps\":[{\"type\":\"look\",\"easing\":\"ease_in_out\",\"frames\":10,\"keyframes\":[{\"yaw\":0},{\"yaw\":45},{\"yaw\":90}]}]}"
+    let .Ok(sce) = parse_record_scenario_json(se) else { assert false; return }
+    let prev: f64 = -1.0f64
+    si = 0u64
+    while si < sce.steps.len() {
+        let .Ok(n) = resolve_step_frame_count(sce.steps[si], 30u32) else { assert false; return }
+        let k: u64 = 0u64
+        while k < n {
+            let p: RecordPose = interpolate_camera_sweep(sce.steps[si].sweep, k, n)
+            assert p.yaw > prev
+            prev = p.yaw
+            k += 1u64
+        }
+        si += 1u64
+    }
+    assert prev == 90.0f64
+
+    // Minimum frames == segs (1 frame per segment) emits each destination endpoint once.
+    let sm: str = "{\"fps\":30,\"steps\":[{\"type\":\"camera_sweep\",\"easing\":\"linear\",\"frames\":2,\"keyframes\":[{\"pos\":[0,64,0]},{\"pos\":[10,64,0]},{\"pos\":[20,64,0]}]}]}"
+    let .Ok(scm) = parse_record_scenario_json(sm) else { assert false; return }
+    assert interpolate_camera_sweep(scm.steps[0u64].sweep, 0u64, 1u64).x == 10.0f64
+    assert interpolate_camera_sweep(scm.steps[1u64].sweep, 0u64, 1u64).x == 20.0f64
 }
