@@ -1118,6 +1118,72 @@ public final class TerrainSwOccluderTest {
             "i2059: camera inside AABB fails open");
         check(EntityCullBridge.ddaRaysCast() == r0, "i2059: fail-open cases cast 0 rays");
 
+        // 3b. #3909: Bounded ddaCache admission (no full-clear cliff at 8,193), in-place refresh,
+        // mixed-age expiry pruning across 20-bit tick wrap, and camera-hash eviction (18-JAR CP safe).
+        {
+            int cap = EntityCullBridge.MAX_DDA_CACHE_SIZE;
+            int camA = 0x12345;
+            int camB = 0x54321;
+            long tWrap0 = 0xFFFFFL;
+            long tWrap1 = 0x100000L;
+            long tWrap2 = 0x100001L;
+            EntityCullBridge.clearDdaCache();
+            // Fill 0..cap-1: first half at tWrap0 (0xFFFFF), second half at tWrap1 (0x100000, tick20=0).
+            int half = cap >>> 1;
+            for (int i = 0; i < cap; i++) {
+                long t = i < half ? tWrap0 : tWrap1;
+                long packed = 1L | 2L | ((t & 0xFFFFFL) << 2) | ((long) camA << 22);
+                EntityCullBridge.recordDdaCacheEntry(i, 0L, packed, t);
+            }
+            // Newcomer beyond cap is not inserted (size stays 8,192); existing key refreshes in place.
+            long newPacked = 1L | ((tWrap1 & 0xFFFFFL) << 2) | ((long) camA << 22);
+            EntityCullBridge.recordDdaCacheEntry(cap, 0L, newPacked, tWrap1);
+            check(EntityCullBridge.ddaCache.size() == cap && EntityCullBridge.ddaCache.get(cap) == 0L,
+                "i3909: ddaCache stays capped at MAX_DDA_CACHE_SIZE");
+            long prevHalf = EntityCullBridge.ddaCache.get(half);
+            long refreshed = 1L | ((tWrap1 & 0xFFFFFL) << 2) | ((long) camA << 22); // visible bit cleared
+            EntityCullBridge.recordDdaCacheEntry(half, prevHalf, refreshed, tWrap1);
+            check(EntityCullBridge.ddaCache.get(half) == refreshed && EntityCullBridge.ddaCache.size() == cap,
+                "i3909: existing entry refreshes in place at capacity");
+
+            // At tWrap1 (age 1 for tWrap0 across 20-bit wrap, age 0 for tWrap1): all 8,192 stay warm.
+            EntityCullBridge.maintainDdaCacheForFrame(tWrap1, camA);
+            check(EntityCullBridge.ddaCache.size() == cap,
+                "i3909: entries with age <= 1 across 20-bit tick wrap stay cached");
+
+            // Trigger overflow again, then advance to tWrap2: tWrap0 (age 2) evicted, tWrap1 (age 1) kept.
+            EntityCullBridge.recordDdaCacheEntry(cap + 1, 0L, newPacked, tWrap1);
+            EntityCullBridge.maintainDdaCacheForFrame(tWrap2, camA);
+            check(EntityCullBridge.ddaCache.size() == half
+                && EntityCullBridge.ddaCache.get(0) == 0L
+                && EntityCullBridge.ddaCache.get(half) == refreshed,
+                "i3909: mixed-age prune evicts expired half and keeps fresh half, got " + EntityCullBridge.ddaCache.size());
+
+            // Newcomers can now be admitted into reclaimed slots without starvation.
+            long p2 = 1L | 2L | ((tWrap2 & 0xFFFFFL) << 2) | ((long) camA << 22);
+            for (int i = 0; i < half; i++) {
+                EntityCullBridge.recordDdaCacheEntry(cap + i, 0L, p2, tWrap2);
+            }
+            check(EntityCullBridge.ddaCache.size() == cap && EntityCullBridge.ddaCache.get(cap) == p2,
+                "i3909: newcomers admitted after expired entries pruned");
+
+            // Quantized camera change at capacity with overflow evicts stale-camera entries.
+            EntityCullBridge.recordDdaCacheEntry(cap * 2, 0L, p2, tWrap2);
+            EntityCullBridge.maintainDdaCacheForFrame(tWrap2, camB);
+            check(EntityCullBridge.ddaCache.isEmpty(),
+                "i3909: camera-hash change evicts stale-camera entries on overflow");
+
+            // All-expired fast clear at tick + 2.
+            for (int i = 0; i < cap; i++) {
+                EntityCullBridge.recordDdaCacheEntry(i, 0L, p2, tWrap2);
+            }
+            EntityCullBridge.recordDdaCacheEntry(cap, 0L, p2, tWrap2);
+            EntityCullBridge.maintainDdaCacheForFrame(tWrap2 + 2L, camA);
+            check(EntityCullBridge.ddaCache.isEmpty(),
+                "i3909: all-expired saturated cache clears cleanly on tick + 2");
+            EntityCullBridge.clearDdaCache();
+        }
+
         // 4. Full-runtime CP voxel-DDA checks with real Blocks.POLISHED_DEEPSLATE / Blocks.AIR.
         boolean hasRuntime = false;
         try {

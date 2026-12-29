@@ -112,7 +112,7 @@ public final class EntityCullBridge {
     private static final double CAM_MOVE_RESET_SQ = 0.25 * 0.25;
     private static final int MAX_SECTION_SPAN_CELLS = 64;
     private static final int MAX_DDA_STEPS = 400;
-    private static final int MAX_DDA_CACHE_SIZE = 8192;
+    static final int MAX_DDA_CACHE_SIZE = 8192;
     private static final int MAX_BATCH_CANDIDATES = 4096;
     private static final long DDA_CACHE_TTL_TICKS = 1L;
     private static final float INV_16 = 0.0625f;
@@ -191,7 +191,13 @@ public final class EntityCullBridge {
 
     // Per-entity DDA cache: bit 0 = present, bit 1 = visible, bits 2..21 = tick,
     // bits 22..41 = camHash (20b), bits 42..63 = entPosHash (22b).
-    private static final Int2LongOpenHashMap ddaCache = new Int2LongOpenHashMap(512);
+    static final Int2LongOpenHashMap ddaCache = new Int2LongOpenHashMap(512);
+    private static boolean ddaCacheOverflowed;
+    private static long lastDdaPruneTick = Long.MIN_VALUE;
+    private static int lastDdaPruneCamHash = -1;
+    private static long lastDdaClearTick = Long.MIN_VALUE;
+    private static int lastDdaClearCamHash = -1;
+    private static long lastDdaWriteTick = Long.MIN_VALUE;
     private static long lastDdaBlockEpoch = -1L;
     private static double lastDdaCamX = Double.NaN;
     private static double lastDdaCamY = Double.NaN;
@@ -548,27 +554,28 @@ public final class EntityCullBridge {
         cachedSectionsCount = level.getSectionsCount();
         currentGameTick = level.getGameTime();
 
+        currentCamHash = hashQuantized3(
+            Mth.floor(camX * 4.0),
+            Mth.floor(camY * 4.0),
+            Mth.floor(camZ * 4.0)
+        ) & 0xFFFFF;
+
         long blkEpoch = BLOCK_CHANGE_EPOCH.get();
         if (blkEpoch != lastDdaBlockEpoch) {
-            ddaCache.clear();
+            clearDdaCache();
             lastDdaBlockEpoch = blkEpoch;
         }
         double cdx = camX - lastDdaCamX;
         double cdy = camY - lastDdaCamY;
         double cdz = camZ - lastDdaCamZ;
         if (Double.isNaN(lastDdaCamX) || (cdx * cdx + cdy * cdy + cdz * cdz) > CAM_MOVE_RESET_SQ) {
-            ddaCache.clear();
+            clearDdaCache();
             lastDdaCamX = camX;
             lastDdaCamY = camY;
             lastDdaCamZ = camZ;
-        } else if (ddaCache.size() > MAX_DDA_CACHE_SIZE) {
-            ddaCache.clear();
+        } else {
+            maintainDdaCacheForFrame(currentGameTick, currentCamHash);
         }
-        currentCamHash = hashQuantized3(
-            Mth.floor(camX * 4.0),
-            Mth.floor(camY * 4.0),
-            Mth.floor(camZ * 4.0)
-        ) & 0xFFFFF;
 
         cameraInsideOpaque = isCameraVoxelOpaque(level, Mth.floor(camX), Mth.floor(camY), Mth.floor(camZ));
 
@@ -638,7 +645,7 @@ public final class EntityCullBridge {
         visibleSetInitialized = false;
         visibleSectionSet.clear();
         visibleSectionsWithBe.clear();
-        ddaCache.clear();
+        clearDdaCache();
         prevLeashHolders.clear();
         currLeashHolders.clear();
         batchCulledIds.clear();
@@ -1042,8 +1049,84 @@ public final class EntityCullBridge {
             | (tick20 << 2)
             | ((currentCamHash & 0xFFFFFL) << 22)
             | ((entHash & 0x3FFFFFL) << 42);
-        ddaCache.put(entityId, packed);
+        recordDdaCacheEntry(entityId, cached, packed, currentGameTick);
         return visible;
+    }
+
+    /** Clears {@link #ddaCache} and resets overflow/prune tracking for the current tick and camera. */
+    static void clearDdaCache() {
+        ddaCache.clear();
+        ddaCacheOverflowed = false;
+        lastDdaPruneTick = Long.MIN_VALUE;
+        lastDdaPruneCamHash = -1;
+        lastDdaClearTick = currentGameTick;
+        lastDdaClearCamHash = currentCamHash;
+        lastDdaWriteTick = Long.MIN_VALUE;
+    }
+
+    /**
+     * Refreshes an already-present entry in place (using the already-loaded bit-0 validity flag,
+     * zero second lookup) or admits a new entry while {@code ddaCache.size() < MAX_DDA_CACHE_SIZE}.
+     * At capacity, newcomers still receive their freshly computed DDA result and set
+     * {@link #ddaCacheOverflowed} so {@link #maintainDdaCacheForFrame} reclaims expired entries
+     * once the tick or quantized camera advances.
+     */
+    static void recordDdaCacheEntry(int entityId, long cached, long packed, long gameTick) {
+        if ((cached & 1L) != 0L || ddaCache.size() < MAX_DDA_CACHE_SIZE) {
+            ddaCache.put(entityId, packed);
+            if (gameTick > lastDdaWriteTick) {
+                lastDdaWriteTick = gameTick;
+            }
+        } else {
+            ddaCacheOverflowed = true;
+        }
+    }
+
+    /**
+     * Reclaims expired or wrong-camera entries at most once per {@code (gameTick, camHash)} when
+     * {@link #ddaCache} is saturated and has turned away a newcomer, avoiding both the full-clear
+     * cliff at {@code MAX_DDA_CACHE_SIZE + 1} and permanent starvation of newcomers after churn.
+     */
+    static void maintainDdaCacheForFrame(long gameTick, int camHash) {
+        int size = ddaCache.size();
+        if (size > MAX_DDA_CACHE_SIZE) {
+            clearDdaCache();
+            lastDdaClearTick = gameTick;
+            lastDdaClearCamHash = camHash;
+            return;
+        }
+        if (size < MAX_DDA_CACHE_SIZE || !ddaCacheOverflowed) {
+            return;
+        }
+        if (gameTick == lastDdaPruneTick && camHash == lastDdaPruneCamHash) {
+            return;
+        }
+        lastDdaPruneTick = gameTick;
+        lastDdaPruneCamHash = camHash;
+        ddaCacheOverflowed = false;
+        if (camHash == lastDdaClearCamHash
+            && gameTick >= lastDdaClearTick
+            && (gameTick - lastDdaClearTick) <= DDA_CACHE_TTL_TICKS) {
+            return;
+        }
+        if (lastDdaWriteTick != Long.MIN_VALUE
+            && gameTick >= lastDdaWriteTick
+            && (gameTick - lastDdaWriteTick) > DDA_CACHE_TTL_TICKS) {
+            clearDdaCache();
+            lastDdaClearTick = gameTick;
+            lastDdaClearCamHash = camHash;
+            return;
+        }
+        long tick20 = gameTick & 0xFFFFFL;
+        var it = ddaCache.int2LongEntrySet().fastIterator();
+        while (it.hasNext()) {
+            long v = it.next().getLongValue();
+            int cCam = (int) ((v >>> 22) & 0xFFFFFL);
+            long cTick = (v >>> 2) & 0xFFFFFL;
+            if (cCam != camHash || ((tick20 - cTick) & 0xFFFFFL) > DDA_CACHE_TTL_TICKS) {
+                it.remove();
+            }
+        }
     }
 
     /** Returns the cumulative number of 3D DDA rays cast (for diagnostics and tests). */
