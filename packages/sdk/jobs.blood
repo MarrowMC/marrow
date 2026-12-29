@@ -649,27 +649,46 @@ priv fn sim_job_cancel_in(mut js: SimJobState, mod_slot: u16, id: u64) -> bool {
 }
 
 priv fn sim_job_poll_vec(mut js: SimJobState, mod_slot: u16, cap: u64) -> Vec<JobDone> {
-    let popped: Vec<JobDone> = []
+    if cap == 0u64 || js.done.is_empty() {
+        return []
+    }
     let u: SimJobSlotUsage = sim_job_usage_get(js, mod_slot)
+    if u.done == 0u64 {
+        return []
+    }
+    let want: u64 = if cap < u.done { cap } else { u.done }
+    let popped: Vec<JobDone> = Vec.with_capacity<JobDone>(want)
+    let dlen: u64 = js.done.len()
+    let write: u64 = 0u64
     let di: u64 = 0u64
-    while popped.len() < cap && di < js.done.len() {
-        if js.done[di].mod_slot != mod_slot {
-            di += 1u64
-            continue
-        }
-        let .Some(d) = sim_job_remove_done_ordered(mut js.done, di) else {
-            break
-        }
-        popped.push(d.meta)
-        u.done = sim_job_sat_sub(u.done, 1u64)
-        if d.meta.status == JOB_STATUS_OK && d.output.len() > 0u64 {
-            u.unclaimed += 1u64
-            js.unclaimed.push(move d)
+    while di < dlen {
+        if popped.len() < want && js.done[di].mod_slot == mod_slot {
+            let meta: JobDone = js.done[di].meta
+            let out: Vec<u8> = std.mem.take<Vec<u8>>(mut js.done[di].output)
+            popped.push(meta)
+            u.done = sim_job_sat_sub(u.done, 1u64)
+            if meta.status == JOB_STATUS_OK && out.len() > 0u64 {
+                u.unclaimed += 1u64
+                js.unclaimed.push(SimDoneJob {
+                    meta: meta
+                    output: move out
+                    mod_slot: mod_slot
+                })
+            } else {
+                let olen: u64 = out.len()
+                sim_job_sub_bytes(mut js, olen)
+                u.bytes = sim_job_sat_sub(u.bytes, olen)
+            }
         } else {
-            let olen: u64 = d.output.len()
-            sim_job_sub_bytes(mut js, olen)
-            u.bytes = sim_job_sat_sub(u.bytes, olen)
+            if write != di {
+                js.done.swap(write, di)
+            }
+            write += 1u64
         }
+        di += 1u64
+    }
+    if write < dlen {
+        js.done.truncate(write)
     }
     if !popped.is_empty() {
         sim_job_usage_set(mut js, mod_slot, u)

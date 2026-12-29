@@ -617,3 +617,64 @@ test "sdk_jobs_simhost_reserves_retention_for_inflight_jobs" {
         assert Core.job_cancel(0u64)
     }
 }
+
+test "sdk_jobs_simhost_poll_compacts_large_interleaved_backlog" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        // 4096-record backlog drained in 4 batches of 1024 keeps strict FIFO order.
+        let i: u32 = 0u32
+        while i < JOB_MAX_RETAINED_PER_MOD {
+            let id: u64 = Core.job_submit(i, 0u8, 0u32, "")
+            assert id != 0u64 && sim_complete_job(s, id, JOB_STATUS_OK, "", 1u32)
+            i += 1u32
+        }
+        let batch: Vec<JobDone> = Vec.filled<JobDone>(JOB_POLL_MAX_BATCH, job_done_empty())
+        let round: u32 = 0u32
+        while round < 4u32 {
+            assert Core.job_poll(mut batch.view_of_mut()) == 1024u32
+            let k: u64 = 0u64
+            while k < 1024u64 {
+                assert batch[k].kind == round * 1024u32 + k.to_u32()
+                k += 1u64
+            }
+            round += 1u32
+        }
+        assert Core.job_stats().mod_done == 0u32
+
+        // Interleaved multi-slot poll with non-empty payloads preserves both slots' FIFO order and bytes.
+        let n: u32 = 0u32
+        while n < 6u32 {
+            sim_set_active_mod_slot(s, 1u16)
+            let id1: u64 = Core.job_submit(100u32 + n, 0u8, 0u32, "")
+            assert sim_complete_job(s, id1, if n == 2u32 { JOB_STATUS_FAILED } else { JOB_STATUS_OK }, "aa", 1u32)
+            sim_set_active_mod_slot(s, 2u16)
+            let id2: u64 = Core.job_submit(200u32 + n, 0u8, 0u32, "")
+            assert sim_complete_job(s, id2, JOB_STATUS_OK, "bbb", 1u32)
+            n += 1u32
+        }
+        let small: [JobDone; 4] = [job_done_empty(); 4]
+        sim_set_active_mod_slot(s, 1u16)
+        assert Core.job_poll(mut small) == 4u32
+        assert small[0u64].kind == 100u32 && small[1u64].kind == 101u32 && small[2u64].kind == 102u32 && small[3u64].kind == 103u32
+        assert small[2u64].status == JOB_STATUS_FAILED && small[2u64].out_len == 0u32
+        let pbuf: [u8; 4] = [0u8; 4]
+        assert Core.job_take(small[0u64].id, mut pbuf) == 2i64 && std.bytes.eq(pbuf[0u64..2u64], "aa")
+        assert Core.job_poll(mut small) == 2u32
+        assert small[0u64].kind == 104u32 && small[1u64].kind == 105u32
+        assert Core.job_cancel(0u64)
+
+        sim_set_active_mod_slot(s, 2u16)
+        let six: [JobDone; 6] = [job_done_empty(); 6]
+        assert Core.job_poll(mut six) == 6u32
+        let m: u64 = 0u64
+        while m < 6u64 {
+            assert six[m].kind == 200u32 + m.to_u32()
+            m += 1u64
+        }
+        assert Core.job_stats().mod_bytes == 18u64
+        assert Core.job_cancel(0u64)
+        assert Core.job_stats().mod_bytes == 0u64
+    }
+}
