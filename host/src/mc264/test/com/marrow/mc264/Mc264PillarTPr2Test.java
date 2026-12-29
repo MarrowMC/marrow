@@ -4671,6 +4671,245 @@ public final class Mc264PillarTPr2Test {
         }
     }
 
+    private static final class StubDataRevBackend implements NativeBackend {
+        private final NativeBackend alloc = NativeBackend.create();
+        final List<Long> publishedRevisions = new ArrayList<>();
+        final List<Long> terrainRevisions = new ArrayList<>();
+        final List<Integer> terrainStages = new ArrayList<>();
+        long planSeed;
+        long planRevision = -1L;
+
+        @Override public String backendName() { return "stub-i2313"; }
+        @Override public long hostCapBit() { return 0L; }
+        @Override public boolean bind(String absDllPath) { return true; }
+        @Override public boolean isBound() { return true; }
+        @Override public OffHeapRegion allocAligned(long bytes, long align) { return alloc.allocAligned(bytes, align); }
+        @Override public int abiVersion() { return HostAbi.ABI_VERSION; }
+        @Override public int init(long frameAddr, long glLoaderAddr) { return 0; }
+        @Override public void shutdown() {}
+        @Override public int dispatch(long frameAddr, long hookBit) { return 0; }
+        @Override public int pollControl(long frameAddr) { return 0; }
+        @Override public void onResize(long frameAddr, int width, int height) {}
+        @Override public long mmapClot(long slot, String clotPath) { return 0L; }
+        @Override public int reloadMod(long slot, String dllPath, String shadowDir) { return 0; }
+        @Override public int setConfig(long flags, String key, String val) { return 0; }
+        @Override public long query(long kind, long arg, long outAddr, long outCap) { return 0L; }
+        @Override public int threadEnter() { return 0; }
+        @Override public void threadLeave() {}
+        @Override public int lastTrap() { return 0; }
+        @Override public void releaseFence() {}
+        @Override public void acquireFence() {}
+        @Override public long loadLongAcquire(long addr) { return 0L; }
+        @Override public void storeLongRelease(long addr, long value) {}
+
+        @Override
+        public int setConfigBytes(long flags, String key, byte[] val) {
+            if (com.marrow.hostcore.HostQueryCodec.CTL_DATA_REVISION.equals(key) && val != null && val.length == 8) {
+                publishedRevisions.add(ByteBuffer.wrap(val).order(ByteOrder.LITTLE_ENDIAN).getLong());
+                return 0;
+            }
+            return 0;
+        }
+
+        @Override
+        public int dispatchTerrain(int stage, int dim, int cx, int cz, long seed, long dataRevision) {
+            terrainStages.add(stage);
+            terrainRevisions.add(dataRevision);
+            return (seed == planSeed && dataRevision == planRevision) ? HostAbi.OUT_CANCEL_EVENT : 0;
+        }
+    }
+
+    private static void testIssue2313DataRevisionBeforeWorldSpawnAndLoad() throws Exception {
+        // 1. Bytecode invariants on Mc264Adapter: initial data_revision is synced before
+        //    WorldSpawn/early worldgen and before HOOK_WORLD_LOAD on both integrated & dedicated servers,
+        //    and onServerTick routes through the same helper without bumping directly.
+        ClassModel cm = readClassModel("com/marrow/mc264/Mc264Adapter.class");
+        boolean beforeLoadReset = false;
+        boolean beforeLoadSync = false;
+        boolean beforeLoadResetPrecedesSync = false;
+        boolean wgMetaSyncBeforeDyn = false;
+        boolean loadLevelEnsureInitBeforeSync = false;
+        boolean loadLevelSyncBeforeWorldLoad = false;
+        boolean tickCallsSync = false;
+        boolean tickDirectBump = false;
+        for (MethodModel mm : cm.methods()) {
+            String mn = mm.methodName().stringValue();
+            var codeOpt = mm.code();
+            if (codeOpt.isEmpty()) continue;
+            if (mn.equals("onBeforeServerLoadLevel")) {
+                for (CodeElement ce : codeOpt.get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String name = inv.name().stringValue();
+                        if (name.equals("resetServerDataRevisionTracking")) {
+                            beforeLoadReset = true;
+                        } else if (name.equals("syncServerDataRevisionIfNeeded")) {
+                            beforeLoadSync = true;
+                            if (beforeLoadReset) beforeLoadResetPrecedesSync = true;
+                        }
+                    }
+                }
+            } else if (mn.equals("ensureWorldGenMetaPublished")) {
+                boolean sawSync = false;
+                for (CodeElement ce : codeOpt.get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String name = inv.name().stringValue();
+                        if (name.equals("syncServerDataRevisionIfNeeded")) {
+                            sawSync = true;
+                        } else if (name.equals("publishDynamicRegistryIdsIfNeeded") && sawSync) {
+                            wgMetaSyncBeforeDyn = true;
+                        }
+                    }
+                }
+            } else if (mn.equals("onServerLoadLevel")) {
+                boolean sawEnsureInit = false;
+                boolean sawSync = false;
+                for (CodeElement ce : codeOpt.get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (name.equals("ensureServerInitialized")) {
+                            sawEnsureInit = true;
+                        } else if (name.equals("syncServerDataRevisionIfNeeded")) {
+                            sawSync = true;
+                            if (sawEnsureInit) loadLevelEnsureInitBeforeSync = true;
+                        } else if (owner.equals("com/marrow/hostcore/HostCoreRuntime")
+                            && name.equals("onWorldLoad") && sawSync) {
+                            loadLevelSyncBeforeWorldLoad = true;
+                        }
+                    }
+                }
+            } else if (mn.equals("onServerTick")) {
+                for (CodeElement ce : codeOpt.get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String name = inv.name().stringValue();
+                        if (name.equals("syncServerDataRevisionIfNeeded")) {
+                            tickCallsSync = true;
+                        } else if (name.equals("bumpServerRevision") || name.equals("publishDataRevision")) {
+                            tickDirectBump = true;
+                        }
+                    }
+                }
+            } else if (mn.equals("syncServerDataRevisionIfNeeded")
+                || mn.equals("syncServerDataRevisionForManagers")
+                || mn.equals("resetServerDataRevisionTracking")) {
+                for (CodeElement ce : codeOpt.get()) {
+                    if (ce instanceof InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        check(!owner.startsWith("net/minecraft/client/"),
+                            "i2313: " + mn + " is dedicated-server safe (" + owner + ")");
+                        check(!owner.startsWith("java/lang/reflect/"),
+                            "i2313: no reflection in " + mn + " (" + owner + ")");
+                    }
+                }
+            }
+        }
+        check(beforeLoadReset && beforeLoadSync && beforeLoadResetPrecedesSync,
+            "i2313: onBeforeServerLoadLevel resets tracking before syncing data revision");
+        check(wgMetaSyncBeforeDyn,
+            "i2313: ensureWorldGenMetaPublished syncs data revision before dynamic registry IDs");
+        check(loadLevelEnsureInitBeforeSync,
+            "i2313: onServerLoadLevel ensures dedicated server init before syncing data revision");
+        check(loadLevelSyncBeforeWorldLoad,
+            "i2313: onServerLoadLevel syncs data revision before HostCoreRuntime.onWorldLoad");
+        check(tickCallsSync && !tickDirectBump,
+            "i2313: onServerTick delegates data revision sync without direct bump");
+
+        // 2. Lifecycle test for both integrated (dedicated=false) and dedicated (dedicated=true) runtimes.
+        Field initField = HostCoreRuntime.class.getDeclaredField("initialized");
+        initField.setAccessible(true);
+        Field hooksField = HostCoreRuntime.class.getDeclaredField("activeHooksMask");
+        hooksField.setAccessible(true);
+        long seed = 6146925661799798529L;
+
+        for (boolean dedicated : new boolean[] { false, true }) {
+            String tag = dedicated ? "i2313/ded" : "i2313/int";
+            Path tmp = Files.createTempDirectory("marrow-mc264-i2313-");
+            StubDataRevBackend backend = new StubDataRevBackend();
+            HostCoreRuntime rt = new HostCoreRuntime(backend, tmp, HostAbi.MC_26_4_1, dedicated, false, true);
+            Mc264Adapter adapter = new Mc264Adapter(rt);
+            try {
+                Object rm1 = new Object();
+                Object res1 = new Object();
+                Object rm2 = new Object();
+                Object res2 = new Object();
+                Object rm3 = new Object();
+                Object res3 = new Object();
+
+                // Uninitialized runtime must not bump or latch managers.
+                check(!adapter.syncServerDataRevisionForManagers(rm1, res1), tag + ": uninit skipped");
+                check(backend.publishedRevisions.isEmpty(), tag + ": uninit did not publish");
+
+                initField.setBoolean(rt, true);
+                hooksField.setLong(rt, HostAbi.HOOK_CHUNK_NOISE | HostAbi.HOOK_CHUNK_NOISE_BIOMES);
+
+                // Null managers do not bump.
+                check(!adapter.syncServerDataRevisionForManagers(null, null), tag + ": null managers skipped");
+                check(backend.publishedRevisions.isEmpty(), tag + ": null managers did not publish");
+
+                // WorldSpawn / early worldgen establishes revision 1 without running /reload invalidation.
+                long tagGen0 = Mc264CollisionPolicy.tagGeneration();
+                check(adapter.syncServerDataRevisionForManagers(rm1, res1), tag + ": WorldSpawn publishes rev 1");
+                check(backend.publishedRevisions.equals(List.of(1L)), tag + ": rev 1 published once");
+                check(Mc264CollisionPolicy.tagGeneration() == tagGen0, tag + ": initial load is not a /reload");
+
+                // Mod publishes terrain plan at WorldSpawn/WorldLoad using Data.data_revision() == 1.
+                backend.planSeed = seed;
+                backend.planRevision = 1L;
+                check(rt.dispatchChunkNoiseBiomes(0, 0, 0, seed, false) == HostAbi.OUT_CANCEL_EVENT,
+                    tag + ": spawn ChunkNoiseBiomes acquires rev 1 plan");
+                check(rt.dispatchChunkNoise(0, 0, 0, seed, false) == HostAbi.OUT_CANCEL_EVENT,
+                    tag + ": spawn ChunkNoise acquires rev 1 plan");
+
+                // prepareLevels -> WorldLoad -> first ServerTick -> second ServerTick keep rev 1.
+                check(!adapter.syncServerDataRevisionForManagers(rm1, res1), tag + ": prepareLevels no bump");
+                check(!adapter.syncServerDataRevisionForManagers(rm1, res1), tag + ": WorldLoad no bump");
+                check(!adapter.syncServerDataRevisionForManagers(rm1, res1), tag + ": tick 1 no bump");
+                check(!adapter.syncServerDataRevisionForManagers(rm1, res1), tag + ": tick 2 no bump");
+                check(backend.publishedRevisions.equals(List.of(1L)), tag + ": still single rev 1 publish after ticks");
+                check(rt.dispatchChunkNoiseBiomes(0, 64, 0, seed, false) == HostAbi.OUT_CANCEL_EVENT,
+                    tag + ": post-tick ChunkNoiseBiomes still acquires rev 1 plan");
+                check(rt.dispatchChunkNoise(0, 64, 0, seed, false) == HostAbi.OUT_CANCEL_EVENT,
+                    tag + ": post-tick ChunkNoise still acquires rev 1 plan");
+
+                // Real /reload swaps RecipeManager/ResourceManager -> bumps to rev 2 and invalidates old plan.
+                check(adapter.syncServerDataRevisionForManagers(rm2, res2), tag + ": /reload bumps to rev 2");
+                check(backend.publishedRevisions.equals(List.of(1L, 2L)), tag + ": rev 2 published");
+                check(Mc264CollisionPolicy.tagGeneration() == tagGen0 + 1L, tag + ": /reload invalidates tag caches");
+                check(rt.dispatchChunkNoiseBiomes(0, 65, 0, seed, false) == 0,
+                    tag + ": old rev 1 plan expires on ChunkNoiseBiomes after /reload");
+                check(rt.dispatchChunkNoise(0, 65, 0, seed, false) == 0,
+                    tag + ": old rev 1 plan expires on ChunkNoise after /reload");
+                check(!adapter.syncServerDataRevisionForManagers(rm2, res2), tag + ": post-reload tick no bump");
+
+                // World switch / reset bumps monotonically to rev 3 without /reload invalidation,
+                // and remains stable across WorldLoad and first ServerTick.
+                long tagGen1 = Mc264CollisionPolicy.tagGeneration();
+                adapter.resetServerDataRevisionTracking();
+                check(adapter.syncServerDataRevisionForManagers(rm3, res3), tag + ": world 2 bumps to rev 3");
+                check(backend.publishedRevisions.equals(List.of(1L, 2L, 3L)), tag + ": rev 3 published");
+                check(Mc264CollisionPolicy.tagGeneration() == tagGen1, tag + ": world 2 load is not a /reload");
+                check(!adapter.syncServerDataRevisionForManagers(rm3, res3), tag + ": world 2 tick 1 no bump");
+                backend.planRevision = 3L;
+                check(rt.dispatchChunkNoise(0, 0, 0, seed, false) == HostAbi.OUT_CANCEL_EVENT,
+                    tag + ": world 2 rev 3 plan acquired");
+
+                // Reset also bumps even if the same manager references are presented again.
+                adapter.resetServerDataRevisionTracking();
+                check(adapter.syncServerDataRevisionForManagers(rm3, res3), tag + ": reset + same refs bumps to rev 4");
+                check(backend.publishedRevisions.equals(List.of(1L, 2L, 3L, 4L)), tag + ": rev 4 published");
+                check(backend.terrainRevisions.equals(List.of(1L, 1L, 1L, 1L, 2L, 2L, 3L)),
+                    tag + ": exact terrain worker revision sequence");
+            } finally {
+                rt.shutdown();
+                try (Stream<Path> walk = Files.walk(tmp)) {
+                    walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                        try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+                    });
+                }
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testConstantsAndHooks();
         testSetBiomeBytecodeInvariants();
@@ -4685,6 +4924,7 @@ public final class Mc264PillarTPr2Test {
         testIssue2159GenCellReservations();
         testIssue2231UniformAndBatchChunkSections();
         testIssue2243NoiseBiomesAndBiomeBatch();
+        testIssue2313DataRevisionBeforeWorldSpawnAndLoad();
         boolean rt = hasRuntimeCp();
         if (rt) {
             testRuntimeBehavior();

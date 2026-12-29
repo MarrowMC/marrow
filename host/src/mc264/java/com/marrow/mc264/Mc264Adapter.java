@@ -12675,6 +12675,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.chunkIngestTouched = false;
         ad.serverTerrainIngestWasActive = false;
         ad.resetDynamicRegistryIdsLocal();
+        ad.resetServerDataRevisionTracking();
         ad.lastTagsServer = null;
         if (srv != null) {
             java.nio.file.Path wgCfgDir = ad.runtime.gameDir() != null ? ad.runtime.gameDir() : srv.getServerDirectory();
@@ -12725,6 +12726,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad.runtime.isInitialized()) {
             ad.publishBlockFactsIfNeeded();
             ad.publishStaticRegistryIdsIfNeeded();
+            ad.syncServerDataRevisionIfNeeded(srv);
         }
     }
 
@@ -12756,9 +12758,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.clearPatchMetaCache();
         ad.runtime.playerInvSync().clearAll();
         ad.damageTypeByHash = null;
+        if (ad.runtime.isDedicatedServer() && !ad.runtime.isInitialized()) {
+            ad.runtime.ensureServerInitialized();
+        }
         if (ad.runtime.isInitialized()) {
             ad.publishBlockFactsIfNeeded();
             ad.publishStaticRegistryIdsIfNeeded();
+            ad.syncServerDataRevisionIfNeeded(srv);
             ad.publishDynamicRegistryIdsIfNeeded(srv.registryAccess(), true);
             ad.publishVanillaTagsIfNeeded(srv);
             ad.publishWorldSeedIfNeeded(srv.overworld());
@@ -13060,6 +13066,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (!runtime.isInitialized()) return;
         publishBlockFactsIfNeeded();
         publishStaticRegistryIdsIfNeeded();
+        syncServerDataRevisionIfNeeded(srv);
         publishDynamicRegistryIdsIfNeeded(srv.registryAccess(), true);
         publishVanillaTagsIfNeeded(srv);
         if (level != null) {
@@ -15134,8 +15141,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private volatile int publishedDynamicLen;
     private volatile boolean publishedDynamicHasRegion;
     private volatile boolean dynamicRegistryIdsDirty;
-    private Object lastDynamicRecipesManager;
-    private Object lastServerResourceManager;
+    private volatile Object lastDynamicRecipesManager;
+    private volatile Object lastServerResourceManager;
 
     private void resetDynamicRegistryIdsLocal() {
         synchronized (registryIdsPublishLock) {
@@ -15672,6 +15679,63 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    /** Clears tracked server manager identities so the next world load bumps without running reload invalidation. */
+    void resetServerDataRevisionTracking() {
+        synchronized (registryIdsPublishLock) {
+            lastDynamicRecipesManager = null;
+            lastServerResourceManager = null;
+        }
+    }
+
+    /**
+     * Synchronizes {@code Data.data_revision()} with {@code srv}'s current
+     * {@code RecipeManager}/{@code ResourceManager} pair on the server thread.
+     *
+     * <p>Called from {@link #onBeforeServerLoadLevel}, {@link #ensureWorldGenMetaPublished},
+     * {@link #onServerLoadLevel}, and {@link #onServerTick} so the initial revision is published
+     * before {@code .WorldSpawn}, early terrain workers, and {@code HOOK_WORLD_LOAD}, and does not
+     * advance again on the first server tick unless a datapack {@code /reload} swapped the managers.
+     */
+    boolean syncServerDataRevisionIfNeeded(MinecraftServer srv) {
+        if (srv == null) {
+            return false;
+        }
+        return syncServerDataRevisionForManagers(srv.getRecipeManager(), srv.getResourceManager());
+    }
+
+    /**
+     * Core of {@link #syncServerDataRevisionIfNeeded(MinecraftServer)} taking manager identities
+     * directly so unit tests can exercise load, tick, {@code /reload}, and world-reset transitions.
+     */
+    boolean syncServerDataRevisionForManagers(Object rm, Object resMgr) {
+        if (runtime.isShutdown() || !runtime.isInitialized()) {
+            return false;
+        }
+        if (rm == null && resMgr == null) {
+            return false;
+        }
+        if (rm == lastDynamicRecipesManager && resMgr == lastServerResourceManager) {
+            return false;
+        }
+        if (lastServerResourceManager != null) {
+            // Datapack /reload swapped ReloadableResources and rebound static registry tags.
+            lastTagsServer = null;
+            Mc264CollisionPolicy.onTagsUpdated();
+            lastToolsServer = null;
+            resetRecipesPublishState();
+            // Keep the existing tab snapshot so Server thread does not regress VCAT
+            // tabs to empty while prompting Render thread to refresh once post-reload.
+            clientVcatPublished = false;
+            portFilterClearPending = !runtime.invalidatePortFilterCache();
+        }
+        lastDynamicRecipesManager = rm;
+        lastServerResourceManager = resMgr;
+        dynamicRegistryIdsDirty = true;
+        long rev = dataResources.bumpServerRevision();
+        runtime.publishDataRevision(rev);
+        return true;
+    }
+
     public static void onServerTick(MinecraftServer srv) {
         Mc264Adapter ad = active;
         if (ad == null) {
@@ -15713,26 +15777,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.publishStaticRegistryIdsIfNeeded();
             ad.publishServerDefaultLocaleIfNeeded();
             if (srv != null) {
-                Object rm = srv.getRecipeManager();
-                Object resMgr = srv.getResourceManager();
-                if (rm != ad.lastDynamicRecipesManager || resMgr != ad.lastServerResourceManager) {
-                    if (ad.lastServerResourceManager != null) {
-                        // Datapack /reload swapped ReloadableResources and rebound static registry tags.
-                        ad.lastTagsServer = null;
-                        Mc264CollisionPolicy.onTagsUpdated();
-                        ad.lastToolsServer = null;
-                        ad.resetRecipesPublishState();
-                        // Keep the existing tab snapshot so Server thread does not regress VCAT
-                        // tabs to empty while prompting Render thread to refresh once post-reload.
-                        ad.clientVcatPublished = false;
-                        ad.portFilterClearPending = !ad.runtime.invalidatePortFilterCache();
-                    }
-                    ad.lastDynamicRecipesManager = rm;
-                    ad.lastServerResourceManager = resMgr;
-                    ad.dynamicRegistryIdsDirty = true;
-                    long rev = ad.dataResources.bumpServerRevision();
-                    ad.runtime.publishDataRevision(rev);
-                }
+                ad.syncServerDataRevisionIfNeeded(srv);
                 ad.publishDynamicRegistryIdsIfNeeded(srv.registryAccess(), true);
             }
             ad.publishVanillaTagsIfNeeded(srv);
