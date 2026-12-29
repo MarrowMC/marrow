@@ -591,7 +591,8 @@ priv fn ib_make_mod_entry(
 }
 
 // ---------------------------------------------------------------------------
-// Vanilla Minecraft 26.4.1 default KeyMapping baseline (64 mappings from Options)
+// Vanilla Minecraft 26.4.1 stock KeyMapping baseline (63 mappings from Options;
+// excludes developer-only key.debug.environmentAttributeOptions).
 // ---------------------------------------------------------------------------
 
 priv fn ib_push_vk(
@@ -654,7 +655,7 @@ priv fn ib_push_vm(
 }
 
 priv fn ib_vanilla_26_4_1_baseline() -> Vec<InspectBindingEntry> {
-    let out: Vec<InspectBindingEntry> = Vec.with_capacity<InspectBindingEntry>(64u64)
+    let out: Vec<InspectBindingEntry> = Vec.with_capacity<InspectBindingEntry>(63u64)
     let ig: u8 = content.KEYCTX_INGAME
     let gui: u8 = content.KEYCTX_GUI
     let uni: u8 = content.KEYCTX_UNIVERSAL
@@ -685,7 +686,7 @@ priv fn ib_vanilla_26_4_1_baseline() -> Vec<InspectBindingEntry> {
     ib_push_vk(mut out, "key.playerlist", "key.category.minecraft.multiplayer", 43i32, ig, "direct", "")
     ib_push_vk(mut out, "key.command", "key.category.minecraft.multiplayer", 56i32, ig, "direct_menu", "opens command chat screen")
     ib_push_vk(mut out, "key.friends", "key.category.minecraft.multiplayer", 18i32, ig, "direct_menu", "opens Friends List screen")
-    ib_push_vk(mut out, "key.otherPlayers", "key.category.minecraft.multiplayer", 19i32, ig, "direct_menu", "opens Other Players screen")
+    ib_push_vk(mut out, "key.otherPlayers", "key.category.minecraft.multiplayer", 19i32, ig, "direct_menu", "opens Other Players screen in multiplayer (or with DEBUG_SOCIAL_INTERACTIONS); in stock singleplayer, consumes the press and shows/narrates multiplayer.other_players.not_available")
     // Misc (8)
     ib_push_vk(mut out, "key.screenshot", "key.category.minecraft.misc", 59i32, uni, "direct", "")
     ib_push_vk(mut out, "key.togglePerspective", "key.category.minecraft.misc", 62i32, ig, "direct", "")
@@ -701,7 +702,8 @@ priv fn ib_vanilla_26_4_1_baseline() -> Vec<InspectBindingEntry> {
     // Spectator (2)
     ib_push_vk(mut out, "key.spectatorOutlines", "key.category.minecraft.spectator", 0i32, ig, "optional_action", "spectator mode only")
     ib_push_vm(mut out, "key.spectatorHotbar", "key.category.minecraft.spectator", 2i32, ig, "optional_action", "spectator mode only")
-    // Debug overlay + modifier (2) and debug chords (22)
+    // Debug overlay + modifier (2) and stock debug chords (21; Options filters out
+    // key.debug.environmentAttributeOptions unless DEBUG_ENABLED or IS_RUNNING_IN_IDE).
     let dcat: str = "key.category.minecraft.debug"
     ib_push_vk(mut out, "key.debug.overlay", dcat, 60i32, ig, "direct", "")
     ib_push_vk(mut out, "key.debug.modifier", dcat, 60i32, ig, "direct", "debug chord modifier key")
@@ -726,7 +728,6 @@ priv fn ib_vanilla_26_4_1_baseline() -> Vec<InspectBindingEntry> {
     ib_push_vk(mut out, "key.debug.networkCharts", dcat, 32i32, ig, "debug_chord", "")
     ib_push_vk(mut out, "key.debug.lightmapTexture", dcat, 33i32, ig, "debug_chord", "")
     ib_push_vk(mut out, "key.debug.improvedTransparency", dcat, 27i32, ig, "debug_chord", "")
-    ib_push_vk(mut out, "key.debug.environmentAttributeOptions", dcat, 34i32, ig, "debug_chord", "")
     out
 }
 
@@ -1511,9 +1512,9 @@ priv fn cmd_inspect_bindings(
 // ---------------------------------------------------------------------------
 
 test "issue_3779_inspect_bindings_manifest_clot_baseline_and_overrides" {
-    // Baseline matches all 64 Minecraft 26.4.1 Options KeyMappings.
+    // Baseline matches all 63 stock Minecraft 26.4.1 Options KeyMappings.
     let base_v: Vec<InspectBindingEntry> = ib_vanilla_26_4_1_baseline()
-    assert base_v.len() == 64u64
+    assert base_v.len() == 63u64
 
     // Round-trip key spec parsing (letters, GLFW codes, canonical names, mouse, modifiers).
     let .Ok(kj) = ib_parse_key_spec("j", false) else { assert false; return }
@@ -1894,5 +1895,62 @@ test "issue_3842_bindings_file_preserves_mod_modifiers_on_key_only_rows" {
         assert fs_write_text(f_unb, "key_key.helm.hold:key.keyboard.unknown\n")
         let .Ok(r_unb) = ib_build_report(man, [], [], "26.4.1", f_unb) else { assert false; return }
         assert r_unb.bindings[1u64].unbound && r_unb.bindings[1u64].mod_mask == 0u16
+    }
+}
+
+test "issue_3844_bindings_baseline_stock_63_and_other_players_note" {
+    let base_v: Vec<InspectBindingEntry> = ib_vanilla_26_4_1_baseline()
+    assert base_v.len() == 63u64
+    let saw_env_attr: bool = false
+    let saw_other_players: bool = false
+    let i: u64 = 0u64
+    while i < base_v.len() {
+        let e: view InspectBindingEntry = base_v[i]
+        if e.mapping_name == "key.debug.environmentAttributeOptions" {
+            saw_env_attr = true
+        }
+        if e.mapping_name == "key.otherPlayers" {
+            saw_other_players = true
+            assert e.activation == "direct_menu"
+            assert e.note.contains("multiplayer")
+            assert e.note.contains("singleplayer")
+            assert e.note.contains("multiplayer.other_players.not_available")
+        }
+        i += 1u64
+    }
+    assert !saw_env_attr && saw_other_players
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir: str = pjoin(std.sys.temp_dir(), "marrow-i3844-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(dir)
+        defer { fs_remove_tree_quiet(dir) }
+        assert fs_mkdir_all(dir)
+        let man: str = pjoin(dir, "marrow.blood")
+        assert fs_write_text(man, "Mod { id: \"helm\", version: \"1.0.0\", side: .Client, mc: [\"26.4.1\"], caps: [.Input], hooks: [] }\n")
+
+        let .Ok(rep) = ib_build_report(man, [], ["key.keyboard.5", "p"], "26.4.1", "") else {
+            assert false
+            return
+        }
+        // key.keyboard.5 matches only key.hotbar.5 on stock 26.4.1 (no dev-only environmentAttributeOptions).
+        let k5: view InspectKeyCheck = rep.key_checks[0u64]
+        assert k5.matches.len() == 1u64
+        assert k5.matches[0u64].mapping_name == "key.hotbar.5"
+        assert k5.matches[0u64].kind == "direct"
+
+        // p stays flagged as direct_menu with a note describing both multiplayer and singleplayer branches.
+        let kp: view InspectKeyCheck = rep.key_checks[1u64]
+        let saw_p: bool = false
+        let pi: u64 = 0u64
+        while pi < kp.matches.len() {
+            let m: view InspectKeyMatch = kp.matches[pi]
+            if m.mapping_name == "key.otherPlayers" {
+                saw_p = true
+                assert m.kind == "direct_menu" && m.active_collision
+                assert m.note.contains("multiplayer.other_players.not_available")
+            }
+            pi += 1u64
+        }
+        assert saw_p
     }
 }
