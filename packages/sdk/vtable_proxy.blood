@@ -5961,7 +5961,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         if ai.EntityId.is_null(entity) || updates.is_empty() || updates.len() > MAX_ENTITY_ATTACHMENTS { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
-            if ai.EntityId.is_null(resolved) { return false }
+            if ai.EntityId.is_null(resolved) || ai.EntityWorld.index_of(st.entities, resolved) is .None { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_update_entity_attachment_transforms_locked(mut st.wearables, slot, resolved.bits, updates)
         })

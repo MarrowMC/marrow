@@ -619,6 +619,28 @@ priv fn sim_equip_override_clear_slot_locked(mut w: SimWearablesState, mod_slot:
     }
 }
 
+// Removes all retained 3D attachments and cosmetic equipment overrides belonging to `entity_bits`.
+@budget(max_heap_allocs: 0)
+priv fn sim_remove_entity_wearables_locked(mut w: SimWearablesState, entity_bits: u64) {
+    let _ = w.attachments.remove(entity_bits)
+    let i: u64 = 0u64
+    while i < w.attachments_by_slot.len() {
+        if w.attachments_by_slot[i].entity_bits == entity_bits {
+            try { let _ = w.attachments_by_slot.swap_remove(i)? } catch { std.NotFound { .. } => {} }
+        } else {
+            i += 1u64
+        }
+    }
+    let j: u64 = 0u64
+    while j < w.equip_overrides.len() {
+        if w.equip_overrides[j].entity_bits == entity_bits {
+            sim_equip_override_swap_remove(mut w, j)
+        } else {
+            j += 1u64
+        }
+    }
+}
+
 /// Returns a copy of `mod_slot`'s retained `EntityAttachment` list for `entity` in `SimHost` (empty if absent).
 pub fn sim_entity_attachments_for_slot(
     s: std.sync.Shared<std.sync.Mutex<SimState>>,

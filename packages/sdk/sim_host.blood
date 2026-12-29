@@ -5474,6 +5474,7 @@ priv fn sim_despawn_entity_locked(mut st: SimState, id: ai.EntityId) -> bool {
     if ok {
         sim_remove_pending_heals_locked(mut st, resolved.bits)
         sim_remove_entity_attr_mods_locked(mut st.wearables, resolved.bits)
+        sim_remove_entity_wearables_locked(mut st.wearables, resolved.bits)
         sim_remove_ride_links_for_locked(mut st, resolved)
         sim_remove_entity_extras_locked(mut st, resolved)
         let _ = st.ei.eye_heights.remove(resolved.bits)
