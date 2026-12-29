@@ -3187,12 +3187,15 @@ test "bridge_overflow_f64_to_f32_and_world_action_hardening" {
         core.agent.pending_world_actions.push(.SpawnEntity { entity_id: "minecraft:pig", x: 0.0f64, y: 0.0f64, z: 0.0f64, yaw: 0.0f32, dim: 0i32, meta_id: 0u32, snbt: "{a:1;op}" })
         core.agent.pending_world_actions.push(.FillBlocks { min_x: 0i32, min_y: 0i32, min_z: 0i32, max_x: 0i32, max_y: 0i32, max_z: 0i32, block_id: "minecraft:stone;op", state_meta: 0u16 })
         core.agent.pending_world_actions.push(.LoadSchematic { path: "marrow:a b", x: 0i32, y: 0i32, z: 0i32, include_air: false })
-        core.agent.pending_world_actions.push(.LoadSchematic { path: near_max_path, x: 0i32, y: 0i32, z: 0i32, include_air: true })
+        core.agent.pending_world_actions.push(.LoadSchematic { path: near_max_path, x: 0i32, y: 0i32, z: 0i32, include_air: false })
+        core.agent.pending_world_actions.push(.LoadSchematic { path: "fixtures/keel.schem", x: -7i32, y: 66i32, z: 32i32, include_air: false })
+        core.agent.pending_world_actions.push(.LoadSchematic { path: "marrow:arena.nbt", x: 0i32, y: 64i32, z: 0i32, include_air: false })
+        core.agent.pending_world_actions.push(.LoadSchematic { path: "marrow:arena", x: 0i32, y: 64i32, z: 0i32, include_air: true })
         core.agent.pending_world_actions.push(.SetWeather { kind: "lava", ticks: 10u32 })
         assert drain_world_actions(mut core)
         assert test_pop_cmd_raw(cmd_addr) is .None
         assert core.last_error.contains("rejected")
-        assert core.agent.logs.len() >= logs_before + 7u64
+        assert core.agent.logs.len() >= logs_before + 10u64
 
         // 6. utf8_floor_boundary never splits a multi-byte UTF-8 sequence.
         let mb: [u8; 5] = ['a', 0xF0u8, 0x9Fu8, 0x98u8, 0x80u8]

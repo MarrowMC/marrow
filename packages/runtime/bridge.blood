@@ -1781,14 +1781,12 @@ pub fn drain_world_actions(mut core: RuntimeCore) -> bool needs { sys.SysC } {
                 }
             },
             .LoadSchematic { path, x, y, z, include_air } => {
-                if !is_safe_cmd_path(path) {
-                    reject_world_action(mut core, "LoadSchematic", "invalid or oversized path")
+                if !is_safe_cmd_path(path) || !agent.is_valid_template_id(path) {
+                    reject_world_action(mut core, "LoadSchematic", "path must be a registered namespace:path template ID (schematic file paths are not supported)")
+                } else if include_air {
+                    reject_world_action(mut core, "LoadSchematic", "include_air is not supported by vanilla place template")
                 } else {
-                    let cmd: str = if include_air {
-                        "place template ${path} ${x} ${y} ${z} none none 1.0 0"
-                    } else {
-                        "place template ${path} ${x} ${y} ${z}"
-                    }
+                    let cmd: str = "place template ${path} ${x} ${y} ${z}"
                     if !is_safe_exec_cmd(cmd) {
                         reject_world_action(mut core, "LoadSchematic", "formatted command invalid or oversized")
                     } else if !try_push_cmd_str(mut core, cmd_ring, wire.CMD_EXEC, 0u16, cmd, "LoadSchematic") {

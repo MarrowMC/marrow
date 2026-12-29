@@ -1575,7 +1575,7 @@ test "wave6 POST /act dispatches bot locomotion, interaction, and world-mutation
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"give\",\"id\":\"minecraft:diamond\",\"count\":16}").0 == 200u16
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"spawn_entity\",\"id\":\"minecraft:zombie\",\"pos\":[4.0,64.0,8.0],\"yaw\":180}").0 == 200u16
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"fill_blocks\",\"min\":[3,64,3],\"max\":[0,64,0],\"id\":\"minecraft:stone\",\"state_meta\":2}").0 == 200u16
-    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"load_schematic\",\"path\":\"fixtures/arena.schem\",\"pos\":[0,64,0],\"include_air\":true}").0 == 200u16
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"load_schematic\",\"path\":\"marrow:arena\",\"pos\":[0,64,0]}").0 == 200u16
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"load_chunk\",\"cx\":2,\"cz\":-3,\"dim\":0,\"ticket\":true}").0 == 200u16
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"unload_chunk\",\"cx\":2,\"cz\":-3}").0 == 200u16
     assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"save_world\",\"flush\":true}").0 == 200u16
@@ -1609,7 +1609,7 @@ test "wave6 POST /act dispatches bot locomotion, interaction, and world-mutation
     }
     assert fill_ok
     let schem_ok: bool = match actions[4u64] {
-        .LoadSchematic { path, y, include_air, .. } => path == "fixtures/arena.schem" && y == 64i32 && include_air,
+        .LoadSchematic { path, y, include_air, .. } => path == "marrow:arena" && y == 64i32 && !include_air,
         _ => false,
     }
     assert schem_ok

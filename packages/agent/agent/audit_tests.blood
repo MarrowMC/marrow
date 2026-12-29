@@ -490,7 +490,19 @@ test "audit: POST /record/start and path fields reject traversal, UNC, protocols
     assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"../evil.schem\",\"pos\":[0,0,0]}").0 == 400u16
     assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"a\\nb.schem\",\"pos\":[0,0,0]}").0 == 400u16
     assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"marrow:arena\",\"pos\":[0,64,0]}").0 == 200u16
-    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"fixtures/arena.schem\",\"pos\":[0,64,0]}").0 == 200u16
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"yard:keel/sub_1\",\"x\":-7,\"y\":66,\"z\":32}").0 == 200u16
+    // #2919: reject schematic file paths, unnamespaced/uppercase IDs, and explicit include_air before queueing.
+    let q_before: u64 = srv.pending_world_actions.len()
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"fixtures/arena.schem\",\"pos\":[0,64,0]}").0 == 400u16
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"marrow:arena.schem\",\"pos\":[0,64,0]}").0 == 400u16
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"marrow:arena.schematic\",\"pos\":[0,64,0]}").0 == 400u16
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"marrow:arena.nbt\",\"pos\":[0,64,0]}").0 == 400u16
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"marrow:arena.litematic\",\"pos\":[0,64,0]}").0 == 400u16
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"arena\",\"pos\":[0,64,0]}").0 == 400u16
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"Marrow:arena\",\"pos\":[0,64,0]}").0 == 400u16
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"marrow:arena\",\"pos\":[0,64,0],\"include_air\":true}").0 == 400u16
+    assert at_act(mut srv, mut frame, mut ui_ctx, gpu_ctx, "{\"type\":\"load_schematic\",\"path\":\"marrow:arena\",\"pos\":[0,64,0],\"include_air\":false}").0 == 400u16
+    assert srv.pending_world_actions.len() == q_before
 }
 
 test "audit: POST /act covers all 26 Wave 6 verbs plus core verbs, NaN/inf/f32 overflow, sizes, and trailing garbage (pure)" {

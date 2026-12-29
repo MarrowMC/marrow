@@ -67,7 +67,9 @@ pub enum WorldAction {
         block_id: str,
         state_meta: u16,
     },
-    /// Stamps a schematic file at `path` anchored at `(x, y, z)`.
+    /// Places a registered vanilla structure template ID (`namespace:path`) anchored at `(x, y, z)`.
+    /// Schematic file paths and `include_air` are rejected because vanilla `place template` has no
+    /// file importer or air filter.
     LoadSchematic {
         path: str,
         x: i32,
@@ -690,6 +692,93 @@ priv fn dispatch_attack_act(mut srv: AgentServer, c: std.json.Cursor) -> std.byt
     fail bad_json(c.offset())
 }
 
+@budget(max_heap_allocs: 0)
+priv fn bm_bytes_ends_with(raw: [u8], suffix: [u8]) -> bool {
+    if raw.len() < suffix.len() {
+        return false
+    }
+    let off: u64 = raw.len() - suffix.len()
+    let i: u64 = 0u64
+    while i < suffix.len() {
+        if raw[off + i] != suffix[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bm_is_template_ns_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+}
+
+/// Returns `true` when `s` is a valid lowercase `namespace:path` Minecraft structure template ID
+/// for `load_schematic` (`place template`).
+///
+/// Rejects empty or oversized (`> MAX_PATH_STR_BYTES`) strings, missing or repeated colons,
+/// uppercase or whitespace/control bytes, empty or `.` segments, `..` sequences, and schematic
+/// file extensions (`.schem`, `.schematic`, `.nbt`, `.litematic`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_template_id(s: str) -> bool {
+    let raw: [u8] = s
+    let n: u64 = raw.len()
+    if n == 0u64 || n > MAX_PATH_STR_BYTES {
+        return false
+    }
+    if bm_bytes_ends_with(raw, ".schem")
+        || bm_bytes_ends_with(raw, ".schematic")
+        || bm_bytes_ends_with(raw, ".nbt")
+        || bm_bytes_ends_with(raw, ".litematic")
+    {
+        return false
+    }
+    let colon: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw[i]
+        if b == ':' {
+            colon = i
+            break
+        }
+        if !bm_is_template_ns_byte(b) {
+            return false
+        }
+        if b == '.' && i > 0u64 && raw[i - 1u64] == '.' {
+            return false
+        }
+        i += 1u64
+    }
+    if colon == 0u64 || colon + 1u64 >= n {
+        return false
+    }
+    if colon == 1u64 && raw[0u64] == '.' {
+        return false
+    }
+    let seg_start: u64 = colon + 1u64
+    let j: u64 = seg_start
+    while j <= n {
+        let at_sep: bool = j == n || raw[j] == '/'
+        if at_sep {
+            let seg_len: u64 = j - seg_start
+            if seg_len == 0u64 || (seg_len == 1u64 && raw[seg_start] == '.') {
+                return false
+            }
+            seg_start = j + 1u64
+        } else {
+            let b: u8 = raw[j]
+            if !bm_is_template_ns_byte(b) {
+                return false
+            }
+            if b == '.' && j > seg_start && raw[j - 1u64] == '.' {
+                return false
+            }
+        }
+        j += 1u64
+    }
+    true
+}
+
 priv fn dispatch_fill_blocks_act(mut srv: AgentServer, c: std.json.Cursor) -> std.bytes.Bytes fails { std.json.Bad } {
     let min_c: std.json.Cursor = match c.opt_field("min")? {
         .Some(v) => v,
@@ -797,22 +886,25 @@ priv fn dispatch_world_act(
     }
     if kind == "load_schematic" {
         let path: str = c.field("path")?.as_str()?
-        let path_raw: [u8] = path
-        if path_raw.len() == 0u64
-            || path_raw.len() > MAX_PATH_STR_BYTES
-            || has_ctrl_byte(path)
-            || has_dotdot_segment(path_raw)
-        {
-            fail bad_json(c.offset())
+        if !is_valid_template_id(path) {
+            return build_json_response(
+                400u16,
+                "{\"error\":\"bad_action\",\"detail\":\"load_schematic requires a registered lowercase namespace:path template ID; schematic file paths (.schem, .schematic, .nbt, .litematic) are not supported\"}",
+            )
         }
         let (x, y, z) = parse_pos_i32(c)?
-        let include_air: bool = c.bool_or("include_air", false)?
+        if c.opt_field("include_air")? is .Some(_) {
+            return build_json_response(
+                400u16,
+                "{\"error\":\"bad_action\",\"detail\":\"load_schematic does not support include_air; vanilla place template has no air filter (use minecraft:structure_void in the template)\"}",
+            )
+        }
         return push_world_action(mut srv, .LoadSchematic {
             path: move path,
             x: x,
             y: y,
             z: z,
-            include_air: include_air,
+            include_air: false,
         })
     }
     if kind == "load_chunk" {

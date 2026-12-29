@@ -2906,16 +2906,13 @@ priv fn e2e_act_validate_world(c: std.json.Cursor, act_type: str, bctx: str) -> 
     }
     if act_type == "load_schematic" {
         let path: str = e2e_act_req_str(c, "path", bctx)?
-        let path_raw: [u8] = path
-        if path_raw.len() == 0u64
-            || path_raw.len() > E2E_ACT_MAX_PATH_BYTES
-            || e2e_act_has_ctrl_byte(path)
-            || e2e_act_has_dotdot_segment(path_raw)
-        {
-            return .Err("${bctx}.path: must be 1..=${E2E_ACT_MAX_PATH_BYTES} bytes without control bytes or '..' segments")
+        if !e2e_act_is_valid_template_id(path) {
+            return .Err("${bctx}.path: must be a registered lowercase namespace:path template ID (schematic file paths such as .schem, .schematic, .nbt, and .litematic are not supported)")
         }
         e2e_act_check_pos_i32(c, bctx)?
-        let _ = e2e_act_opt_bool(c, "include_air", bctx)?
+        if e2e_act_opt_bool(c, "include_air", bctx)? is .Some(_) {
+            return .Err("${bctx}.include_air: not supported; vanilla place template has no air filter (use minecraft:structure_void in the template)")
+        }
         return .Ok(())
     }
     if act_type == "load_chunk" || act_type == "unload_chunk" {
@@ -16340,7 +16337,7 @@ test "cli_issue_2667_e2e_validate_act_and_wait_bodies" {
         "{\"type\":\"give\",\"item\":\"minecraft:stone\",\"count\":64}",
         "{\"type\":\"spawn_entity\",\"entity\":\"minecraft:zombie\",\"pos\":[0,64,3]}",
         "{\"type\":\"fill_blocks\",\"from\":[0,0,0],\"to\":[15,15,15],\"block\":\"minecraft:air\",\"state_meta\":0}",
-        "{\"type\":\"load_schematic\",\"path\":\"base/hut.schem\",\"pos\":[0,64,0],\"include_air\":true}",
+        "{\"type\":\"load_schematic\",\"path\":\"marrow:base/hut\",\"pos\":[0,64,0]}",
         "{\"type\":\"load_chunk\",\"cx\":0,\"cz\":-1,\"dim\":0,\"ticket\":true}",
         "{\"type\":\"unload_chunk\",\"x\":0,\"z\":-1}",
         "{\"type\":\"save_world\",\"flush\":true}",
@@ -16487,6 +16484,10 @@ test "cli_issue_2667_e2e_validate_act_and_wait_bodies" {
         ("{\"type\":\"give\",\"id\":\"bad id\"}", "id"),
         ("{\"type\":\"fill_blocks\",\"min\":[0,0,0],\"max\":[63,63,63],\"id\":\"minecraft:air\"}", "max"),
         ("{\"type\":\"load_schematic\",\"path\":\"../a.schem\",\"pos\":[0,0,0]}", "path"),
+        ("{\"type\":\"load_schematic\",\"path\":\"base/hut.schem\",\"pos\":[0,64,0]}", "path"),
+        ("{\"type\":\"load_schematic\",\"path\":\"marrow:hut.nbt\",\"pos\":[0,64,0]}", "path"),
+        ("{\"type\":\"load_schematic\",\"path\":\"marrow:hut\",\"pos\":[0,64,0],\"include_air\":true}", "include_air"),
+        ("{\"type\":\"load_schematic\",\"path\":\"marrow:hut\",\"pos\":[0,64,0],\"include_air\":false}", "include_air"),
         ("{\"type\":\"place\",\"pos\":[0,0,0],\"face\":\"top\"}", "face"),
         ("{\"type\":\"place\",\"pos\":[0,0,0],\"hotbar_slot\":-2}", "hotbar_slot"),
         ("{\"type\":\"use_item\",\"timeout_ms\":600001}", "timeout_ms"),
@@ -16794,4 +16795,83 @@ test "cli_issue_2859_e2e_image_compare_and_rpd_intervals" {
     assert e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae\":0.1,\"max_mae_pct\":30}") is .None
     assert e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae_pct\":20,\"max_mae\":0.2}") is .None
     assert e2e_test_step_err("{\"type\":\"region_pixel_delta\",\"a\":\"a.png\",\"b\":\"b.png\",\"min_mae\":0.25,\"max_mae_pct\":25}") is .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn e2e_act_bytes_ends_with(raw: [u8], suffix: [u8]) -> bool {
+    if raw.len() < suffix.len() {
+        return false
+    }
+    let off: u64 = raw.len() - suffix.len()
+    let i: u64 = 0u64
+    while i < suffix.len() {
+        if raw[off + i] != suffix[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn e2e_act_is_template_ns_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+}
+
+// Mirrors agent.is_valid_template_id for offline scenario validation.
+@budget(max_heap_allocs: 0)
+priv fn e2e_act_is_valid_template_id(s: str) -> bool {
+    let raw: [u8] = s
+    let n: u64 = raw.len()
+    if n == 0u64 || n > E2E_ACT_MAX_PATH_BYTES {
+        return false
+    }
+    if e2e_act_bytes_ends_with(raw, ".schem")
+        || e2e_act_bytes_ends_with(raw, ".schematic")
+        || e2e_act_bytes_ends_with(raw, ".nbt")
+        || e2e_act_bytes_ends_with(raw, ".litematic")
+    {
+        return false
+    }
+    let colon: u64 = n
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw[i]
+        if b == ':' {
+            colon = i
+            break
+        }
+        if !e2e_act_is_template_ns_byte(b) {
+            return false
+        }
+        if b == '.' && i > 0u64 && raw[i - 1u64] == '.' {
+            return false
+        }
+        i += 1u64
+    }
+    if colon == 0u64 || colon + 1u64 >= n || (colon == 1u64 && raw[0u64] == '.') {
+        return false
+    }
+    let seg_start: u64 = colon + 1u64
+    let j: u64 = seg_start
+    while j <= n {
+        let at_sep: bool = j == n || raw[j] == '/'
+        if at_sep {
+            let seg_len: u64 = j - seg_start
+            if seg_len == 0u64 || (seg_len == 1u64 && raw[seg_start] == '.') {
+                return false
+            }
+            seg_start = j + 1u64
+        } else {
+            let b: u8 = raw[j]
+            if !e2e_act_is_template_ns_byte(b) {
+                return false
+            }
+            if b == '.' && j > seg_start && raw[j - 1u64] == '.' {
+                return false
+            }
+        }
+        j += 1u64
+    }
+    true
 }
