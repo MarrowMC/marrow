@@ -2062,6 +2062,26 @@ public final class Mc264WorldgenAdditionsTest {
             }
         }
 
+        private static java.lang.ref.WeakReference<Object> packAndDrop200(boolean corruptTail) {
+            List<Object> objs = new ArrayList<>(200);
+            for (int i = 0; i < 200; i++) {
+                objs.add(new Object());
+            }
+            java.lang.ref.WeakReference<Object> wr = new java.lang.ref.WeakReference<>(objs.get(199));
+            var pal = net.minecraft.world.level.chunk.HashMapPalette.create(8, objs);
+            int[] data = new int[256];
+            for (int i = 0; i < 200; i++) {
+                data[i] = i;
+            }
+            if (corruptTail) {
+                data[255] = 250;
+            }
+            var sbs = new net.minecraft.util.SimpleBitStorage(8, 256, data);
+            var res = WorldgenAccelRuntime.tryPackSnapshot(pal, sbs, 256, sz -> 8);
+            check(corruptTail ? res == null : res != null, "packAndDrop200 corrupt=" + corruptTail);
+            return wr;
+        }
+
         @SuppressWarnings("unchecked")
         private static void testWorldgenAccelPalettePackParity() {
             boolean orig = WorldgenAccelState.worldgenAccel;
@@ -2339,6 +2359,27 @@ public final class Mc264WorldgenAdditionsTest {
                             "swar rejects maxV-1 in tail word b=" + b + " ps=" + ps);
                     }
                 }
+
+                // 11. #3011: 170/171/256-entry 8-bit pack parity, equal-but-distinct refs, and zero retention.
+                for (int n : new int[] { 170, 171, 256 }) {
+                    List<String> eqVals = new ArrayList<>(n);
+                    for (int i = 0; i < n; i++) {
+                        eqVals.add(new String("same"));
+                    }
+                    var pN = net.minecraft.world.level.chunk.HashMapPalette.create(8, eqVals);
+                    int[] dN = new int[4096];
+                    for (int i = 0; i < 4096; i++) {
+                        dN[i] = (n - 1) - (i % n);
+                    }
+                    var sN = new net.minecraft.util.SimpleBitStorage(8, 4096, dN);
+                    var gotN = WorldgenAccelRuntime.tryPackSnapshot(pN, sN, 4096, sz -> 8);
+                    assertPackedEqual(vanillaPackRef(pN, sN, 4096, sz -> 8), gotN, "pack 8-bit n=" + n);
+                    check(gotN.paletteEntries().size() == n, "pack 8-bit keeps " + n + " distinct refs");
+                }
+                java.lang.ref.WeakReference<Object> wrOk = packAndDrop200(false);
+                java.lang.ref.WeakReference<Object> wrFail = packAndDrop200(true);
+                check(WorldgenAccelStandalone.awaitCleared(wrOk, wrFail),
+                    "PACK_SEEN_SCRATCH retains zero palette refs after success and fallback");
             } finally {
                 WorldgenAccelState.worldgenAccel = orig;
             }

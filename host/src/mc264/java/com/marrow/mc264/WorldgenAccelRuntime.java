@@ -69,6 +69,50 @@ public final class WorldgenAccelRuntime {
     private static final ThreadLocal<Object[]> PACK_PAIR_SCRATCH =
         ThreadLocal.withInitial(() -> new Object[2]);
 
+    private static final int PACK_SEEN_CAP = 512; // 2x MAX_COMPACT_PALETTE (load factor <= 0.5)
+    private static final int PACK_SEEN_MASK = PACK_SEEN_CAP - 1;
+
+    /**
+     * Bounded open-addressed reference-identity table for {@link #tryPackSnapshot} when a section
+     * exceeds {@link #LINEAR_PALETTE_LIMIT} distinct values. Avoids per-call
+     * {@link IdentityHashMap} allocation and {@code Integer} boxing; cleared in {@code finally}
+     * before returning so zero palette object references are retained across calls.
+     */
+    private static final ThreadLocal<PackSeenScratch> PACK_SEEN_SCRATCH =
+        ThreadLocal.withInitial(PackSeenScratch::new);
+
+    private static final class PackSeenScratch {
+        final Object[] keys = new Object[PACK_SEEN_CAP];
+        final int[] ids = new int[PACK_SEEN_CAP];
+        final int[] touched = new int[MAX_COMPACT_PALETTE];
+        int touchedCount;
+
+        int findOrInsert(Object val, int nextId) {
+            int h = System.identityHashCode(val);
+            int slot = (h ^ (h >>> 16)) & PACK_SEEN_MASK;
+            while (true) {
+                Object k = keys[slot];
+                if (k == val) {
+                    return ids[slot];
+                }
+                if (k == null) {
+                    keys[slot] = val;
+                    ids[slot] = nextId;
+                    touched[touchedCount++] = slot;
+                    return -1;
+                }
+                slot = (slot + 1) & PACK_SEEN_MASK;
+            }
+        }
+
+        void clear() {
+            for (int i = 0; i < touchedCount; i++) {
+                keys[touched[i]] = null;
+            }
+            touchedCount = 0;
+        }
+    }
+
     /** Primitive-only scratch buffers for {@link #tryPrimeHeightmaps}; retains zero object references. */
     private static final ThreadLocal<HeightmapScratch> HEIGHTMAP_SCRATCH =
         ThreadLocal.withInitial(HeightmapScratch::new);
@@ -772,7 +816,7 @@ public final class WorldgenAccelRuntime {
         int[] oldToNew = PACK_REMAP_SCRATCH.get();
         Arrays.fill(oldToNew, 0, palSize, -1);
         ArrayList<T> entries = new ArrayList<>(palSize);
-        IdentityHashMap<T, Integer> seenValues = null;
+        PackSeenScratch seenScratch = null;
         boolean identity = true;
         int seenOldIds = 0;
         int lastOld = -1;
@@ -783,6 +827,7 @@ public final class WorldgenAccelRuntime {
 
         // Pass 1: discover first-seen palette order using reference identity (==), matching
         // HashMapPalette / CrudeIncrementalIntIdentityHashBiMap.
+        try {
         for (int w = 0; w < expectedWords; w++) {
             long word = raw[w];
             int count = (w == lastWordIdx) ? tailCount : valuesPerLong;
@@ -811,7 +856,7 @@ public final class WorldgenAccelRuntime {
                     return recordPackFallback();
                 }
                 int newId = -1;
-                if (seenValues == null) {
+                if (seenScratch == null) {
                     int n = entries.size();
                     for (int i = 0; i < n; i++) {
                         if (entries.get(i) == val) {
@@ -819,22 +864,24 @@ public final class WorldgenAccelRuntime {
                             break;
                         }
                     }
-                } else {
-                    Integer boxed = seenValues.get(val);
-                    if (boxed != null) {
-                        newId = boxed.intValue();
-                    }
-                }
-                if (newId < 0) {
-                    newId = entries.size();
-                    entries.add(val);
-                    if (seenValues != null) {
-                        seenValues.put(val, Integer.valueOf(newId));
-                    } else if (entries.size() > LINEAR_PALETTE_LIMIT) {
-                        seenValues = new IdentityHashMap<>(palSize * 2);
-                        for (int i = 0; i < entries.size(); i++) {
-                            seenValues.put(entries.get(i), Integer.valueOf(i));
+                    if (newId < 0) {
+                        newId = n;
+                        entries.add(val);
+                        if (entries.size() > LINEAR_PALETTE_LIMIT) {
+                            seenScratch = PACK_SEEN_SCRATCH.get();
+                            for (int i = 0; i < entries.size(); i++) {
+                                seenScratch.findOrInsert(entries.get(i), i);
+                            }
                         }
+                    }
+                } else {
+                    int candidate = entries.size();
+                    int existing = seenScratch.findOrInsert(val, candidate);
+                    if (existing >= 0) {
+                        newId = existing;
+                    } else {
+                        newId = candidate;
+                        entries.add(val);
                     }
                 }
                 oldToNew[oldId] = newId;
@@ -856,6 +903,11 @@ public final class WorldgenAccelRuntime {
                     return recordPackFallback();
                 }
                 break;
+            }
+        }
+        } finally {
+            if (seenScratch != null) {
+                seenScratch.clear();
             }
         }
 
