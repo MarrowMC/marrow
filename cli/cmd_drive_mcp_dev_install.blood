@@ -6697,6 +6697,7 @@ priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes, with_out: bool) {
     b.push_str("\"region\":{\"type\":\"string\",\"description\":\"Optional slot region name for click_slot.\"},")
     b.push_str("\"shift\":{\"type\":\"boolean\",\"description\":\"Hold shift during click_slot (default false).\"},")
     b.push_str("\"actions\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":64,\"items\":{\"type\":\"object\"},\"description\":\"Non-decreasing relative client-tick input steps for sequence (each object has tick 0..200 and type key|click|mouse_move|scroll|look; no nested sequences or commands).\"},")
+    b.push_str("\"require_world_ready\":{\"type\":\"boolean\",\"default\":false,\"description\":\"For sequence: require a ready in-world client (no loading/GUI screen, pending teleport, or queued synthetic input) at admission and before tick 0.\"},")
     b.push_str("\"seq_id\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Optional input sequence id for stop (mutually exclusive with job_id).\"}")
     b.push_str("},\"required\":[\"type\"]}")
     if with_out { mcp_push_act_output_schema(mut b) }

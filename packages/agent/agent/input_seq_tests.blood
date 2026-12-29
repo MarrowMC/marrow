@@ -504,3 +504,62 @@ test "issue_3851_input_sequence_quiet_ticks_zero_heap_allocs" {
         assert up.len() == (if n == 0u32 { 1u64 } else { n.to_u64() })
     }
 }
+
+test "issue_3872_input_sequence_require_world_ready_gate" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41280u32)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+    let gated: str = "{\"type\":\"sequence\",\"require_world_ready\":true,\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":87,\"action\":\"tap\"}]}"
+
+    // Non-boolean rejected with 400.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, "{\"type\":\"sequence\",\"require_world_ready\":\"yes\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":87}]}").0 == 400u16
+
+    // 1. Not in world -> 409 not_in_world.
+    let (c1, b1) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, gated)
+    assert c1 == 409u16 && b1.contains("\"reason\":\"not_in_world\"")
+
+    // 2. Loading screen -> 409 loading_screen.
+    assert set_client_state_json(mut srv, "{\"screen_class\":\"net.minecraft.client.gui.screens.LevelLoadingScreen\"}")
+    let (c2, b2) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, gated)
+    assert c2 == 409u16 && b2.contains("\"reason\":\"loading_screen\"")
+
+    // 3. client_loaded false -> 409 world_input_not_ready.
+    assert set_client_state_json(mut srv, "{\"client_loaded\":false,\"player\":{\"pos\":[0,64,0]},\"screen_class\":null}")
+    let (c3, b3) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, gated)
+    assert c3 == 409u16 && b3.contains("\"reason\":\"world_input_not_ready\"")
+
+    // 4. Open GUI screen -> 409 screen_open.
+    assert set_client_state_json(mut srv, "{\"client_loaded\":true,\"player\":{\"pos\":[0,64,0]},\"screen_class\":\"InventoryScreen\"}")
+    let (c4, b4) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, gated)
+    assert c4 == 409u16 && b4.contains("\"reason\":\"screen_open\"")
+
+    // 5. Pending teleport -> 409 teleport_pending.
+    assert set_client_state_json(mut srv, "{\"client_loaded\":true,\"player\":{\"pos\":[0,64,0]},\"screen_class\":null}")
+    srv.server_teleport_pending = true
+    let (c5, b5) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, gated)
+    assert c5 == 409u16 && b5.contains("\"reason\":\"teleport_pending\"")
+    srv.server_teleport_pending = false
+
+    // 6. Pending synthetic input backlog -> 409 input_backlog.
+    srv.pending_input.push(.Key { code: 65u32, action: KEY_ACTION_DOWN, mods: 0u8, hold_ticks: 0u32 })
+    let (c6, b6) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, gated)
+    assert c6 == 409u16 && b6.contains("\"reason\":\"input_backlog\"")
+    let _ = take_pending_input(mut srv)
+
+    // 7. Admitted while ready, then teleport becomes pending before tick 0 -> cancelled with zero emitted input.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, gated).0 == 200u16
+    srv.server_teleport_pending = true
+    step_input_sequence(mut srv, frame)
+    assert !has_active_input_sequence(srv) && take_pending_input(mut srv).is_empty()
+    let (_, bs) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert bs.contains("\"cancel_reason\":\"teleport_pending\"") && bs.contains("\"observed\":[null]")
+    srv.server_teleport_pending = false
+
+    // 8. Ready at both admission and tick 0 -> dispatches normally.
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, gated).0 == 200u16
+    step_input_sequence(mut srv, frame)
+    assert take_pending_input(mut srv).len() == 1u64
+}

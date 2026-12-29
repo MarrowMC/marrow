@@ -89,6 +89,7 @@ priv struct InputSeqExt {
     priv look_job_ids: Vec<u32>
     priv saw_focused: bool
     priv saw_player: bool
+    priv require_world_ready: bool
 }
 
 priv fn input_seq_ext_new() -> InputSeqExt {
@@ -111,6 +112,7 @@ priv fn input_seq_ext_new() -> InputSeqExt {
         look_job_ids: Vec.new<u32>(),
         saw_focused: false,
         saw_player: false,
+        require_world_ready: false,
     }
 }
 
@@ -297,6 +299,19 @@ priv fn seq_client_window_focused(client_json: str) -> Option<bool> {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn seq_world_ready_block_reason(srv: AgentServer) -> Option<str> {
+    if srv.client_loading_screen { return .Some("loading_screen") }
+    if srv.client_screen_open { return .Some("screen_open") }
+    if !srv.client_has_player { return .Some("not_in_world") }
+    if is_teleport_pending(srv) { return .Some("teleport_pending") }
+    if !is_world_click_ready(srv) { return .Some("world_input_not_ready") }
+    if !srv.pending_input.is_empty() || !srv.pending_keys.is_empty() || !srv.pending_mouse.is_empty() {
+        return .Some("input_backlog")
+    }
+    .None
+}
+
 /// Validates and atomically queues a bounded `POST /act` `{"type":"sequence","actions":[...]}` job.
 priv fn dispatch_sequence_act(
     mut srv: AgentServer,
@@ -350,6 +365,23 @@ priv fn dispatch_sequence_act(
     if steps.is_empty() {
         return seq_bad_action("sequence 'actions' must not be empty")
     }
+    let require_world_ready: bool = try {
+        match c.opt_field("require_world_ready")? {
+            .None => false,
+            .Some(rc) => rc.as_bool()?,
+        }
+    } catch {
+        std.json.Bad { .. } => return seq_bad_action("sequence 'require_world_ready' must be a boolean"),
+    }
+    if require_world_ready {
+        if seq_world_ready_block_reason(srv) is .Some(reason) {
+            let eb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(160u64)
+            eb.push_str("{\"error\":\"world_input_not_ready\",\"reason\":")
+            push_json_str(mut eb, reason, 64u64)
+            eb.push_str(",\"message\":\"sequence requires a ready in-world client with no open screen, pending teleport, or queued input\"}")
+            return build_json_response(409u16, finish_utf8(eb))
+        }
+    }
 
     if srv.seq_active && !srv.seq_ext.is_empty() {
         let active_id: u64 = srv.seq_ext[0u64].seq_id
@@ -402,6 +434,7 @@ priv fn dispatch_sequence_act(
     srv.seq_ext[0u64].look_job_ids.clear()
     srv.seq_ext[0u64].saw_focused = saw_focused
     srv.seq_ext[0u64].saw_player = saw_player
+    srv.seq_ext[0u64].require_world_ready = require_world_ready
     srv.seq_active = true
 
     build_json_response(200u16, finish_utf8(out))
@@ -533,6 +566,13 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
     }
     let st: InputSeqExt = std.mem.replace<InputSeqExt>(mut srv.seq_ext[0u64], input_seq_ext_new())
     let t: u32 = st.elapsed_ticks
+    if st.require_world_ready && t == 0u32 {
+        if seq_world_ready_block_reason(srv) is .Some(reason) {
+            srv.seq_ext[0u64] = move st
+            let _ = cancel_input_sequence(mut srv, reason, true)
+            return
+        }
+    }
     st.status = .Running
 
     // 1. Emit due tap auto-releases first so a same-tick re-press sees the release first.

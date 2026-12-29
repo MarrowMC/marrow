@@ -2770,6 +2770,10 @@ priv fn e2e_act_validate_look(c: std.json.Cursor, bctx: str) -> Result<(), str> 
 }
 
 priv fn e2e_act_validate_sequence(c: std.json.Cursor, bctx: str) -> Result<(), str> {
+    if e2e_act_opt_cur(c, "require_world_ready", bctx)? is .Some(rc) {
+        let ok: bool = try { let _ = rc.as_bool()?; true } catch { std.json.Bad { .. } => false }
+        if !ok { return .Err("${bctx}.require_world_ready: expected boolean") }
+    }
     let arr: std.json.Cursor = try {
         c.field("actions")?
     } catch {
