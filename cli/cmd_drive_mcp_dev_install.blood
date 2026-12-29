@@ -4956,13 +4956,115 @@ priv fn mcp_rpc_err_msg(code: i32) -> str {
     }
 }
 
+priv fn mcp_push_act_tool_json(mut b: std.bytes.Bytes) {
+    b.push_str("{\"name\":\"mc_act\",\"description\":\"Send a virtual input, UI, clock/frame-step, command, local_msg, bot, world, or mod_reload action without stealing focus (POST /act). Required fields by type: key (key|code), click (id, or x+y), mouse_move (x+y, or dx/dy), drag (points), scroll (dy), slider (id+value:number), text (id + value:string|text), toggle (id), pack/set_pack (index), knob/set_knob (name+value:number), cmd (text|cmd), local_msg (text), clock (mode and/or steps; e.g. {\\\"type\\\":\\\"clock\\\",\\\"mode\\\":\\\"step\\\",\\\"steps\\\":1}), mod_reload (slot), mod_toggle (slot+enabled), quit (none), teleport (pos|x+y+z), player_join/player_leave (name), move (optional), look (at|x+y+z|yaw|pitch), goto (waypoints|to|x+y+z), stop (optional job_id), dig/place/interact (pos|x+y+z), use_item (optional), attack (target|pos|x+y+z|entity_id), give (id|item), spawn_entity (id|entity + pos|x+y+z), fill_blocks (min|from + max|to + id|block), load_schematic (path + pos|x+y+z), load_chunk/unload_chunk (cx|x + cz|z), save_world/reload_world (none), set_time (ticks|time), set_weather (kind|weather), chat (text|message), click_slot (index|slot), select_hotbar (slot), type_text/type (text|value:string).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{")
+    b.push_str("\"type\":{\"type\":\"string\",\"enum\":[\"key\",\"click\",\"mouse_move\",\"drag\",\"scroll\",\"slider\",\"text\",\"toggle\",\"pack\",\"knob\",\"cmd\",\"local_msg\",\"clock\",\"mod_reload\",\"mod_toggle\",\"quit\",\"teleport\",\"player_join\",\"player_leave\",\"move\",\"look\",\"goto\",\"stop\",\"dig\",\"place\",\"interact\",\"use_item\",\"attack\",\"give\",\"spawn_entity\",\"fill_blocks\",\"load_schematic\",\"load_chunk\",\"unload_chunk\",\"save_world\",\"reload_world\",\"set_time\",\"set_weather\",\"chat\",\"click_slot\",\"select_hotbar\",\"type_text\",\"type\",\"set_pack\",\"set_knob\"],\"description\":\"Action verb.\"},")
+    b.push_str("\"id\":{\"type\":\"string\",\"description\":\"UI node id (click, slider, text, toggle, optional type_text/type) or registry id (give, spawn_entity, fill_blocks).\"},")
+    b.push_str("\"key\":{\"type\":\"string\",\"description\":\"Key name for key action (alternative to code).\"},")
+    b.push_str("\"code\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":65535,\"description\":\"Numeric key code for key action (alternative to key).\"},")
+    b.push_str("\"text\":{\"type\":\"string\",\"description\":\"Text payload (text, type_text/type, cmd, local_msg, chat).\"},")
+    b.push_str("\"cmd\":{\"type\":\"string\",\"description\":\"Command string alias for text on cmd.\"},")
+    b.push_str("\"message\":{\"type\":\"string\",\"description\":\"Message string alias for text on chat (no leading /).\"},")
+    b.push_str("\"kind\":{\"type\":\"string\",\"description\":\"Action subtype (local_msg: system|debug|actionbar, default system; set_weather: clear|rain|thunder)\"},")
+    b.push_str("\"weather\":{\"type\":\"string\",\"enum\":[\"clear\",\"rain\",\"thunder\"],\"description\":\"Weather alias for kind on set_weather.\"},")
+    b.push_str("\"value\":{\"type\":[\"number\",\"string\"],\"description\":\"Number for slider, knob, and set_knob; string for text, type_text, and type.\"},")
+    b.push_str("\"checked\":{\"type\":\"boolean\",\"description\":\"Optional explicit target state for toggle.\"},")
+    b.push_str("\"enabled\":{\"type\":\"boolean\",\"description\":\"Required target state for mod_toggle.\"},")
+    b.push_str("\"mode\":{\"type\":\"string\",\"enum\":[\"wall\",\"step\"],\"description\":\"Clock mode for clock (step holds at steps=0; wall resumes realtime).\"},")
+    b.push_str("\"steps\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000,\"description\":\"Frame step budget for clock (0 holds, N advances N frames).\"},")
+    b.push_str("\"index\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":2147483647,\"description\":\"Pack index (pack, set_pack) or slot index 0..65535 (click_slot).\"},")
+    b.push_str("\"instant\":{\"type\":\"boolean\",\"description\":\"Apply pack switch immediately without transition (pack, set_pack; default false).\"},")
+    b.push_str("\"name\":{\"type\":\"string\",\"description\":\"Knob name (knob, set_knob) or 1..16 ASCII [A-Za-z0-9_] stand-in player name (player_join, player_leave).\"},")
+    b.push_str("\"slot\":{\"type\":\"integer\",\"minimum\":-1,\"description\":\"Mod slot 0..1023 (mod_reload, mod_toggle), hotbar slot 0..8 (select_hotbar) or -1..8 (place), or slot index 0..65535 (click_slot).\"},")
+    b.push_str("\"hotbar_slot\":{\"type\":\"integer\",\"minimum\":-1,\"maximum\":8,\"description\":\"Optional hotbar slot for place (-1 leaves unchanged).\"},")
+    b.push_str("\"path\":{\"type\":\"string\",\"description\":\"Safe relative path for mod_reload (optional) or load_schematic (required).\"},")
+    b.push_str("\"x\":{\"type\":\"number\",\"description\":\"X coordinate (screen >= 0 for click/mouse_move/scroll, world/block/chunk for 3D actions).\"},")
+    b.push_str("\"y\":{\"type\":\"number\",\"description\":\"Y coordinate (screen >= 0 for click/mouse_move/scroll, world/block for 3D actions).\"},")
+    b.push_str("\"z\":{\"type\":\"number\",\"description\":\"Z coordinate (world/block/chunk for 3D actions).\"},")
+    b.push_str("\"dx\":{\"type\":\"number\",\"description\":\"Horizontal delta for relative mouse_move or scroll (default 0).\"},")
+    b.push_str("\"dy\":{\"type\":\"number\",\"description\":\"Vertical delta for scroll (required) or relative mouse_move.\"},")
+    b.push_str("\"relative\":{\"type\":\"boolean\",\"description\":\"Treat mouse_move as relative dx/dy instead of absolute x/y.\"},")
+    b.push_str("\"space\":{\"type\":\"string\",\"enum\":[\"fb\",\"gui\"],\"description\":\"Pointer coordinate space for click, mouse_move, drag, and scroll (default fb).\"},")
+    b.push_str("\"mods\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"shift\",\"ctrl\",\"alt\",\"super\"]},\"maxItems\":16,\"description\":\"Modifier keys held during key, click, drag, or scroll.\"},")
+    b.push_str("\"points\":{\"type\":\"array\",\"minItems\":2,\"maxItems\":64,\"items\":{\"oneOf\":[{\"type\":\"array\",\"items\":{\"type\":\"number\",\"minimum\":0},\"minItems\":2,\"maxItems\":2},{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"number\",\"minimum\":0},\"y\":{\"type\":\"number\",\"minimum\":0}},\"required\":[\"x\",\"y\"]}]},\"description\":\"Ordered drag waypoints (2..64 points, each [x,y] or {x,y} with non-negative coordinates).\"},")
+    b.push_str("\"step_ticks\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000,\"description\":\"Ticks between drag waypoints (default 1).\"},")
+    b.push_str("\"hold_ticks\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000,\"description\":\"Ticks to hold input (key, click, move, use_item, attack).\"},")
+    b.push_str("\"yaw\":{\"type\":\"number\"},")
+    b.push_str("\"pitch\":{\"type\":\"number\"},")
+    b.push_str("\"max_deg\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Max turn rate in degrees per tick for look (0 for instant on yaw/pitch).\"},")
+    b.push_str("\"face\":{\"type\":[\"string\",\"integer\"],\"description\":\"Block face (down|up|north|south|west|east or 0..5)\"},")
+    b.push_str("\"hit_uv\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":2,\"maxItems\":2,\"description\":\"Optional [u,v] face hit coordinates for place and interact.\"},")
+    b.push_str("\"u\":{\"type\":\"number\",\"description\":\"Optional face hit U coordinate (place, interact; default 0.5).\"},")
+    b.push_str("\"v\":{\"type\":\"number\",\"description\":\"Optional face hit V coordinate (place, interact; default 0.5).\"},")
+    b.push_str("\"button\":{\"type\":[\"integer\",\"string\"],\"description\":\"Mouse button: 0..7 or left|right|middle for click and drag (default 0); 0..255 integer for click_slot.\"},")
+    b.push_str("\"action\":{\"type\":\"string\",\"description\":\"Press or slot action (key: tap|press|down|up|repeat; click: tap|down|up; click_slot: pickup_all, ...)\"},")
+    b.push_str("\"target\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Target [x,y,z] coordinates\"},")
+    b.push_str("\"pos\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Position [x,y,z] alternative to x,y,z (teleport, spawn_entity, dig, place, interact, attack, load_schematic).\"},")
+    b.push_str("\"at\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Target [x,y,z] point for look.\"},")
+    b.push_str("\"min\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"minItems\":3,\"maxItems\":3,\"description\":\"First corner [x,y,z] for fill_blocks (alias: from).\"},")
+    b.push_str("\"max\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Second corner [x,y,z] for fill_blocks (alias: to).\"},")
+    b.push_str("\"from\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Alias for min on fill_blocks.\"},")
+    b.push_str("\"to\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Destination [x,y,z] for goto, or alias for max on fill_blocks.\"},")
+    b.push_str("\"waypoints\":{\"type\":\"array\",\"minItems\":1,\"items\":{\"type\":\"array\",\"items\":{\"type\":\"integer\"},\"minItems\":3,\"maxItems\":3},\"description\":\"Ordered [x,y,z] block waypoints for goto.\"},")
+    b.push_str("\"radius\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Arrival radius in blocks for goto.\"},")
+    b.push_str("\"forward\":{\"type\":[\"boolean\",\"number\"],\"description\":\"Move forward (boolean, or signed number where < 0 moves back).\"},")
+    b.push_str("\"back\":{\"type\":\"boolean\"},")
+    b.push_str("\"left\":{\"type\":\"boolean\"},")
+    b.push_str("\"right\":{\"type\":\"boolean\"},")
+    b.push_str("\"strafe\":{\"type\":\"number\",\"description\":\"Signed strafe for move (> 0 right, < 0 left).\"},")
+    b.push_str("\"jump\":{\"type\":\"boolean\"},")
+    b.push_str("\"sprint\":{\"type\":\"boolean\"},")
+    b.push_str("\"sneak\":{\"type\":\"boolean\"},")
+    b.push_str("\"job_id\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4294967295,\"description\":\"Optional bot job id to cancel on stop (omit to cancel all).\"},")
+    b.push_str("\"entity_id\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Target entity id for attack.\"},")
+    b.push_str("\"item\":{\"type\":\"string\",\"description\":\"Alias for id on give.\"},")
+    b.push_str("\"entity\":{\"type\":\"string\",\"description\":\"Alias for id on spawn_entity.\"},")
+    b.push_str("\"block\":{\"type\":\"string\",\"description\":\"Alias for id on fill_blocks.\"},")
+    b.push_str("\"count\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Item count for give (default 1).\"},")
+    b.push_str("\"meta_id\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Optional component meta_id (give, spawn_entity).\"},")
+    b.push_str("\"aux_val\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Optional aux_val (give).\"},")
+    b.push_str("\"snbt\":{\"type\":\"string\",\"description\":\"Optional SNBT payload (give, spawn_entity).\"},")
+    b.push_str("\"state_meta\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":65535,\"description\":\"Optional block state metadata for fill_blocks.\"},")
+    b.push_str("\"include_air\":{\"type\":\"boolean\",\"description\":\"Paste air blocks in load_schematic (default false).\"},")
+    b.push_str("\"cx\":{\"type\":\"integer\",\"description\":\"Chunk X for load_chunk and unload_chunk (alias: x).\"},")
+    b.push_str("\"cz\":{\"type\":\"integer\",\"description\":\"Chunk Z for load_chunk and unload_chunk (alias: z).\"},")
+    b.push_str("\"dim\":{\"type\":\"integer\",\"description\":\"Dimension id (default 0; teleport, spawn_entity, load_chunk, unload_chunk).\"},")
+    b.push_str("\"ticket\":{\"type\":\"boolean\",\"description\":\"Keep chunk ticket on load_chunk (default true).\"},")
+    b.push_str("\"flush\":{\"type\":\"boolean\",\"description\":\"Flush save_world to disk (default true).\"},")
+    b.push_str("\"ticks\":{\"type\":\"integer\",\"description\":\"World time (set_time, signed), weather duration >= 0 (set_weather), or hold_ticks alias >= 0 (move, use_item, attack).\"},")
+    b.push_str("\"time\":{\"type\":\"integer\",\"description\":\"Alias for ticks on set_time.\"},")
+    b.push_str("\"lock\":{\"type\":\"boolean\",\"description\":\"Lock daylight cycle on set_time (default false).\"},")
+    b.push_str("\"expected_ticks\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000,\"description\":\"Expected dig duration in ticks for dig.\"},")
+    b.push_str("\"timeout_ticks\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1000000,\"description\":\"Optional job timeout in ticks (look, goto, dig, use_item).\"},")
+    b.push_str("\"timeout_ms\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Optional timeout in ms (cmd with wait=true, teleport, in-world click, or look/goto/dig/use_item).\"},")
+    b.push_str("\"wait\":{\"type\":\"boolean\",\"description\":\"Wait for completion on cmd (default false; requires leading /) or teleport (default true).\"},")
+    b.push_str("\"screen_id\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":65535,\"description\":\"Optional container screen id for click_slot.\"},")
+    b.push_str("\"rev\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Optional container revision for click_slot.\"},")
+    b.push_str("\"region\":{\"type\":\"string\",\"description\":\"Optional slot region name for click_slot.\"},")
+    b.push_str("\"shift\":{\"type\":\"boolean\",\"description\":\"Hold shift during click_slot (default false).\"}")
+    b.push_str("},\"required\":[\"type\"]}},")
+}
+
+priv fn mcp_push_wait_tool_json(mut b: std.bytes.Bytes) {
+    b.push_str("{\"name\":\"mc_wait\",\"description\":\"Wait for rendered frames, server ticks, or a predicate (POST /wait). Provide one predicate: frames, ticks, tree_has, state_eq, idle (true), splash_done (true), or job_done (first matching field wins). Example: {\\\"ticks\\\":20,\\\"timeout_ms\\\":5000}. In clock step mode with steps=0, waiting on frames does not grant step budget and times out with HTTP 408.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{")
+    b.push_str("\"frames\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Wait until this many rendered frames elapse.\"},")
+    b.push_str("\"ticks\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Wait until this many server ticks elapse.\"},")
+    b.push_str("\"tree_has\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Wait until the semantic UI tree contains this node id.\"},")
+    b.push_str("\"state_eq\":{\"type\":\"object\",\"description\":\"Wait until a state field matches a scalar: {\\\"field\\\":\\\"<name>\\\",\\\"value\\\":<scalar>} or {\\\"<name>\\\":<scalar>}.\"},")
+    b.push_str("\"idle\":{\"type\":\"boolean\",\"description\":\"Set true to wait until the host/client is idle (including client_loaded and !teleport_pending).\"},")
+    b.push_str("\"splash_done\":{\"type\":\"boolean\",\"description\":\"Set true to wait until the initial splash screen finishes.\"},")
+    b.push_str("\"job_done\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":4294967295,\"description\":\"Wait until this bot job id completes.\"},")
+    b.push_str("\"timeout_ms\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Timeout in ms (default 5000, server clamps to 600000).\"}")
+    b.push_str("}}},")
+}
+
 priv fn mcp_tools_list_json() -> str {
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     b.push_str("{\"tools\":[")
     b.push_str("{\"name\":\"mc_state\",\"description\":\"Read live game, camera, virtual clock, and loaded mod state (GET /state). Pass view='motion' for a compact pose, readiness, screen, health, and fault-counter projection.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"view\":{\"type\":\"string\",\"enum\":[\"full\",\"motion\"],\"description\":\"Response view: full (default, complete /state snapshot) or motion (compact movement and readiness projection).\"}}}},")
     b.push_str("{\"name\":\"mc_tree\",\"description\":\"Read the live semantic UI tree emitted by Marrow mods (GET /tree).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")
-    b.push_str("{\"name\":\"mc_act\",\"description\":\"Send a virtual input, UI, command, local_msg, or mod_reload action without stealing focus (POST /act).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"type\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"key\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"},\"kind\":{\"type\":\"string\",\"description\":\"Action subtype (local_msg: system|debug|actionbar, default system; set_weather: clear|rain|thunder)\"},\"value\":{\"type\":\"number\"},\"checked\":{\"type\":\"boolean\"},\"slot\":{\"type\":\"integer\"},\"path\":{\"type\":\"string\"},\"x\":{\"type\":\"number\"},\"y\":{\"type\":\"number\"},\"z\":{\"type\":\"number\"},\"yaw\":{\"type\":\"number\"},\"pitch\":{\"type\":\"number\"},\"face\":{\"type\":[\"string\",\"integer\"],\"description\":\"Block face (down|up|north|south|west|east or 0..5)\"},\"button\":{\"type\":\"integer\",\"minimum\":0},\"action\":{\"type\":\"string\",\"description\":\"Press or slot action (tap, down, up, pickup_all, ...)\"},\"target\":{\"type\":\"array\",\"items\":{\"type\":\"number\"},\"minItems\":3,\"maxItems\":3,\"description\":\"Target [x,y,z] coordinates\"}},\"required\":[\"type\"]}},")
-    b.push_str("{\"name\":\"mc_wait\",\"description\":\"Advance deterministic frames or wait for a predicate (POST /wait).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"frames\":{\"type\":\"integer\",\"minimum\":0},\"tree_has\":{\"type\":\"string\"},\"state_eq\":{\"type\":\"object\"},\"idle\":{\"type\":\"boolean\"},\"splash_done\":{\"type\":\"boolean\"},\"job_done\":{\"type\":\"integer\",\"minimum\":1},\"timeout_ms\":{\"type\":\"integer\",\"minimum\":0}}}},")
+    mcp_push_act_tool_json(mut b)
+    mcp_push_wait_tool_json(mut b)
     b.push_str("{\"name\":\"mc_bench\",\"description\":\"Read live frame-time and per-mod telemetry (GET /bench).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},")
     b.push_str("{\"name\":\"mc_logs\",\"description\":\"Read host and mod log ring entries (GET /logs). Hides runtime slow_frame entries unless all is true.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"since\":{\"type\":\"integer\",\"minimum\":0},\"mod\":{\"type\":\"string\",\"maxLength\":128,\"description\":\"Optional mod id filter (for example a mod id, runtime, or agent).\"},\"all\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Include runtime slow_frame entries (default false).\"}}}},")
     b.push_str("{\"name\":\"mc_screenshot\",\"description\":\"Capture a PNG framebuffer screenshot without stealing focus (GET /screenshot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"stage\":{\"type\":\"string\",\"enum\":[\"final\",\"world\",\"ui\"],\"description\":\"Capture stage: final (default, after GUI and Gpu.post_pass_final), world (after world and Gpu.post_pass, before hand/GUI/post_pass_final; 503 if no world loaded), or ui (post-GUI on mainRenderTarget before Gpu.post_pass_final)\"},\"region\":{\"type\":\"string\",\"description\":\"Optional x,y,w,h crop region\"}}}}")
@@ -5123,6 +5225,86 @@ priv fn mcp_build_logs_path(args_raw: str) -> Result<str, str> {
     }
 }
 
+priv struct McpHttpReq {
+    pub method: str
+    pub path: str
+    pub body: str
+    pub max_resp: u64
+    pub timeout_ms: u32
+    pub is_img: bool
+}
+
+priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, str> {
+    let args_bytes: [u8] = args_raw
+    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
+    let method: str = "GET"
+    let path: str = ""
+    let body: str = ""
+    let max_resp: u64 = 1048576u64
+    let timeout_ms: u32 = 5000u32
+    let is_img: bool = false
+
+    if tname == "mc_state" {
+        path = match mcp_build_state_path(args_raw) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+    } else if tname == "mc_tree" {
+        path = "/tree"
+    } else if tname == "mc_bench" {
+        path = "/bench"
+    } else if tname == "mc_act" {
+        method = "POST"
+        path = "/act"
+        if eb_json_field_u64(args_raw, "timeout_ms") is .Some(tms) {
+            timeout_ms = wait_socket_ms(tms)
+        }
+        body = args_raw.clone()
+    } else if tname == "mc_wait" {
+        method = "POST"
+        path = "/wait"
+        timeout_ms = wait_socket_ms(eb_json_field_u64(args_raw, "timeout_ms") ?? 0u64)
+        body = args_raw.clone()
+    } else if tname == "mc_logs" {
+        path = match mcp_build_logs_path(args_raw) {
+            .Ok { value } => move value,
+            .Err { error } => return .Err(move error),
+        }
+    } else if tname == "mc_screenshot" {
+        is_img = true
+        max_resp = 16777216u64
+        timeout_ms = 10000u32
+        let stage_opt: Option<str> = try { .Some(ac.field("stage")?.as_str()?) } catch { std.json.Bad { .. } => .None }
+        let crop_opt: Option<str> = try { .Some(ac.field("region")?.as_str()?) } catch { std.json.Bad { .. } => .None }
+        let stage: str = stage_opt ?? ""
+        let crop_region: str = crop_opt ?? ""
+        let pb: std.bytes.Bytes = std.bytes.Bytes.new()
+        pb.push_str("/screenshot")
+        let has_q: bool = false
+        if stage.len() > 0u64 {
+            pb.push_str("?stage=")
+            pb.push_str(url_encode_query(stage))
+            has_q = true
+        }
+        if crop_region.len() > 0u64 {
+            pb.push_byte(if has_q { '&' } else { '?' })
+            pb.push_str("region=")
+            pb.push_str(url_encode_query(crop_region))
+        }
+        path = bytes_to_str_lossy(pb)
+    } else {
+        return .Err("Unknown tool: ${tname}")
+    }
+    .Ok(McpHttpReq {
+        method: move method
+        path: move path
+        body: move body
+        max_resp: max_resp
+        timeout_ms: timeout_ms
+        is_img: is_img
+    })
+}
+
 priv fn mcp_handle_tool_call(line: str, game_dir: str) -> str needs { std.sys.Fs, sys.SysC } {
     let bytes: [u8] = line.trim()
     let req: http.RpcRequest = match http.parse_rpc_request(bytes) {
@@ -5155,61 +5337,16 @@ priv fn mcp_handle_tool_call(line: str, game_dir: str) -> str needs { std.sys.Fs
         return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Invalid params.arguments: expected JSON object", "")
     }
 
-    let method: str = "GET"
-    let path: str = ""
-    let body: str = ""
-    let max_resp: u64 = 1048576u64
-    let timeout_ms: u32 = 5000u32
-    let is_img: bool = false
-
-    if tname == "mc_state" {
-        path = match mcp_build_state_path(args_raw) {
-            .Ok { value } => move value,
-            .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
-        }
-    } else if tname == "mc_tree" {
-        path = "/tree"
-    } else if tname == "mc_bench" {
-        path = "/bench"
-    } else if tname == "mc_act" {
-        method = "POST"
-        path = "/act"
-        body = args_raw.clone()
-    } else if tname == "mc_wait" {
-        method = "POST"
-        path = "/wait"
-        timeout_ms = wait_socket_ms(eb_json_field_u64(args_raw, "timeout_ms") ?? 0u64)
-        body = args_raw.clone()
-    } else if tname == "mc_logs" {
-        path = match mcp_build_logs_path(args_raw) {
-            .Ok { value } => move value,
-            .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
-        }
-    } else if tname == "mc_screenshot" {
-        is_img = true
-        max_resp = 16777216u64
-        timeout_ms = 10000u32
-        let stage_opt: Option<str> = try { .Some(ac.field("stage")?.as_str()?) } catch { std.json.Bad { .. } => .None }
-        let crop_opt: Option<str> = try { .Some(ac.field("region")?.as_str()?) } catch { std.json.Bad { .. } => .None }
-        let stage: str = stage_opt ?? ""
-        let crop_region: str = crop_opt ?? ""
-        let pb: std.bytes.Bytes = std.bytes.Bytes.new()
-        pb.push_str("/screenshot")
-        let has_q: bool = false
-        if stage.len() > 0u64 {
-            pb.push_str("?stage=")
-            pb.push_str(url_encode_query(stage))
-            has_q = true
-        }
-        if crop_region.len() > 0u64 {
-            pb.push_byte(if has_q { '&' } else { '?' })
-            pb.push_str("region=")
-            pb.push_str(url_encode_query(crop_region))
-        }
-        path = bytes_to_str_lossy(pb)
-    } else {
-        return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "Unknown tool: ${tname}", "")
+    let hreq: McpHttpReq = match mcp_build_tool_request(tname, args_raw) {
+        .Ok { value } => move value,
+        .Err { error } => return http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, error, ""),
     }
+    let method: str = move hreq.method
+    let path: str = move hreq.path
+    let body: str = move hreq.body
+    let max_resp: u64 = hreq.max_resp
+    let timeout_ms: u32 = hreq.timeout_ms
+    let is_img: bool = hreq.is_img
 
     let ci: ControlInfo = match load_control(game_dir) {
         .Ok { value } => move value,
@@ -7314,6 +7451,141 @@ test "cli_issue_597_drive_local_msg_and_mcp_schema" {
         assert cmd_drive(["drive", "local-msg", "--help"]) == 0u8
         assert install_capture_take(out_cap).contains("usage: marrow drive local-msg [--kind <system|debug|actionbar>] <text>")
     }
+}
+
+
+priv fn mcp_test_arr_has_str(arr: std.json.DocNode, want: str) -> bool {
+    if !arr.is_array() { return false }
+    let i: u64 = 0u64
+    while i < arr.len() {
+        if arr.at(i) is .Some(el) {
+            if el.as_str() is .Some(s) && s == want {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn mcp_test_find_tool(tools_arr: std.json.DocNode, name: str) -> Option<std.json.DocNode> {
+    let i: u64 = 0u64
+    while i < tools_arr.len() {
+        if tools_arr.at(i) is .Some(t) {
+            if t.get("name") is .Some(nn) && nn.as_str() is .Some(s) && s == name {
+                return .Some(t)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
+    let raw: str = mcp_tools_list_json()
+    assert_valid_json_str(raw)
+    let raw_b: [u8] = raw
+    let .Ok { value: doc } = car_parse_json_doc(raw_b) else { assert false; return }
+    let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
+    assert tools_arr.is_array() && tools_arr.len() == 7u64
+
+    // 1. mc_act advertises every core (16) and bot/world/driver (29) action type in type.enum.
+    let .Some(act_tool) = mcp_test_find_tool(tools_arr, "mc_act") else { assert false; return }
+    let .Some(act_schema) = act_tool.get("inputSchema") else { assert false; return }
+    let .Some(act_req) = act_schema.get("required") else { assert false; return }
+    assert act_req.is_array() && act_req.len() == 1u64 && mcp_test_arr_has_str(act_req, "type")
+    let .Some(act_props) = act_schema.get("properties") else { assert false; return }
+    assert act_props.is_object()
+    let .Some(type_prop) = act_props.get("type") else { assert false; return }
+    let .Some(type_enum) = type_prop.get("enum") else { assert false; return }
+    let all_types: [str; 45] = [
+        // Core (packages/agent/agent/lib.blood parse_action_bytes)
+        "key", "click", "mouse_move", "drag", "scroll", "slider", "text", "toggle",
+        "pack", "knob", "cmd", "local_msg", "clock", "mod_reload", "mod_toggle", "quit",
+        // Bot / world / driver (packages/agent/agent/bot_media.blood handle_bot_media_action)
+        "teleport", "player_join", "player_leave", "move", "look", "goto", "stop",
+        "dig", "place", "interact", "use_item", "attack", "give", "spawn_entity",
+        "fill_blocks", "load_schematic", "load_chunk", "unload_chunk", "save_world",
+        "reload_world", "set_time", "set_weather", "chat", "click_slot", "select_hotbar",
+        "type_text", "type", "set_pack", "set_knob",
+    ]
+    assert type_enum.len() == 45u64
+    for tv in all_types {
+        assert mcp_test_arr_has_str(type_enum, tv)
+    }
+
+    // 2. Every field accepted by the core and bot/world/driver action parsers is advertised.
+    let all_act_fields: [str; 80] = [
+        "type", "id", "key", "code", "text", "cmd", "message", "kind", "weather",
+        "value", "checked", "enabled", "mode", "steps", "index", "instant", "name",
+        "slot", "hotbar_slot", "path", "x", "y", "z", "dx", "dy", "relative",
+        "space", "mods", "points", "step_ticks", "hold_ticks", "yaw", "pitch",
+        "max_deg", "face", "hit_uv", "u", "v", "button", "action", "target", "pos",
+        "at", "min", "max", "from", "to", "waypoints", "radius", "forward", "back",
+        "left", "right", "strafe", "jump", "sprint", "sneak", "job_id", "entity_id",
+        "item", "entity", "block", "count", "meta_id", "aux_val", "snbt", "state_meta",
+        "include_air", "cx", "cz", "dim", "ticket", "flush", "ticks", "time", "lock",
+        "expected_ticks", "timeout_ticks", "timeout_ms", "wait",
+    ]
+    for fk in all_act_fields {
+        assert act_props.get(fk).is_some()
+    }
+    for fk in ["screen_id", "rev", "region", "shift"] {
+        assert act_props.get(fk).is_some()
+    }
+
+    // 3. Multi-type and enum fields match parser contracts (including string value for text).
+    let .Some(val_t) = act_props.get("value") else { assert false; return }
+    let .Some(val_ty) = val_t.get("type") else { assert false; return }
+    assert mcp_test_arr_has_str(val_ty, "number") && mcp_test_arr_has_str(val_ty, "string")
+    let .Some(btn_t) = act_props.get("button") else { assert false; return }
+    let .Some(btn_ty) = btn_t.get("type") else { assert false; return }
+    assert mcp_test_arr_has_str(btn_ty, "integer") && mcp_test_arr_has_str(btn_ty, "string")
+    let .Some(fwd_t) = act_props.get("forward") else { assert false; return }
+    let .Some(fwd_ty) = fwd_t.get("type") else { assert false; return }
+    assert mcp_test_arr_has_str(fwd_ty, "boolean") && mcp_test_arr_has_str(fwd_ty, "number")
+    let .Some(mode_p) = act_props.get("mode") else { assert false; return }
+    let .Some(mode_e) = mode_p.get("enum") else { assert false; return }
+    assert mode_e.len() == 2u64 && mcp_test_arr_has_str(mode_e, "wall") && mcp_test_arr_has_str(mode_e, "step")
+    let .Some(sp_p) = act_props.get("space") else { assert false; return }
+    let .Some(sp_e) = sp_p.get("enum") else { assert false; return }
+    assert sp_e.len() == 2u64 && mcp_test_arr_has_str(sp_e, "fb") && mcp_test_arr_has_str(sp_e, "gui")
+    let .Some(pts_p) = act_props.get("points") else { assert false; return }
+    assert pts_p.get("items").is_some() && pts_p.get("minItems").is_some() && pts_p.get("maxItems").is_some()
+    let .Some(act_desc) = act_tool.get("description") else { assert false; return }
+    assert (act_desc.as_str() ?? "").contains("clock")
+
+    // 4. mc_wait advertises ticks and every other handle_wait_request field.
+    let .Some(wait_tool) = mcp_test_find_tool(tools_arr, "mc_wait") else { assert false; return }
+    let .Some(wait_schema) = wait_tool.get("inputSchema") else { assert false; return }
+    let .Some(wait_props) = wait_schema.get("properties") else { assert false; return }
+    for wk in ["frames", "ticks", "tree_has", "state_eq", "idle", "splash_done", "job_done", "timeout_ms"] {
+        assert wait_props.get(wk).is_some()
+    }
+    let .Some(wt) = wait_props.get("ticks") else { assert false; return }
+    let .Some(wt_ty) = wt.get("type") else { assert false; return }
+    assert (wt_ty.as_str() ?? "") == "integer"
+
+    // 5. tools/call request builder forwards every field verbatim (and scales mc_act socket timeout).
+    let clock_body: str = "{\"type\":\"clock\",\"mode\":\"step\",\"steps\":1}"
+    let .Ok { value: r_clk } = mcp_build_tool_request("mc_act", clock_body) else { assert false; return }
+    assert r_clk.method == "POST" && r_clk.path == "/act" && r_clk.body == clock_body && r_clk.timeout_ms == 5000u32
+
+    let drag_body: str = "{\"type\":\"drag\",\"button\":\"left\",\"space\":\"gui\",\"mods\":[\"shift\"],\"step_ticks\":2,\"points\":[[10,20],{\"x\":50,\"y\":60}]}"
+    let .Ok { value: r_drg } = mcp_build_tool_request("mc_act", drag_body) else { assert false; return }
+    assert r_drg.method == "POST" && r_drg.path == "/act" && r_drg.body == drag_body
+
+    let text_body: str = "{\"type\":\"text\",\"id\":\"name\",\"value\":\"Reef\"}"
+    let .Ok { value: r_txt } = mcp_build_tool_request("mc_act", text_body) else { assert false; return }
+    assert r_txt.body == text_body
+
+    let cmd_body: str = "{\"type\":\"cmd\",\"text\":\"/time query daytime\",\"wait\":true,\"timeout_ms\":20000}"
+    let .Ok { value: r_cmd } = mcp_build_tool_request("mc_act", cmd_body) else { assert false; return }
+    assert r_cmd.body == cmd_body && r_cmd.timeout_ms == 22000u32
+
+    let wait_body: str = "{\"ticks\":20,\"timeout_ms\":5000}"
+    let .Ok { value: r_wt } = mcp_build_tool_request("mc_wait", wait_body) else { assert false; return }
+    assert r_wt.method == "POST" && r_wt.path == "/wait" && r_wt.body == wait_body && r_wt.timeout_ms == 15000u32
 }
 
 test "cli_dev_collect_trap_logs_uses_structured_fields_only" {
