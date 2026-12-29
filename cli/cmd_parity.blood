@@ -281,20 +281,24 @@ priv fn parity_check_diff_target(
     .Ok(())
 }
 
-priv fn parity_collect_pngs_rec(
+priv fn parity_collect_pngs_rec_bounded(
     base_dir: str,
     rel_prefix: str,
     depth: u32,
+    max_depth: u32,
+    max_files: u64,
     mut out: Vec<str>,
     mut symlinks: Vec<str>,
-) needs { std.sys.Fs } {
-    if depth >= PARITY_MAX_WALK_DEPTH || out.len() >= SNAPSHOT_MAX_FILES {
-        return
+) -> Result<(), str> needs { std.sys.Fs } {
+    if depth >= max_depth {
+        let max_subdirs: u32 = if max_depth > 0u32 { max_depth - 1u32 } else { 0u32 }
+        let at: str = if rel_prefix.len() == 0u64 { "." } else { rel_prefix.clone() }
+        return .Err("snapshot walk truncated: directory depth exceeds limit of ${max_subdirs} subdirectories at '${at}' in ${base_dir}")
     }
     let cur: str = if rel_prefix.len() == 0u64 { base_dir.clone() } else { pjoin(base_dir, rel_prefix) }
     let names: Vec<str> = fs_list_sorted_names(cur)
     let i: u64 = 0u64
-    while i < names.len() && out.len() < SNAPSHOT_MAX_FILES {
+    while i < names.len() {
         let nm: str = names[i].clone()
         if nm.len() > 0u64 && nm.byte(0u64) != '.' {
             let rel: str = if rel_prefix.len() == 0u64 { nm.clone() } else { pjoin(rel_prefix, nm) }
@@ -302,16 +306,26 @@ priv fn parity_collect_pngs_rec(
             match parity_lstat_kind(full) {
                 .Some(k) => {
                     if k == std.sys.FileKind.Dir {
-                        parity_collect_pngs_rec(base_dir, rel, depth + 1u32, mut out, mut symlinks)
+                        if parity_collect_pngs_rec_bounded(base_dir, rel, depth + 1u32, max_depth, max_files, mut out, mut symlinks) is .Err(msg) {
+                            return .Err(msg)
+                        }
                     } else if k == std.sys.FileKind.File {
                         let nb: [u8] = nm
                         if ends_with_ci(nb, ".png") && is_confined_rel_file_path(rel) {
+                            if out.len() >= max_files {
+                                return .Err("snapshot walk truncated: exceeds limit of ${max_files} PNG files in ${base_dir} (at '${rel}')")
+                            }
                             out.push(move rel)
                         }
                     } else if k == std.sys.FileKind.Symlink {
                         let nb: [u8] = nm
                         if ends_with_ci(nb, ".png") {
+                            if symlinks.len() >= max_files {
+                                return .Err("snapshot walk truncated: exceeds limit of ${max_files} symlink PNG entries in ${base_dir} (at '${rel}')")
+                            }
                             symlinks.push(move rel)
+                        } else if fs_is_dir(full) {
+                            return .Err("refusing symlinked subdirectory '${rel}' in ${base_dir}")
                         }
                     }
                 },
@@ -320,6 +334,17 @@ priv fn parity_collect_pngs_rec(
         }
         i += 1u64
     }
+    .Ok(())
+}
+
+priv fn parity_collect_pngs_rec(
+    base_dir: str,
+    rel_prefix: str,
+    depth: u32,
+    mut out: Vec<str>,
+    mut symlinks: Vec<str>,
+) -> Result<(), str> needs { std.sys.Fs } {
+    parity_collect_pngs_rec_bounded(base_dir, rel_prefix, depth, PARITY_MAX_WALK_DEPTH, SNAPSHOT_MAX_FILES, mut out, mut symlinks)
 }
 
 priv fn parity_strip_png_ext(rel: str) -> str {
@@ -1987,6 +2012,18 @@ pub fn run_snapshot(
     update: bool,
     max_mae: f64,
 ) -> Result<SnapshotReport, str> needs { std.sys.Fs } {
+    run_snapshot_with_limits(actual_dir, golden_dir, diff_dir, update, max_mae, PARITY_MAX_WALK_DEPTH, SNAPSHOT_MAX_FILES)
+}
+
+priv fn run_snapshot_with_limits(
+    actual_dir: str,
+    golden_dir: str,
+    diff_dir: str,
+    update: bool,
+    max_mae: f64,
+    max_depth: u32,
+    max_files: u64,
+) -> Result<SnapshotReport, str> needs { std.sys.Fs } {
     if !fs_is_dir(actual_dir) {
         return .Err("--actual directory does not exist: ${actual_dir}")
     }
@@ -2001,12 +2038,14 @@ pub fn run_snapshot(
         if parity_paths_equal(abs_act, abs_gold) {
             return .Err("--actual and --golden cannot be the same directory in --update mode")
         }
+        let pngs: Vec<str> = Vec.new<str>()
+        let syms: Vec<str> = Vec.new<str>()
+        if parity_collect_pngs_rec_bounded(actual_dir, "", 0u32, max_depth, max_files, mut pngs, mut syms) is .Err(msg) {
+            return .Err(msg)
+        }
         if !fs_mkdir_all(golden_dir) {
             return .Err("failed to create --golden directory: ${golden_dir}")
         }
-        let pngs: Vec<str> = Vec.new<str>()
-        let syms: Vec<str> = Vec.new<str>()
-        parity_collect_pngs_rec(actual_dir, "", 0u32, mut pngs, mut syms)
         let si: u64 = 0u64
         while si < syms.len() {
             failed += 1u64
@@ -2074,7 +2113,9 @@ pub fn run_snapshot(
     }
     let pngs: Vec<str> = Vec.new<str>()
     let syms: Vec<str> = Vec.new<str>()
-    parity_collect_pngs_rec(golden_dir, "", 0u32, mut pngs, mut syms)
+    if parity_collect_pngs_rec_bounded(golden_dir, "", 0u32, max_depth, max_files, mut pngs, mut syms) is .Err(msg) {
+        return .Err(msg)
+    }
     let si: u64 = 0u64
     while si < syms.len() {
         failed += 1u64
@@ -3854,5 +3895,163 @@ test "cli_issue_2627_parity_unknown_mod_and_empty_strict" {
         assert cmd_parity(["parity", "--cases", empty_p.clone(), "--mod", "iris", "--json"]) == 2u8
         let em: str = install_capture_take(out_cap)
         assert em.contains("Unknown --mod 'iris'. Valid mods: (none)")
+    }
+}
+
+test "issue_2771_snapshot_fails_closed_on_depth_and_file_count_limits" {
+    assert SNAPSHOT_MAX_FILES == 10000u64
+    assert PARITY_MAX_WALK_DEPTH == 32u32
+
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide { std.sys.MemFs, InstallCaptureStdio(out_cap, err_cap) } {
+        let px_a: [u8; 4] = [255u8, 0u8, 0u8, 255u8]
+        let px_b: [u8; 4] = [0u8, 0u8, 255u8, 255u8]
+        let png_a: Vec<u8> = image.encode_png_rgba8(1u32, 1u32, px_a, false)
+        let png_b: Vec<u8> = image.encode_png_rgba8(1u32, 1u32, px_b, false)
+
+        // 1. Depth boundary: 31 subdirectories is allowed (and detects a diff); 32 fails closed.
+        let act_d: str = "s2771/d_act"
+        let gold_d: str = "s2771/d_gold"
+        let rel31: str = "n"
+        let di: u32 = 1u32
+        while di < 31u32 {
+            rel31 = "${rel31}/n"
+            di += 1u32
+        }
+        let rel32: str = "${rel31}/n"
+        assert fs_write_bytes("${gold_d}/${rel31}/t.png", png_a.view_of())
+        assert fs_write_bytes("${act_d}/${rel31}/t.png", png_b.view_of())
+
+        assert cmd_snapshot(["snapshot", "--actual", act_d.clone(), "--golden", gold_d.clone(), "--json"]) == 1u8
+        let j31_fail: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert_valid_json_str(j31_fail.trim())
+        assert j31_fail.contains("\"ok\":false") && j31_fail.contains("\"failed\":1") && j31_fail.contains("\"total\":1")
+
+        // Make depth 31 match -> passes at exact boundary.
+        assert fs_write_bytes("${act_d}/${rel31}/t.png", png_a.view_of())
+        assert cmd_snapshot(["snapshot", "--actual", act_d.clone(), "--golden", gold_d.clone(), "--json"]) == 0u8
+        let j31_ok: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert_valid_json_str(j31_ok.trim())
+        assert j31_ok.contains("\"ok\":true") && j31_ok.contains("\"passed\":1")
+
+        // Add a differing PNG at depth 32 -> compare fails closed (JSON + human).
+        assert fs_write_bytes("${gold_d}/${rel32}/t.png", png_a.view_of())
+        assert fs_write_bytes("${act_d}/${rel32}/t.png", png_b.view_of())
+        assert cmd_snapshot(["snapshot", "--actual", act_d.clone(), "--golden", gold_d.clone(), "--json"]) == 2u8
+        let j32: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert_valid_json_str(j32.trim())
+        assert j32.contains("\"ok\":false") && j32.contains("snapshot walk truncated") && j32.contains("31 subdirectories")
+
+        assert cmd_snapshot(["snapshot", "--actual", act_d.clone(), "--golden", gold_d.clone()]) == 2u8
+        assert install_capture_take(out_cap) == ""
+        let e32: str = install_capture_take(err_cap)
+        assert e32.contains("snapshot walk truncated") && e32.contains("31 subdirectories")
+
+        // --update rejects a truncated walk BEFORE modifying existing goldens or creating a new golden dir.
+        assert fs_write_bytes("${act_d}/${rel31}/t.png", png_b.view_of())
+        assert cmd_snapshot(["snapshot", "--actual", act_d.clone(), "--golden", gold_d.clone(), "--update", "--json"]) == 2u8
+        let j32_u: str = install_capture_take(out_cap)
+        assert install_capture_take(err_cap) == ""
+        assert_valid_json_str(j32_u.trim())
+        assert j32_u.contains("\"ok\":false") && j32_u.contains("snapshot walk truncated")
+        match fs_read_bytes("${gold_d}/${rel31}/t.png") {
+            .Some(cur) => assert std.bytes.eq(cur.view_of(), png_a.view_of()),
+            .None => assert false,
+        }
+        let fresh_gold: str = "s2771/never_created"
+        assert cmd_snapshot(["snapshot", "--actual", act_d.clone(), "--golden", fresh_gold.clone(), "--update", "--json"]) == 2u8
+        let _ = install_capture_take(out_cap)
+        assert !fs_exists(fresh_gold)
+
+        // 2. File-count boundary: exact cap (even followed by non-PNG and empty subdir) passes; cap + 1 fails closed.
+        let act_w: str = "s2771/w_act"
+        let gold_w: str = "s2771/w_gold"
+        let wi: u32 = 0u32
+        while wi < 3u32 {
+            assert fs_write_bytes("${gold_w}/f${wi}.png", png_a.view_of())
+            assert fs_write_bytes("${act_w}/f${wi}.png", png_a.view_of())
+            wi += 1u32
+        }
+        assert fs_write_text("${gold_w}/zz-notes.txt", "ignored")
+        assert fs_mkdir_all("${gold_w}/zz-empty")
+        assert fs_write_text("${act_w}/zz-notes.txt", "ignored")
+
+        // Exact cap = 3 succeeds.
+        match run_snapshot_with_limits(act_w, gold_w, "", false, 0.0f64, PARITY_MAX_WALK_DEPTH, 3u64) {
+            .Ok(rep) => assert rep.total == 3u64 && rep.passed == 3u64 && rep.failed == 0u64,
+            .Err(_) => assert false,
+        }
+        // Adding a 4th (differing) PNG exceeds cap = 3 -> fails closed in compare and --update.
+        assert fs_write_bytes("${gold_w}/zz-extra.png", png_a.view_of())
+        assert fs_write_bytes("${act_w}/zz-extra.png", png_b.view_of())
+        assert fs_write_bytes("${act_w}/f0.png", png_b.view_of())
+        match run_snapshot_with_limits(act_w, gold_w, "", false, 0.0f64, PARITY_MAX_WALK_DEPTH, 3u64) {
+            .Err(msg) => assert msg.contains("snapshot walk truncated") && msg.contains("3 PNG files") && msg.contains("zz-extra.png"),
+            .Ok(_) => assert false,
+        }
+        match run_snapshot_with_limits(act_w, gold_w, "", true, 0.0f64, PARITY_MAX_WALK_DEPTH, 3u64) {
+            .Err(msg) => assert msg.contains("snapshot walk truncated") && msg.contains("3 PNG files"),
+            .Ok(_) => assert false,
+        }
+        // Existing f0.png golden was not overwritten when --update aborted on truncation.
+        match fs_read_bytes("${gold_w}/f0.png") {
+            .Some(cur) => assert std.bytes.eq(cur.view_of(), png_a.view_of()),
+            .None => assert false,
+        }
+        // Raising cap to 4 succeeds and reports the 2 differing PNGs.
+        match run_snapshot_with_limits(act_w, gold_w, "", false, 0.0f64, PARITY_MAX_WALK_DEPTH, 4u64) {
+            .Ok(rep) => assert rep.total == 4u64 && rep.passed == 2u64 && rep.failed == 2u64,
+            .Err(_) => assert false,
+        }
+    }
+
+    // 3. Symlinked subdirectory cycle (and trailing symlink PNG at exact cap) where OS symlinks are permitted.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2771-sym-${std.sys.Clock.now()}")
+        let cleanup: str = base.clone()
+        defer { fs_remove_tree_quiet(cleanup) }
+        let gdir: str = pjoin(base, "g")
+        assert fs_mkdir_all(gdir)
+        let px: [u8; 4] = [1u8, 2u8, 3u8, 255u8]
+        let png: Vec<u8> = image.encode_png_rgba8(1u32, 1u32, px, false)
+        assert fs_write_bytes(pjoin(gdir, "a.png"), png.view_of())
+        let made_dir_sym: bool = try {
+            std.sys.Fs.symlink(gdir, pjoin(gdir, "loop"))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if made_dir_sym {
+            let o: Vec<str> = Vec.new<str>()
+            let sy: Vec<str> = Vec.new<str>()
+            match parity_collect_pngs_rec(gdir, "", 0u32, mut o, mut sy) {
+                .Err(msg) => assert msg.contains("refusing symlinked subdirectory") && msg.contains("loop"),
+                .Ok(_) => assert false,
+            }
+        }
+        let g2: str = pjoin(base, "g2")
+        assert fs_mkdir_all(g2)
+        assert fs_write_bytes(pjoin(g2, "a.png"), png.view_of())
+        let made_file_sym: bool = try {
+            std.sys.Fs.symlink(pjoin(g2, "a.png"), pjoin(g2, "z.png"))?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if made_file_sym {
+            let o2: Vec<str> = Vec.new<str>()
+            let sy2: Vec<str> = Vec.new<str>()
+            assert parity_collect_pngs_rec_bounded(g2, "", 0u32, PARITY_MAX_WALK_DEPTH, 1u64, mut o2, mut sy2) is .Ok { .. }
+            assert o2.len() == 1u64 && sy2.len() == 1u64 && sy2[0u64] == "z.png"
+        }
     }
 }
