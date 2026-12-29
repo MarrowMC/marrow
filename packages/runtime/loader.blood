@@ -10250,6 +10250,8 @@ priv fn svc_dispatch_data(
         svc_data_tag_strings(bh, op, in_bytes, out_ptr, out_cap)
     } else if op == marrow.OP_DATA_TAG_ENTRIES {
         svc_data_tag_entries(bh, in_bytes, out_ptr, out_cap)
+    } else if op == marrow.OP_DATA_RESOLVED_TAG_ENTRIES {
+        svc_data_resolved_tag_entries(bh, in_bytes, out_ptr, out_cap)
     } else if op == marrow.OP_DATA_ENTITY_TYPE_CATEGORIES
         || op == marrow.OP_DATA_ENTITY_TYPE_IS_LIVING
         || op == marrow.OP_DATA_ENTITY_ATTR_DEFAULT

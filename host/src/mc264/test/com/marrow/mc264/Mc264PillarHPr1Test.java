@@ -343,6 +343,87 @@ public final class Mc264PillarHPr1Test {
         check(reused.get(Long.valueOf(emptyHash)).length == 0, "i3818: empty tag preserved");
         check("demo:shared_struct".equals(reuseNames.get(Long.valueOf(HostCoreRuntime.mtagCustomTagKey(structRegHash, sharedHash)))),
             "i3818: custom tag name staged");
+        // #4014: verify TagFile (replace: true, empty replacement, higher additive layer, optional
+        // missing element, nested #tag) -> TagLoader.build -> MappedRegistry.prepareTagReload ->
+        // Mc264BlockOps.collectRegistryTags -> HostCoreRuntime.encodeMtagV1Named.
+        testResolvedTagReplacementBootstrapped();
+    }
+
+    private static void appendTagJsonLayer(
+        List<net.minecraft.tags.TagLoader.EntryWithSource> dst,
+        String source,
+        String json
+    ) {
+        var elem = com.google.gson.JsonParser.parseString(json);
+        var parsed = net.minecraft.tags.TagFile.CODEC.parse(com.mojang.serialization.JsonOps.INSTANCE, elem)
+            .getOrThrow();
+        if (parsed.replace()) {
+            dst.clear();
+        }
+        for (var entry : parsed.entries()) {
+            dst.add(new net.minecraft.tags.TagLoader.EntryWithSource(entry, source));
+        }
+    }
+
+    private static void testResolvedTagReplacementBootstrapped() {
+        var regKey = net.minecraft.resources.ResourceKey.<String>createRegistryKey(
+            Identifier.parse("demo:test_item_tags"));
+        var reg = new net.minecraft.core.MappedRegistry<String>(regKey, com.mojang.serialization.Lifecycle.stable());
+        var kDiamond = net.minecraft.resources.ResourceKey.create(regKey, Identifier.parse("minecraft:diamond"));
+        var kApple = net.minecraft.resources.ResourceKey.create(regKey, Identifier.parse("minecraft:apple"));
+        var kEmerald = net.minecraft.resources.ResourceKey.create(regKey, Identifier.parse("minecraft:emerald"));
+        reg.register(kDiamond, "diamond", net.minecraft.core.RegistrationInfo.BUILT_IN);
+        reg.register(kApple, "apple", net.minecraft.core.RegistrationInfo.BUILT_IN);
+        reg.register(kEmerald, "emerald", net.minecraft.core.RegistrationInfo.BUILT_IN);
+        reg.freeze();
+
+        net.minecraft.tags.TagLoader.ElementLookup<net.minecraft.core.Holder<String>> lookup =
+            (id, required) -> reg.get(id);
+        var loader = new net.minecraft.tags.TagLoader<>(lookup, "tags/item");
+
+        Identifier gemId = Identifier.parse("c:gems/diamond");
+        Identifier nestedId = Identifier.parse("c:gems/nested");
+        Identifier emptyId = Identifier.parse("c:gems/cleared");
+
+        List<net.minecraft.tags.TagLoader.EntryWithSource> gemLayers = new ArrayList<>();
+        appendTagJsonLayer(gemLayers, "mod_base", "{\"values\":[\"minecraft:diamond\"]}");
+        appendTagJsonLayer(gemLayers, "override_pack",
+            "{\"replace\":true,\"values\":[\"minecraft:apple\",{\"id\":\"demo:missing\",\"required\":false}]}");
+        appendTagJsonLayer(gemLayers, "additive_pack", "{\"values\":[\"#c:gems/nested\"]}");
+
+        List<net.minecraft.tags.TagLoader.EntryWithSource> nestedLayers = new ArrayList<>();
+        appendTagJsonLayer(nestedLayers, "additive_pack", "{\"values\":[\"minecraft:emerald\"]}");
+
+        List<net.minecraft.tags.TagLoader.EntryWithSource> emptyLayers = new ArrayList<>();
+        appendTagJsonLayer(emptyLayers, "mod_base", "{\"values\":[\"minecraft:diamond\"]}");
+        appendTagJsonLayer(emptyLayers, "clear_pack", "{\"replace\":true,\"values\":[]}");
+
+        var built = loader.build(Map.of(gemId, gemLayers, nestedId, nestedLayers, emptyId, emptyLayers));
+        Map<net.minecraft.tags.TagKey<String>, List<net.minecraft.core.Holder<String>>> wrapped = new java.util.HashMap<>();
+        for (var e : built.entrySet()) {
+            wrapped.put(net.minecraft.tags.TagKey.create(regKey, e.getKey()), e.getValue());
+        }
+        reg.prepareTagReload(new net.minecraft.tags.TagLoader.LoadResult<>(regKey, wrapped)).apply();
+
+        Map<Long, String> names = new java.util.HashMap<>();
+        Map<Long, long[]> collected = Mc264BlockOps.collectRegistryTags(reg, names);
+        long gemHash = Xxh64.hash("c:gems/diamond");
+        long emptyHash = Xxh64.hash("c:gems/cleared");
+        long hDiamond = Xxh64.hash("minecraft:diamond");
+        long hApple = Xxh64.hash("minecraft:apple");
+        long hEmerald = Xxh64.hash("minecraft:emerald");
+        check(collected != null && collected.containsKey(Long.valueOf(gemHash)), "i4014: resolved gem tag present");
+        long[] gemMembers = collected.get(Long.valueOf(gemHash));
+        check(gemMembers.length == 2, "i4014: resolved gem tag has apple + emerald (no diamond, no missing optional)");
+        check((gemMembers[0] == hApple && gemMembers[1] == hEmerald)
+            || (gemMembers[0] == hEmerald && gemMembers[1] == hApple),
+            "i4014: resolved gem members match apple + emerald");
+        check(gemMembers[0] != hDiamond && gemMembers[1] != hDiamond, "i4014: replaced diamond omitted");
+        check(collected.containsKey(Long.valueOf(emptyHash)) && collected.get(Long.valueOf(emptyHash)).length == 0,
+            "i4014: empty replace:true tag preserved with 0 members");
+
+        byte[] mtag = HostCoreRuntime.encodeMtagV1Named(null, collected, null, null, null, names);
+        check(HostCoreRuntime.isValidMtagV1(mtag), "i4014: encoded resolved item MTAG is valid");
     }
 
     private static VirtualPackV2 buildLayeredVpack() {

@@ -1451,3 +1451,179 @@ test "issue_1326_block_placement_state_ex_dispatch_live_and_gates" {
         assert svc_dispatch_with_handles(wr, wr_bit, fl, 0u64, 0u32, op, in_addr, 52u32, out_addr, 5u32, 0u64, bh) == 5i32
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn bot_svc_resolved_tag_entries_zero_alloc(bh: u64, req: [u8], out_ptr: u64, out_cap: u32) -> i32 needs { sys.SysC } {
+    svc_data_resolved_tag_entries(bh, req, out_ptr, out_cap)
+}
+
+test "issue_4014_data_resolved_tag_entries_no_clot_union_and_reload" {
+    provide { sys.SysC, RtC } {
+        let prev_bh: u64 = RtC.mrt_slot_get(SLOT_BRIDGE)
+        let b0: HostBridge = HostBridge.new()
+        let bh: u64 = rt_slot_new_local<HostBridge>(move b0)
+        RtC.mrt_slot_set(SLOT_BRIDGE, bh)
+        defer {
+            RtC.mrt_slot_set(SLOT_BRIDGE, prev_bh)
+            let _drop_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        }
+
+        let slot_ok: u32 = 14u32
+        let slot_no: u32 = 15u32
+        let caps_ok: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_DATA
+        RtC.mrt_slot_caps_set(slot_ok, caps_ok, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(slot_no, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        defer {
+            RtC.mrt_slot_caps_set(slot_ok, 0u64, 0u32)
+            RtC.mrt_slot_caps_set(slot_no, 0u64, 0u32)
+        }
+        let ctx: marrow.VtableCallCtx = marrow.VtableCallCtx {
+            vtable_addr: 0x1000u64,
+            host_ctx: 0u64,
+            mod_slot: slot_ok,
+            granted_caps: caps_ok,
+        }
+
+        let tag_gem: u64 = content.id_hash_full("c:gems/diamond")
+        let tag_absent: u64 = content.id_hash_full("c:gems/missing")
+        let diamond: u64 = 0x0000_0000_0000_0010u64
+        let apple: u64 = 0x0000_0000_0000_0200u64
+        let emerald: u64 = 0x8000_0000_0000_0005u64
+
+        // Baked .clot MTAG contains diamond.
+        let mt_clot: Vec<u8> = bot_build_mtag_raw(1u64, tag_gem, [diamond])
+        let cb0: pack.ClotBuilder = pack.ClotBuilder.new()
+        pack.ClotBuilder.set_section_bytes(mut cb0, pack.SECT_CONTENT_DEFS, 1u32, mt_clot.view_of())
+        let c0: Vec<u8> = pack.ClotBuilder.finish(move cb0)
+        let a0: u64 = test_alloc_copy(c0.view_of())
+        defer RtC.mrt_free(a0)
+
+        let bs0: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs0.clot_addrs[0u64] = a0
+        bs0.clot_lens[0u64] = c0.len()
+        bs0.is_server_hook = true
+        bs0.data_revision = 1u64
+        rt_slot_put<HostBridge>(bh, move bs0)
+
+        // 1. Before any host-published resolved MTAG snapshot: resolved returns -1, union returns 1 (diamond).
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Data = marrow.BmodDataLayer(ctx) } {
+                let probe: [u64; 0] = []
+                assert marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, tag_gem, mut probe) == marrow.REGISTRY_IDS_ERR_NOT_FOUND
+                assert marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, tag_absent, mut probe) == marrow.REGISTRY_IDS_ERR_NOT_FOUND
+                assert marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, tag_gem, mut probe) == 1i64
+            }
+        }
+
+        // 2. Datapack replace: true -> [apple]. resolved_tag_entries omits baked diamond; tag_entries keeps union.
+        let mt_rep: Vec<u8> = bot_build_mtag_raw(1u64, tag_gem, [apple])
+        let bs1: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs1.config.insert(CFG_VANILLA_TAGS_MTAG_HEX.clone(), lst_to_lower_hex(mt_rep.view_of()))
+        bs1.vanilla_mtag_synced = false
+        bs1.data_revision = 2u64
+        rt_slot_put<HostBridge>(bh, move bs1)
+
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Data = marrow.BmodDataLayer(ctx) } {
+                let got: [u64; 4] = [0x9999u64; 4]
+                let probe: [u64; 0] = []
+                assert marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, tag_gem, mut got) == 1i64
+                assert got[0u64] == apple && got[1u64] == 0x9999u64
+                assert marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, tag_absent, mut probe) == 0i64
+                assert marrow.Data.resolved_tag_entries(marrow.TAG_KIND_BLOCK, tag_gem, mut probe) == 0i64
+                assert marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, tag_gem, mut got) == 2i64
+                assert got[0u64] == diamond && got[1u64] == apple
+            }
+        }
+
+        // 3. Steady-state zero-alloc probe, slice read, and miss + framing/cap checks.
+        let raw_out: u64 = RtC.mrt_alloc_zero(128u64)
+        assert raw_out != 0u64
+        defer RtC.mrt_free(raw_out)
+        let req_probe: [u8; 24] = [0u8; 24]
+        assert marrow.encode_tag_entries_req(mut req_probe, marrow.TAG_KIND_ITEM, 0u32, 0u32, tag_gem)
+        assert bot_svc_resolved_tag_entries_zero_alloc(bh, req_probe, raw_out, 20u32) == 20i32
+        let req_one: [u8; 24] = [0u8; 24]
+        assert marrow.encode_tag_entries_req(mut req_one, marrow.TAG_KIND_ITEM, 0u32, 4u32, tag_gem)
+        assert bot_svc_resolved_tag_entries_zero_alloc(bh, req_one, raw_out, 128u32) == 28i32
+        let req_miss: [u8; 24] = [0u8; 24]
+        assert marrow.encode_tag_entries_req(mut req_miss, marrow.TAG_KIND_ITEM, 0u32, 4u32, tag_absent)
+        assert bot_svc_resolved_tag_entries_zero_alloc(bh, req_miss, raw_out, 128u32) == 20i32
+
+        let hdr1: [u8; 20] = [0u8; 20]
+        let out4: [u8; 4] = [0u8; 4]
+        assert lt_raw_mrt_call(abi_vtable.SVC_DATA, slot_ok, marrow.OP_DATA_RESOLVED_TAG_ENTRIES, req_probe, mut hdr1) == 20i32
+        let stamp1: u64 = wire.get_u64_le(hdr1, 8u64)
+        assert stamp1 != 0u64
+        assert lt_raw_mrt_call(abi_vtable.SVC_DATA, slot_ok, marrow.OP_DATA_RESOLVED_TAG_ENTRIES, [0u8; 16], mut hdr1) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_raw_mrt_call(abi_vtable.SVC_DATA, slot_ok, marrow.OP_DATA_RESOLVED_TAG_ENTRIES, req_probe, mut out4) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_data_resolved_tag_entries(bh, req_probe, 0u64, 64u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert lt_raw_mrt_call(abi_vtable.SVC_DATA, slot_no, marrow.OP_DATA_RESOLVED_TAG_ENTRIES, req_probe, mut hdr1) == abi_vtable.SVC_ERR_DENIED
+
+        // 4. data_revision bump changes the snapshot stamp even with identical tag members.
+        let bs_rev: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs_rev.data_revision = 3u64
+        rt_slot_put<HostBridge>(bh, move bs_rev)
+        let hdr2: [u8; 20] = [0u8; 20]
+        assert lt_raw_mrt_call(abi_vtable.SVC_DATA, slot_ok, marrow.OP_DATA_RESOLVED_TAG_ENTRIES, req_probe, mut hdr2) == 20i32
+        assert wire.get_u64_le(hdr2, 8u64) != stamp1
+
+        // 5. Empty replacement -> 0 (not -1, and not baked diamond), then higher additive layer -> [apple, emerald].
+        let no_mems: [u64; 0] = []
+        let mt_empty: Vec<u8> = bot_build_mtag_raw(1u64, tag_gem, no_mems)
+        let bs2: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs2.config.insert(CFG_VANILLA_TAGS_MTAG_HEX.clone(), lst_to_lower_hex(mt_empty.view_of()))
+        bs2.vanilla_mtag_synced = false
+        bs2.data_revision = 4u64
+        rt_slot_put<HostBridge>(bh, move bs2)
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Data = marrow.BmodDataLayer(ctx) } {
+                let probe: [u64; 0] = []
+                assert marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, tag_gem, mut probe) == 0i64
+                assert marrow.Data.tag_entries(marrow.TAG_KIND_ITEM, tag_gem, mut probe) == 1i64
+            }
+        }
+
+        let mt_add: Vec<u8> = bot_build_mtag_raw(1u64, tag_gem, [apple, emerald])
+        let bs3: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs3.config.insert(CFG_VANILLA_TAGS_MTAG_HEX.clone(), lst_to_lower_hex(mt_add.view_of()))
+        bs3.vanilla_mtag_synced = false
+        bs3.data_revision = 5u64
+        rt_slot_put<HostBridge>(bh, move bs3)
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Data = marrow.BmodDataLayer(ctx) } {
+                let got: [u64; 4] = [0u64; 4]
+                assert marrow.Data.resolved_tag_entries(marrow.TAG_KIND_ITEM, tag_gem, mut got) == 2i64
+                assert got[0u64] == apple && got[1u64] == emerald
+            }
+        }
+
+        // 6. Server-only gate: live bridge denies client hook and remote_session, allows server hook.
+        let bs4: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs4.is_headless_sim = false
+        bs4.frame_addr = 0x1000u64
+        bs4.is_server_hook = false
+        rt_slot_put<HostBridge>(bh, move bs4)
+        assert lt_raw_mrt_call(abi_vtable.SVC_DATA, slot_ok, marrow.OP_DATA_RESOLVED_TAG_ENTRIES, req_probe, mut hdr2) == abi_vtable.SVC_ERR_DENIED
+
+        let bs5: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs5.is_server_hook = true
+        bs5.mod_cfg.remote_session = true
+        rt_slot_put<HostBridge>(bh, move bs5)
+        assert lt_raw_mrt_call(abi_vtable.SVC_DATA, slot_ok, marrow.OP_DATA_RESOLVED_TAG_ENTRIES, req_probe, mut hdr2) == abi_vtable.SVC_ERR_DENIED
+
+        let bs6: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs6.mod_cfg.remote_session = false
+        rt_slot_put<HostBridge>(bh, move bs6)
+        assert lt_raw_mrt_call(abi_vtable.SVC_DATA, slot_ok, marrow.OP_DATA_RESOLVED_TAG_ENTRIES, req_probe, mut hdr2) == 20i32
+        assert wire.get_i64_le(hdr2, 0u64) == 2i64
+
+        // 7. Clearing ui.vanilla_tags_mtag_hex (server stop) returns -1 again.
+        let bs7: HostBridge = rt_slot_take<HostBridge>(bh)
+        bs7.config.insert(CFG_VANILLA_TAGS_MTAG_HEX.clone(), "".clone())
+        bs7.vanilla_mtag_synced = false
+        rt_slot_put<HostBridge>(bh, move bs7)
+        assert lt_raw_mrt_call(abi_vtable.SVC_DATA, slot_ok, marrow.OP_DATA_RESOLVED_TAG_ENTRIES, req_probe, mut hdr2) == 20i32
+        assert wire.get_i64_le(hdr2, 0u64) == marrow.REGISTRY_IDS_ERR_NOT_FOUND
+    }
+}

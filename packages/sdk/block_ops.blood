@@ -1597,6 +1597,10 @@ pub struct SimBlockOpsState {
     pub named_loot_tables: Map<u64, Vec<LootStack>>
     /// Simulated named tags for `Data.tag_ids`, `Data.tag_name`, `Data.entry_tags`, and `Data.tag_entries`.
     pub named_tags: Vec<SimNamedTag>
+    /// Whether `Data.resolved_tag_entries` reports a loaded server snapshot in `SimHost`.
+    pub resolved_tags_available: bool
+    /// Explicit server-resolved tag overrides for `Data.resolved_tag_entries` in `SimHost`.
+    pub resolved_tags: Vec<SimNamedTag>
 }
 
 /// Creates a default empty `SimBlockOpsState`.
@@ -1630,6 +1634,8 @@ pub fn SimBlockOpsState.new() -> SimBlockOpsState {
         loot_edits: Vec.new<LootEdit>(),
         named_loot_tables: Map.new<u64, Vec<LootStack>>(),
         named_tags: Vec.new<SimNamedTag>(),
+        resolved_tags_available: true,
+        resolved_tags: Vec.new<SimNamedTag>(),
     }
 }
 
@@ -2489,6 +2495,50 @@ pub fn sim_add_named_tag(s: std.sync.Shared<std.sync.Mutex<SimState>>, kind: u8,
     })
 }
 
+/// Sets an explicit server-resolved tag override for `Data.resolved_tag_entries` in `SimHost`,
+/// replacing any prior override for `(kind, name)` (pass `[]` for an empty `replace: true` tag)
+/// without mutating `sim_add_named_tag` / `Data.tag_entries` entries.
+pub fn sim_set_resolved_tag(s: std.sync.Shared<std.sync.Mutex<SimState>>, kind: u8, name: str, members: [u64]) {
+    if kind >= TAG_KIND_COUNT || name.len() == 0u64 {
+        return
+    }
+    let th: u64 = std.hash.xxh64(name, 0u64)
+    let owned_name: str = name.clone()
+    let owned_mems: Vec<u64> = Vec.with_capacity<u64>(members.len())
+    let i: u64 = 0u64
+    while i < members.len() {
+        owned_mems.push(members[i])
+        i += 1u64
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let ti: u64 = 0u64
+        while ti < st.block_ops.resolved_tags.len() {
+            if st.block_ops.resolved_tags[ti].kind == kind && st.block_ops.resolved_tags[ti].tag_hash == th {
+                st.block_ops.resolved_tags[ti].members = move owned_mems
+                return
+            }
+            ti += 1u64
+        }
+        st.block_ops.resolved_tags.push(SimNamedTag { kind, tag_hash: th, name: move owned_name, members: move owned_mems })
+    })
+}
+
+/// Sets whether `Data.resolved_tag_entries` reports a loaded server snapshot in `SimHost`
+/// (`false` returns `REGISTRY_IDS_ERR_NOT_FOUND`).
+pub fn sim_set_resolved_tags_available(s: std.sync.Shared<std.sync.Mutex<SimState>>, available: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_ops.resolved_tags_available = available
+    })
+}
+
+/// Clears all `sim_set_resolved_tag` overrides and restores `resolved_tags_available = true` in `SimHost`.
+pub fn sim_clear_resolved_tags(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_ops.resolved_tags.clear()
+        st.block_ops.resolved_tags_available = true
+    })
+}
+
 priv fn sim_may_interact_locked(st: SimState, player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> bool {
     let i: u64 = 0u64
     while i < st.block_ops.may_interact.len() {
@@ -2914,4 +2964,131 @@ priv fn sim_tag_entries_locked(st: SimState, kind: u8, tag_hash: u64, mut out: [
     let heap_buf: Vec<u64> = Vec.filled<u64>(raw_n, 0u64)
     let _filled: u64 = sim_tag_entries_fill(st, kind, tag_hash, mut heap_buf.view_of_mut())
     sim_tag_entries_dedup_into(mut heap_buf.view_of_mut(), mut out)
+}
+
+priv fn sim_resolved_tag_entries_locked(st: SimState, kind: u8, tag_hash: u64, mut out: [u64]) -> i64 {
+    if !st.block_ops.resolved_tags_available {
+        return REGISTRY_IDS_ERR_NOT_FOUND
+    }
+    let i: u64 = 0u64
+    while i < st.block_ops.resolved_tags.len() {
+        if st.block_ops.resolved_tags[i].kind == kind && st.block_ops.resolved_tags[i].tag_hash == tag_hash {
+            let mems: [u64] = st.block_ops.resolved_tags[i].members.view_of()
+            let stack_buf: [u64; 256] = [0u64; 256]
+            let raw_n: u64 = 0u64
+            let j: u64 = 0u64
+            while j < mems.len() {
+                let m: u64 = mems[j]
+                if m != 0u64 {
+                    if raw_n < 256u64 {
+                        stack_buf[raw_n] = m
+                    }
+                    raw_n += 1u64
+                }
+                j += 1u64
+            }
+            if raw_n == 0u64 {
+                return 0i64
+            }
+            if raw_n <= 256u64 {
+                return sim_tag_entries_dedup_into(mut stack_buf[0u64..raw_n], mut out)
+            }
+            let heap_buf: Vec<u64> = Vec.with_capacity<u64>(raw_n)
+            let k: u64 = 0u64
+            while k < mems.len() {
+                let m: u64 = mems[k]
+                if m != 0u64 {
+                    heap_buf.push(m)
+                }
+                k += 1u64
+            }
+            return sim_tag_entries_dedup_into(mut heap_buf.view_of_mut(), mut out)
+        }
+        i += 1u64
+    }
+    sim_tag_entries_locked(st, kind, tag_hash, mut out)
+}
+
+priv fn sim_read_tag_entries_shared(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    kind: u8,
+    tag_hash: u64,
+    resolved_only: bool,
+    mut out: [u64],
+) -> i64 {
+    if kind >= TAG_KIND_COUNT || tag_hash == 0u64 { return REGISTRY_IDS_ERR_NOT_FOUND }
+    let cap: u64 = out.len()
+    if cap == 0u64 {
+        return std.sync.Shared.with_mutex<SimState, i64>(s, |mut st: SimState| -> i64 {
+            let empty: [u64; 0] = []
+            if resolved_only {
+                sim_resolved_tag_entries_locked(st, kind, tag_hash, mut empty)
+            } else {
+                sim_tag_entries_locked(st, kind, tag_hash, mut empty)
+            }
+        })
+    }
+    if cap <= 256u64 {
+        let (tmp, total): ([u64; 256], i64) = std.sync.Shared.with_mutex<SimState, ([u64; 256], i64)>(
+            s,
+            |mut st: SimState| -> ([u64; 256], i64) {
+                let buf: [u64; 256] = [0u64; 256]
+                let t: i64 = if resolved_only {
+                    sim_resolved_tag_entries_locked(st, kind, tag_hash, mut buf[0u64..cap])
+                } else {
+                    sim_tag_entries_locked(st, kind, tag_hash, mut buf[0u64..cap])
+                }
+                (buf, t)
+            },
+        )
+        if total > 0i64 {
+            let cn: u64 = if total.to_u64() < cap { total.to_u64() } else { cap }
+            let i: u64 = 0u64
+            while i < cn {
+                out[i] = tmp[i]
+                i += 1u64
+            }
+        }
+        return total
+    }
+    let (small, extra, total): ([u64; 256], Vec<u64>, i64) = std.sync.Shared.with_mutex<SimState, ([u64; 256], Vec<u64>, i64)>(
+        s,
+        |mut st: SimState| -> ([u64; 256], Vec<u64>, i64) {
+            let buf: [u64; 256] = [0u64; 256]
+            let t: i64 = if resolved_only {
+                sim_resolved_tag_entries_locked(st, kind, tag_hash, mut buf)
+            } else {
+                sim_tag_entries_locked(st, kind, tag_hash, mut buf)
+            }
+            if t <= 256i64 {
+                return (buf, Vec.new<u64>(), t)
+            }
+            let want: u64 = if t.to_u64() < cap { t.to_u64() } else { cap }
+            let vec: Vec<u64> = Vec.filled<u64>(want, 0u64)
+            let t2: i64 = if resolved_only {
+                sim_resolved_tag_entries_locked(st, kind, tag_hash, mut vec.view_of_mut())
+            } else {
+                sim_tag_entries_locked(st, kind, tag_hash, mut vec.view_of_mut())
+            }
+            (buf, move vec, t2)
+        },
+    )
+    if total > 0i64 {
+        let cn: u64 = if total.to_u64() < cap { total.to_u64() } else { cap }
+        if extra.len() >= cn && total > 256i64 {
+            let i: u64 = 0u64
+            while i < cn {
+                out[i] = extra[i]
+                i += 1u64
+            }
+        } else {
+            let lim: u64 = if cn < 256u64 { cn } else { 256u64 }
+            let i: u64 = 0u64
+            while i < lim {
+                out[i] = small[i]
+                i += 1u64
+            }
+        }
+    }
+    total
 }

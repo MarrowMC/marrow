@@ -341,7 +341,7 @@ priv layer TagEntriesMockInvoker(ms: std.sync.Shared<std.sync.Mutex<TagEntriesMo
     }
     fn call(_ctx: VtableCallCtx, svc_id: u32, op: u32, in_bytes: [u8], mut out_buf: [u8]) -> i32 {
         assert svc_id == abi_vtable.SVC_DATA
-        assert op == OP_DATA_TAG_ENTRIES
+        assert op == OP_DATA_TAG_ENTRIES || op == OP_DATA_RESOLVED_TAG_ENTRIES
         assert in_bytes.len() == TAG_ENTRIES_REQ_WIRE_BYTES
         assert out_buf.len() <= 4116u64
         let .Some((kind, off_u32, max_u32, tag_hash)) = decode_tag_entries_req(in_bytes) else {
@@ -517,6 +517,127 @@ test "bmod_data_tag_entries_chunked_retry_and_validation" {
             assert Data.tag_entries(TAG_KIND_ITEM, th, mut probe) == REGISTRY_IDS_ERR_NOT_FOUND
             assert std.sync.Shared.with_mutex<TagEntriesMockState, u32>(ms, |mut st: TagEntriesMockState| -> u32 { st.denied }) == 1u32
             assert std.sync.Shared.with_mutex<TagEntriesMockState, u32>(ms, |mut st: TagEntriesMockState| -> u32 { st.calls }) == 0u32
+        }
+    }
+    std.sync.Shared.release_mutex<TagEntriesMockState>(move ms)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bot_sim_resolved_tag_entries_zero_alloc(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    kind: u8,
+    tag_hash: u64,
+    mut out: [u64],
+) -> i64 {
+    provide { SimHost(s) } {
+        Data.resolved_tag_entries(kind, tag_hash, mut out)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bot_bmod_resolved_tag_entries_zero_alloc(
+    ms: std.sync.Shared<std.sync.Mutex<TagEntriesMockState>>,
+    ctx: VtableCallCtx,
+    tag_hash: u64,
+    mut out: [u64],
+) -> i64 {
+    provide { VtableInvoker = TagEntriesMockInvoker(ms) } {
+        provide { Data = BmodDataLayer(ctx) } {
+            Data.resolved_tag_entries(TAG_KIND_ITEM, tag_hash, mut out)
+        }
+    }
+}
+
+test "issue_4014_data_resolved_tag_entries_sim_and_bmod" {
+    assert OP_DATA_RESOLVED_TAG_ENTRIES == 0x0A18u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let s = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    let tag_h: u64 = std.hash.xxh64("c:gems/diamond", 0u64)
+    let absent_h: u64 = std.hash.xxh64("c:gems/missing", 0u64)
+    let diamond: u64 = std.hash.xxh64("minecraft:diamond", 0u64)
+    let apple: u64 = std.hash.xxh64("minecraft:apple", 0u64)
+    let emerald: u64 = std.hash.xxh64("minecraft:emerald", 0u64)
+    sim_add_named_tag(s, TAG_KIND_ITEM, "c:gems/diamond", [diamond])
+
+    // Without override, SimHost mirrors sim_add_named_tag.
+    let got: [u64; 4] = [0u64; 4]
+    let probe: [u64; 0] = []
+    assert bot_sim_resolved_tag_entries_zero_alloc(s, TAG_KIND_ITEM, tag_h, mut got) == 1i64
+    assert got[0u64] == diamond
+    assert bot_sim_resolved_tag_entries_zero_alloc(s, TAG_KIND_ITEM, absent_h, mut probe) == 0i64
+
+    // replace: true override replaces diamond with apple (deduped, zero-filtered, sorted) without mutating tag_entries.
+    sim_set_resolved_tag(s, TAG_KIND_ITEM, "c:gems/diamond", [emerald, 0u64, apple, emerald])
+    assert bot_sim_resolved_tag_entries_zero_alloc(s, TAG_KIND_ITEM, tag_h, mut got) == 2i64
+    let lo: u64 = if apple < emerald { apple } else { emerald }
+    let hi: u64 = if apple < emerald { emerald } else { apple }
+    assert got[0u64] == lo && got[1u64] == hi
+    assert bot_sim_tag_entries_zero_alloc(s, TAG_KIND_ITEM, tag_h, mut got) == 1i64
+    assert got[0u64] == diamond
+
+    // Empty replacement returns 0 (distinct from unavailable -1).
+    let no_mems: [u64; 0] = []
+    sim_set_resolved_tag(s, TAG_KIND_ITEM, "c:gems/diamond", no_mems)
+    assert bot_sim_resolved_tag_entries_zero_alloc(s, TAG_KIND_ITEM, tag_h, mut probe) == 0i64
+
+    // Unavailable snapshot returns -1.
+    sim_set_resolved_tags_available(s, false)
+    assert bot_sim_resolved_tag_entries_zero_alloc(s, TAG_KIND_ITEM, tag_h, mut probe) == REGISTRY_IDS_ERR_NOT_FOUND
+    assert bot_sim_resolved_tag_entries_zero_alloc(s, TAG_KIND_ITEM, absent_h, mut probe) == REGISTRY_IDS_ERR_NOT_FOUND
+
+    // Large (> 256) override path and clear reset.
+    sim_set_resolved_tags_available(s, true)
+    let big_in: Vec<u64> = Vec.with_capacity<u64>(300u64)
+    let bi: u64 = 0u64
+    while bi < 300u64 {
+        big_in.push(300u64 - bi)
+        bi += 1u64
+    }
+    sim_set_resolved_tag(s, TAG_KIND_ITEM, "c:gems/diamond", big_in.view_of())
+    let big_out: [u64; 300] = [0u64; 300]
+    provide { SimHost(s) } {
+        assert Data.resolved_tag_entries(TAG_KIND_ITEM, tag_h, mut big_out) == 300i64
+        assert big_out[0u64] == 1u64 && big_out[299u64] == 300u64
+        assert Data.resolved_tag_entries(TAG_KIND_COUNT, tag_h, mut probe) == REGISTRY_IDS_ERR_NOT_FOUND
+        assert Data.resolved_tag_entries(TAG_KIND_ITEM, 0u64, mut probe) == REGISTRY_IDS_ERR_NOT_FOUND
+    }
+    sim_clear_resolved_tags(s)
+    assert bot_sim_resolved_tag_entries_zero_alloc(s, TAG_KIND_ITEM, tag_h, mut got) == 1i64
+    assert got[0u64] == diamond
+    std.sync.Shared.release_mutex<SimState>(move s)
+
+    // BmodDataLayer forwards OP_DATA_RESOLVED_TAG_ENTRIES with chunked retry and -2 on repeated change.
+    let ms = std.sync.Shared.new_mutex<TagEntriesMockState>(TagEntriesMockState {
+        mode: 0u32, calls: 0u32, denied: 0u32, max_out_seen: 0u64, total: 600u64,
+    })
+    let th: u64 = 0xAABB_CCDD_EEFF_0011u64
+    let ctx_ok: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0x1000u64, host_ctx: 0u64, mod_slot: 1u32,
+        granted_caps: abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_DATA,
+    }
+    let ctx_no: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0x1000u64, host_ctx: 0u64, mod_slot: 2u32,
+        granted_caps: abi_vtable.SVC_BIT_CORE,
+    }
+    let buf: [u64; 600] = [0u64; 600]
+    assert bot_bmod_resolved_tag_entries_zero_alloc(ms, ctx_ok, th, mut probe) == 600i64
+    bot_reset_mock(ms, 0u32, 600u64)
+    assert bot_bmod_resolved_tag_entries_zero_alloc(ms, ctx_ok, th, mut buf) == 600i64
+    assert buf[0u64] == 0x100u64 && buf[599u64] == 0x100u64 + 599u64
+    provide { VtableInvoker = TagEntriesMockInvoker(ms) } {
+        provide { Data = BmodDataLayer(ctx_ok) } {
+            bot_reset_mock(ms, 1u32, 600u64)
+            assert Data.resolved_tag_entries(TAG_KIND_ITEM, th, mut buf) == 600i64
+            assert buf[0u64] == 0x2000u64 && buf[599u64] == 0x2000u64 + 599u64
+            bot_reset_mock(ms, 2u32, 600u64)
+            assert Data.resolved_tag_entries(TAG_KIND_ITEM, th, mut buf) == REGISTRY_IDS_ERR_CHANGED
+            bot_reset_mock(ms, 9u32, 600u64)
+            assert Data.resolved_tag_entries(TAG_KIND_ITEM, th, mut buf) == REGISTRY_IDS_ERR_CHANGED
+        }
+        provide { Data = BmodDataLayer(ctx_no) } {
+            bot_reset_mock(ms, 0u32, 3u64)
+            assert Data.resolved_tag_entries(TAG_KIND_ITEM, th, mut probe) == REGISTRY_IDS_ERR_NOT_FOUND
         }
     }
     std.sync.Shared.release_mutex<TagEntriesMockState>(move ms)

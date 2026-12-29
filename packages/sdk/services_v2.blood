@@ -10739,6 +10739,24 @@ pub shareable service Data {
     /// denied, or a reply is malformed, or `-2` (`REGISTRY_IDS_ERR_CHANGED`) if the snapshot
     /// changes again mid-transfer (`out` may then hold partial entries).
     fn tag_entries(kind: u8, tag_hash: u64, mut out: [u64]) -> i64
+    /// Copies canonical `xxh64("ns:path", 0)` member hashes for `(kind, tag_hash)`
+    /// (`TAG_KIND_*`, `0..=5`) from the active server-resolved registry tag snapshot into `out` in
+    /// strictly ascending unsigned `u64` order, without unioning baked `.clot` `MTAG` tables.
+    ///
+    /// Reflects Minecraft's final datapack resolution (`replace: true`, empty replacements, higher
+    /// additive layers, optional entries, and nested `#tag` references) across `/reload`. Copies up
+    /// to `out.len()` entries and returns the total unique member count (`0` for an empty or absent
+    /// tag once a resolved snapshot is loaded). Passing an empty `out` acts as a zero-allocation
+    /// sizing probe. Over the `.bmod` vtable, large tags transfer in bounded stack-buffered chunks
+    /// with a snapshot stamp check (mixing the published `MTAG` digest and `data_revision`) and one
+    /// automatic retry from offset `0`. Returns `-1` (`REGISTRY_IDS_ERR_NOT_FOUND`) when no resolved
+    /// server snapshot is published yet (before world load or after server stop), when
+    /// `kind >= TAG_KIND_COUNT`, `tag_hash == 0`, access is denied, or a reply is malformed, or `-2`
+    /// (`REGISTRY_IDS_ERR_CHANGED`) if the snapshot changes again mid-transfer (`out` may then hold
+    /// partial entries). Server-only (`SVC_ERR_DENIED` on client-only hooks and `remote_session`).
+    /// On `SimHost`, configure replacements with `sim_set_resolved_tag`, availability with
+    /// `sim_set_resolved_tags_available`, and reset with `sim_clear_resolved_tags`.
+    fn resolved_tag_entries(kind: u8, tag_hash: u64, mut out: [u64]) -> i64
     /// Writes one packed `MobCategory` + flags byte per `BuiltInRegistries.ENTITY_TYPE` entry, aligned 1:1 with `Data.registry_ids("minecraft:entity_type")`. Empty `out` probes total count; `-1` when unavailable.
     fn entity_type_categories(mut out: [u8]) -> i64
     /// Returns `true` when `type_hash` (`xxh64("ns:path", 0)`, matching `channel_hash` and
