@@ -337,3 +337,42 @@ test "issue_3365_input_sequence_prior_tap_does_not_release_later_hold" {
     let drel: Vec<PendingInput> = take_pending_input(mut srv)
     assert drel.len() == 1u64 && drel[0u64] == .Key { code: 65u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
 }
+
+test "issue_3366_input_sequence_full_bot_queue_cancels_look_without_observed" {
+    let srv: AgentServer = new_offline("", "26.4.1", TEST_TOKEN, 41238u32)
+    srv.ready = true
+    srv.host_synth_input = true
+    let frame: wire.HostFrame = make_frame()
+    let ui_ctx: ui.UiContext = ui.UiContext.new()
+    let gpu_ctx: gpu.GpuPipeline = gpu.GpuPipeline.offline()
+
+    let ids: Vec<u32> = Vec.with_capacity<u32>(bot.MAX_QUEUED_JOBS)
+    for _i in 0u64..bot.MAX_QUEUED_JOBS {
+        let id: u32 = bot.enqueue_look(mut srv.bot_ctrl, 1.0f64, 2.0f64, 3.0f64, 1.0f32, 10u32)
+        assert id != 0u32
+        ids.push(id)
+    }
+
+    let body: str = "{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"key\":\"w\",\"action\":\"down\"},{\"tick\":0,\"type\":\"look\",\"yaw\":90},{\"tick\":2,\"type\":\"key\",\"key\":\"w\",\"action\":\"up\"}]}"
+    assert send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "POST", "/act", 0u64, body).0 == 200u16
+    step_input_sequence(mut srv, frame)
+    assert !has_active_input_sequence(srv)
+
+    let ev: Vec<PendingInput> = take_pending_input(mut srv)
+    assert ev.len() == 2u64
+    assert ev[0u64] == .Key { code: 87u32, action: KEY_ACTION_DOWN, mods: 0u8, hold_ticks: 0u32 }
+    assert ev[1u64] == .Key { code: 87u32, action: KEY_ACTION_UP, mods: 0u8, hold_ticks: 0u32 }
+
+    let (st_code, reply) = send_pure(mut srv, mut frame, mut ui_ctx, gpu_ctx, "GET", "/act/sequence", 0u64, "")
+    assert st_code == 200u16
+    assert reply.contains("\"status\":\"cancelled\"")
+    assert reply.contains("\"cancel_reason\":\"bot_queue_full\"")
+    assert reply.contains("\"observed\":[0,null,null]")
+    assert reply.contains("\"cancelled\":2")
+
+    assert bot.queued_count(srv.bot_ctrl).to_u64() == bot.MAX_QUEUED_JOBS
+    for id in ids {
+        assert bot.cancel_job(mut srv.bot_ctrl, id)
+    }
+    assert bot.is_idle(srv.bot_ctrl)
+}

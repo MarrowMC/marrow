@@ -621,7 +621,18 @@ pub fn step_input_sequence(mut srv: AgentServer, frame: wire.HostFrame) {
             },
             .Look(target) => {
                 let jid: u32 = seq_emit_look(mut srv, frame, target)
-                if jid != 0u32 && st.look_job_ids.len() < INPUT_SEQ_MAX_STEPS {
+                if jid == 0u32 {
+                    let reason: str = if bot.queued_count(srv.bot_ctrl).to_u64() >= bot.MAX_QUEUED_JOBS {
+                        "bot_queue_full"
+                    } else {
+                        "look_rejected"
+                    }
+                    st.elapsed_ticks = std.u32.saturating_add(t, 1u32)
+                    srv.seq_ext[0u64] = move st
+                    let _ = cancel_input_sequence(mut srv, reason, true)
+                    return
+                }
+                if st.look_job_ids.len() < INPUT_SEQ_MAX_STEPS {
                     st.look_job_ids.push(jid)
                 }
             },
