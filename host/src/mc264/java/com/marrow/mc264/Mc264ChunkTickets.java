@@ -607,6 +607,7 @@ public final class Mc264ChunkTickets {
         boolean apply(int slot, int dim, int cx, int cz, int radius, int ticks, TicketSink sink) {
             DimChunk dc = new DimChunk(dim, cx, cz);
             Integer slotKey = Integer.valueOf(slot);
+            boolean needFlush;
             synchronized (lock) {
                 HashMap<Integer, Lease> bySlot = leases.get(dc);
                 if (ticks == 0) {
@@ -627,23 +628,30 @@ public final class Mc264ChunkTickets {
                         return false;
                     }
                     Lease existing = bySlot != null ? bySlot.get(slotKey) : null;
-                    int curSlotChunks = slotChunks.getOrDefault(slotKey, 0);
                     if (existing != null) {
                         int mergedRadius = Math.max(existing.radius(), radius);
                         long mergedExpiry = Math.max(existing.expiresAtTick(), newExpiry);
-                        int delta = ServerPolicyCodec.chunkTicketSquareChunks(mergedRadius)
-                            - ServerPolicyCodec.chunkTicketSquareChunks(existing.radius());
-                        if (delta > 0 && (curSlotChunks > maxChunksPerSlot - delta
-                            || totalChunks > maxChunksGlobal - delta)) {
-                            return false;
+                        if (mergedRadius == existing.radius()) {
+                            if (mergedExpiry != existing.expiresAtTick()) {
+                                bySlot.put(slotKey, new Lease(mergedRadius, mergedExpiry));
+                            }
+                        } else {
+                            int curSlotChunks = slotChunks.getOrDefault(slotKey, 0);
+                            int delta = ServerPolicyCodec.chunkTicketSquareChunks(mergedRadius)
+                                - ServerPolicyCodec.chunkTicketSquareChunks(existing.radius());
+                            if (delta > 0 && (curSlotChunks > maxChunksPerSlot - delta
+                                || totalChunks > maxChunksGlobal - delta)) {
+                                return false;
+                            }
+                            bySlot.put(slotKey, new Lease(mergedRadius, mergedExpiry));
+                            if (delta > 0) {
+                                slotChunks.put(slotKey, Integer.valueOf(curSlotChunks + delta));
+                                totalChunks += delta;
+                            }
+                            markDirtyIfChangedLocked(dc);
                         }
-                        bySlot.put(slotKey, new Lease(mergedRadius, mergedExpiry));
-                        if (delta > 0) {
-                            slotChunks.put(slotKey, Integer.valueOf(curSlotChunks + delta));
-                            totalChunks += delta;
-                        }
-                        markDirtyIfChangedLocked(dc);
                     } else {
+                        int curSlotChunks = slotChunks.getOrDefault(slotKey, 0);
                         int slotCount = slotCounts.getOrDefault(slotKey, 0);
                         int addChunks = ServerPolicyCodec.chunkTicketSquareChunks(radius);
                         if (slotCount >= maxPerSlot || totalLeases >= maxGlobal
@@ -664,6 +672,10 @@ public final class Mc264ChunkTickets {
                     }
                 }
                 refreshHasAnyLocked();
+                needFlush = !dirty.isEmpty();
+            }
+            if (!needFlush) {
+                return true;
             }
             boolean targetFailed = flushDirty(sink, ticks > 0 ? dc : null);
             return !targetFailed;

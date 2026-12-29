@@ -91,8 +91,47 @@ public final class Mc264ChunkTicketsTest {
         }
     }
 
+    private static void testRenewalSkipsUnchangedGeometryAndFlushesDirty() {
+        try {
+            Mc264ChunkTickets.reset();
+            int[] adds = { 0 };
+            int[] rems = { 0 };
+            Mc264ChunkTickets.TicketSink sink = new Mc264ChunkTickets.TicketSink() {
+                @Override public boolean add(int d, int x, int z, int r) { adds[0]++; return true; }
+                @Override public boolean remove(int d, int x, int z, int r) { rems[0]++; return true; }
+            };
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 1, 3, sink), "3092: s0");
+            check(Mc264ChunkTickets.applyTicking(1, 0, 5, 5, 2, 5, sink), "3092: s1");
+            for (int s = 2; s < 64; s++) {
+                check(Mc264ChunkTickets.applyTicking(s, 0, 5, 5, 0, 10, sink), "3092: s" + s);
+            }
+            check(Mc264ChunkTickets.applyTicking(99, 0, 77, 77, 0, 10, sink), "3092: s99");
+            check(Mc264ChunkTickets.clearSlotTicking(99, null) == 1, "3092: defer s99");
+            check(Mc264ChunkTickets.pendingTickingDirtyCount() == 1, "3092: 1 dirty");
+            adds[0] = 0;
+            rems[0] = 0;
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 1, 3, sink), "3092: noop renew");
+            check(adds[0] == 0 && rems[0] == 1 && Mc264ChunkTickets.pendingTickingDirtyCount() == 0,
+                "3092: deferred flushed without re-adding (5,5)");
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 0, 1, sink), "3092: smaller noop");
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 1, 8, sink), "3092: extend s0");
+            check(adds[0] == 0 && Mc264ChunkTickets.installedTickingRadius(0, 5, 5) == 2, "3092: still r=2");
+            for (int t = 0; t < 4; t++) {
+                check(Mc264ChunkTickets.tickTicking(sink) == 0, "3092: tick " + t);
+            }
+            check(Mc264ChunkTickets.tickTicking(sink) == 1, "3092: s1 expires at 5");
+            check(Mc264ChunkTickets.installedTickingRadius(0, 5, 5) == 1, "3092: coalesced down to r=1");
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 3, 2, sink), "3092: expand s0 to r=3");
+            check(Mc264ChunkTickets.installedTickingRadius(0, 5, 5) == 3, "3092: upgraded to r=3");
+            check(Mc264ChunkTickets.applyTicking(0, 0, 5, 5, 0, 0, sink), "3092: release s0");
+            check(Mc264ChunkTickets.installedTickingRadius(0, 5, 5) == 0, "3092: coalesced to r=0");
+        } finally {
+            Mc264ChunkTickets.reset();
+        }
+    }
     public static void main(String[] args) {
         testDeferredDirtyFlushExactOnceAndReentry();
+        testRenewalSkipsUnchangedGeometryAndFlushesDirty();
         System.out.println("Mc264ChunkTicketsTest: OK");
     }
 }
