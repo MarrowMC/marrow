@@ -2228,3 +2228,35 @@ test "issue_2884_litematic_overlap_resolves_block_and_tile_entity_together" {
     assert s3.state_at(0u16, 0u16, 0u16) == "minecraft:chest"
     assert s3.block_entities.len() == 1u64 && s3.block_entities[0u64].id == "minecraft:chest"
 }
+
+test "issue_2885_full_65536_solid_palette_roundtrips_structure_and_litematic" {
+    let s = Schematic.new(256u16, 1u16, 256u16)?
+    s.palette[0u64] = "yard:panel_0".clone()
+    let i: u64 = 1u64
+    while i < 65536u64 {
+        let slot: u16 = s.intern_state("yard:panel_${i}")?
+        assert slot.to_u64() == i
+        s.blocks[i] = slot
+        i += 1u64
+    }
+    assert s.non_air_count() == 65536u64
+
+    let raw_st: Vec<u8> = encode_structure_nbt(s)
+    let back_st: Schematic = decode_schematic_auto(raw_st.view_of(), 65536u64)?
+    assert back_st.palette.len() == 65536u64
+    assert Schematic.diff_count(s, back_st) == 0u64
+
+    let raw_lt: Vec<u8> = encode_litematic(s)
+    let back_lt: Schematic = decode_schematic_auto(raw_lt.view_of(), 65536u64)?
+    assert back_lt.palette.len() == 65536u64
+    assert Schematic.diff_count(s, back_lt) == 0u64
+
+    // 65,536 distinct solid states PLUS an unwritten air cell cannot fit in u16 -> BadPalette.
+    let doc_st: nbt.NbtDoc = nbt.decode_nbt(raw_st.view_of(), DEFAULT_MAX_DEPTH, DEFAULT_MAX_NODES)?
+    let sz: u32 = doc_st.new_list(nbt.TAG_INT)
+    let _: bool = doc_st.list_push(sz, doc_st.new_int(256i32))
+    let _: bool = doc_st.list_push(sz, doc_st.new_int(2i32))
+    let _: bool = doc_st.list_push(sz, doc_st.new_int(256i32))
+    let _: bool = doc_st.put_child(doc_st.root, "size", sz)
+    assert (try decode_structure_doc(doc_st, 131072u64)) is .Err(SchemError.BadPalette)
+}

@@ -310,6 +310,7 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
     let clen: u64 = doc.children.len()
     let area_count: u64 = doc.nodes[areas_node.to_u64()].count.to_u64()
     let areas: Vec<AreaMeta> = Vec.with_capacity<AreaMeta>(cap_child_hint(area_count, clen))
+    let sum_pal_count: u64 = 0u64
     let have_bounds: bool = false
     let global_min_x: i64 = 0i64
     let global_min_y: i64 = 0i64
@@ -363,6 +364,11 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
         let pal_count: u64 = doc.nodes[pal_list.to_u64()].count.to_u64()
         if pal_count == 0u64 || pal_count > MAX_PALETTE_ENTRIES || pal_count > clen {
             fail SchemError.BadPalette
+        }
+        sum_pal_count = if sum_pal_count >= MAX_PALETTE_ENTRIES || pal_count >= MAX_PALETTE_ENTRIES - sum_pal_count {
+            MAX_PALETTE_ENTRIES
+        } else {
+            sum_pal_count + pal_count
         }
         if doc.nodes[pal_list.to_u64()].elem_tag != nbt.TAG_COMPOUND {
             fail SchemError.BadPalette
@@ -433,12 +439,24 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
         origin_z = if global_min_z >= 0i64 && global_max_z < enc.2 { 0i64 } else { global_min_z }
     }
 
+    // Defer reserving an implicit `minecraft:air` slot when sub-volume palettes can
+    // reach `MAX_PALETTE_ENTRIES`, so a dense 65,536-state solid build round-trips (#2885).
+    let defer_air: bool = sum_pal_count >= MAX_PALETTE_ENTRIES
     let s: Schematic = make_empty_schematic(width, height, length, total)
+    if defer_air {
+        s.palette.clear()
+    }
     s.offset_x = clamp_i32(origin_x)
     s.offset_y = clamp_i32(origin_y)
     s.offset_z = clamp_i32(origin_z)
     s.data_version = data_version
-    let pal_index: Map<str, u16> = new_palette_index(16u64)
+    let pal_index: Map<str, u16> = if defer_air {
+        Map.with_capacity<str, u16>(MAX_PALETTE_ENTRIES)
+    } else {
+        new_palette_index(16u64)
+    }
+    let written: Vec<u8> = if defer_air { Vec.filled<u8>(total, 0u8) } else { Vec.new<u8>() }
+    let written_count: u64 = 0u64
     let budget: u64 = DEFAULT_MAX_NODES.to_u64()
     let wu: u64 = width.to_u64()
     let lu: u64 = length.to_u64()
@@ -470,10 +488,15 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
             psteps += 1u64
             let pch: nbt.NbtChild = doc.children[pcur.to_u64()]
             let canon: str = canonicalize_palette_entry(doc, pch.node)?
-            if is_air_str(canon) {
+            let is_air: bool = is_air_str(canon)
+            if is_air {
                 local_is_air[pi] = 1u8
             }
-            let gid: u16 = intern_state_indexed(mut s, mut pal_index, canon)?
+            let gid: u16 = if defer_air && is_air {
+                0u16
+            } else {
+                intern_state_indexed(mut s, mut pal_index, canon)?
+            }
             local_to_global.push(gid)
             pi += 1u64
             pcur = pch.next
@@ -507,6 +530,10 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
                         let gz: u64 = base_z + lz
                         let lin: u64 = (gy * lu + gz) * wu + gx
                         s.blocks[lin] = local_to_global[raw_id]
+                        if defer_air && written[lin] == 0u8 {
+                            written[lin] = 1u8
+                            written_count += 1u64
+                        }
                         if !be_by_cell.is_empty() {
                             if be_by_cell.remove(lin) is .Some(old_slot) {
                                 be_alive[old_slot] = false
@@ -550,7 +577,12 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
                     if in_sub && ai > 0u64 {
                         let lidx: u64 = ((gy - base_y) * subvol.abs_z + (gz - base_z)) * subvol.abs_x + (gx - base_x)
                         let lraw: u64 = unpack_litematic_bits(longs, bits, lidx).to_u64()
-                        if local_is_air[lraw] != 0u8 && !is_air_str(s.palette[s.blocks[lin].to_u64()]) {
+                        let cell_has_solid: bool = if defer_air {
+                            written[lin] != 0u8
+                        } else {
+                            !is_air_str(s.palette[s.blocks[lin].to_u64()])
+                        }
+                        if local_is_air[lraw] != 0u8 && cell_has_solid {
                             continue
                         }
                     }
@@ -580,6 +612,16 @@ pub fn decode_litematic_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
             )?
         }
         ai += 1u64
+    }
+    if defer_air && written_count < total {
+        let air_gid: u16 = intern_state_indexed(mut s, mut pal_index, AIR_STATE)?
+        let fi: u64 = 0u64
+        while fi < total {
+            if written[fi] == 0u8 {
+                s.blocks[fi] = air_gid
+            }
+            fi += 1u64
+        }
     }
     if any_be_evicted {
         let kept: Vec<SavedBlockEntity> = Vec.with_capacity<SavedBlockEntity>(s.block_entities.len())

@@ -173,9 +173,16 @@ pub fn decode_structure_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
         fail SchemError.BadBlockData
     }
 
-    let pal: Vec<str> = Vec.with_capacity<str>(pal_count + 1u64)
-    pal.push(clone_str(AIR_STATE))
-    let pal_index: Map<str, u16> = new_palette_index(pal_count)
+    // Defer reserving an implicit `minecraft:air` slot when the source palette is full
+    // (`MAX_PALETTE_ENTRIES`) so a dense 65,536-state solid build can round-trip (#2885).
+    let defer_air: bool = pal_count == MAX_PALETTE_ENTRIES
+    let pal: Vec<str> = Vec.with_capacity<str>(if defer_air { pal_count } else { pal_count + 1u64 })
+    let pal_index: Map<str, u16> = if defer_air {
+        Map.with_capacity<str, u16>(pal_count)
+    } else {
+        pal.push(clone_str(AIR_STATE))
+        new_palette_index(pal_count)
+    }
 
     let local_to_global: Vec<u16> = Vec.with_capacity<u16>(pal_count)
     let cur: u32 = doc.nodes[pal_list.to_u64()].first_child
@@ -208,6 +215,10 @@ pub fn decode_structure_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
         block_entities: Vec.new<SavedBlockEntity>(),
         entities: Vec.new<SavedEntity>(),
     }
+    let written: Vec<u8> = if defer_air { Vec.filled<u8>(total, 0u8) } else { Vec.new<u8>() }
+    let written_count: u64 = 0u64
+    let wu: u64 = width.to_u64()
+    let lu: u64 = length.to_u64()
     let budget: u64 = DEFAULT_MAX_NODES.to_u64()
     let bcur: u32 = doc.nodes[blocks_list.to_u64()].first_child
     let bsteps: u64 = 0u64
@@ -242,13 +253,12 @@ pub fn decode_structure_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
         if st_val < 0i64 || st_val.to_u64() >= local_to_global.len() {
             fail SchemError.BadPalette
         }
-        Schematic.set(
-            mut s,
-            xyz.0.to_u16(),
-            xyz.1.to_u16(),
-            xyz.2.to_u16(),
-            local_to_global[st_val.to_u64()],
-        )
+        let lin: u64 = (xyz.1.to_u64() * lu + xyz.2.to_u64()) * wu + xyz.0.to_u64()
+        s.blocks[lin] = local_to_global[st_val.to_u64()]
+        if defer_air && written[lin] == 0u8 {
+            written[lin] = 1u8
+            written_count += 1u64
+        }
         if doc.get_field(bnode, "nbt") is .Some(nbt_node) {
             if doc.tag_of(nbt_node) != nbt.TAG_COMPOUND {
                 fail SchemError.BadBlockData
@@ -272,6 +282,16 @@ pub fn decode_structure_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails
     }
     if bsteps != blk_count {
         fail SchemError.BadBlockData
+    }
+    if defer_air && written_count < total {
+        let air_gid: u16 = intern_state_indexed(mut s, mut pal_index, AIR_STATE)?
+        let fi: u64 = 0u64
+        while fi < total {
+            if written[fi] == 0u8 {
+                s.blocks[fi] = air_gid
+            }
+            fi += 1u64
+        }
     }
 
     if doc.get_field(root, "entities") is .Some(ent_list) {
