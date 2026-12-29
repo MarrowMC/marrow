@@ -1,0 +1,352 @@
+namespace cli
+
+// Metadata-only, BLAKE3-keyed index enabling `marrow pack` to reuse an already-validated
+// `<id>-assets-<short8>.zip` in `out_dir` when only Blood source files changed.
+// Stores fixed 88-byte records under `<MARROW_HOME>/cache/pack-assets/v1/<aa>/<key>`
+// (never duplicating the ZIP and never writing metadata files into `out_dir`).
+
+priv const PACK_ASSETS_IO_CHUNK_BYTES: u64 = 262_144u64
+priv const PACK_ASSETS_CACHE_REC_BYTES: u64 = 88u64
+priv const PACK_ASSETS_CACHE_MAX_SHARD_FILES: u64 = 128u64
+priv const PACK_ASSETS_CACHE_MAX_SHARD_BYTES: u64 = 16_384u64
+
+@derive(Copy, Eq)
+priv struct PackAssetsCacheRecord {
+    pub zip_blake3: [u8; 32]
+    pub zip_size: u64
+    pub entries: u64
+    pub files_checked: u64
+    pub files_shrunk: u64
+    pub bytes_before: u64
+    pub bytes_after: u64
+}
+
+priv fn pack_assets_cache_root(home: str) -> str {
+    pjoin_os(pjoin_os(pjoin_os(home, "cache"), "pack-assets"), "v1")
+}
+
+priv fn pack_assets_ensure_root(home: str, create: bool) -> Option<str> needs { std.sys.Fs } {
+    if home.is_empty() {
+        return .None
+    }
+    let d_cache: str = pjoin_os(home, "cache")
+    let d_pkg: str = pjoin_os(d_cache, "pack-assets")
+    let d_ver: str = pjoin_os(d_pkg, "v1")
+    if reg_check_or_create_real_dir(d_cache, create) is .Err { .. } { return .None }
+    if reg_check_or_create_real_dir(d_pkg, create) is .Err { .. } { return .None }
+    if reg_check_or_create_real_dir(d_ver, create) is .Err { .. } { return .None }
+    .Some(move d_ver)
+}
+
+priv fn pack_assets_hash_u64(mut hasher: std.hash.Blake3, v: u64) {
+    let b: [u8; 8] = [0u8; 8]
+    wire.put_u64_le(mut b, 0u64, v)
+    hasher.update(b)
+}
+
+priv fn pack_assets_hash_u32(mut hasher: std.hash.Blake3, v: u32) {
+    let b: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut b, 0u64, v)
+    hasher.update(b)
+}
+
+/// Streams a regular (non-symlink) file into `hasher` in bounded `256 KiB` chunks.
+/// Returns `false` if the path is missing, a symlink, non-regular, or fails mid-read.
+priv fn pack_assets_feed_regular_file(
+    path: str,
+    mut hasher: std.hash.Blake3,
+    mut scratch: std.bytes.Bytes,
+    expected_len: Option<u64>,
+    feed_len_prefix: bool,
+) -> bool needs { std.sys.Fs } {
+    let opened: Result<std.os.Fd, ()> = try {
+        .Ok(std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow)?)
+    } catch {
+        std.sys.IoError { .. } => .Err(()),
+    }
+    let .Ok(fd) = move opened else {
+        return false
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st_res: Result<std.sys.Stat, ()> = try {
+        .Ok(std.sys.Fs.stat_fd(fd)?)
+    } catch {
+        std.sys.IoError { .. } => .Err(()),
+    }
+    let .Ok(info) = st_res else {
+        return false
+    }
+    if info.kind != std.sys.FileKind.File {
+        return false
+    }
+    if expected_len is .Some(want_len) && info.len != want_len {
+        return false
+    }
+    let total: u64 = info.len
+    if feed_len_prefix {
+        pack_assets_hash_u64(mut hasher, total)
+    }
+    let off: u64 = 0u64
+    while off < total {
+        let rem: u64 = total - off
+        let want: u64 = if rem < PACK_ASSETS_IO_CHUNK_BYTES { rem } else { PACK_ASSETS_IO_CHUNK_BYTES }
+        scratch.clear()
+        let rd: Result<u64, ()> = try {
+            .Ok(std.sys.Fs.read_at(fd, off, want, mut scratch)?)
+        } catch {
+            std.sys.IoError { .. } => .Err(()),
+        }
+        let .Ok(n) = rd else {
+            return false
+        }
+        if n == 0u64 || n > want || scratch.len() != n {
+            return false
+        }
+        hasher.update(scratch.view_of())
+        off += n
+    }
+    true
+}
+
+/// Computes the 64-hex BLAKE3 input key over sorted effective asset paths, exact contents
+/// (including generated files and their shrinkability), and encoding settings/version.
+/// Returns `.None` on any forbidden, missing, symlinked, or unreadable input so the normal
+/// pack path reports its exact diagnostic.
+priv fn pack_assets_compute_input_key(
+    mod_dir: str,
+    rels: [str],
+    staged: Map<str, Vec<u8>>,
+    shrink: bool,
+) -> Option<str> needs { std.sys.Fs } {
+    let hasher: std.hash.Blake3 = std.hash.Blake3.new()
+    hasher.update(b"marrow-pack-assets-key-v1\x00")
+    let ver: str = wire.MARROW_VERSION
+    pack_assets_hash_u64(mut hasher, ver.len())
+    hasher.update(ver)
+    pack_assets_hash_u32(mut hasher, image.PNG_OPTIMIZE_VERSION)
+    let flags: [u8; 1] = [if shrink { 1u8 } else { 0u8 }]
+    hasher.update(flags)
+    pack_assets_hash_u64(mut hasher, rels.len())
+
+    let scratch: std.bytes.Bytes = std.bytes.Bytes.with_capacity(PACK_ASSETS_IO_CHUNK_BYTES)
+    let i: u64 = 0u64
+    while i < rels.len() {
+        let rel: str = rels[i]
+        if manifest.has_forbidden_binary_ext(rel) {
+            return .None
+        }
+        pack_assets_hash_u64(mut hasher, rel.len())
+        hasher.update(rel)
+        if staged.get_view(rel) is .Some(gen) {
+            let allow_shrink: bool = !fuse_is_stackable_data_path(rel)
+            let tag: [u8; 1] = [if allow_shrink { 2u8 } else { 3u8 }]
+            hasher.update(tag)
+            pack_assets_hash_u64(mut hasher, gen.len())
+            if !gen.is_empty() {
+                hasher.update(gen.view_of())
+            }
+        } else {
+            let tag: [u8; 1] = [1u8]
+            hasher.update(tag)
+            let full: str = pjoin(mod_dir, rel)
+            if !pack_assets_feed_regular_file(full, mut hasher, mut scratch, .None, true) {
+                return .None
+            }
+        }
+        i += 1u64
+    }
+    .Some(fmt_hex_bytes(hasher.finish()))
+}
+
+/// Returns `true` when `path` is a regular (non-symlink) file with exact `expected_size` and
+/// full streaming BLAKE3 digest equal to `expected_b3`.
+priv fn pack_assets_verify_file_blake3(
+    path: str,
+    expected_size: u64,
+    expected_b3: [u8; 32],
+) -> bool needs { std.sys.Fs } {
+    let hasher: std.hash.Blake3 = std.hash.Blake3.new()
+    let cap: u64 = if expected_size < PACK_ASSETS_IO_CHUNK_BYTES { expected_size } else { PACK_ASSETS_IO_CHUNK_BYTES }
+    let scratch: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
+    if !pack_assets_feed_regular_file(path, mut hasher, mut scratch, .Some(expected_size), false) {
+        return false
+    }
+    std.bytes.eq(hasher.finish(), expected_b3)
+}
+
+priv fn pack_assets_encode_record(rec: PackAssetsCacheRecord) -> [u8; 88] {
+    let out: [u8; 88] = [0u8; 88]
+    let magic: [u8] = b"MPASST01"
+    let i: u64 = 0u64
+    while i < 8u64 {
+        out[i] = magic[i]
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < 32u64 {
+        out[8u64 + j] = rec.zip_blake3[j]
+        j += 1u64
+    }
+    wire.put_u64_le(mut out, 40u64, rec.zip_size)
+    wire.put_u64_le(mut out, 48u64, rec.entries)
+    wire.put_u64_le(mut out, 56u64, rec.files_checked)
+    wire.put_u64_le(mut out, 64u64, rec.files_shrunk)
+    wire.put_u64_le(mut out, 72u64, rec.bytes_before)
+    wire.put_u64_le(mut out, 80u64, rec.bytes_after)
+    out
+}
+
+priv fn pack_assets_decode_record(raw: [u8]) -> Option<PackAssetsCacheRecord> {
+    if raw.len() != PACK_ASSETS_CACHE_REC_BYTES {
+        return .None
+    }
+    if !std.bytes.eq(raw[0u64..8u64], b"MPASST01") {
+        return .None
+    }
+    let b3: [u8; 32] = [0u8; 32]
+    let j: u64 = 0u64
+    while j < 32u64 {
+        b3[j] = raw[8u64 + j]
+        j += 1u64
+    }
+    let zip_size: u64 = wire.get_u64_le(raw, 40u64)
+    let entries: u64 = wire.get_u64_le(raw, 48u64)
+    let files_checked: u64 = wire.get_u64_le(raw, 56u64)
+    let files_shrunk: u64 = wire.get_u64_le(raw, 64u64)
+    let bytes_before: u64 = wire.get_u64_le(raw, 72u64)
+    let bytes_after: u64 = wire.get_u64_le(raw, 80u64)
+    if zip_size == 0u64 || entries == 0u64 || files_shrunk > files_checked {
+        return .None
+    }
+    .Some(PackAssetsCacheRecord {
+        zip_blake3: b3,
+        zip_size,
+        entries,
+        files_checked,
+        files_shrunk,
+        bytes_before,
+        bytes_after,
+    })
+}
+
+priv fn pack_assets_read_record(home: str, key_hex: str) -> Option<PackAssetsCacheRecord> needs { std.sys.Fs } {
+    if !manifest.is_valid_blake3_hex(key_hex) {
+        return .None
+    }
+    let .Some(root) = pack_assets_ensure_root(home, false) else {
+        return .None
+    }
+    let prefix: str = key_hex[0u64..2u64].clone()
+    let shard: str = pjoin_os(root, prefix)
+    if reg_check_or_create_real_dir(shard, false) is .Err { .. } {
+        return .None
+    }
+    let entry: str = pjoin_os(shard, key_hex)
+    let opened: Result<std.os.Fd, ()> = try {
+        .Ok(std.sys.Fs.open(entry, std.sys.OpenHow.ReadNonBlockNoFollow)?)
+    } catch {
+        std.sys.IoError { .. } => .Err(()),
+    }
+    let .Ok(fd) = move opened else {
+        return .None
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let st_res: Result<std.sys.Stat, ()> = try {
+        .Ok(std.sys.Fs.stat_fd(fd)?)
+    } catch {
+        std.sys.IoError { .. } => .Err(()),
+    }
+    let .Ok(info) = st_res else {
+        return .None
+    }
+    if info.kind != std.sys.FileKind.File || info.len != PACK_ASSETS_CACHE_REC_BYTES {
+        return .None
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(PACK_ASSETS_CACHE_REC_BYTES)
+    let rd: Result<u64, ()> = try {
+        .Ok(std.sys.Fs.read_at(fd, 0u64, PACK_ASSETS_CACHE_REC_BYTES, mut buf)?)
+    } catch {
+        std.sys.IoError { .. } => .Err(()),
+    }
+    let .Ok(n) = rd else {
+        return .None
+    }
+    if n != PACK_ASSETS_CACHE_REC_BYTES {
+        return .None
+    }
+    pack_assets_decode_record(buf.view_of())
+}
+
+/// Attempts to reuse an existing, full-BLAKE3-verified `<mod_id>-assets-<short8>.zip` in `out_dir`.
+priv fn pack_assets_try_reuse(
+    home: str,
+    key_hex: str,
+    out_dir: str,
+    mod_id: str,
+    expected_entries: u64,
+) -> Option<(PackedLayer, PackShrinkStats)> needs { std.sys.Fs } {
+    let .Some(rec) = pack_assets_read_record(home, key_hex) else {
+        return .None
+    }
+    if rec.entries != expected_entries {
+        return .None
+    }
+    let asset_b3: str = fmt_hex_bytes(rec.zip_blake3)
+    let short_b3: str = asset_b3[0u64..8u64].clone()
+    let asset_name: str = "${mod_id}-assets-${short_b3}.zip"
+    let asset_path: str = pjoin_os(out_dir, asset_name)
+    if !pack_assets_verify_file_blake3(asset_path, rec.zip_size, rec.zip_blake3) {
+        return .None
+    }
+    let stats: PackShrinkStats = PackShrinkStats {
+        files_checked: rec.files_checked,
+        files_shrunk: rec.files_shrunk,
+        bytes_before: rec.bytes_before,
+        bytes_after: rec.bytes_after,
+        cache_hits: 0u64,
+        cache_misses: 0u64,
+        cache_writes: 0u64,
+        cache_skipped: 0u64,
+    }
+    let layer: PackedLayer = PackedLayer {
+        kind: "assets",
+        file: move asset_name,
+        path: move asset_path,
+        blake3: move asset_b3,
+        size: rec.zip_size,
+        entries: rec.entries,
+    }
+    .Some((move layer, stats))
+}
+
+/// Best-effort atomic write of a validated 88-byte assets-layer index record.
+priv fn pack_assets_cache_write(home: str, key_hex: str, rec: PackAssetsCacheRecord) needs { std.sys.Fs } {
+    if !manifest.is_valid_blake3_hex(key_hex) {
+        return
+    }
+    let .Some(root) = pack_assets_ensure_root(home, true) else {
+        return
+    }
+    let prefix: str = key_hex[0u64..2u64].clone()
+    let shard: str = pjoin_os(root, prefix)
+    if reg_check_or_create_real_dir(shard, true) is .Err { .. } {
+        return
+    }
+    if !pack_shrink_evict_shard_with_limits(
+        shard,
+        key_hex,
+        PACK_ASSETS_CACHE_REC_BYTES,
+        PACK_ASSETS_CACHE_MAX_SHARD_FILES,
+        PACK_ASSETS_CACHE_MAX_SHARD_BYTES,
+    ) {
+        return
+    }
+    let encoded: [u8; 88] = pack_assets_encode_record(rec)
+    let entry: str = pjoin_os(shard, key_hex)
+    let _ok: bool = try {
+        std.sys.Fs.write_atomic(entry, encoded)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

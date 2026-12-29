@@ -25,7 +25,7 @@ pub struct PackOptions {
     /// When `true`, losslessly minify valid `.json`/`.mcmeta` and re-encode `.png`
     /// entries inside the `assets` layer without changing source files on disk.
     pub shrink: bool
-    /// Optional `MARROW_HOME` root for the BLAKE3-keyed PNG shrink cache.
+    /// Optional `MARROW_HOME` root for the BLAKE3-keyed PNG shrink and assets-layer reuse caches.
     /// Pass `""` to disable disk caching.
     pub cache_home: str
 }

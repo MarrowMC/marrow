@@ -1,0 +1,174 @@
+namespace cli
+
+priv fn i3913_file_id(path: str) -> Option<(u64, u64, u64)> needs { std.sys.Fs } {
+    try {
+        let st: std.sys.Stat = std.sys.Fs.lstat(path)?
+        .Some((st.dev, st.inode, st.inode_hi))
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+}
+
+priv fn i3913_find_layer(layers: [PackedLayer], kind: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < layers.len() {
+        if layers[i].kind == kind { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+test "issue_3913_pack_reuses_assets_zip_on_source_only_edit" {
+    let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move out_cap) }
+    let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> =
+        std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+    defer { std.sync.Shared.release_mutex(move err_cap) }
+
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        InstallCaptureStdio(out_cap, err_cap),
+    } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-i3913") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        let src: str = pjoin_os(root, "mod")
+        let lib_p: str = pjoin_os(src, "lib.blood")
+        let blob_p: str = pjoin_os(src, "assets/reusedemo/data/blob.bin")
+        let json_p: str = pjoin_os(src, "assets/reusedemo/lang/en_us.json")
+        assert fs_write_text(pjoin_os(src, "marrow.blood"), "Mod { id: \"reusedemo\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert fs_write_text(pjoin_os(src, "package.blood"), "Package { name: \"reusedemo\", caps: [] }\n")
+        assert fs_write_text(lib_p, "namespace reusedemo\n")
+        assert fs_write_text(json_p, "{\n  \"item.reusedemo.gem\": \"Gem\"\n}\n")
+
+        let blob_len: u64 = 600_000u64
+        let blob: Vec<u8> = Vec.with_capacity<u8>(blob_len)
+        let k: u64 = 0u64
+        while k < blob_len {
+            blob.push(((k * 73u64 + 19u64) & 255u64).to_u8())
+            k += 1u64
+        }
+        assert fs_write_bytes(blob_p, blob.view_of())
+
+        let home: str = pjoin_os(root, "home")
+        let out_dir: str = pjoin_os(root, "out")
+        let no_shrink_opts: PackOptions = PackOptions { shrink: false, cache_home: home.clone() }
+
+        // 1. Initial --no-shrink pack via cmd_pack: creates 2 files in out_dir, never touches pack-shrink.
+        provide { RegSigTestEnv("", home.clone()) } {
+            assert cmd_pack(["pack", src.clone(), "-o", out_dir.clone(), "--no-export-content", "--no-shrink", "--json"]) == 0u8
+            let _ = install_capture_take(out_cap)
+            let _ = install_capture_take(err_cap)
+        }
+        assert !fs_exists(pack_shrink_cache_dir(home))
+        assert fs_exists(pack_assets_cache_root(home))
+        let names1: Vec<str> = fs_list_sorted_names(out_dir)
+        assert names1.len() == 2u64
+
+        let st1: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l1) = pack_mod_layers_inner(src, out_dir, PackOptions { shrink: false, cache_home: home.clone() }, mut st1) else { assert false; return }
+        let .Some(ci1) = i3913_find_layer(l1.view_of(), "code") else { assert false; return }
+        let .Some(ai1) = i3913_find_layer(l1.view_of(), "assets") else { assert false; return }
+        let zip_p1: str = l1[ai1].path.clone()
+        let zip_b3_1: str = l1[ai1].blake3.clone()
+        let code_b3_1: str = l1[ci1].blake3.clone()
+        let .Some(id1) = i3913_file_id(zip_p1) else { assert false; return }
+
+        // 2. Source-only edit: code digest changes, assets ZIP is reused with identical file identity.
+        assert fs_write_text(lib_p, "namespace reusedemo\n// comment-only edit\n")
+        let st2: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l2) = pack_mod_layers_inner(src, out_dir, PackOptions { shrink: false, cache_home: home.clone() }, mut st2) else { assert false; return }
+        let .Some(ci2) = i3913_find_layer(l2.view_of(), "code") else { assert false; return }
+        let .Some(ai2) = i3913_find_layer(l2.view_of(), "assets") else { assert false; return }
+        assert l2[ci2].blake3 != code_b3_1
+        assert l2[ai2].blake3 == zip_b3_1
+        assert l2[ai2].size == l1[ai1].size
+        assert l2[ai2].entries == 2u64
+        let .Some(id2) = i3913_file_id(zip_p1) else { assert false; return }
+        assert id2 == id1
+        assert fs_list_sorted_names(out_dir).len() == 2u64
+
+        // 3. Tampered same-size assets ZIP is caught by full BLAKE3 check and rebuilt cleanly.
+        let .Some(raw_zip) = fs_read_bytes(zip_p1) else { assert false; return }
+        let orig_zip: Vec<u8> = raw_zip.clone()
+        raw_zip[raw_zip.len() - 1u64] = raw_zip[raw_zip.len() - 1u64] ^ 0x01u8
+        assert fs_write_bytes(zip_p1, raw_zip.view_of())
+        let st3: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l3) = pack_mod_layers_inner(src, out_dir, PackOptions { shrink: false, cache_home: home.clone() }, mut st3) else { assert false; return }
+        let .Some(ai3) = i3913_find_layer(l3.view_of(), "assets") else { assert false; return }
+        assert l3[ai3].blake3 == zip_b3_1
+        let .Some(repaired) = fs_read_bytes(zip_p1) else { assert false; return }
+        assert std.bytes.eq(repaired.view_of(), orig_zip.view_of())
+
+        // 4. Deleted assets ZIP is rebuilt cleanly.
+        fs_remove_quiet(zip_p1)
+        let st4: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l4) = pack_mod_layers_inner(src, out_dir, PackOptions { shrink: false, cache_home: home.clone() }, mut st4) else { assert false; return }
+        let .Some(ai4) = i3913_find_layer(l4.view_of(), "assets") else { assert false; return }
+        assert l4[ai4].blake3 == zip_b3_1
+        assert fs_exists(zip_p1)
+
+        // 5. Toggling shrink=true produces a distinct key/ZIP, and repeat preserves shrink totals & inode.
+        let out_s: str = pjoin_os(root, "out-shrink")
+        let sts1: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(ls1) = pack_mod_layers_inner(src, out_s, PackOptions { shrink: true, cache_home: home.clone() }, mut sts1) else { assert false; return }
+        let .Some(ais1) = i3913_find_layer(ls1.view_of(), "assets") else { assert false; return }
+        assert ls1[ais1].blake3 != zip_b3_1
+        assert sts1.files_checked == 1u64 && sts1.files_shrunk == 1u64
+        let .Some(ids1) = i3913_file_id(ls1[ais1].path) else { assert false; return }
+        let sts2: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(ls2) = pack_mod_layers_inner(src, out_s, PackOptions { shrink: true, cache_home: home.clone() }, mut sts2) else { assert false; return }
+        let .Some(ais2) = i3913_find_layer(ls2.view_of(), "assets") else { assert false; return }
+        assert ls2[ais2].blake3 == ls1[ais1].blake3
+        assert sts2.files_checked == sts1.files_checked && sts2.files_shrunk == sts1.files_shrunk
+        assert sts2.bytes_before == sts1.bytes_before && sts2.bytes_after == sts1.bytes_after
+        let .Some(ids2) = i3913_file_id(ls2[ais2].path) else { assert false; return }
+        assert ids2 == ids1
+
+        // 6. Generated asset change invalidates the key; identical generated asset reuses it.
+        let out_g: str = pjoin_os(root, "out-gen")
+        let empty_ov: Vec<PackMcntOverride> = Vec.new<PackMcntOverride>()
+        let g1: Vec<GeneratedAsset> = [GeneratedAsset { path: "data/reusedemo/note.json", bytes: std.bytes.of_str("{\"v\":1}") }]
+        let stg1: PackShrinkStats = PackShrinkStats.empty()
+        let gs1: PackGeneratedStats = PackGeneratedStats { shipped: 0u64, kept: 0u64 }
+        let w1: Vec<str> = Vec.new<str>()
+        let .Ok(lg1) = pack_mod_layers_with_exports(src, out_g, PackOptions { shrink: false, cache_home: home.clone() }, empty_ov.view_of(), mut g1, mut stg1, mut gs1, mut w1) else { assert false; return }
+        let .Some(aig1) = i3913_find_layer(lg1.view_of(), "assets") else { assert false; return }
+        let .Some(idg1) = i3913_file_id(lg1[aig1].path) else { assert false; return }
+
+        let g2: Vec<GeneratedAsset> = [GeneratedAsset { path: "data/reusedemo/note.json", bytes: std.bytes.of_str("{\"v\":1}") }]
+        let stg2: PackShrinkStats = PackShrinkStats.empty()
+        let gs2: PackGeneratedStats = PackGeneratedStats { shipped: 0u64, kept: 0u64 }
+        let w2: Vec<str> = Vec.new<str>()
+        let .Ok(lg2) = pack_mod_layers_with_exports(src, out_g, PackOptions { shrink: false, cache_home: home.clone() }, empty_ov.view_of(), mut g2, mut stg2, mut gs2, mut w2) else { assert false; return }
+        let .Some(aig2) = i3913_find_layer(lg2.view_of(), "assets") else { assert false; return }
+        assert lg2[aig2].blake3 == lg1[aig1].blake3
+        assert i3913_file_id(lg2[aig2].path) == .Some(idg1)
+
+        let g3: Vec<GeneratedAsset> = [GeneratedAsset { path: "data/reusedemo/note.json", bytes: std.bytes.of_str("{\"v\":2}") }]
+        let stg3: PackShrinkStats = PackShrinkStats.empty()
+        let gs3: PackGeneratedStats = PackGeneratedStats { shipped: 0u64, kept: 0u64 }
+        let w3: Vec<str> = Vec.new<str>()
+        let .Ok(lg3) = pack_mod_layers_with_exports(src, out_g, PackOptions { shrink: false, cache_home: home.clone() }, empty_ov.view_of(), mut g3, mut stg3, mut gs3, mut w3) else { assert false; return }
+        let .Some(aig3) = i3913_find_layer(lg3.view_of(), "assets") else { assert false; return }
+        assert lg3[aig3].blake3 != lg1[aig1].blake3
+
+        // 7. Same-length 1-byte edit at the end of blob.bin produces a new assets ZIP and keeps code digest.
+        blob[blob_len - 1u64] = blob[blob_len - 1u64] ^ 0xFFu8
+        assert fs_write_bytes(blob_p, blob.view_of())
+        let st5: PackShrinkStats = PackShrinkStats.empty()
+        let .Ok(l5) = pack_mod_layers_inner(src, out_dir, no_shrink_opts, mut st5) else { assert false; return }
+        let .Some(ci5) = i3913_find_layer(l5.view_of(), "code") else { assert false; return }
+        let .Some(ai5) = i3913_find_layer(l5.view_of(), "assets") else { assert false; return }
+        assert l5[ci5].blake3 == l2[ci2].blake3
+        assert l5[ai5].blake3 != zip_b3_1
+    }
+}

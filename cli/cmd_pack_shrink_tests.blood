@@ -289,7 +289,7 @@ test "marrow pack shrinks assets losslessly, respects --no-shrink, caches by BLA
         assert st4.cache_hits == 2u64 && st4.cache_misses == 1u64 && st4.cache_writes == 1u64
         assert l4[1u64].blake3 == l1[1u64].blake3
 
-        // 5. CLI --no-shrink keeps exact original asset bytes, leaves code layer identical, and skips cache.
+        // 5. CLI --no-shrink keeps exact original asset bytes, leaves code layer identical, and skips the PNG shrink cache.
         let noshrink_home: str = pjoin_os(root, "ns-home")
         let out_ns: str = pjoin_os(root, "out-ns")
         provide { RegSigTestEnv("", noshrink_home.clone()) } {
@@ -301,7 +301,7 @@ test "marrow pack shrinks assets losslessly, respects --no-shrink, caches by BLA
             let ns_json: str = install_capture_take(out_cap)
             assert is_valid_json_text(ns_json.trim()) && ns_json.contains("\"ok\":true")
         }
-        assert !fs_exists(noshrink_home)
+        assert !fs_exists(pack_shrink_cache_dir(noshrink_home))
         let code_shrunk: Vec<u8> = fs_read_bytes(l1[0u64].path) ?? Vec.new<u8>()
         let code_ns: Vec<u8> = fs_read_bytes(pjoin_os(out_ns, "shrinkdemo-0.1.0.marrow")) ?? Vec.new<u8>()
         assert std.bytes.eq(code_shrunk.view_of(), code_ns.view_of())

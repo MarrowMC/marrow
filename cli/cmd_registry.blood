@@ -4659,17 +4659,33 @@ priv fn pack_mod_layers_with_exports(
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
+    let asset_layer_opt: Option<PackedLayer> = .None
+    let asset_key_opt: Option<str> = .None
     let asset_bytes_opt: Option<Vec<u8>> = if !asset_files.is_empty() {
-        let shrink_ctx: PackShrinkCtx = pack_shrink_ctx_new(opts)
-        let asset_bytes: Vec<u8> = match write_zip_layer_with_shrink(mod_dir, asset_files.view_of(), staged, mut shrink_ctx) {
-            .Ok { value } => move value,
-            .Err { error } => return .Err(error),
+        asset_files.sort()
+        if opts.cache_home.len() > 0u64 {
+            asset_key_opt = pack_assets_compute_input_key(mod_dir, asset_files.view_of(), staged, opts.shrink)
+            if asset_key_opt is .Some(khex) {
+                if pack_assets_try_reuse(opts.cache_home, khex, out_dir, man.id, asset_files.len()) is .Some((reused, rstats)) {
+                    shrink_stats = rstats
+                    asset_layer_opt = .Some(move reused)
+                }
+            }
         }
-        shrink_stats = shrink_ctx.stats
-        if manifest.validate_assets_archive_detailed(asset_bytes.view_of()) is .Err { error } {
-            return .Err("packed assets layer failed validation: ${manifest.format_archive_error(error)}")
+        if asset_layer_opt.is_some() {
+            .None
+        } else {
+            let shrink_ctx: PackShrinkCtx = pack_shrink_ctx_new(opts)
+            let asset_bytes: Vec<u8> = match write_zip_layer_with_shrink(mod_dir, asset_files.view_of(), staged, mut shrink_ctx) {
+                .Ok { value } => move value,
+                .Err { error } => return .Err(error),
+            }
+            shrink_stats = shrink_ctx.stats
+            if manifest.validate_assets_archive_detailed(asset_bytes.view_of()) is .Err { error } {
+                return .Err("packed assets layer failed validation: ${manifest.format_archive_error(error)}")
+            }
+            .Some(move asset_bytes)
         }
-        .Some(move asset_bytes)
     } else {
         .None
     }
@@ -4678,22 +4694,38 @@ priv fn pack_mod_layers_with_exports(
         return .Err("could not create output directory '${out_dir}'")
     }
 
-    let asset_layer_opt: Option<PackedLayer> = .None
     let wrote_new_asset_path: str = ""
     if asset_bytes_opt is .Some(asset_bytes) {
-        let asset_b3: str = fmt_hex_bytes(std.hash.blake3(asset_bytes.view_of()))
+        let asset_b3_raw: [u8; 32] = std.hash.blake3(asset_bytes.view_of())
+        let asset_b3: str = fmt_hex_bytes(asset_b3_raw)
         let short_b3: str = asset_b3[0u64..8u64].clone()
         let asset_name: str = "${man.id}-assets-${short_b3}.zip"
         let asset_path: str = pjoin_os(out_dir, asset_name)
-        let asset_existed: bool = fs_exists(asset_path)
-        if !fs_write_bytes(asset_path, asset_bytes.view_of()) {
-            if !asset_existed {
-                fs_remove_quiet(asset_path)
+        let already_same: bool = pack_assets_verify_file_blake3(asset_path, asset_bytes.len(), asset_b3_raw)
+        if !already_same {
+            let asset_existed: bool = fs_exists(asset_path)
+            if !fs_write_bytes(asset_path, asset_bytes.view_of()) {
+                if !asset_existed {
+                    fs_remove_quiet(asset_path)
+                }
+                return .Err("could not write '${asset_path}'")
             }
-            return .Err("could not write '${asset_path}'")
+            if !asset_existed {
+                wrote_new_asset_path = asset_path.clone()
+            }
         }
-        if !asset_existed {
-            wrote_new_asset_path = asset_path.clone()
+        if opts.cache_home.len() > 0u64 {
+            if asset_key_opt is .Some(khex) {
+                pack_assets_cache_write(opts.cache_home, khex, PackAssetsCacheRecord {
+                    zip_blake3: asset_b3_raw,
+                    zip_size: asset_bytes.len(),
+                    entries: asset_files.len(),
+                    files_checked: shrink_stats.files_checked,
+                    files_shrunk: shrink_stats.files_shrunk,
+                    bytes_before: shrink_stats.bytes_before,
+                    bytes_after: shrink_stats.bytes_after,
+                })
+            }
         }
         asset_layer_opt = .Some(PackedLayer {
             kind: "assets"
@@ -4846,13 +4878,9 @@ priv fn cmd_pack(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sy
         }
         i += 1u64
     }
-    let cache_home: str = if shrink {
-        match resolve_marrow_home() {
-            .Ok { value } => move value,
-            .Err { .. } => "",
-        }
-    } else {
-        ""
+    let cache_home: str = match resolve_marrow_home() {
+        .Ok { value } => move value,
+        .Err { .. } => "",
     }
     let opts: PackOptions = PackOptions {
         shrink: shrink
