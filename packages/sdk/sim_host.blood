@@ -7842,6 +7842,7 @@ pub fn sim_advance_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.client_vfx.spawned_this_tick = 0u32
         sim_prune_player_inv_sessions_locked(mut st)
         sim_tick_item_cooldowns_locked(mut st)
+        sim_step_all_weather_locked(mut st, 1u32)
         if st.split_ticket_clock {
             st.ticket_tick = std.u64.saturating_add(st.ticket_tick, 1u64)
             let tnow: u64 = st.ticket_tick

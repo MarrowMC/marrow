@@ -3178,3 +3178,57 @@ test "issue_2817_sim_apply_admin_world_changes" {
         assert ww.rain == 1.0f32 && ww.thunder == 0.0f32 && ww.day_time == 0i64
     }
 }
+
+test "issue_2814_sim_step_weather_and_auto_step" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_world_info(s, 0i32, world_info_empty())
+    sim_set_world_telemetry(s, 0i32, 0i32, 0i32, 0i32, 50i64, "orbit")
+
+    // Missing timer and weatherless dims return false without mutation.
+    assert !sim_step_weather(s, 0i32, 1u32)
+    assert !sim_step_weather(s, -1i32, 1u32)
+    assert !sim_step_weather(s, 1i32, 1u32)
+
+    provide { SimHost(s) } {
+        assert WorldWrite.set_world_weather(0i32, WEATHER_THUNDER, 2u32)
+
+        // Default: sim_advance_tick leaves weather timers static.
+        sim_advance_tick(s)
+        let .Some(t0) = WorldRead.weather_timers(0i32) else { assert false; return }
+        assert t0.thundering && t0.raining && t0.rain_ticks == 2u32 && t0.thunder_ticks == 2u32
+
+        // Opt-in auto-step counts down alongside sim_advance_tick and clears on expiry.
+        sim_set_weather_auto_step(s, true)
+        sim_advance_tick(s)
+        let name: [u8; 16] = [0u8; 16]
+        let .Some(t1) = WorldRead.weather_timers(0i32) else { assert false; return }
+        let .Some(a1) = WorldRead.world_telemetry(0i32, mut name) else { assert false; return }
+        assert t1.thundering && t1.raining && t1.rain_ticks == 1u32 && t1.thunder_ticks == 1u32
+        assert a1.rain_time == 1i32 && a1.thunder_time == 1i32
+
+        sim_advance_tick(s)
+        let .Some(t2) = WorldRead.weather_timers(0i32) else { assert false; return }
+        let .Some(w2) = WorldRead.world_info(0i32) else { assert false; return }
+        let .Some(a2) = WorldRead.world_telemetry(0i32, mut name) else { assert false; return }
+        assert !t2.thundering && !t2.raining && t2.rain_ticks == 0u32 && t2.thunder_ticks == 0u32
+        assert w2.rain == 0.0f32 && w2.thunder == 0.0f32 && w2.game_time == 3i64
+        assert a2.rain_time == 0i32 && a2.thunder_time == 0i32
+
+        // Explicit sim_step_weather: thunder expires before rain, saturates on large step, skips unloaded dim.
+        sim_set_weather_auto_step(s, false)
+        sim_set_weather_timers(s, 0i32, .Some(WeatherTimers {
+            clear_ticks: 0u32, rain_ticks: 10u32, thunder_ticks: 3u32, raining: true, thundering: true,
+        }))
+        assert sim_step_weather(s, 0i32, 0u32)
+        assert sim_step_weather(s, 0i32, 3u32)
+        let .Some(t3) = WorldRead.weather_timers(0i32) else { assert false; return }
+        assert t3.raining && !t3.thundering && t3.rain_ticks == 7u32 && t3.thunder_ticks == 0u32
+        sim_set_dimension_flags(s, 0i32, 0u32)
+        assert !sim_step_weather(s, 0i32, 5u32)
+        sim_set_dimension_flags(s, 0i32, DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT)
+        assert sim_step_weather(s, 0i32, 100u32)
+        let .Some(t4) = WorldRead.weather_timers(0i32) else { assert false; return }
+        assert !t4.raining && !t4.thundering && t4.rain_ticks == 0u32
+    }
+}

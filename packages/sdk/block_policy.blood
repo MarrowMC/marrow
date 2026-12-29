@@ -332,6 +332,8 @@ pub struct SimBlockPolicyState {
     pub dragon_killed_before: Option<bool>
     /// Simulated per-dimension `WorldRead.weather_timers` snapshots.
     pub weather_timers: Vec<SimWeatherTimers>
+    /// When `true`, `sim_advance_tick` decrements loaded `weather_timers` snapshots by one tick.
+    pub weather_auto_step: bool
     /// Simulated `WorldRead.server_tick_state` snapshot (defaults to running normally at `20.0` TPS).
     pub server_tick_state: Option<ServerTickState>
     /// Simulated `WorldRead.command_arg_entities` bindings.
@@ -714,6 +716,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         entity_freezes: Vec.new<SimEntityFreeze>(),
         dragon_killed_before: .None,
         weather_timers: Vec.new<SimWeatherTimers>(),
+        weather_auto_step: false,
         server_tick_state: .Some(server_tick_state_default()),
         command_arg_entities: Vec.new<SimCommandArgEntities>(),
         map_scans: Vec.new<SimMapScan>(),
@@ -5714,9 +5717,26 @@ pub fn sim_set_weather_locked(mut st: SimState, dim: i32, kind: u8, duration_tic
     {
         return false
     }
-    let r: f32 = if kind == WEATHER_CLEAR { 0.0f32 } else { 1.0f32 }
-    let t: f32 = if kind == WEATHER_THUNDER { 1.0f32 } else { 0.0f32 }
-    let eff: i32 = if duration_ticks == 0u32 { 6000i32 } else { duration_ticks.to_i32() }
+    let eff_u: u32 = if duration_ticks == 0u32 { 6000u32 } else { duration_ticks }
+    let wt: WeatherTimers = if kind == WEATHER_CLEAR {
+        WeatherTimers { clear_ticks: eff_u, rain_ticks: 0u32, thunder_ticks: 0u32, raining: false, thundering: false }
+    } else if kind == WEATHER_RAIN {
+        WeatherTimers { clear_ticks: 0u32, rain_ticks: eff_u, thunder_ticks: eff_u, raining: true, thundering: false }
+    } else {
+        WeatherTimers { clear_ticks: 0u32, rain_ticks: eff_u, thunder_ticks: eff_u, raining: true, thundering: true }
+    }
+    sim_apply_weather_timers_locked(mut st, dim, wt)
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_weather_ticks_to_i32(v: u32) -> i32 {
+    if v > std.i32.MAX.to_u32() { std.i32.MAX } else { v.to_i32() }
+}
+
+priv fn sim_apply_weather_timers_locked(mut st: SimState, dim: i32, wt: WeatherTimers) {
+    let r: f32 = if wt.raining { 1.0f32 } else { 0.0f32 }
+    let t: f32 = if wt.thundering { 1.0f32 } else { 0.0f32 }
     let idx: u64 = ensure_dim_idx(mut st, dim)
     st.dims[idx].has_weather_override = true
     st.dims[idx].rain = r
@@ -5736,28 +5756,75 @@ pub fn sim_set_weather_locked(mut st: SimState, dim: i32, kind: u8, duration_tic
     let ti: u64 = 0u64
     while ti < st.world_telemetry.telemetry.len() {
         if st.world_telemetry.telemetry[ti].dim == dim {
-            if kind == WEATHER_CLEAR {
-                st.world_telemetry.telemetry[ti].info.clear_weather_time = eff
-                st.world_telemetry.telemetry[ti].info.rain_time = 0i32
-                st.world_telemetry.telemetry[ti].info.thunder_time = 0i32
-            } else {
-                st.world_telemetry.telemetry[ti].info.clear_weather_time = 0i32
-                st.world_telemetry.telemetry[ti].info.rain_time = eff
-                st.world_telemetry.telemetry[ti].info.thunder_time = eff
-            }
+            st.world_telemetry.telemetry[ti].info.clear_weather_time = sim_weather_ticks_to_i32(wt.clear_ticks)
+            st.world_telemetry.telemetry[ti].info.rain_time = sim_weather_ticks_to_i32(wt.rain_ticks)
+            st.world_telemetry.telemetry[ti].info.thunder_time = sim_weather_ticks_to_i32(wt.thunder_ticks)
         }
         ti += 1u64
     }
-    let eff_u: u32 = eff.to_u32()
-    let wt: WeatherTimers = if kind == WEATHER_CLEAR {
-        WeatherTimers { clear_ticks: eff_u, rain_ticks: 0u32, thunder_ticks: 0u32, raining: false, thundering: false }
-    } else if kind == WEATHER_RAIN {
-        WeatherTimers { clear_ticks: 0u32, rain_ticks: eff_u, thunder_ticks: eff_u, raining: true, thundering: false }
-    } else {
-        WeatherTimers { clear_ticks: 0u32, rain_ticks: eff_u, thunder_ticks: eff_u, raining: true, thundering: true }
-    }
     sim_set_weather_timers_locked(mut st.block_policy, dim, .Some(wt))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_weather_timers_stepped(wt: WeatherTimers, ticks: u32) -> WeatherTimers {
+    let next_clear: u32 = if wt.clear_ticks > ticks { wt.clear_ticks - ticks } else { 0u32 }
+    let next_rain: u32 = if wt.rain_ticks > ticks { wt.rain_ticks - ticks } else { 0u32 }
+    let next_thunder: u32 = if wt.thunder_ticks > ticks { wt.thunder_ticks - ticks } else { 0u32 }
+    let next_raining: bool = wt.raining && next_rain > 0u32
+    let next_thundering: bool = wt.thundering && next_thunder > 0u32 && next_raining
+    WeatherTimers {
+        clear_ticks: next_clear,
+        rain_ticks: next_rain,
+        thunder_ticks: next_thunder,
+        raining: next_raining,
+        thundering: next_thundering,
+    }
+}
+
+priv fn sim_step_weather_locked(mut st: SimState, dim: i32, ticks: u32) -> bool {
+    let .Some(wt) = sim_weather_timers_locked(st.block_policy, dim) else { return false }
+    if ticks == 0u32 {
+        return true
+    }
+    let next: WeatherTimers = sim_weather_timers_stepped(wt, ticks)
+    sim_apply_weather_timers_locked(mut st, dim, next)
     true
+}
+
+priv fn sim_step_all_weather_locked(mut st: SimState, ticks: u32) {
+    if !st.block_policy.weather_auto_step || ticks == 0u32 {
+        return
+    }
+    let n: u64 = st.block_policy.weather_timers.len()
+    let i: u64 = 0u64
+    while i < n {
+        let d: i32 = st.block_policy.weather_timers[i].dim
+        let _ = sim_step_weather_locked(mut st, d, ticks)
+        i += 1u64
+    }
+}
+
+/// Deterministically advances `dim`'s simulated `WorldRead.weather_timers` snapshot by `ticks`
+/// using saturating subtraction, keeping `dims`, `world_info`, and `world_telemetry` in sync.
+///
+/// When `rain_ticks` reaches `0`, `raining` (and `thundering`) clears to `false`; when
+/// `thunder_ticks` reaches `0` while `rain_ticks > 0`, `thundering` clears while `raining` stays
+/// `true`. No random vanilla duration is rolled; call `sim_set_weather_timers` or
+/// `WorldWrite.set_world_weather` to script a follow-up phase. Returns `false` without mutation
+/// when `dim` is weatherless (`-1` or `1`), explicitly unloaded, or has no timer snapshot.
+pub fn sim_step_weather(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, ticks: u32) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_step_weather_locked(mut st, dim, ticks)
+    })
+}
+
+/// Enables or disables automatic 1-tick `sim_step_weather` progression inside `sim_advance_tick`
+/// for loaded dimensions with a `weather_timers` snapshot (default `false` so seeded snapshots stay
+/// static unless opted in).
+pub fn sim_set_weather_auto_step(s: std.sync.Shared<std.sync.Mutex<SimState>>, enabled: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.weather_auto_step = enabled
+    })
 }
 
 /// Fixed little-endian request size for `WorldRead.weather_timers` (`4` bytes: `dim: i32`).
