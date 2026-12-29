@@ -41,6 +41,7 @@ public final class Mc264BlockSceneTest {
             testBlockColliderTiltedSlopes2275();
             testBlockColliderAirborneCarry2276();
             testSceneAppendGrowth3147();
+            testSortQuadsBackToFront3148();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -2327,6 +2328,55 @@ public final class Mc264BlockSceneTest {
         } finally {
             srv.reset();
         }
+    }
+
+    private static void testSortQuadsBackToFront3148() {
+        int[] sizes = { 0, 1, 2, 31, 32, 33, 64, 65, 257, 2048 };
+        float[][] cams = { { 0.0f, 0.0f, 0.0f }, { 7.5f, -3.25f, 12.0f } };
+        java.util.Random rng = new java.util.Random(3148L);
+        for (int n : sizes) {
+            float[] c = new float[n * 3];
+            for (int i = 0; i < n; i++) {
+                if (i % 17 == 0) {
+                    c[i * 3] = 4.0f;
+                    c[i * 3 + 1] = 4.0f;
+                    c[i * 3 + 2] = 4.0f;
+                } else {
+                    c[i * 3] = rng.nextInt(9) - 4;
+                    c[i * 3 + 1] = rng.nextInt(9) - 4;
+                    c[i * 3 + 2] = rng.nextInt(9) - 4;
+                }
+            }
+            if (n >= 4) {
+                c[0] = Float.NaN;
+                c[3] = Float.POSITIVE_INFINITY;
+                c[6] = -0.0f;
+                c[9] = Float.NaN;
+            }
+            for (float[] cam : cams) {
+                float[] dist = new float[n];
+                Integer[] ref = new Integer[n];
+                for (int i = 0; i < n; i++) {
+                    float dx = c[i * 3] - cam[0];
+                    float dy = c[i * 3 + 1] - cam[1];
+                    float dz = c[i * 3 + 2] - cam[2];
+                    dist[i] = dx * dx + dy * dy + dz * dz;
+                    ref[i] = i;
+                }
+                java.util.Arrays.sort(ref, (a, b) -> Float.compare(dist[b], dist[a]));
+                int[] got = Mc264PosedBlockScene.sortQuadsBackToFront(c, n, cam[0], cam[1], cam[2]);
+                check(got.length == n, "i3148: exact length " + n);
+                boolean eq = true;
+                for (int i = 0; i < n; i++) {
+                    if (got[i] != ref[i]) { eq = false; break; }
+                }
+                check(eq, "i3148: exact stable Float.compare parity n=" + n);
+            }
+        }
+        float[] sample = new float[128 * 3];
+        int[] a = Mc264PosedBlockScene.sortQuadsBackToFrontScratch(sample, 128, 0, 0, 0);
+        int[] b = Mc264PosedBlockScene.sortQuadsBackToFrontScratch(sample, 128, 1, 2, 3);
+        check(a == b && a.length >= 2048, "i3148: scratch buffer reused without realloc");
     }
 
     private static void testSceneAppendGrowth3147() {

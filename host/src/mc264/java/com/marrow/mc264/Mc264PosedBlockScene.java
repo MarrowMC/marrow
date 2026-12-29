@@ -324,6 +324,9 @@ public final class Mc264PosedBlockScene {
     private static ByteBuffer indScratch;
     private static ByteBuffer tidxScratch;
     private static ByteBuffer uploadScratch;
+    private static float[] sortDistScratch = new float[0];
+    private static int[] sortOrderScratch = new int[0];
+    private static int[] sortTmpScratch = new int[0];
 
     // Prepared draw metadata for the active frame (render thread only).
     private static GpuBuffer activeInstBuf;
@@ -2039,9 +2042,9 @@ public final class Mc264PosedBlockScene {
                 for (int i = transDraws.size() - 1; i >= 0; i--) {
                     PendingDraw d = transDraws.get(i);
                     if (d.sortedFirstIndex < 0) continue;
-                    int[] order = sortQuadsBackToFront(d.centroids, d.faceCount, d.camLx, d.camLy, d.camLz);
+                    int[] order = sortQuadsBackToFrontScratch(d.centroids, d.faceCount, d.camLx, d.camLy, d.camLz);
                     int base = d.sortedFirstIndex * 4;
-                    for (int q = 0; q < order.length; q++) {
+                    for (int q = 0; q < d.faceCount; q++) {
                         int v0 = order[q] << 2;
                         int o = base + q * 24;
                         tidxScratch.putInt(o, v0);
@@ -3091,20 +3094,82 @@ public final class Mc264PosedBlockScene {
         return prev + (target - prev) * a;
     }
 
-    /** Returns quad indices {@code 0..faceCount-1} sorted back-to-front relative to {@code (camLx, camLy, camLz)}. */
+    private static final int QUAD_SORT_INSERTION_CUTOFF = 32;
+
+    /**
+     * Returns a fresh {@code int[faceCount]} of quad indices {@code 0..faceCount-1} sorted
+     * back-to-front relative to {@code (camLx, camLy, camLz)} (descending {@link Float#compare},
+     * stable on ties). Render-thread only.
+     */
     static int[] sortQuadsBackToFront(float[] centroids, int faceCount, float camLx, float camLy, float camLz) {
-        float[] dist = new float[faceCount];
-        Integer[] order = new Integer[faceCount];
+        if (faceCount <= 0) return new int[0];
+        return Arrays.copyOf(sortQuadsBackToFrontScratch(centroids, faceCount, camLx, camLy, camLz), faceCount);
+    }
+
+    /**
+     * Sorts quad indices {@code 0..faceCount-1} back-to-front using reusable primitive scratch
+     * storage (zero allocations after warmup). Only elements {@code 0..faceCount-1} of the returned
+     * array are valid, and only until the next call. Render-thread only.
+     */
+    static int[] sortQuadsBackToFrontScratch(float[] centroids, int faceCount, float camLx, float camLy, float camLz) {
+        if (faceCount <= 0) return sortOrderScratch;
+        if (sortDistScratch.length < faceCount) {
+            int cap = Math.max(faceCount, Math.max(64, sortDistScratch.length * 2));
+            sortDistScratch = new float[cap];
+            sortOrderScratch = new int[cap];
+            sortTmpScratch = new int[cap];
+        }
+        float[] dist = sortDistScratch;
+        int[] src = sortOrderScratch;
+        int[] dst = sortTmpScratch;
         for (int i = 0; i < faceCount; i++) {
             float dx = centroids[i * 3] - camLx;
             float dy = centroids[i * 3 + 1] - camLy;
             float dz = centroids[i * 3 + 2] - camLz;
             dist[i] = dx * dx + dy * dy + dz * dz;
-            order[i] = i;
+            src[i] = i;
         }
-        Arrays.sort(order, (a, b) -> Float.compare(dist[b], dist[a]));
-        int[] out = new int[faceCount];
-        for (int i = 0; i < faceCount; i++) out[i] = order[i];
-        return out;
+        for (int lo = 0; lo < faceCount; lo += QUAD_SORT_INSERTION_CUTOFF) {
+            int hi = Math.min(lo + QUAD_SORT_INSERTION_CUTOFF, faceCount);
+            for (int i = lo + 1; i < hi; i++) {
+                int idx = src[i];
+                float d = dist[idx];
+                int j = i - 1;
+                while (j >= lo && Float.compare(dist[src[j]], d) < 0) {
+                    src[j + 1] = src[j];
+                    j--;
+                }
+                src[j + 1] = idx;
+            }
+        }
+        for (int width = QUAD_SORT_INSERTION_CUTOFF; width < faceCount; width <<= 1) {
+            for (int lo = 0; lo < faceCount; lo += width << 1) {
+                int mid = Math.min(lo + width, faceCount);
+                int hi = Math.min(mid + width, faceCount);
+                if (mid >= hi || Float.compare(dist[src[mid - 1]], dist[src[mid]]) >= 0) {
+                    System.arraycopy(src, lo, dst, lo, hi - lo);
+                    continue;
+                }
+                int i = lo;
+                int j = mid;
+                int k = lo;
+                while (i < mid && j < hi) {
+                    if (Float.compare(dist[src[i]], dist[src[j]]) >= 0) {
+                        dst[k++] = src[i++];
+                    } else {
+                        dst[k++] = src[j++];
+                    }
+                }
+                if (i < mid) {
+                    System.arraycopy(src, i, dst, k, mid - i);
+                } else if (j < hi) {
+                    System.arraycopy(src, j, dst, k, hi - j);
+                }
+            }
+            int[] swap = src;
+            src = dst;
+            dst = swap;
+        }
+        return src;
     }
 }
