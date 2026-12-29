@@ -1391,3 +1391,75 @@ test "rt_shader_host_active_uses_cached_bloodstream_slots" {
         assert rt_shader_host_active(core)
     }
 }
+
+test "match_log_prefix_mod_id_lazy_index_and_invalidation" {
+    provide { RtC } {
+        let core: RuntimeCore = RuntimeCore.new()
+        let b: HostBridge = HostBridge.new()
+        // Empty table returns "" without building an index.
+        assert match_log_prefix_mod_id(mut core, "mod_0: hi") == ""
+        assert !core.log_prefix_mod_id_set_valid
+
+        // Small pack (< LOG_PREFIX_INDEX_MIN_MODS) stays on linear scan even after many probes.
+        let si: u32 = 0u32
+        while si < 8u32 {
+            b.mods.push(ModMeta {
+                slot: si, id: "mod_${si}", caps_mask: 0u64, hooks_mask: 0u64,
+                traps: 0u32, enabled: true, quarantined: false, last_us: 0u32,
+            })
+            si += 1u32
+        }
+        core.mod_count = 8u32
+        sync_mod_tables(mut core, mut b)
+        let sp: u32 = 0u32
+        while sp < 32u32 {
+            assert match_log_prefix_mod_id(mut core, "mod_7: hello") == "mod_7"
+            sp += 1u32
+        }
+        assert !core.log_prefix_mod_id_set_valid
+
+        // Larger pack (128 mods): stays linear for the first 15 eligible probes, builds on probe 16.
+        let li: u32 = 8u32
+        while li < 128u32 {
+            b.mods.push(ModMeta {
+                slot: li, id: "mod_${li}", caps_mask: 0u64, hooks_mask: 0u64,
+                traps: 0u32, enabled: true, quarantined: false, last_us: 0u32,
+            })
+            li += 1u32
+        }
+        core.mod_count = 128u32
+        sync_mod_tables(mut core, mut b)
+        let p: u32 = 0u32
+        while p < LOG_PREFIX_INDEX_MIN_PROBES - 1u32 {
+            assert match_log_prefix_mod_id(mut core, "mod_127: ok") == "mod_127"
+            assert !core.log_prefix_mod_id_set_valid
+            p += 1u32
+        }
+        // Invalid / missing-colon / empty-prefix messages do not trigger index build.
+        assert match_log_prefix_mod_id(mut core, "no colon here") == ""
+        assert match_log_prefix_mod_id(mut core, ":leading") == ""
+        assert match_log_prefix_mod_id(mut core, "BAD_UPPER: x") == ""
+        assert match_log_prefix_mod_id(mut core, "a") == ""
+        assert !core.log_prefix_mod_id_set_valid
+
+        // 16th eligible probe builds the index and resolves hits and misses identically.
+        assert match_log_prefix_mod_id(mut core, "mod_127: ok") == "mod_127"
+        assert core.log_prefix_mod_id_set_valid
+        assert match_log_prefix_mod_id(mut core, "mod_0: ok") == "mod_0"
+        assert match_log_prefix_mod_id(mut core, "unknown_mod: ok") == ""
+        assert match_log_prefix_mod_id(mut core, "BAD_UPPER: x") == ""
+
+        // Explicit sender bypasses prefix rewrite; generic sender uses it and falls back cleanly.
+        assert attribute_pending_log_mod_id(mut core, "explicit_mod", "mod_0: hi") == "explicit_mod"
+        assert attribute_pending_log_mod_id(mut core, "bmod", "mod_42: hi") == "mod_42"
+        assert attribute_pending_log_mod_id(mut core, "", "unknown_mod: hi") == "runtime"
+
+        // sync_mod_tables invalidates the index and resets probe count.
+        b.mods[127u64].id = "renamed_mod"
+        sync_mod_tables(mut core, mut b)
+        assert !core.log_prefix_mod_id_set_valid
+        assert core.log_prefix_linear_probes == 0u32
+        assert match_log_prefix_mod_id(mut core, "mod_127: ok") == ""
+        assert match_log_prefix_mod_id(mut core, "renamed_mod: ok") == "renamed_mod"
+    }
+}

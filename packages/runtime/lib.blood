@@ -1703,7 +1703,14 @@ priv fn sync_bridge_for_bmod_init(core: RuntimeCore) needs { sys.SysC, RtC } {
     sync_bridge_content_pack(mut b_sl6[0u64])
 }
 
-priv fn match_log_prefix_mod_id(core: RuntimeCore, msg: str) -> str {
+priv const LOG_PREFIX_INDEX_MIN_MODS: u64 = 16u64
+priv const LOG_PREFIX_INDEX_MIN_PROBES: u32 = 16u32
+
+priv fn match_log_prefix_mod_id(mut core: RuntimeCore, msg: str) -> str {
+    let mlen: u64 = core.agent.mod_ids.len()
+    if mlen == 0u64 {
+        return ""
+    }
     let raw: [u8] = msg
     let n: u64 = raw.len()
     if n < 2u64 {
@@ -1726,8 +1733,27 @@ priv fn match_log_prefix_mod_id(core: RuntimeCore, msg: str) -> str {
     if !save.is_valid_mod_save_id(cand) {
         return ""
     }
+    if core.log_prefix_mod_id_set_valid && core.log_prefix_mod_id_set_len == mlen {
+        return if core.log_prefix_mod_id_set.contains(cand) { cand } else { "" }
+    }
+    if mlen >= LOG_PREFIX_INDEX_MIN_MODS {
+        core.log_prefix_linear_probes = std.u32.saturating_add(core.log_prefix_linear_probes, 1u32)
+        if core.log_prefix_linear_probes >= LOG_PREFIX_INDEX_MIN_PROBES {
+            core.log_prefix_mod_id_set.clear()
+            let bi: u64 = 0u64
+            while bi < mlen {
+                if core.agent.mod_ids[bi].len() > 0u64 {
+                    let _ins: bool = core.log_prefix_mod_id_set.insert(core.agent.mod_ids[bi].clone())
+                }
+                bi += 1u64
+            }
+            core.log_prefix_mod_id_set_len = mlen
+            core.log_prefix_mod_id_set_valid = true
+            return if core.log_prefix_mod_id_set.contains(cand) { cand } else { "" }
+        }
+    }
     let i: u64 = 0u64
-    while i < core.agent.mod_ids.len() {
+    while i < mlen {
         if core.agent.mod_ids[i] == cand {
             return cand
         }
@@ -1736,14 +1762,14 @@ priv fn match_log_prefix_mod_id(core: RuntimeCore, msg: str) -> str {
     ""
 }
 
-priv fn attribute_pending_log_mod_id(core: RuntimeCore, raw_mod_id: str, msg: str) -> str needs { RtC } {
+priv fn attribute_pending_log_mod_id(mut core: RuntimeCore, raw_mod_id: str, msg: str) -> str needs { RtC } {
     let generic: bool = raw_mod_id.len() == 0u64
         || raw_mod_id == "runtime"
         || raw_mod_id == "fused_pack"
         || raw_mod_id == "bmod"
         || rt_gl_aux_is_fused_label(raw_mod_id)
     if generic {
-        let matched: str = match_log_prefix_mod_id(core, msg)
+        let matched: str = match_log_prefix_mod_id(mut core, msg)
         if matched.len() > 0u64 {
             return matched
         }
@@ -2064,7 +2090,7 @@ priv fn flush_pending_logs_vec_at(
     }
     let li: u64 = 0u64
     while li < logs.len() {
-        let mid: str = attribute_pending_log_mod_id(core, logs[li].mod_id, logs[li].msg)
+        let mid: str = attribute_pending_log_mod_id(mut core, logs[li].mod_id, logs[li].msg)
         agent.record_log(mut core.agent, logs[li].level, mid.clone(), logs[li].msg.clone(), "")
         if diag_addr != 0u64
             && !logs[li].diag_emitted
@@ -12347,6 +12373,10 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     core_sl59[0u64].bloodstream_slots.clear()
     core_sl59[0u64].bloodstream_slots_valid = false
     core_sl59[0u64].bloodstream_slots_mod_ids_len = 0u64
+    core_sl59[0u64].log_prefix_mod_id_set.clear()
+    core_sl59[0u64].log_prefix_mod_id_set_valid = false
+    core_sl59[0u64].log_prefix_mod_id_set_len = 0u64
+    core_sl59[0u64].log_prefix_linear_probes = 0u32
     core_sl59[0u64].active_dyn_slots.clear()
     core_sl59[0u64].active_dyn_labels.clear()
     core_sl59[0u64].active_dyn_slot_pos.clear()

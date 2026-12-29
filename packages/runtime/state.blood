@@ -2126,6 +2126,14 @@ pub struct RuntimeCore {
     pub bloodstream_slots_valid: bool
     /// Snapshot of `agent.mod_ids.len()` when `bloodstream_slots` was last built.
     pub bloodstream_slots_mod_ids_len: u64
+    /// Lazily built exact-membership set of `agent.mod_ids` for `match_log_prefix_mod_id`.
+    pub log_prefix_mod_id_set: Set<str>
+    /// `true` when `log_prefix_mod_id_set` matches `agent.mod_ids`.
+    pub log_prefix_mod_id_set_valid: bool
+    /// Snapshot of `agent.mod_ids.len()` when `log_prefix_mod_id_set` was built.
+    pub log_prefix_mod_id_set_len: u64
+    /// Count of eligible linear prefix lookups since the last `sync_mod_tables`.
+    pub log_prefix_linear_probes: u32
     /// `true` when `active_dyn_slots` matches the current `loader.slots` table.
     pub active_dyn_slots_valid: bool
     /// 1024-bit mask of dynamic mod slots that emitted visible `UiLayer.Popover` nodes or rects on the last `HOOK_HUD_2D` pass.
@@ -4228,6 +4236,10 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         bloodstream_slots: Vec.new<u16>(),
         bloodstream_slots_valid: false,
         bloodstream_slots_mod_ids_len: 0u64,
+        log_prefix_mod_id_set: Set.new<str>(),
+        log_prefix_mod_id_set_valid: false,
+        log_prefix_mod_id_set_len: 0u64,
+        log_prefix_linear_probes: 0u32,
         active_dyn_slots_valid: false,
         hud_popover_slots: [0u64; 16],
         hud_focus_slot: NO_ACTIVE_MOD_SLOT,
@@ -12824,6 +12836,12 @@ pub fn sync_mod_tables(mut core: RuntimeCore, mut bridge: HostBridge) {
     }
     core.bloodstream_slots_mod_ids_len = core.agent.mod_ids.len()
     core.bloodstream_slots_valid = true
+    if core.log_prefix_mod_id_set_valid || !core.log_prefix_mod_id_set.is_empty() {
+        core.log_prefix_mod_id_set.clear()
+    }
+    core.log_prefix_mod_id_set_valid = false
+    core.log_prefix_mod_id_set_len = 0u64
+    core.log_prefix_linear_probes = 0u32
     core.mod_timings_dirty = [0u64; 16]
     core.mod_timings_dirty_all = false
     core.mod_timings_total_traps = core.agent.traps.total_traps
