@@ -2518,6 +2518,51 @@ public final class Mc264WorldgenAdditionsTest {
                 java.lang.ref.WeakReference<Object> wrFail = packAndDrop200(true);
                 check(WorldgenAccelStandalone.awaitCleared(wrOk, wrFail),
                     "PACK_SEEN_SCRATCH retains zero palette refs after success and fallback");
+
+                // 12. #3159: sections cleared back to 1 live state (oldId=0, oldId=sz-1, and aliased
+                //     duplicate == refs) return a compact 1-entry ArrayList without extra copy or
+                //     changing partial-use / full-use parity.
+                for (int sz : new int[] { 2, 16, 32, 64, 256 }) {
+                    int b = sz <= 16 ? 4 : (32 - Integer.numberOfLeadingZeros(sz - 1));
+                    var p = b <= 4
+                        ? net.minecraft.world.level.chunk.LinearPalette.create(b, vals256.subList(0, sz))
+                        : net.minecraft.world.level.chunk.HashMapPalette.create(b, vals256.subList(0, sz));
+                    for (int kept : new int[] { 0, sz - 1 }) {
+                        int[] one = new int[4096];
+                        Arrays.fill(one, kept);
+                        var sOne = new net.minecraft.util.SimpleBitStorage(b, 4096, one);
+                        var got = WorldgenAccelRuntime.tryPackSnapshot(p, sOne, 4096, n -> n <= 1 ? 0 : b);
+                        check(got != null && got.bitsPerEntry() == 0 && got.storage().isEmpty()
+                            && got.paletteEntries().size() == 1
+                            && got.paletteEntries().get(0) == vals256.get(kept),
+                            "cleared sz=" + sz + " kept=" + kept + " single entry");
+                        assertPackedEqual(
+                            vanillaPackRef(p, sOne, 4096, n -> n <= 1 ? 0 : b),
+                            got,
+                            "cleared sz=" + sz + " kept=" + kept + " parity");
+                    }
+                }
+                // Two distinct oldIds pointing to the same == reference still collapse to 1 entry.
+                String shared = new String("only");
+                var dupOnlyPal = net.minecraft.world.level.chunk.LinearPalette.create(
+                    4, List.of(shared, new String("unused"), shared));
+                int[] dupOnlyData = new int[64];
+                for (int i = 0; i < 64; i++) {
+                    dupOnlyData[i] = (i & 1) == 0 ? 0 : 2;
+                }
+                var dupOnlySbs = new net.minecraft.util.SimpleBitStorage(4, 64, dupOnlyData);
+                var dupOnlyGot = WorldgenAccelRuntime.tryPackSnapshot(dupOnlyPal, dupOnlySbs, 64, n -> n <= 1 ? 0 : 4);
+                check(dupOnlyGot != null && dupOnlyGot.bitsPerEntry() == 0
+                    && dupOnlyGot.paletteEntries().size() == 1 && dupOnlyGot.paletteEntries().get(0) == shared,
+                    "aliased single-state LinearPalette collapses to 1 entry");
+                // Partial-use (256 palette, 2 live) and full-use (256/256) parity.
+                int[] twoOf256 = new int[4096];
+                twoOf256[4095] = 200;
+                var sTwo = new net.minecraft.util.SimpleBitStorage(8, 4096, twoOf256);
+                assertPackedEqual(
+                    vanillaPackRef(pal256, sTwo, 4096, n -> n <= 1 ? 0 : 4),
+                    WorldgenAccelRuntime.tryPackSnapshot(pal256, sTwo, 4096, n -> n <= 1 ? 0 : 4),
+                    "partial 256/2 parity");
             } finally {
                 WorldgenAccelState.worldgenAccel = orig;
             }

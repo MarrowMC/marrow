@@ -884,7 +884,10 @@ public final class WorldgenAccelRuntime {
         int mask = maxIds - 1;
         int[] oldToNew = PACK_REMAP_SCRATCH.get();
         Arrays.fill(oldToNew, 0, palSize, -1);
-        ArrayList<T> entries = new ArrayList<>(palSize);
+        // Hold the first live value locally so a section cleared back to 1 state allocates
+        // ArrayList(1) instead of retaining the historical palSize capacity.
+        T firstVal = null;
+        ArrayList<T> entries = null;
         PackSeenScratch seenScratch = null;
         boolean identity = true;
         int seenOldIds = 0;
@@ -925,7 +928,19 @@ public final class WorldgenAccelRuntime {
                     return recordPackFallback();
                 }
                 int newId = -1;
-                if (seenScratch == null) {
+                if (firstVal == null) {
+                    firstVal = val;
+                    newId = 0;
+                } else if (entries == null) {
+                    if (val == firstVal) {
+                        newId = 0;
+                    } else {
+                        entries = new ArrayList<>(palSize);
+                        entries.add(firstVal);
+                        entries.add(val);
+                        newId = 1;
+                    }
+                } else if (seenScratch == null) {
                     int n = entries.size();
                     for (int i = 0; i < n; i++) {
                         if (entries.get(i) == val) {
@@ -980,6 +995,10 @@ public final class WorldgenAccelRuntime {
             }
         }
 
+        if (entries == null) {
+            entries = new ArrayList<>(1);
+            entries.add(firstVal);
+        }
         int outBits = bitsInStorageFn.applyAsInt(entries.size());
         if (outBits == 0) {
             if (WorldgenAccelState.STATS) {
