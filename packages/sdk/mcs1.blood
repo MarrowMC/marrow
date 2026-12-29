@@ -2075,3 +2075,356 @@ pub fn sim_set_chunk_loaded_locked(mut st: SimState, dim: i32, cx: i32, cz: i32,
         sim_emit_chunk_unload_locked(mut st, dim, cx, cz)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Checked, zero-allocation MCS1 v1 snapshot writer
+// ---------------------------------------------------------------------------
+
+/// Block-state payload source for one section in `mcs1_measure` / `mcs1_encode_into`.
+/// Offsets count elements (not bytes) inside the caller-owned `words` and `indices` slices so
+/// multiple sections can share a palette or index buffer with zero heap allocations.
+@derive(Copy, Eq)
+pub enum Mcs1StatesSpec {
+    /// Single uniform block-state ID (`MCS1_MODE_UNIFORM`, `palette_len = 1`, `0 B` state array).
+    Uniform { state: u32 },
+    /// Paletted section referencing `words[palette_off..palette_off + palette_len]` and
+    /// `indices[indices_off..indices_off + 4096]` in YZX order. Automatically selects `PAL4`
+    /// (`1..=16`), `PAL8` (`17..=256`), or `PAL16` (`257..=4096`).
+    Paletted { palette_off: u64, palette_len: u16, indices_off: u64 },
+    /// Unpaletted `4,096` raw `u32` block-state IDs at `words[words_off..words_off + 4096]` (`MCS1_MODE_RAW_U32`).
+    Raw { words_off: u64 },
+}
+
+/// Sky- or block-light payload source for one section in `mcs1_measure` / `mcs1_encode_into`.
+@derive(Copy, Eq)
+pub enum Mcs1LightSpec {
+    /// Constant light level (`0..=15`) stored in the section header with no `2,048 B` array.
+    Fill { level: u8 },
+    /// `2,048` nibble-packed YZX bytes at `light_bytes[bytes_off..bytes_off + 2048]`.
+    Nibbles { bytes_off: u64 },
+}
+
+/// Biome payload source for one section in `mcs1_measure` / `mcs1_encode_into`.
+@derive(Copy, Eq)
+pub enum Mcs1BiomesSpec {
+    /// Omit biome data for this section (`0 B`).
+    None,
+    /// Single uniform biome ID (`HAS_BIOMES | UNIFORM_BIOME`, `4 B`).
+    Uniform { biome_id: u32 },
+    /// `64` quart-biome `u32` IDs in YZX order at `words[words_off..words_off + 64]` (`HAS_BIOMES`, `256 B`).
+    Quarts { words_off: u64 },
+}
+
+/// Typed descriptor for one `16x16x16` section encoded by `mcs1_measure` / `mcs1_encode_into`.
+@derive(Copy, Eq)
+pub struct Mcs1SectionSpec {
+    /// Section Y coordinate (must satisfy `sy >= hdr.min_section_y` and be strictly ascending).
+    pub sy: i16
+    /// Block-state encoding and source slice offsets.
+    pub states: Mcs1StatesSpec
+    /// Sky-light fill or nibble-plane offset.
+    pub sky_light: Mcs1LightSpec
+    /// Block-light fill or nibble-plane offset.
+    pub block_light: Mcs1LightSpec
+    /// Optional uniform or quart-biome payload.
+    pub biomes: Mcs1BiomesSpec
+}
+
+/// Validation or capacity error returned by `mcs1_measure` and `mcs1_encode_into`.
+@derive(Copy, Eq)
+pub enum Mcs1WriteError {
+    /// `hdr.version != MCS1_VERSION`, reserved `hdr.flags` bit set, or `hdr.accuracy > MCS1_ACCURACY_FEATURES`.
+    InvalidHeader,
+    /// `hdr.section_count > MCS1_MAX_SECTIONS` or `hdr.section_count != sections.len()`.
+    SectionCountMismatch,
+    /// A section `sy` was below `hdr.min_section_y` or not strictly ascending.
+    InvalidSectionOrder,
+    /// A `Paletted` section specified `palette_len == 0` or `palette_len > 4096`.
+    InvalidPaletteLen,
+    /// A `Paletted` section's `palette_off..palette_off + palette_len` exceeded `words.len()`.
+    PaletteOutOfRange,
+    /// A `Paletted` or `Raw` section's `4,096`-element state range exceeded `indices.len()` or `words.len()`.
+    StatesOutOfRange,
+    /// A `Paletted` section contained a voxel index `>= palette_len`.
+    PaletteIndexOutOfRange,
+    /// A `Fill` light level exceeded `15`, or a `Nibbles` range exceeded `light_bytes.len()`.
+    InvalidLight,
+    /// A `Quarts` biome range exceeded `words.len()`.
+    BiomesOutOfRange,
+    /// Total encoded snapshot length exceeded `wire.MCS1_MAX_SNAPSHOT_BYTES` (`8 MiB`).
+    SnapshotTooLarge,
+    /// Destination buffer `out` was shorter than the validated encoded byte length.
+    OutputTooSmall,
+}
+
+@derive(Copy)
+priv struct Mcs1ResolvedSec {
+    priv mode: u8
+    priv sec_flags: u8
+    priv sky_fill: u8
+    priv block_fill: u8
+    priv palette_len: u16
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mcs1_resolve_section_spec(spec: Mcs1SectionSpec) -> Mcs1ResolvedSec {
+    let mode: u8 = MCS1_MODE_UNIFORM
+    let pal_len: u16 = 1u16
+    match spec.states {
+        .Uniform { .. } => {},
+        .Raw { .. } => {
+            mode = MCS1_MODE_RAW_U32
+            pal_len = 0u16
+        },
+        .Paletted { palette_len, .. } => {
+            pal_len = palette_len
+            mode = if palette_len <= wire.MCS1_PAL4_MAX_LEN {
+                MCS1_MODE_PAL4
+            } else if palette_len <= wire.MCS1_PAL8_MAX_LEN {
+                MCS1_MODE_PAL8
+            } else {
+                MCS1_MODE_PAL16
+            }
+        },
+    }
+    let sf: u8 = 0u8
+    let sky_fill: u8 = 0u8
+    let block_fill: u8 = 0u8
+    match spec.sky_light {
+        .Fill { level } => { sky_fill = level },
+        .Nibbles { .. } => { sf = sf | MCS1_SEC_HAS_SKY },
+    }
+    match spec.block_light {
+        .Fill { level } => { block_fill = level },
+        .Nibbles { .. } => { sf = sf | MCS1_SEC_HAS_BLOCK },
+    }
+    match spec.biomes {
+        .None => {},
+        .Uniform { .. } => { sf = sf | MCS1_SEC_HAS_BIOMES | MCS1_SEC_UNIFORM_BIOME },
+        .Quarts { .. } => { sf = sf | MCS1_SEC_HAS_BIOMES },
+    }
+    Mcs1ResolvedSec { mode, sec_flags: sf, sky_fill, block_fill, palette_len: pal_len }
+}
+
+/// Validates an entire `MCS1` v1 snapshot plan and returns its exact encoded byte length without
+/// allocating or requiring an output buffer.
+///
+/// Enforces the same invariants as `wire.mcs1_validate` and `Mcs1Reader.open` (header validity,
+/// `section_count <= 256`, strictly ascending `sy >= hdr.min_section_y`, overflow-safe slice
+/// bounds, every `Paletted` index `< palette_len`, light fills `<= 15`, and total size
+/// `<= wire.MCS1_MAX_SNAPSHOT_BYTES`).
+@budget(max_heap_allocs: 0)
+pub fn mcs1_measure(
+    hdr: Mcs1Header,
+    sections: [Mcs1SectionSpec],
+    words: [u32],
+    indices: [u16],
+    light_bytes: [u8],
+) -> Result<u64, Mcs1WriteError> {
+    if hdr.section_count > MCS1_MAX_SECTIONS || hdr.section_count.to_u64() != sections.len() {
+        return .Err(.SectionCountMismatch)
+    }
+    let hdr_probe: [u8; 32] = [0u8; 32]
+    if hdr.version != MCS1_VERSION
+        || !wire.mcs1_write_header(
+            mut hdr_probe,
+            hdr.flags,
+            hdr.dim,
+            hdr.cx,
+            hdr.cz,
+            hdr.min_section_y,
+            hdr.section_count,
+            hdr.status,
+            hdr.accuracy,
+            hdr.generation,
+        )
+    {
+        return .Err(.InvalidHeader)
+    }
+    let total: u64 = MCS1_HEADER_BYTES
+    let prev_sy: i16 = 0i16
+    let si: u64 = 0u64
+    while si < sections.len() {
+        let spec: Mcs1SectionSpec = sections[si]
+        if si == 0u64 {
+            if spec.sy < hdr.min_section_y { return .Err(.InvalidSectionOrder) }
+        } else if spec.sy <= prev_sy {
+            return .Err(.InvalidSectionOrder)
+        }
+        prev_sy = spec.sy
+
+        let res: Mcs1ResolvedSec = mcs1_resolve_section_spec(spec)
+        if !wire.mcs1_palette_len_valid(res.mode, res.palette_len) {
+            return .Err(.InvalidPaletteLen)
+        }
+        let .Some(st_bytes) = wire.mcs1_mode_states_bytes(res.mode) else {
+            return .Err(.InvalidPaletteLen)
+        }
+        match spec.states {
+            .Uniform { .. } => {},
+            .Raw { words_off } => {
+                if !prim.has_range(words.len(), words_off, MCS1_SECTION_VOL) {
+                    return .Err(.StatesOutOfRange)
+                }
+            },
+            .Paletted { palette_off, palette_len, indices_off } => {
+                if !prim.has_range(words.len(), palette_off, palette_len.to_u64()) {
+                    return .Err(.PaletteOutOfRange)
+                }
+                if !prim.has_range(indices.len(), indices_off, MCS1_SECTION_VOL) {
+                    return .Err(.StatesOutOfRange)
+                }
+                let k: u64 = 0u64
+                while k < MCS1_SECTION_VOL {
+                    if indices[indices_off + k] >= palette_len {
+                        return .Err(.PaletteIndexOutOfRange)
+                    }
+                    k += 1u64
+                }
+            },
+        }
+        let light_len: u64 = 0u64
+        match spec.sky_light {
+            .Fill { level } => {
+                if level > wire.MCS1_MAX_LIGHT_FILL { return .Err(.InvalidLight) }
+            },
+            .Nibbles { bytes_off } => {
+                if !prim.has_range(light_bytes.len(), bytes_off, MCS1_LIGHT_BYTES) {
+                    return .Err(.InvalidLight)
+                }
+                light_len += MCS1_LIGHT_BYTES
+            },
+        }
+        match spec.block_light {
+            .Fill { level } => {
+                if level > wire.MCS1_MAX_LIGHT_FILL { return .Err(.InvalidLight) }
+            },
+            .Nibbles { bytes_off } => {
+                if !prim.has_range(light_bytes.len(), bytes_off, MCS1_LIGHT_BYTES) {
+                    return .Err(.InvalidLight)
+                }
+                light_len += MCS1_LIGHT_BYTES
+            },
+        }
+        if spec.biomes is .Quarts { words_off } {
+            if !prim.has_range(words.len(), words_off, MCS1_BIOME_COUNT) {
+                return .Err(.BiomesOutOfRange)
+            }
+        }
+        let sec_bytes: u64 = MCS1_SECTION_HEADER_BYTES
+            + res.palette_len.to_u64() * 4u64
+            + st_bytes
+            + light_len
+            + wire.mcs1_biomes_bytes(res.sec_flags)
+        if sec_bytes > wire.MCS1_MAX_SNAPSHOT_BYTES - total {
+            return .Err(.SnapshotTooLarge)
+        }
+        total += sec_bytes
+        si += 1u64
+    }
+    .Ok(total)
+}
+
+/// Validates and encodes a complete `MCS1` v1 snapshot into `out[0..len]` with zero heap allocations.
+///
+/// Runs `mcs1_measure` and checks `out.len() >= len` before modifying any byte of `out`. On
+/// success, leaves `out[len..]` untouched and returns `.Ok(len)`; pass `out[0..len]` to
+/// `Mcs1Reader.open` or `wire.mcs1_validate`.
+@budget(max_heap_allocs: 0)
+pub fn mcs1_encode_into(
+    mut out: [u8],
+    hdr: Mcs1Header,
+    sections: [Mcs1SectionSpec],
+    words: [u32],
+    indices: [u16],
+    light_bytes: [u8],
+) -> Result<u64, Mcs1WriteError> {
+    let need: u64 = match mcs1_measure(hdr, sections, words, indices, light_bytes) {
+        .Ok(n) => n,
+        .Err(e) => return .Err(e),
+    }
+    if out.len() < need {
+        return .Err(.OutputTooSmall)
+    }
+    let _ = wire.mcs1_write_header(
+        mut out,
+        hdr.flags,
+        hdr.dim,
+        hdr.cx,
+        hdr.cz,
+        hdr.min_section_y,
+        hdr.section_count,
+        hdr.status,
+        hdr.accuracy,
+        hdr.generation,
+    )
+    let pos: u64 = MCS1_HEADER_BYTES
+    let si: u64 = 0u64
+    while si < sections.len() {
+        let spec: Mcs1SectionSpec = sections[si]
+        let res: Mcs1ResolvedSec = mcs1_resolve_section_spec(spec)
+        let _ = wire.mcs1_write_section_header(
+            mut out[pos..(pos + MCS1_SECTION_HEADER_BYTES)],
+            spec.sy,
+            res.mode,
+            res.sec_flags,
+            res.sky_fill,
+            res.block_fill,
+            res.palette_len,
+        )
+        pos += MCS1_SECTION_HEADER_BYTES
+        match spec.states {
+            .Uniform { state } => {
+                pos = wire.mcs1_sink_u32_le(mut out, pos, state)
+            },
+            .Raw { words_off } => {
+                pos = wire.mcs1_sink_u32_slice_le(mut out, pos, words[words_off..(words_off + MCS1_SECTION_VOL)])
+            },
+            .Paletted { palette_off, palette_len, indices_off } => {
+                pos = wire.mcs1_sink_u32_slice_le(mut out, pos, words[palette_off..(palette_off + palette_len.to_u64())])
+                if res.mode == MCS1_MODE_PAL4 {
+                    let j: u64 = 0u64
+                    while j < wire.MCS1_PAL4_STATE_BYTES {
+                        let base: u64 = indices_off + (j << 1u64)
+                        let lo: u8 = (indices[base] & 0x0Fu16).to_u8()
+                        let hi: u8 = (indices[base + 1u64] & 0x0Fu16).to_u8()
+                        out[pos + j] = lo | (hi << 4u8)
+                        j += 1u64
+                    }
+                    pos += wire.MCS1_PAL4_STATE_BYTES
+                } else if res.mode == MCS1_MODE_PAL8 {
+                    let j: u64 = 0u64
+                    while j < wire.MCS1_PAL8_STATE_BYTES {
+                        out[pos + j] = indices[indices_off + j].to_u8()
+                        j += 1u64
+                    }
+                    pos += wire.MCS1_PAL8_STATE_BYTES
+                } else {
+                    let j: u64 = 0u64
+                    while j < MCS1_SECTION_VOL {
+                        wire.put_u16_le(mut out, pos + (j << 1u64), indices[indices_off + j])
+                        j += 1u64
+                    }
+                    pos += wire.MCS1_PAL16_STATE_BYTES
+                }
+            },
+        }
+        if spec.sky_light is .Nibbles { bytes_off } {
+            pos = wire.mcs1_sink_bytes(mut out, pos, light_bytes[bytes_off..(bytes_off + MCS1_LIGHT_BYTES)])
+        }
+        if spec.block_light is .Nibbles { bytes_off } {
+            pos = wire.mcs1_sink_bytes(mut out, pos, light_bytes[bytes_off..(bytes_off + MCS1_LIGHT_BYTES)])
+        }
+        match spec.biomes {
+            .None => {},
+            .Uniform { biome_id } => {
+                pos = wire.mcs1_sink_u32_le(mut out, pos, biome_id)
+            },
+            .Quarts { words_off } => {
+                pos = wire.mcs1_sink_u32_slice_le(mut out, pos, words[words_off..(words_off + MCS1_BIOME_COUNT)])
+            },
+        }
+        si += 1u64
+    }
+    .Ok(pos)
+}

@@ -1187,3 +1187,160 @@ test "issue_2099_sim_reserve_event_journals_zero_alloc_block_writes" {
     })
     sim_close(move s)
 }
+
+priv fn i2862_hdr(count: u16, min_sy: i16) -> Mcs1Header {
+    Mcs1Header {
+        version: MCS1_VERSION,
+        flags: MCS1_FLAG_PREVIEW_ONLY | MCS1_FLAG_HAS_MOD_PREVIEW,
+        dim: 0i32,
+        cx: 3i32,
+        cz: -5i32,
+        min_section_y: min_sy,
+        section_count: count,
+        status: 5u8,
+        accuracy: MCS1_ACCURACY_TERRAIN_NO_FEATURES,
+        generation: 0u32,
+    }
+}
+
+priv fn i2862_air(sy: i16) -> Mcs1SectionSpec {
+    Mcs1SectionSpec {
+        sy,
+        states: .Uniform { state: 0u32 },
+        sky_light: .Fill { level: 0u8 },
+        block_light: .Fill { level: 0u8 },
+        biomes: .None,
+    }
+}
+
+test "issue_2862_mcs1_writer_round_trip_all_modes_light_and_biomes" {
+    // Shared words buffer: 0..300 palette, 300..364 quart biomes, 364..4460 raw states.
+    let words: Vec<u32> = Vec.filled<u32>(4460u64, 0u32)
+    let wi: u64 = 0u64
+    while wi < 300u64 { words[wi] = (1000u64 + wi).to_u32(); wi += 1u64 }
+    let bi: u64 = 0u64
+    while bi < 64u64 { words[300u64 + bi] = (50u64 + bi).to_u32(); bi += 1u64 }
+    let ri: u64 = 0u64
+    while ri < 4096u64 { words[364u64 + ri] = (9000u64 + ri).to_u32(); ri += 1u64 }
+
+    let idxs: Vec<u16> = Vec.filled<u16>(4096u64 * 3u64, 0u16)
+    // PAL4 (len 16): even=3, odd=15 at end.
+    idxs[4094u64] = 3u16
+    idxs[4095u64] = 15u16
+    // PAL8 (len 17): last = 16.
+    idxs[4096u64 + 4095u64] = 16u16
+    // PAL16 (len 257): last = 256.
+    idxs[8192u64 + 4095u64] = 256u16
+
+    let lights: Vec<u8> = Vec.filled<u8>(4096u64, 0u8)
+    lights[0u64] = 0xA5u8 // sky: v0=5, v1=10
+    lights[2048u64 + 2047u64] = 0xE2u8 // block: v4094=2, v4095=14
+
+    let secs: [Mcs1SectionSpec; 5] = [
+        Mcs1SectionSpec { sy: -4i16, states: .Uniform { state: 77u32 }, sky_light: .Fill { level: 15u8 }, block_light: .Fill { level: 1u8 }, biomes: .None },
+        Mcs1SectionSpec { sy: -3i16, states: .Paletted { palette_off: 0u64, palette_len: 16u16, indices_off: 0u64 }, sky_light: .Nibbles { bytes_off: 0u64 }, block_light: .Fill { level: 0u8 }, biomes: .Uniform { biome_id: 42u32 } },
+        Mcs1SectionSpec { sy: 0i16, states: .Paletted { palette_off: 0u64, palette_len: 17u16, indices_off: 4096u64 }, sky_light: .Fill { level: 0u8 }, block_light: .Nibbles { bytes_off: 2048u64 }, biomes: .Quarts { words_off: 300u64 } },
+        Mcs1SectionSpec { sy: 5i16, states: .Paletted { palette_off: 0u64, palette_len: 257u16, indices_off: 8192u64 }, sky_light: .Fill { level: 0u8 }, block_light: .Fill { level: 0u8 }, biomes: .None },
+        Mcs1SectionSpec { sy: 19i16, states: .Raw { words_off: 364u64 }, sky_light: .Fill { level: 7u8 }, block_light: .Fill { level: 3u8 }, biomes: .Uniform { biome_id: 9u32 } },
+    ]
+    let hdr: Mcs1Header = i2862_hdr(5u16, -4i16)
+    let .Ok(need) = mcs1_measure(hdr, secs, words.view_of(), idxs.view_of(), lights.view_of()) else { assert false; return }
+    let out: Vec<u8> = Vec.filled<u8>(need + 8u64, 0xA9u8)
+    let .Ok(written) = mcs1_encode_into(mut out.view_of_mut(), hdr, secs, words.view_of(), idxs.view_of(), lights.view_of()) else { assert false; return }
+    assert written == need
+    let ti: u64 = need
+    while ti < need + 8u64 { assert out[ti] == 0xA9u8; ti += 1u64 }
+
+    let pkt: [u8] = out.view_of()[0u64..need]
+    assert wire.mcs1_validate(pkt)
+    let .Ok(r) = Mcs1Reader.open(pkt) else { assert false; return }
+    let .Some(s0) = r.find_section(pkt, -4i16) else { assert false; return }
+    assert s0.is_uniform() && s0.state_at_idx(pkt, 0u32) == .Some(77u32) && s0.sky_light_at_idx(pkt, 0u32) == 15u8 && !s0.has_biomes()
+    let .Some(s1) = r.find_section(pkt, -3i16) else { assert false; return }
+    assert s1.mode == MCS1_MODE_PAL4 && s1.state_at_idx(pkt, 4094u32) == .Some(1003u32) && s1.state_at_idx(pkt, 4095u32) == .Some(1015u32)
+    assert s1.sky_light_at_idx(pkt, 0u32) == 5u8 && s1.sky_light_at_idx(pkt, 1u32) == 10u8 && s1.biome_at_quart_idx(pkt, 63u32) == .Some(42u32)
+    let .Some(s2) = r.find_section(pkt, 0i16) else { assert false; return }
+    assert s2.mode == MCS1_MODE_PAL8 && s2.state_at_idx(pkt, 4095u32) == .Some(1016u32)
+    assert s2.block_light_at_idx(pkt, 4094u32) == 2u8 && s2.block_light_at_idx(pkt, 4095u32) == 14u8 && s2.biome_at_quart_idx(pkt, 63u32) == .Some(113u32)
+    let .Some(s3) = r.find_section(pkt, 5i16) else { assert false; return }
+    assert s3.mode == MCS1_MODE_PAL16 && s3.state_at_idx(pkt, 4095u32) == .Some(1256u32)
+    let .Some(s4) = r.find_section(pkt, 19i16) else { assert false; return }
+    assert s4.mode == MCS1_MODE_RAW_U32 && s4.state_at_idx(pkt, 4095u32) == .Some(13095u32) && s4.biome_at_quart_idx(pkt, 0u32) == .Some(9u32)
+}
+
+test "issue_2862_mcs1_writer_errors_never_mutate_out_and_section_limits" {
+    let h: Mcs1Header = i2862_hdr(2u16, -4i16)
+    let plan: [Mcs1SectionSpec; 2] = [i2862_air(-4i16), i2862_air(19i16)]
+    let pal: [u32; 2] = [141u32, 54u32]
+    let idx: [u16; 4096] = [0u16; 4096]
+    plan[1u64].states = .Paletted { palette_off: 0u64, palette_len: 2u16, indices_off: 0u64 }
+    let .Ok(need) = mcs1_measure(h, plan, pal, idx, []) else { assert false; return }
+    assert need == 2108u64
+
+    let dst: [u8; 2120] = [0xC7u8; 2120]
+    let orig: [u8; 2120] = dst
+    // Short output (0 and need - 1) and OOB last palette index leave dst untouched.
+    assert mcs1_encode_into(mut dst[0u64..0u64], h, plan, pal, idx, []) == .Err(.OutputTooSmall)
+    assert mcs1_encode_into(mut dst[0u64..(need - 1u64)], h, plan, pal, idx, []) == .Err(.OutputTooSmall)
+    idx[4095u64] = 2u16
+    assert mcs1_encode_into(mut dst, h, plan, pal, idx, []) == .Err(.PaletteIndexOutOfRange)
+    idx[4095u64] = 0u16
+
+    // Header, count, order, palette len, u64::MAX offsets, light, and biome errors.
+    let bad_off: u64 = std.u64.MAX
+    assert mcs1_encode_into(mut dst, Mcs1Header { version: 0u16, ..h }, plan, pal, idx, []) == .Err(.InvalidHeader)
+    assert mcs1_encode_into(mut dst, Mcs1Header { flags: 0x8000u16, ..h }, plan, pal, idx, []) == .Err(.InvalidHeader)
+    assert mcs1_encode_into(mut dst, Mcs1Header { accuracy: 5u8, ..h }, plan, pal, idx, []) == .Err(.InvalidHeader)
+    assert mcs1_encode_into(mut dst, Mcs1Header { section_count: 1u16, ..h }, plan, pal, idx, []) == .Err(.SectionCountMismatch)
+
+    plan[1u64] = i2862_air(-4i16)
+    assert mcs1_encode_into(mut dst, h, plan, [], [], []) == .Err(.InvalidSectionOrder)
+    plan[0u64] = i2862_air(-5i16)
+    assert mcs1_encode_into(mut dst, h, plan, [], [], []) == .Err(.InvalidSectionOrder)
+    plan[0u64] = i2862_air(-4i16)
+    plan[1u64] = i2862_air(5i16)
+
+    for bad_len in [0u16, 4097u16, 65535u16] {
+        plan[1u64].states = .Paletted { palette_off: 0u64, palette_len: bad_len, indices_off: 0u64 }
+        assert mcs1_encode_into(mut dst, h, plan, pal, idx, []) == .Err(.InvalidPaletteLen)
+    }
+    plan[1u64].states = .Paletted { palette_off: bad_off, palette_len: 1u16, indices_off: 0u64 }
+    assert mcs1_encode_into(mut dst, h, plan, pal, idx, []) == .Err(.PaletteOutOfRange)
+    plan[1u64].states = .Paletted { palette_off: 0u64, palette_len: 1u16, indices_off: bad_off }
+    assert mcs1_encode_into(mut dst, h, plan, pal, idx, []) == .Err(.StatesOutOfRange)
+    plan[1u64].states = .Raw { words_off: bad_off }
+    assert mcs1_encode_into(mut dst, h, plan, pal, idx, []) == .Err(.StatesOutOfRange)
+
+    plan[1u64] = i2862_air(5i16)
+    plan[1u64].sky_light = .Fill { level: 16u8 }
+    assert mcs1_encode_into(mut dst, h, plan, [], [], []) == .Err(.InvalidLight)
+    plan[1u64].sky_light = .Nibbles { bytes_off: bad_off }
+    assert mcs1_encode_into(mut dst, h, plan, [], [], []) == .Err(.InvalidLight)
+    plan[1u64] = i2862_air(5i16)
+    plan[1u64].block_light = .Fill { level: 16u8 }
+    assert mcs1_encode_into(mut dst, h, plan, [], [], []) == .Err(.InvalidLight)
+    plan[1u64] = i2862_air(5i16)
+    plan[1u64].biomes = .Quarts { words_off: bad_off }
+    assert mcs1_encode_into(mut dst, h, plan, [], [], []) == .Err(.BiomesOutOfRange)
+    assert dst == orig
+
+    // 0, 256 (ending at i16::MAX = 32767), and 257 sections.
+    let h0: Mcs1Header = i2862_hdr(0u16, -4i16)
+    let out0: [u8; 32] = [0u8; 32]
+    assert mcs1_encode_into(mut out0, h0, [], [], [], []) == .Ok(32u64)
+    assert Mcs1Reader.open(out0) is .Ok(_)
+
+    let max_plan: [Mcs1SectionSpec; 256] = [i2862_air(0i16); 256]
+    let j: u64 = 0u64
+    while j < 256u64 {
+        max_plan[j].sy = (32512u64 + j).to_i16()
+        j += 1u64
+    }
+    let out_max: [u8; 3104] = [0u8; 3104]
+    assert mcs1_encode_into(mut out_max, i2862_hdr(256u16, 32512i16), max_plan, [], [], []) == .Ok(3104u64)
+    let .Ok(rm) = Mcs1Reader.open(out_max) else { assert false; return }
+    assert rm.find_section(out_max, 32767i16) is .Some(_)
+
+    let too_many: [Mcs1SectionSpec; 257] = [i2862_air(0i16); 257]
+    assert mcs1_measure(i2862_hdr(257u16, 0i16), too_many, [], [], []) == .Err(.SectionCountMismatch)
+}
