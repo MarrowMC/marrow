@@ -6748,3 +6748,27 @@ test "issue_2452_sim_audio_streams_require_svc_bit_audio" {
         assert Audio.stream_queued(id) == 0u32
     }
 }
+
+test "issue_2508_sim_measure_text_newlines_cr_bold_space_and_rich" {
+    let s = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        assert Ui.measure_text("1234", 0u8, 1.0f32, 0u8) == 24.0f32
+        assert Ui.measure_text("1234\n1234", 0u8, 1.0f32, 0u8) == 24.0f32
+        assert Ui.measure_text("1234\r\n1234", 0u8, 1.0f32, 0u8) == 24.0f32
+        assert Ui.measure_text("12\n12345\n1", 0u8, 1.0f32, 0u8) == 30.0f32
+        assert Ui.measure_text("1234\n", 0u8, 1.0f32, 0u8) == 24.0f32
+        assert Ui.measure_text("1234\n1234", 0u8, 1.0f32, GLYPH_FLAG_BOLD) == 28.0f32
+        assert Ui.measure_text("1234\n1234", 0u8, 2.0f32, GLYPH_FLAG_BOLD) == 56.0f32
+        // Spaces are not widened by bold, matching ui.measure_text_styled_ctx.
+        assert Ui.measure_text("   ", 0u8, 1.0f32, GLYPH_FLAG_BOLD)
+            == Ui.measure_text("   ", 0u8, 1.0f32, 0u8)
+        // Inline rich bold transitions (section-l sets bold; section-r, color, and hex reset it).
+        assert Ui.measure_text("\u{00A7}l1234\u{00A7}r", 0u8, 1.0f32, GLYPH_FLAG_RICH) == 28.0f32
+        assert Ui.measure_text("\u{00A7}l12\u{00A7}a34", 0u8, 1.0f32, GLYPH_FLAG_RICH) == 26.0f32
+        assert Ui.measure_text("\u{00A7}l12\u{00A7}#FF00AA34", 0u8, 1.0f32, GLYPH_FLAG_RICH) == 26.0f32
+        assert Ui.measure_text("\u{00A7}l12\u{00A7}x\u{00A7}f\u{00A7}f\u{00A7}0\u{00A7}0\u{00A7}a\u{00A7}a34", 0u8, 1.0f32, GLYPH_FLAG_RICH) == 26.0f32
+        assert Ui.measure_text("\u{00A7}l12 34\u{00A7}r", 0u8, 1.0f32, GLYPH_FLAG_RICH) == 34.0f32
+        assert Ui.measure_text("\u{00A7}l12\n34", 0u8, 1.0f32, GLYPH_FLAG_RICH) == 14.0f32
+    }
+}

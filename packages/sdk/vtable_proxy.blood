@@ -2524,20 +2524,48 @@ priv fn safe_ui_scale(scale: f32) -> f32 {
     if std.f32.is_finite(scale) && scale > 0.0f32 { scale } else { 1.0f32 }
 }
 
+priv fn sim_is_legacy_hex_tail(raw: [u8], pos: u64, end: u64) -> bool {
+    if pos + 18u64 > end {
+        return false
+    }
+    let d: u64 = 0u64
+    while d < 6u64 {
+        let off: u64 = pos + d * 3u64
+        if raw[off] != 0xC2u8 || raw[off + 1u64] != 0xA7u8 || prim.hex_nibble(raw[off + 2u64]).is_none() {
+            return false
+        }
+        d += 1u64
+    }
+    true
+}
+
 priv fn sim_measure_line_px(raw: [u8], start: u64, end: u64, scale: f32, flags: u8) -> f32 {
     let s: f32 = safe_ui_scale(scale)
-    let adv: f32 = if (flags & GLYPH_FLAG_BOLD) != 0u8 { 7.0f32 } else { 6.0f32 }
+    let base_bold: bool = (flags & GLYPH_FLAG_BOLD) != 0u8
     let rich: bool = (flags & GLYPH_FLAG_RICH) != 0u8
-    let cols: u64 = 0u64
+    let span_bold: bool = false
+    let max_w: f32 = 0.0f32
+    let cur_w: f32 = 0.0f32
     let i: u64 = start
     while i < end {
         let b: u8 = raw[i]
-        if rich && b == 0xC2u8 && i + 1u64 < end && raw[i + 1u64] == 0xA7u8 {
+        if b == 10u8 {
+            if cur_w > max_w {
+                max_w = cur_w
+            }
+            cur_w = 0.0f32
+            i += 1u64
+        } else if b == 13u8 {
+            i += 1u64
+        } else if rich && b == 0xC2u8 && i + 1u64 < end && raw[i + 1u64] == 0xA7u8 {
             i += 2u64
             if i < end {
                 let code: u8 = raw[i]
                 i += 1u64
-                if code == '#' && i + 6u64 <= end {
+                if (code == 'x' || code == 'X') && sim_is_legacy_hex_tail(raw, i, end) {
+                    span_bold = false
+                    i += 18u64
+                } else if code == '#' && i + 6u64 <= end {
                     let all_hex: bool = true
                     let d: u64 = 0u64
                     while d < 6u64 {
@@ -2548,8 +2576,13 @@ priv fn sim_measure_line_px(raw: [u8], start: u64, end: u64, scale: f32, flags: 
                         d += 1u64
                     }
                     if all_hex {
+                        span_bold = false
                         i += 6u64
                     }
+                } else if code == 'l' || code == 'L' {
+                    span_bold = true
+                } else if code == 'r' || code == 'R' || prim.hex_nibble(code).is_some() {
+                    span_bold = false
                 } else {
                     while i < end && (raw[i] & 0xC0u8) == 0x80u8 {
                         i += 1u64
@@ -2557,14 +2590,18 @@ priv fn sim_measure_line_px(raw: [u8], start: u64, end: u64, scale: f32, flags: 
                 }
             }
         } else {
-            cols += 1u64
+            let is_bold: bool = (base_bold || span_bold) && b != ' '
+            cur_w += if is_bold { 7.0f32 } else { 6.0f32 }
             i += 1u64
             while i < end && (raw[i] & 0xC0u8) == 0x80u8 {
                 i += 1u64
             }
         }
     }
-    cols.to_f32() * adv * s
+    if cur_w > max_w {
+        max_w = cur_w
+    }
+    max_w * s
 }
 
 priv fn truncate_utf8_bytes(s: str, max_bytes: u32) -> str {
