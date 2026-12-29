@@ -80,6 +80,7 @@ public final class EventAndComponentTest {
         testInternBridgeLookupZeroMutationAndEdgeBounds();
         testInternBridgeGraceWindowEvictDeltaAndNoAlias();
         testDecodePatchSingleCopyIsolation();
+        testInternTransientHitSkipsRevalidationSafely();
 
         testPlayerInvSyncConstantsAndCapacity();
         testPlayerInvSyncSnapshotByteParityAndRoundTrip();
@@ -4255,6 +4256,68 @@ public final class EventAndComponentTest {
         check(empty != null && !empty.isRemoved() && empty.payload().length == 0, "decoded empty payload");
         check(gone != null && gone.isRemoved() && gone.payload().length == 0, "decoded removed tombstone");
         check(ComponentInternBridge.decodePatch(wire, 0, wire.length) == null, "mutated malformed wire rejected");
+    }
+
+    private static void testInternTransientHitSkipsRevalidationSafely() {
+        ComponentInternBridge bridge = new ComponentInternBridge(2, 1 << 20, null, 2);
+        byte[] patchA = ComponentInternBridge.encodePatchChecked(Arrays.asList(
+                ComponentEntry.present("marrow:alpha", new byte[] { 1, 2, 3, 4 }),
+                ComponentEntry.present("marrow:beta", new byte[] { 5, 6, 7, 8 })));
+        byte[] patchB = ComponentInternBridge.encodePatchChecked(Collections.singletonList(
+                ComponentEntry.present("marrow:gamma", new byte[] { 9 })));
+        byte[] patchC = ComponentInternBridge.encodePatchChecked(Collections.singletonList(
+                ComponentEntry.present("marrow:delta", new byte[] { 10 })));
+
+        // Pinned hit with non-zero slice offset preserves refCount and records clearEpoch.
+        int idA = bridge.internCanonical(patchA);
+        check(idA != ComponentInternBridge.META_ID_INVALID && bridge.refCount(idA) == 1, "pinned A");
+        byte[] padded = new byte[patchA.length + 11];
+        System.arraycopy(patchA, 0, padded, 5, patchA.length);
+        long[] epochOut = new long[] { -1L };
+        eq(bridge.internCanonicalTransientAtEpoch(padded, 5, patchA.length, epochOut), idA, "transient slice hit");
+        eq(epochOut[0], bridge.clearEpoch(), "epochOut populated on hit");
+        eq(bridge.refCount(idA), 1, "transient hit does not increment pinned refCount");
+        eq(bridge.size(), 1, "transient hit does not add entry");
+
+        // Owning hit on resident patch still increments refCount.
+        eq(bridge.internCanonical(patchA), idA, "owning hit returns same id");
+        eq(bridge.refCount(idA), 2, "owning hit increments refCount");
+        bridge.release(idA);
+        bridge.release(idA);
+        eq(bridge.refCount(idA), 0, "A unreferenced in grace");
+
+        // Advance one epoch, refresh A via transient hit, advance one more epoch: A must remain in grace.
+        bridge.advanceDrainEpoch();
+        eq(bridge.internCanonicalTransient(patchA), idA, "transient hit refreshes grace");
+        bridge.advanceDrainEpoch();
+        int idB = bridge.internCanonical(patchB);
+        check(idB != ComponentInternBridge.META_ID_INVALID, "B fills second slot");
+        eq(bridge.internCanonical(patchC), ComponentInternBridge.META_ID_INVALID,
+                "A still protected by refreshed grace window");
+        bridge.advanceDrainEpoch();
+        int idC = bridge.internCanonical(patchC);
+        check(idC != ComponentInternBridge.META_ID_INVALID, "A evictable after refreshed grace expires");
+
+        // Malformed inputs (bad range, bad magic, bad version, non-zero flags, corrupted key hash,
+        // truncated) still fail closed with META_ID_INVALID and do not mutate the bridge.
+        int sizeBefore = bridge.size();
+        eq(bridge.internCanonicalTransient(patchB, -1, 4), ComponentInternBridge.META_ID_INVALID, "neg off");
+        eq(bridge.internCanonicalTransient(patchB, 0, patchB.length + 1), ComponentInternBridge.META_ID_INVALID, "over len");
+        eq(bridge.internCanonicalTransient(patchB, 0, 8), ComponentInternBridge.META_ID_INVALID, "short header");
+        byte[] badMagic = Arrays.copyOf(patchB, patchB.length);
+        badMagic[0] ^= 1;
+        eq(bridge.internCanonicalTransient(badMagic), ComponentInternBridge.META_ID_INVALID, "bad magic");
+        byte[] badVer = Arrays.copyOf(patchB, patchB.length);
+        badVer[4] ^= 1;
+        eq(bridge.internCanonicalTransient(badVer), ComponentInternBridge.META_ID_INVALID, "bad version");
+        byte[] badFlags = Arrays.copyOf(patchB, patchB.length);
+        badFlags[6] = 1;
+        eq(bridge.internCanonicalTransient(badFlags), ComponentInternBridge.META_ID_INVALID, "bad flags");
+        byte[] badKeyHash = Arrays.copyOf(patchB, patchB.length);
+        badKeyHash[ComponentInternBridge.PATCH_HEADER_BYTES] ^= 1;
+        eq(bridge.internCanonicalTransient(badKeyHash), ComponentInternBridge.META_ID_INVALID, "bad key hash");
+        eq(bridge.internCanonicalTransient(patchB, 0, patchB.length - 1), ComponentInternBridge.META_ID_INVALID, "truncated");
+        eq(bridge.size(), sizeBefore, "malformed inputs do not insert");
     }
 
     // -----------------------------------------------------------------------

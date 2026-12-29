@@ -955,6 +955,18 @@ public final class ComponentInternBridge {
         return internCanonicalImpl(canonical, off, len, false, epochOut);
     }
 
+    private int hitExistingLocked(Entry existing, boolean retain, long[] epochOut) {
+        if (retain) {
+            retainLocked(existing);
+        } else if (existing.refCount == 0) {
+            refreshGraceLocked(existing);
+        }
+        if (epochOut != null) {
+            epochOut[0] = clearEpoch;
+        }
+        return existing.metaId;
+    }
+
     private int internCanonicalImpl(byte[] canonical, int off, int len, boolean retain, long[] epochOut) {
         if (canonical == null) {
             return META_ID_EMPTY;
@@ -968,23 +980,29 @@ public final class ComponentInternBridge {
         if (isEmptyCanonicalPatch(canonical, off, len)) {
             return META_ID_EMPTY;
         }
-        if (!isValidCanonicalPatch(canonical, off, len)) {
+        if (len < PATCH_HEADER_BYTES || len > MAX_PATCH_BYTES
+                || getI32Le(canonical, off) != PATCH_MAGIC
+                || getU16Le(canonical, off + 4) != PATCH_VERSION
+                || getU16Le(canonical, off + 6) != 0) {
             return META_ID_INVALID;
         }
+        // Every entry inserted into byContent passed isValidCanonicalPatch, and ByteSliceKey.equals
+        // verifies exact byte-for-byte equality, so a resident hit needs no full revalidation.
         long hash = xxh64(canonical, off, len, 0L);
         ByteSliceKey probe = new ByteSliceKey(canonical, off, len, hash);
         synchronized (lock) {
             Entry existing = byContent.get(probe);
             if (existing != null) {
-                if (retain) {
-                    retainLocked(existing);
-                } else if (existing.refCount == 0) {
-                    refreshGraceLocked(existing);
-                }
-                if (epochOut != null) {
-                    epochOut[0] = clearEpoch;
-                }
-                return existing.metaId;
+                return hitExistingLocked(existing, retain, epochOut);
+            }
+        }
+        if (!isValidCanonicalPatch(canonical, off, len)) {
+            return META_ID_INVALID;
+        }
+        synchronized (lock) {
+            Entry existing = byContent.get(probe);
+            if (existing != null) {
+                return hitExistingLocked(existing, retain, epochOut);
             }
             if (deltaSink != null && len > DELTA_MAX_PAYLOAD_BYTES) {
                 return META_ID_INVALID;
