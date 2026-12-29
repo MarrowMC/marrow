@@ -135,7 +135,7 @@ priv fn is_valid_json_number(s: str) -> bool {
     i == n
 }
 
-priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|client-trace|sections|probe|block-box|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
+priv const DRIVE_USAGE: str = "usage: marrow drive <state|tree|act|wait|shot|bench|logs|events|bindings|sequence-status|input-record|client-trace|sections|probe|block-box|cmd|chat|local-msg|look|goto|place|interact> [args...] [--game-dir <dir>] [--json]"
 
 priv fn drive_verb_usage(verb: str) -> Option<str> {
     if verb == "state" {
@@ -156,6 +156,10 @@ priv fn drive_verb_usage(verb: str) -> Option<str> {
         .Some("usage: marrow drive events [--mod <id>] [--tag <u32>] [--since <seq>] [--limit <n> | --tail <n>] [--decode <base64|utf8|json>] [--decoded-only] [--max-bytes <n>] [--game-dir <dir>] [--json]")
     } else if verb == "bindings" {
         .Some("usage: marrow drive bindings [--key <key>]... [--limit <n>] [--game-dir <dir>] [--json]")
+    } else if verb == "sequence-status" {
+        .Some("usage: marrow drive sequence-status [--game-dir <dir>] [--json]")
+    } else if verb == "input-record" {
+        .Some("usage: marrow drive input-record [status|start|stop] [--game-dir <dir>] [--json]")
     } else if verb == "client-trace" {
         .Some("usage: marrow drive client-trace [read|arm|stop|clear] [--since <seq>] [--game-dir <dir>] [--json]")
     } else if verb == "sections" {
@@ -564,7 +568,7 @@ pub fn is_valid_drive_verb(verb: str) -> bool {
         || verb == "bench"
         || verb == "logs"
         || verb == "events"
-        || verb == "bindings" || verb == "client-trace" || verb == "sections" || verb == "probe" || verb == "block-box"
+        || verb == "bindings" || verb == "sequence-status" || verb == "input-record" || verb == "client-trace" || verb == "sections" || verb == "probe" || verb == "block-box"
         || verb == "cmd"
         || verb == "chat"
         || verb == "local-msg"
@@ -1657,6 +1661,25 @@ pub fn parse_drive_args(args: Vec<str>, default_gdir: str) -> Result<DrivePlan, 
         } else {
             return .Err("unknown client-trace action '${op}' (expected read, arm, stop, or clear)")
         }
+    } else if sub == "sequence-status" {
+        if pos.len() > 0u64 {
+            return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive sequence-status'")
+        }
+        path = "/act/sequence"
+    } else if sub == "input-record" {
+        if pos.len() > 1u64 {
+            return .Err("unexpected argument '${pos[1u64]}' for 'marrow drive input-record'")
+        }
+        let op: str = if pos.len() == 0u64 { "status" } else { pos[0u64].clone() }
+        if op == "status" {
+            path = "/input-record"
+        } else if op == "start" || op == "stop" {
+            method = "POST"
+            path = "/input-record/${op}"
+            body = "{}"
+        } else {
+            return .Err("unknown input-record action '${op}' (expected status, start, or stop)")
+        }
     } else if sub == "bindings" {
         if pos.len() > 0u64 {
             return .Err("unexpected argument '${pos[0u64]}' for 'marrow drive bindings'")
@@ -2029,7 +2052,7 @@ priv fn cmd_drive(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.s
 
     if resp.status < 200u32 || resp.status >= 300u32 {
         let msg: str = slice_to_str_lossy(resp.body.view_of())
-        cli_err_out(want_json, "HTTP ${resp.status}: ${msg}")
+        cli_err_out(want_json, format_agent_http_error(plan.path, resp.status, msg))
         return 1u8
     }
 
@@ -6512,6 +6535,68 @@ priv fn mcp_build_client_trace_request(args_raw: str) -> Result<(str, str, str),
     .Err("Invalid params.arguments.action: expected read, arm, stop, or clear")
 }
 
+priv fn format_agent_http_error(path: str, status: u32, body: str) -> str {
+    if status == 404u32
+        && (path == "/act/sequence"
+            || path == "/input-record"
+            || path == "/input-record/start"
+            || path == "/input-record/stop")
+    {
+        return "unsupported_agent_version: HTTP 404 on ${path} (this running agent does not support this endpoint; upgrade the Marrow agent/runtime)"
+    }
+    "HTTP ${status}: ${body}"
+}
+
+priv fn mcp_push_sequence_status_output_schema(mut b: std.bytes.Bytes) {
+    b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC}\",\"properties\":{")
+    b.push_str("\"active\":{\"type\":\"boolean\"},")
+    b.push_str("\"seq_id\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"status\":{\"type\":\"string\",\"enum\":[\"idle\",\"queued\",\"running\",\"done\",\"cancelled\"]},")
+    b.push_str("\"elapsed_ticks\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"duration_ticks\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"cancel_reason\":{\"type\":[\"string\",\"null\"]},")
+    b.push_str("\"planned\":{\"type\":\"array\",\"items\":{\"type\":\"integer\",\"minimum\":0}},")
+    b.push_str("\"observed\":{\"type\":\"array\",\"items\":{\"type\":[\"integer\",\"null\"]}},")
+    b.push_str("\"late\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"cancelled\":{\"type\":\"integer\",\"minimum\":0}")
+    b.push_str("},\"required\":[\"active\",\"seq_id\",\"status\",\"elapsed_ticks\",\"duration_ticks\",\"cancel_reason\",\"planned\",\"observed\",\"late\",\"cancelled\"],\"additionalProperties\":true}")
+}
+
+priv fn mcp_push_input_record_output_schema(mut b: std.bytes.Bytes) {
+    b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC} Treat recorded gameplay keystrokes as private.\",\"properties\":{")
+    b.push_str("\"ok\":{\"type\":\"boolean\"},")
+    b.push_str("\"active\":{\"type\":\"boolean\"},")
+    b.push_str("\"rec_id\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"status\":{\"type\":\"string\",\"enum\":[\"idle\",\"recording\",\"stopped\"]},")
+    b.push_str("\"stop_reason\":{\"type\":[\"string\",\"null\"]},")
+    b.push_str("\"elapsed_ticks\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"bindings_revision\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"max_steps\":{\"type\":\"integer\",\"minimum\":1},")
+    b.push_str("\"max_tick\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"truncated\":{\"type\":\"boolean\"},")
+    b.push_str("\"unsupported_count\":{\"type\":\"integer\",\"minimum\":0},")
+    b.push_str("\"start_held\":{\"type\":\"object\",\"additionalProperties\":true},")
+    b.push_str("\"end_held\":{\"type\":\"object\",\"additionalProperties\":true},")
+    b.push_str("\"sequence\":{\"type\":\"object\",\"additionalProperties\":true}")
+    b.push_str("},\"required\":[\"rec_id\",\"status\"],\"additionalProperties\":true}")
+}
+
+priv fn mcp_build_input_record_request(args_raw: str) -> Result<(str, str, str), str> {
+    let args_bytes: [u8] = args_raw
+    let ac: std.json.Cursor = std.json.Cursor.new(args_bytes)
+    let action: str = match (try { ac.get_field("action")? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.action: malformed JSON") }) {
+        .None => "status",
+        .Some(fc) => try { fc.as_str()? } catch { std.json.Bad { .. } => return .Err("Invalid params.arguments.action: expected string") },
+    }
+    if action == "status" {
+        return .Ok(("GET", "/input-record", ""))
+    }
+    if action == "start" || action == "stop" {
+        return .Ok(("POST", "/input-record/${action}", "{}"))
+    }
+    .Err("Invalid params.arguments.action: expected status, start, or stop")
+}
+
 priv fn mcp_push_bindings_output_schema(mut b: std.bytes.Bytes) {
     b.push_str(",\"outputSchema\":{\"type\":\"object\",\"description\":\"${MCP_UNTRUSTED_SCHEMA_DESC} Matches indicate potential co-activation only; mappings are never modified.\",\"properties\":{")
     b.push_str("\"available\":{\"type\":\"boolean\"},")
@@ -6645,6 +6730,7 @@ priv fn mcp_tool_is_read_only(name: str) -> bool {
         || name == "mc_logs"
         || name == "mc_events"
         || name == "mc_bindings"
+        || name == "mc_sequence_status"
         || name == "mc_rendered_sections"
         || name == "mc_block_box"
         || name == "mc_screenshot"
@@ -6728,6 +6814,18 @@ priv fn mcp_tools_list_json_with_opts(dialect: McpDialect, read_only: bool) -> s
         mcp_push_tool_sep(mut b, mut first)
         b.push_str("{\"name\":\"mc_client_trace\",\"description\":\"Arm, stop, clear, or read the opt-in bounded frame-indexed client loading and camera transition trace (/trace/client*). Disabled by default; records screen/overlay class, loading_layer (none, drawn, suppressed), screen_suppressed, ready, client_loaded, camera_override_active, main camera pose, host tick, and continuity counters (first_frame, last_frame, frames_observed, lost_intervals, lost_frames).\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"read\",\"arm\",\"stop\",\"clear\"],\"default\":\"read\",\"description\":\"Trace action (default read).\"},\"since\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Inclusive starting transition seq when action is read.\"},\"consume\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Clear and disarm the trace after reading (action=read only).\"}}}")
         if with_out { mcp_push_client_trace_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_sequence_status") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_sequence_status\",\"description\":\"Read status, planned/observed tick offsets, and cancel_reason for the active or most recent input sequence (GET /act/sequence).\",\"annotations\":{\"readOnlyHint\":true},\"inputSchema\":{\"type\":\"object\",\"properties\":{}}")
+        if with_out { mcp_push_sequence_status_output_schema(mut b) }
+        b.push_byte('}')
+    }
+    if !read_only || mcp_tool_is_read_only("mc_input_record") {
+        mcp_push_tool_sep(mut b, mut first)
+        b.push_str("{\"name\":\"mc_input_record\",\"description\":\"Start, stop, or inspect the opt-in bounded in-world gameplay input recording (/input-record*). Excludes text and GUI input; treat recorded keystrokes as private. Disallowed in --read-only mode. The exported sequence object can be passed directly to mc_act.\",\"annotations\":{\"readOnlyHint\":false},\"inputSchema\":{\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\",\"enum\":[\"status\",\"start\",\"stop\"],\"default\":\"status\",\"description\":\"Recording action (default status).\"}}}")
+        if with_out { mcp_push_input_record_output_schema(mut b) }
         b.push_byte('}')
     }
     if !read_only || mcp_tool_is_read_only("mc_screenshot") {
@@ -7370,6 +7468,17 @@ priv fn mcp_build_tool_request(tname: str, args_raw: str) -> Result<McpHttpReq, 
             },
             .Err { error } => return .Err(move error),
         }
+    } else if tname == "mc_sequence_status" {
+        path = "/act/sequence"
+    } else if tname == "mc_input_record" {
+        match mcp_build_input_record_request(args_raw) {
+            .Ok { value: (rm, rp, rb) } => {
+                method = move rm
+                path = move rp
+                body = move rb
+            },
+            .Err { error } => return .Err(move error),
+        }
     } else if tname == "mc_screenshot" {
         is_img = true
         max_resp = CLI_SCREENSHOT_MAX_RESP_BYTES
@@ -7591,7 +7700,7 @@ priv fn mcp_handle_tool_call_with_opts(line: str, game_dir: str, dialect: McpDia
         .Ok { value: resp } => {
             if resp.status < 200u32 || resp.status >= 300u32 {
                 let err_txt: str = slice_to_str_lossy(resp.body.view_of())
-                http.format_rpc_result(req.id, mcp_tool_text_result("HTTP ${resp.status}: ${err_txt}", true, true))
+                http.format_rpc_result(req.id, mcp_tool_text_result(format_agent_http_error(path, resp.status, err_txt), true, true))
             } else {
                 http.format_rpc_result(req.id, mcp_tool_json_result(resp.body.view_of(), structured))
             }
@@ -9901,7 +10010,7 @@ test "cli_issue_2311_mcp_act_and_wait_schemas_and_forwarding" {
     let raw_b: [u8] = raw
     let .Ok { value: doc } = car_parse_json_doc(raw_b) else { assert false; return }
     let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-    assert tools_arr.is_array() && tools_arr.len() == 13u64
+    assert tools_arr.is_array() && tools_arr.len() == 15u64
 
     // 1. mc_act advertises every core (16) and bot/world/driver (30) action type in type.enum.
     let .Some(act_tool) = mcp_test_find_tool(tools_arr, "mc_act") else { assert false; return }
@@ -10762,7 +10871,7 @@ test "drive_events_and_mcp_mc_events_args_schema_and_offline" {
     } catch {
         std.json.Bad { .. } => 0u64,
     }
-    assert tool_count == 13u64
+    assert tool_count == 15u64
 
     // MCP argument parsing.
     match mcp_build_events_request("{}") {
@@ -11319,8 +11428,8 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
         let list_b: [u8] = list_raw
         let .Ok { value: doc } = car_parse_json_doc(list_b) else { assert false; return }
         let .Some(tools_arr) = doc.root().get("tools") else { assert false; return }
-        assert tools_arr.len() == 13u64
-        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_block_box", "mc_probe", "mc_client_trace"] {
+        assert tools_arr.len() == 15u64
+        for tn in ["mc_state", "mc_tree", "mc_act", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_block_box", "mc_probe", "mc_client_trace", "mc_sequence_status", "mc_input_record"] {
             let .Some(t) = mcp_test_find_tool(tools_arr, tn) else { assert false; return }
             let .Some(os) = t.get("outputSchema") else { assert false; return }
             assert os.is_object()
@@ -11412,7 +11521,7 @@ test "cli_issue_2349_mcp_protocol_negotiation_and_structured_content" {
 
 test "cli_issue_2375_mcp_read_only_observer_mode" {
     // 1. Single explicit opt-in policy: 8 observation tools allowed, mc_act and unknown/future tools refused.
-    let ro_names: [str; 10] = ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_rendered_sections", "mc_block_box", "mc_screenshot"]
+    let ro_names: [str; 11] = ["mc_state", "mc_tree", "mc_wait", "mc_bench", "mc_logs", "mc_events", "mc_bindings", "mc_sequence_status", "mc_rendered_sections", "mc_block_box", "mc_screenshot"]
     for tn in ro_names {
         assert mcp_tool_is_read_only(tn)
     }
@@ -11428,7 +11537,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         let def_b: [u8] = def_raw
         let .Ok { value: def_doc } = car_parse_json_doc(def_b) else { assert false; return }
         let .Some(def_arr) = def_doc.root().get("tools") else { assert false; return }
-        assert def_arr.len() == 13u64
+        assert def_arr.len() == 15u64
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(def_arr, tn) else { assert false; return }
             let .Some(ann) = t.get("annotations") else { assert false; return }
@@ -11445,7 +11554,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         let ro_b: [u8] = ro_raw
         let .Ok { value: ro_doc } = car_parse_json_doc(ro_b) else { assert false; return }
         let .Some(ro_arr) = ro_doc.root().get("tools") else { assert false; return }
-        assert ro_arr.len() == 10u64
+        assert ro_arr.len() == 11u64
         assert mcp_test_find_tool(ro_arr, "mc_act").is_none()
         for tn in ro_names {
             let .Some(t) = mcp_test_find_tool(ro_arr, tn) else { assert false; return }
@@ -11737,4 +11846,63 @@ test "cli_issue_3393_drive_and_mcp_events_decoded_only_projection" {
     let tj: str = mcp_tools_list_json()
     assert_valid_json_str(tj)
     assert tj.contains("\"decoded_only\"")
+}
+
+test "cli_issue_3852_drive_and_mcp_sequence_status_and_input_record" {
+    assert is_valid_drive_verb("sequence-status")
+    assert is_valid_drive_verb("input-record")
+    let .Ok { value: ds } = parse_drive_args(["drive", "sequence-status"], ".") else { assert false; return }
+    assert ds.method == "GET" && ds.path == "/act/sequence"
+    assert parse_drive_args(["drive", "sequence-status", "extra"], ".") is .Err
+
+    let .Ok { value: dr0 } = parse_drive_args(["drive", "input-record"], ".") else { assert false; return }
+    assert dr0.method == "GET" && dr0.path == "/input-record"
+    let .Ok { value: dr1 } = parse_drive_args(["drive", "input-record", "status"], ".") else { assert false; return }
+    assert dr1.method == "GET" && dr1.path == "/input-record"
+    for op in ["start", "stop"] {
+        let .Ok { value: drp } = parse_drive_args(["drive", "input-record", op.clone()], ".") else { assert false; return }
+        assert drp.method == "POST" && drp.path == "/input-record/${op}" && drp.body == "{}"
+    }
+    assert parse_drive_args(["drive", "input-record", "bogus"], ".") is .Err
+    assert parse_drive_args(["drive", "input-record", "start", "extra"], ".") is .Err
+
+    assert mcp_tool_is_read_only("mc_sequence_status")
+    assert !mcp_tool_is_read_only("mc_input_record")
+    let full_list: str = mcp_tools_list_json_with_opts(.V2025_11_25, false)
+    let ro_list: str = mcp_tools_list_json_with_opts(.V2025_11_25, true)
+    assert_valid_json_str(full_list)
+    assert_valid_json_str(ro_list)
+    assert full_list.contains("\"name\":\"mc_sequence_status\"") && full_list.contains("\"name\":\"mc_input_record\"")
+    assert ro_list.contains("\"name\":\"mc_sequence_status\"") && !ro_list.contains("\"name\":\"mc_input_record\"")
+
+    let .Ok { value: ms } = mcp_build_tool_request("mc_sequence_status", "{}") else { assert false; return }
+    assert ms.method == "GET" && ms.path == "/act/sequence"
+    let .Ok { value: mr0 } = mcp_build_tool_request("mc_input_record", "{}") else { assert false; return }
+    assert mr0.method == "GET" && mr0.path == "/input-record"
+    let .Ok { value: mr1 } = mcp_build_tool_request("mc_input_record", "{\"action\":\"start\"}") else { assert false; return }
+    assert mr1.method == "POST" && mr1.path == "/input-record/start" && mr1.body == "{}"
+    let .Ok { value: mr2 } = mcp_build_tool_request("mc_input_record", "{\"action\":\"stop\"}") else { assert false; return }
+    assert mr2.method == "POST" && mr2.path == "/input-record/stop" && mr2.body == "{}"
+    assert mcp_build_tool_request("mc_input_record", "{\"action\":\"nope\"}") is .Err
+    assert mcp_build_tool_request("mc_input_record", "{\"action\":1}") is .Err
+
+    let done_raw: [u8] = "{\"active\":false,\"seq_id\":1,\"status\":\"done\",\"elapsed_ticks\":2,\"duration_ticks\":1,\"cancel_reason\":null,\"planned\":[0],\"observed\":[0],\"late\":0,\"cancelled\":0}"
+    let canc_raw: [u8] = "{\"active\":false,\"seq_id\":2,\"status\":\"cancelled\",\"elapsed_ticks\":1,\"duration_ticks\":5,\"cancel_reason\":\"focus_lost\",\"planned\":[0,5],\"observed\":[0,null],\"late\":0,\"cancelled\":1}"
+    let wd: str = mcp_tool_json_result(done_raw, true)
+    let wc: str = mcp_tool_json_result(canc_raw, true)
+    assert wd.contains("\"status\":\"done\"") && wc.contains("\"status\":\"cancelled\"") && wc.contains("\"cancel_reason\":\"focus_lost\"")
+
+    let rec_raw: str = "{\"active\":false,\"rec_id\":1,\"status\":\"stopped\",\"stop_reason\":\"stopped\",\"elapsed_ticks\":2,\"bindings_revision\":7,\"truncated\":false,\"unsupported_count\":0,\"start_held\":{\"keys\":[],\"buttons\":[]},\"end_held\":{\"keys\":[],\"buttons\":[]},\"sequence\":{\"type\":\"sequence\",\"actions\":[{\"tick\":0,\"type\":\"key\",\"code\":87,\"action\":\"down\"},{\"tick\":1,\"type\":\"key\",\"code\":87,\"action\":\"up\"}]}}"
+    let seq_str: str = try {
+        std.text.from_utf8_lossy(std.json.Cursor.new(rec_raw).field("sequence")?.raw()?)
+    } catch {
+        std.json.Bad { .. } => "",
+    }
+    let .Ok { value: act_req } = mcp_build_tool_request("mc_act", seq_str) else { assert false; return }
+    assert act_req.method == "POST" && act_req.path == "/act" && act_req.body.contains("\"type\":\"sequence\"")
+
+    for p in ["/act/sequence", "/input-record", "/input-record/start", "/input-record/stop"] {
+        assert format_agent_http_error(p, 404u32, "{\"error\":\"not_found\"}").contains("unsupported_agent_version")
+    }
+    assert format_agent_http_error("/state", 404u32, "nope") == "HTTP 404: nope"
 }
