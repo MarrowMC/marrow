@@ -419,41 +419,56 @@ public final class ClassFileHooker {
         ClassFile cf = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(effResolver));
         ClassModel model = cf.parse(classBytes);
 
-        Set<String> existingFields = new HashSet<>();
-        for (FieldModel fm : model.fields()) {
-            existingFields.add(fm.fieldName().stringValue() + ":" + fm.fieldType().stringValue());
-        }
-        List<FieldSpec> fieldsToAdd = new ArrayList<>();
-        for (FieldSpec fs : fieldList) {
-            if (existingFields.add(fs.name() + ":" + fs.desc())) {
-                fieldsToAdd.add(fs);
+        final List<FieldSpec> fieldsToAdd;
+        if (fieldList.isEmpty()) {
+            fieldsToAdd = List.of();
+        } else {
+            Set<String> existingFields = new HashSet<>();
+            for (FieldModel fm : model.fields()) {
+                existingFields.add(fm.fieldName().stringValue() + ":" + fm.fieldType().stringValue());
+            }
+            fieldsToAdd = new ArrayList<>(fieldList.size());
+            for (FieldSpec fs : fieldList) {
+                if (existingFields.add(fs.name() + ":" + fs.desc())) {
+                    fieldsToAdd.add(fs);
+                }
             }
         }
 
-        Set<String> existingIfaces = new HashSet<>();
-        List<ClassDesc> mergedIfaces = new ArrayList<>();
-        for (ClassEntry ie : model.interfaces()) {
-            existingIfaces.add(ie.asInternalName());
-            mergedIfaces.add(ie.asSymbol());
-        }
+        final List<ClassDesc> mergedIfaces;
         boolean addedIface = false;
-        for (String iface : ifaceList) {
-            Objects.requireNonNull(iface, "interface");
-            if (existingIfaces.add(iface)) {
-                mergedIfaces.add(ClassDesc.ofInternalName(iface));
-                addedIface = true;
+        if (ifaceList.isEmpty()) {
+            mergedIfaces = List.of();
+        } else {
+            Set<String> existingIfaces = new HashSet<>();
+            mergedIfaces = new ArrayList<>();
+            for (ClassEntry ie : model.interfaces()) {
+                existingIfaces.add(ie.asInternalName());
+                mergedIfaces.add(ie.asSymbol());
+            }
+            for (String iface : ifaceList) {
+                Objects.requireNonNull(iface, "interface");
+                if (existingIfaces.add(iface)) {
+                    mergedIfaces.add(ClassDesc.ofInternalName(iface));
+                    addedIface = true;
+                }
             }
         }
         final boolean updateIfaces = addedIface;
 
-        Set<String> existingMethods = new HashSet<>();
-        for (MethodModel mm : model.methods()) {
-            existingMethods.add(mm.methodName().stringValue() + mm.methodType().stringValue());
-        }
-        List<MethodSpec> methodsToAdd = new ArrayList<>();
-        for (MethodSpec ms : methodList) {
-            if (existingMethods.add(ms.name() + ms.desc())) {
-                methodsToAdd.add(ms);
+        final List<MethodSpec> methodsToAdd;
+        if (methodList.isEmpty()) {
+            methodsToAdd = List.of();
+        } else {
+            Set<String> existingMethods = new HashSet<>();
+            for (MethodModel mm : model.methods()) {
+                existingMethods.add(mm.methodName().stringValue() + mm.methodType().stringValue());
+            }
+            methodsToAdd = new ArrayList<>(methodList.size());
+            for (MethodSpec ms : methodList) {
+                if (existingMethods.add(ms.name() + ms.desc())) {
+                    methodsToAdd.add(ms);
+                }
             }
         }
 
@@ -469,7 +484,7 @@ public final class ClassFileHooker {
                 if (updateIfaces && ce instanceof Interfaces) {
                     return;
                 }
-                if (ce instanceof MethodModel mm && mm.code().isPresent()) {
+                if (!hookList.isEmpty() && ce instanceof MethodModel mm && mm.code().isPresent()) {
                     String mName = mm.methodName().stringValue();
                     String mDesc = mm.methodType().stringValue();
                     List<Integer> indices = null;

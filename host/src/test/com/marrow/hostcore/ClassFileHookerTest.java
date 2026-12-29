@@ -438,6 +438,44 @@ public final class ClassFileHookerTest {
         checkEq("ok:42", ((ExistingMarker) markedInst).marker(), "injected method updates private field");
         checkEq(42, ((InjectedProbe) markedInst).marrow$getCounter(), "injected getter reads updated field");
 
+        // Issue #3556: independent lazy member indexes keep hook-only, in-list dedup,
+        // overload, idempotence, optional-miss, and required-miss behavior intact.
+        FieldSpec dupField = new FieldSpec(ClassFile.ACC_PRIVATE | ClassFile.ACC_SYNTHETIC, "marrow$extra", "I");
+        MethodSpec dupMethod = new MethodSpec(ClassFile.ACC_PUBLIC | ClassFile.ACC_SYNTHETIC,
+            "marrow$ping", "()V", cb -> cb.return_());
+        MethodSpec overloadMethod = new MethodSpec(ClassFile.ACC_PUBLIC | ClassFile.ACC_SYNTHETIC,
+            "marrow$ping", "(I)V", cb -> cb.return_());
+        String probeIface = InjectedProbe.class.getName().replace('.', '/');
+        byte[] deduped = ClassFileHooker.apply(
+            markedPatched,
+            List.of(),
+            List.of(dupField, dupField),
+            List.of(probeIface, probeIface),
+            List.of(dupMethod, dupMethod, overloadMethod),
+            resolver
+        );
+        check(deduped != null, "i3556: new field + overloaded methods added");
+        check(ClassFileHooker.verify(deduped, resolver).isEmpty(), "i3556: deduped class verifies cleanly");
+        check(ClassFileHooker.apply(
+            deduped, List.of(), List.of(dupField), List.of(probeIface),
+            List.of(dupMethod, overloadMethod), resolver) == null,
+            "i3556: repeated member-only apply is idempotent (null)");
+        check(ClassFileHooker.apply(
+            deduped,
+            List.of(Hook.head("noSuchMethod", "()V", "test/Noop", "x", "()V").asOptional()),
+            List.of(), List.of(), List.of(), resolver) == null,
+            "i3556: hook-only optional miss returns null");
+        boolean threwRequired = false;
+        try {
+            ClassFileHooker.apply(
+                deduped,
+                List.of(Hook.head("noSuchMethod", "()V", "test/Noop", "x", "()V")),
+                List.of(), List.of(), List.of(), resolver);
+        } catch (IllegalArgumentException expected) {
+            threwRequired = expected.getMessage().contains("Required hook did not match");
+        }
+        check(threwRequired, "i3556: hook-only required miss still throws");
+
         System.out.println("[ClassFileHookerTest] PASS (" + checks + " checks)");
     }
 }
