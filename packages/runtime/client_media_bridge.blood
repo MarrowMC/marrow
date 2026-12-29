@@ -1299,23 +1299,29 @@ pub struct RtSoundWatchEntry {
     pub hashes: Vec<u64>
 }
 
-/// Removes `slot`'s mirrored `Ui.sound_watch` entry.
+@budget(max_heap_allocs: 0)
+priv fn rt_sound_watch_lower_bound(entries: [RtSoundWatchEntry], slot: u32) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = entries.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        if entries[mid].slot < slot {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+/// Removes `slot`'s mirrored `Ui.sound_watch` entry from `entries` (sorted by ascending `slot`).
 pub fn rt_sound_watch_clear_slot(mut entries: Vec<RtSoundWatchEntry>, slot: u32) {
     let n: u64 = entries.len()
     if n == 0u64 {
         return
     }
-    let found: bool = false
-    let fi: u64 = 0u64
-    while fi < n {
-        if entries[fi].slot == slot {
-            found = true
-            fi = n
-        } else {
-            fi += 1u64
-        }
-    }
-    if !found {
+    let pos: u64 = rt_sound_watch_lower_bound(entries.view_of(), slot)
+    if pos >= n || entries[pos].slot != slot {
         return
     }
     let old: Vec<RtSoundWatchEntry> = std.mem.replace<Vec<RtSoundWatchEntry>>(mut entries, Vec.new<RtSoundWatchEntry>())
@@ -1393,45 +1399,53 @@ priv fn rt_sound_watch_set(mut entries: Vec<RtSoundWatchEntry>, slot: u32, remot
         rt_sound_watch_clear_slot(mut entries, slot)
         return
     }
-    let i: u64 = 0u64
-    while i < entries.len() {
-        if entries[i].slot == slot {
-            entries[i].remote = remote
-            entries[i].hashes = move sorted_dedup
-            return
-        }
-        i += 1u64
+    let pos: u64 = rt_sound_watch_lower_bound(entries.view_of(), slot)
+    if pos < entries.len() && entries[pos].slot == slot {
+        entries[pos].remote = remote
+        entries[pos].hashes = move sorted_dedup
+        return
     }
     entries.push(RtSoundWatchEntry { slot, remote, hashes: move sorted_dedup })
+    let j: u64 = entries.len() - 1u64
+    while j > pos {
+        let prev_hs: Vec<u64> = std.mem.replace<Vec<u64>>(mut entries[j - 1u64].hashes, Vec.new<u64>())
+        let prev_slot: u32 = entries[j - 1u64].slot
+        let prev_remote: bool = entries[j - 1u64].remote
+        let cur_hs: Vec<u64> = std.mem.replace<Vec<u64>>(mut entries[j].hashes, move prev_hs)
+        entries[j - 1u64].slot = entries[j].slot
+        entries[j - 1u64].remote = entries[j].remote
+        entries[j - 1u64].hashes = move cur_hs
+        entries[j].slot = prev_slot
+        entries[j].remote = prev_remote
+        j -= 1u64
+    }
 }
 
 /// Returns `true` when `slot` currently watches `sound_hash` via `Ui.sound_watch`.
+/// Expects `entries` sorted by ascending `slot` (maintained by `rt_sound_watch_set`).
 @budget(max_heap_allocs: 0)
 pub fn rt_sound_watch_slot_matches(entries: [RtSoundWatchEntry], slot: u32, sound_hash: u64) -> bool {
     if sound_hash == 0u64 {
         return false
     }
-    let i: u64 = 0u64
-    while i < entries.len() {
-        if entries[i].slot == slot {
-            let hs: [u64] = entries[i].hashes.view_of()
-            let lo: u64 = 0u64
-            let hi: u64 = hs.len()
-            while lo < hi {
-                let mid: u64 = lo + (hi - lo) / 2u64
-                let v: u64 = hs[mid]
-                if v == sound_hash {
-                    return true
-                }
-                if v < sound_hash {
-                    lo = mid + 1u64
-                } else {
-                    hi = mid
-                }
-            }
-            return false
+    let pos: u64 = rt_sound_watch_lower_bound(entries, slot)
+    if pos >= entries.len() || entries[pos].slot != slot {
+        return false
+    }
+    let hs: [u64] = entries[pos].hashes.view_of()
+    let lo: u64 = 0u64
+    let hi: u64 = hs.len()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let v: u64 = hs[mid]
+        if v == sound_hash {
+            return true
         }
-        i += 1u64
+        if v < sound_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
     }
     false
 }

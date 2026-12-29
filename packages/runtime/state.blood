@@ -1556,7 +1556,7 @@ pub struct HostBridge {
     pub client_vfx: ClientVfxBridgeState
     /// Per-slot ownership/cleanup bitmasks for creative-tab variant overrides and client sound voices.
     pub client_media: ClientMediaBridgeState
-    /// Per-slot watched sound-ID hash sets mirrored from `Ui.sound_watch` for `.ClientSound` filtering.
+    /// Per-slot watched sound-ID hash sets mirrored from `Ui.sound_watch` for `.ClientSound` filtering (sorted by ascending `slot`).
     pub sound_watches: Vec<RtSoundWatchEntry>
     /// Exclusive owner slot and active dispatch state for `RWE1` batched redstone wire evaluation.
     pub redstone_wire: RedstoneWireRuntimeState

@@ -2467,6 +2467,59 @@ test "rt_sound_watch_clear_slot_absent_preserves_and_present_removes" {
     assert rt_sound_watch_slot_matches(entries.view_of(), 16u32, 1016u64)
 }
 
+test "rt_sound_watch_sorted_slot_lookup_and_updates" {
+    let entries: Vec<RtSoundWatchEntry> = Vec.new<RtSoundWatchEntry>()
+    // Insert 256 slots in reverse order (even = remote, odd = local).
+    let r: u32 = 256u32
+    while r > 0u32 {
+        r -= 1u32
+        let slot: u32 = r * 2u32 + 1u32
+        let hs: Vec<u64> = Vec.new<u64>()
+        hs.push(5000u64 + slot.to_u64())
+        hs.push(9000u64)
+        rt_sound_watch_set(mut entries, slot, (r % 2u32) == 0u32, move hs)
+    }
+    assert entries.len() == 256u64
+    let i: u64 = 1u64
+    while i < entries.len() {
+        assert entries[i - 1u64].slot < entries[i].slot
+        i += 1u64
+    }
+    let k: u32 = 0u32
+    while k < 256u32 {
+        let slot: u32 = k * 2u32 + 1u32
+        assert rt_sound_watch_slot_matches(entries.view_of(), slot, 5000u64 + slot.to_u64())
+        assert rt_sound_watch_slot_matches(entries.view_of(), slot, 9000u64)
+        assert !rt_sound_watch_slot_matches(entries.view_of(), slot, 0u64)
+        assert !rt_sound_watch_slot_matches(entries.view_of(), slot, 42u64)
+        assert !rt_sound_watch_slot_matches(entries.view_of(), k * 2u32, 9000u64)
+        k += 1u32
+    }
+    // In-place overwrite replaces hashes and remote flag without duplicating.
+    let rep: Vec<u64> = Vec.new<u64>()
+    rep.push(777u64)
+    rt_sound_watch_set(mut entries, 101u32, false, move rep)
+    assert entries.len() == 256u64
+    assert rt_sound_watch_slot_matches(entries.view_of(), 101u32, 777u64)
+    assert !rt_sound_watch_slot_matches(entries.view_of(), 101u32, 9000u64)
+
+    // clear_remote preserves sorted order for surviving local slots (101 was flipped to local).
+    rt_sound_watch_clear_remote(mut entries)
+    assert entries.len() == 129u64
+    assert rt_sound_watch_slot_matches(entries.view_of(), 101u32, 777u64)
+    assert !rt_sound_watch_slot_matches(entries.view_of(), 1u32, 9000u64)
+    assert rt_sound_watch_slot_matches(entries.view_of(), 3u32, 5003u64)
+    let j: u64 = 1u64
+    while j < entries.len() {
+        assert entries[j - 1u64].slot < entries[j].slot
+        j += 1u64
+    }
+    // Empty set clears the slot.
+    rt_sound_watch_set(mut entries, 101u32, false, Vec.new<u64>())
+    assert entries.len() == 128u64
+    assert !rt_sound_watch_slot_matches(entries.view_of(), 101u32, 777u64)
+}
+
 priv struct BbcSeen {
     pub slot: u32
     pub ext_id: u64
