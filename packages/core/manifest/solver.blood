@@ -1110,6 +1110,12 @@ priv fn check_manifest_v2(m: ModManifest, mod_idx: u32) -> Result<(), SolveError
             detail: "ext_hooks_mask contains unassigned extended hook bits"
         })
     }
+    if (m.kind is PkgKind.Library) && (m.hooks_mask != 0u64 || m.ext_hooks_mask != 0u64 || m.audio_tick) {
+        return .Err(SolveError.InvalidManifest {
+            mod_idx: mod_idx
+            detail: "Library package '${m.id}' cannot declare runtime hooks (no hook slot is assigned); use Mod instead"
+        })
+    }
     .Ok(())
 }
 

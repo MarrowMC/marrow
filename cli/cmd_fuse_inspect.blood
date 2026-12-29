@@ -19328,6 +19328,42 @@ test "issue_3377_workspace_sibling_lookup_keeps_all_winning_rank_releases" {
     }
 }
 
+test "issue_3391_fuse_rejects_library_with_runtime_hooks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-i3391-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let libs: str = pjoin(base, "libraries")
+        let harbor: str = pjoin(libs, "harbor")
+        let beacon: str = pjoin(libs, "beacon")
+        assert fs_write_text(pjoin(beacon, "marrow.blood"), "Mod { id: \"beacon\" version: \"0.1.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [Dep { id: \"harbor\", req: \"=0.2.0\" }] }\n")
+
+        // Library declaring a core hook (.ServerTick) is rejected instead of receiving a dispatch slot.
+        assert fs_write_text(pjoin(harbor, "marrow.blood"), "Library { id: \"harbor\" version: \"0.2.0\" mc: [\"26.4.1\"] caps: [] hooks: [.ServerTick] deps: [] }\n")
+        let bad_core: FuseRunResult = fuse_mods_from_dir_with_opts(libs, "", "26.4.1", false, false, fuse_extra_opts_empty())
+        assert bad_core.summary.err.contains("Library package 'harbor' cannot declare runtime hooks")
+
+        // Library declaring .AudioTick is also rejected.
+        assert fs_write_text(pjoin(harbor, "marrow.blood"), "Library { id: \"harbor\" version: \"0.2.0\" mc: [\"26.4.1\"] caps: [] hooks: [.AudioTick] deps: [] }\n")
+        let bad_audio: FuseRunResult = fuse_mods_from_dir_with_opts(libs, "", "26.4.1", false, false, fuse_extra_opts_empty())
+        assert bad_audio.summary.err.contains("Library package 'harbor' cannot declare runtime hooks")
+
+        // Library with no hooks succeeds and stays CATALOG_NO_SLOT with no ServerTick entry.
+        assert fs_write_text(pjoin(harbor, "marrow.blood"), "Library { id: \"harbor\" version: \"0.2.0\" mc: [\"26.4.1\"] caps: [] hooks: [] deps: [] }\n")
+        let ok_lib: FuseRunResult = fuse_mods_from_dir_with_opts(libs, "", "26.4.1", false, false, fuse_extra_opts_empty())
+        assert ok_lib.summary.err.len() == 0u64
+        assert pack.hook_table_slice(ok_lib.summary.image.view_of(), 3u64).len() == 0u64
+
+        // Mod control with .ServerTick succeeds and gets slot 0 in both the hook table and MCAT.
+        assert fs_write_text(pjoin(harbor, "marrow.blood"), "Mod { id: \"harbor\" version: \"0.2.0\" mc: [\"26.4.1\"] caps: [] hooks: [.ServerTick] deps: [] }\n")
+        let ok_mod: FuseRunResult = fuse_mods_from_dir_with_opts(libs, "", "26.4.1", false, false, fuse_extra_opts_empty())
+        assert ok_mod.summary.err.len() == 0u64
+        let ticks: [u8] = pack.hook_table_slice(ok_mod.summary.image.view_of(), 3u64)
+        assert ticks.len() == 2u64 && std.bytes.load_u16_le(ticks, 0u64) == 0u16
+    }
+}
+
 test "cli_fuse_merges_colliding_sounds_json_3350" {
     assert fuse_is_sounds_json_pack_path("assets/shared/sounds.json")
     assert fuse_is_sounds_json_pack_path("assets/minecraft/sounds.json")
