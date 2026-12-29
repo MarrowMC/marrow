@@ -14,6 +14,69 @@ priv fn ap_frame(f_addr: u64, frame: u64, at_ns: u64) -> (i32, bool) needs { sys
     (handled, ran)
 }
 
+test "issue_3276_screenshot_oversized_boundary_and_immediate_reject" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv } {
+        let dir: str = test_temp_subdir("shot_3276")
+        let shots: str = path_join(dir, ".marrow")
+        assert try { std.sys.Fs.make_dir_all(shots)?; true } catch { std.sys.IoError { .. } => false }
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+
+        // 1. Direct boundary checks: missing, exact 32 MiB, and 32 MiB + 1.
+        let p_miss: str = path_join(shots, "shot_99.png")
+        assert rt_read_screenshot_file(p_miss) is .Missing
+
+        let p_exact: str = path_join(shots, "shot_1.png")
+        let exact_buf: Vec<u8> = Vec.filled<u8>(RT_MAX_SCREENSHOT_PNG_BYTES, 0x41u8)
+        assert try { std.sys.Fs.write(p_exact, exact_buf)?; true } catch { std.sys.IoError { .. } => false }
+        match rt_read_screenshot_file(p_exact) {
+            .Data(b) => assert b.len() == RT_MAX_SCREENSHOT_PNG_BYTES,
+            _ => assert false,
+        }
+        let _ = try { std.sys.Fs.remove(p_exact)? } catch { std.sys.IoError { .. } => () }
+
+        let p_over: str = path_join(shots, "shot_2.png")
+        let over_len: u64 = RT_MAX_SCREENSHOT_PNG_BYTES + 1u64
+        let over_buf: Vec<u8> = Vec.filled<u8>(over_len, 0x42u8)
+        assert try { std.sys.Fs.write(p_over, over_buf)?; true } catch { std.sys.IoError { .. } => false }
+        match rt_read_screenshot_file(p_over) {
+            .TooLarge(sz) => assert sz == over_len,
+            _ => assert false,
+        }
+
+        // 2. rt_poll_control rejects and removes the oversized file on the first poll, before deadline.
+        let fa: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer { RtC.mrt_free(fa) }
+        let flags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SPLASH_DONE
+        test_init_offheap_frame(fa, 0u64, 0u64, 0u64, wire.MC_26_4_1, flags)
+        raw_write_u32(fa + wire.HF_FB_WIDTH, 5120u32)
+        raw_write_u32(fa + wire.HF_FB_HEIGHT, 2880u32)
+        rt_shutdown()
+        assert test_set_cfg(flags.to_u64(), "game_dir", dir) == 0i32
+        assert rt_init(fa, 0u64) == 0i32
+        defer { rt_shutdown() }
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let c: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        c.agent.ready = true
+        c.agent.pending_shots.push(agent.PendingScreenshot {
+            client_id: -1i32,
+            seq: 2u32,
+            rx: 0i32,
+            ry: 0i32,
+            rw: 5120i32,
+            rh: 2880i32,
+            stage: agent.SHOT_STAGE_FINAL,
+            dispatched: true,
+            deadline_ns: std.sys.Clock.now() + 60_000_000_000u64,
+        })
+        rt_slot_put<RuntimeCore>(ch, move c)
+        assert rt_poll_control(fa) >= 0i32
+        let after: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+        assert after.agent.pending_shots.is_empty()
+        rt_slot_put<RuntimeCore>(ch, move after)
+        assert !(std.sys.Fs.exists(p_over) ?? true)
+    }
+}
+
 test "agent requests are polled on every frame after a reply, and at 20 Hz when idle" {
     provide { std.tasks.PoolTasks } {
         if std.tasks.Tasks.width() < 2u64 {

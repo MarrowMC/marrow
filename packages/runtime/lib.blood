@@ -131,6 +131,43 @@ pub const QUERY_AGENT_PROBE_BLOCKS_V2: u64 = 37u64
 pub const QUERY_AGENT_CLIENT_TRACE: u64 = 38u64
 // Additive QUERY_* opcodes 22..32 are exported from ctl_router.blood (same namespace runtime).
 
+/// Maximum encoded PNG byte length accepted by `rt_poll_control` for a completed host screenshot (32 MiB).
+pub const RT_MAX_SCREENSHOT_PNG_BYTES: u64 = 33_554_432u64
+
+priv enum RtShotRead {
+    Missing,
+    Data(std.bytes.Bytes),
+    TooLarge(u64),
+}
+
+priv fn rt_read_screenshot_file(path: str) -> RtShotRead needs { std.sys.Fs } {
+    try {
+        let b: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, RT_MAX_SCREENSHOT_PNG_BYTES)?
+        .Data(move b)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == std.sys.IoKind.NotFound {
+                .Missing
+            } else {
+                let over: Option<u64> = try {
+                    let st: std.sys.Stat = std.sys.Fs.stat(path)?
+                    if st.kind == std.sys.FileKind.File && st.len > RT_MAX_SCREENSHOT_PNG_BYTES {
+                        .Some(st.len)
+                    } else {
+                        .None
+                    }
+                } catch {
+                    std.sys.IoError { .. } => .None,
+                }
+                match over {
+                    .Some(sz) => .TooLarge(sz),
+                    .None => .Missing,
+                }
+            }
+        },
+    }
+}
+
 priv fn clamp_viewport_dim(px: i32, scale: f32) -> i32 {
     let base: i32 = if px > 0i32 { px } else { 1i32 }
     if !std.f32.is_finite(scale) || !(scale > 0.0f32) {
@@ -11516,25 +11553,37 @@ priv fn poll_control_inner(
                 }
             }
             let shot_path: str = path_join(core.game_dir, ".marrow/shot_${ps_seq}.png")
-            let png_opt: Option<std.bytes.Bytes> = if core.agent.pending_shots[si].dispatched && core.game_dir.len() > 0u64 {
-                try { .Some(std.sys.Fs.read_regular_bounded(shot_path, 33_554_432u64)?) } catch { _ => .None }
+            let shot_read: RtShotRead = if core.agent.pending_shots[si].dispatched && core.game_dir.len() > 0u64 {
+                rt_read_screenshot_file(shot_path)
             } else {
-                .None
+                .Missing
             }
-            if png_opt is .Some(png) {
-                try { std.sys.Fs.remove(shot_path)? } catch { _ => () }
-                if png.len() > 0u64 {
-                    agent.reply_screenshot_png(ps_cid, png.view_of())
-                } else {
-                    agent.reply_screenshot_err(ps_cid, "{\"error\":\"gpu_unavailable\"}")
-                }
-                try { let _ = core.agent.pending_shots.swap_remove(si)? } catch { _ => () }
-            } else if s_now >= ps_dl {
-                try { std.sys.Fs.remove(shot_path)? } catch { _ => () }
-                agent.reply_screenshot_err(ps_cid, "{\"error\":\"screenshot_timeout\"}")
-                try { let _ = core.agent.pending_shots.swap_remove(si)? } catch { _ => () }
-            } else {
-                si += 1u64
+            match move shot_read {
+                .Data(png) => {
+                    try { std.sys.Fs.remove(shot_path)? } catch { _ => () }
+                    if png.len() > 0u64 {
+                        agent.reply_screenshot_png(ps_cid, png.view_of())
+                    } else {
+                        agent.reply_screenshot_err(ps_cid, "{\"error\":\"gpu_unavailable\"}")
+                    }
+                    try { let _ = core.agent.pending_shots.swap_remove(si)? } catch { _ => () }
+                },
+                .TooLarge(actual_bytes) => {
+                    try { std.sys.Fs.remove(shot_path)? } catch { _ => () }
+                    let err_json: str = "{\"error\":\"screenshot_too_large\",\"bytes\":${actual_bytes},\"max_bytes\":${RT_MAX_SCREENSHOT_PNG_BYTES},\"message\":\"encoded PNG exceeds 32 MiB limit; request a smaller region\"}"
+                    let eb: [u8] = err_json
+                    agent.reply_json_bytes(ps_cid, 413u16, eb)
+                    try { let _ = core.agent.pending_shots.swap_remove(si)? } catch { _ => () }
+                },
+                .Missing => {
+                    if s_now >= ps_dl {
+                        try { std.sys.Fs.remove(shot_path)? } catch { _ => () }
+                        agent.reply_screenshot_err(ps_cid, "{\"error\":\"screenshot_timeout\"}")
+                        try { let _ = core.agent.pending_shots.swap_remove(si)? } catch { _ => () }
+                    } else {
+                        si += 1u64
+                    }
+                },
             }
         }
     }
