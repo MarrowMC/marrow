@@ -1194,3 +1194,85 @@ test "terrain_preview_issue_3638_lazy_slot_index_tracks_reorder_remove_and_reuse
     tp_recompute_hash(mut tp2)
     assert rttp_find_zero_alloc(tp2, 77u32) == .Some(0u64)
 }
+
+test "terrain_preview_issue_3639_loader_sync_skips_unchanged_and_batches_refresh" {
+    let b: HostBridge = HostBridge.new()
+    let ldr: BmodLoader = BmodLoader.new()
+    loader_ensure_slot_len(mut ldr, 5u64)
+    for i in 0u64..4u64 {
+        ldr.slots[i].active = true
+        ldr.slots[i].enabled = true
+        ldr.slots[i].gen_preview = true
+        ldr.slots[i].has_cap_gen = true
+        ldr.slots[i].topo_rank = (i * 10u64).to_u32()
+        ldr.slots[i].version = "1.0"
+        b.mod_ids.push("prov_${i}")
+    }
+    rt_tp_sync_from_loader(ldr, mut b)
+
+    // Attach configs, replacement dims, and an active pending job on slot 2.
+    let h0: u64 = 0u64
+    {
+        let bx = wq_ensure_box(mut b)
+        let sl = std.Box.view_of_mut<WorldQueryState>(mut bx)
+        for i in 0u64..4u64 {
+            tp_set_provider_cfg_in(mut sl[0u64].preview, i, marrow.PREVIEW_CFG_FLAG_REPLACE_DIM, [i.to_i32()], Vec.filled<u8>(32u64, (i + 1u64).to_u8()))
+        }
+        h0 = sl[0u64].preview.config_hash
+        assert h0 == rttp_full_hash_ref(sl[0u64].preview)
+        let pend = tp_pending_empty()
+        pend.id = 99u64; pend.mod_slot = 0u32; pend.active_job_id = 777u64; pend.active_provider_slot = 2u32
+        sl[0u64].preview.pending.push(move pend)
+        b.world_query = .Some(move bx)
+    }
+
+    // Unchanged sync (plus adding an unpreviewed .Gen mod in slot 4) preserves hash/gens and updates unpreviewed_gen_count.
+    ldr.slots[4u64].active = true
+    ldr.slots[4u64].enabled = true
+    ldr.slots[4u64].has_cap_gen = true
+    ldr.slots[4u64].hooks_mask = wire.HOOK_CHUNK_GEN
+    rt_tp_sync_from_loader(ldr, mut b)
+    {
+        let bx = wq_ensure_box(mut b)
+        let sl = std.Box.view_of_mut<WorldQueryState>(mut bx)
+        assert sl[0u64].preview.config_hash == h0
+        assert sl[0u64].preview.unpreviewed_gen_count == 1u32
+        assert sl[0u64].preview.active_count == 4u32
+        assert sl[0u64].preview.providers[2u64].generation == 3u64
+        b.world_query = .Some(move bx)
+    }
+
+    // Batch disable slots 0 and 2 (retaining cfg, cancelling slot 2's active job once) and remove slot 1.
+    ldr.slots[0u64].enabled = false
+    ldr.slots[2u64].enabled = false
+    ldr.slots[1u64].active = false
+    rt_tp_sync_from_loader(ldr, mut b)
+    {
+        let bx = wq_ensure_box(mut b)
+        let sl = std.Box.view_of_mut<WorldQueryState>(mut bx)
+        assert sl[0u64].preview.providers.len() == 3u64
+        assert sl[0u64].preview.active_count == 1u32
+        assert sl[0u64].preview.config_hash == rttp_full_hash_ref(sl[0u64].preview)
+        assert tp_replaces_dim(sl[0u64].preview, 3i32)
+        assert !tp_replaces_dim(sl[0u64].preview, 0i32) && !tp_replaces_dim(sl[0u64].preview, 1i32) && !tp_replaces_dim(sl[0u64].preview, 2i32)
+        assert sl[0u64].preview.orphan_cancels.len() == 1u64 && sl[0u64].preview.orphan_cancels[0u64] == (2u32, 777u64)
+        let .Some(i0) = tp_find_provider(sl[0u64].preview, 0u32) else { assert false; return }
+        assert sl[0u64].preview.providers[i0].cfg.len() == 32u64
+        b.world_query = .Some(move bx)
+    }
+
+    // Reactivate slot 0 with a new topo_rank (after slot 3) and version bump.
+    ldr.slots[0u64].enabled = true
+    ldr.slots[0u64].topo_rank = 100u32
+    ldr.slots[0u64].version = "2.0"
+    rt_tp_sync_from_loader(ldr, mut b)
+    {
+        let bx = wq_ensure_box(mut b)
+        let sl = std.Box.view_of_mut<WorldQueryState>(mut bx)
+        assert sl[0u64].preview.active_count == 2u32
+        assert tp_find_provider(sl[0u64].preview, 0u32) == .Some(2u64)
+        assert tp_replaces_dim(sl[0u64].preview, 0i32) && tp_replaces_dim(sl[0u64].preview, 3i32)
+        assert sl[0u64].preview.config_hash == rttp_full_hash_ref(sl[0u64].preview)
+        b.world_query = .Some(move bx)
+    }
+}

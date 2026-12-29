@@ -596,6 +596,11 @@ priv fn tp_drop_all_pending(mut tp: TerrainPreviewState) {
 }
 
 priv fn tp_on_provider_closed(mut tp: TerrainPreviewState, provider_slot: u32, clear_cfg: bool) {
+    let _ = tp_on_provider_closed_in(mut tp, provider_slot, clear_cfg, true)
+}
+
+priv fn tp_on_provider_closed_in(mut tp: TerrainPreviewState, provider_slot: u32, clear_cfg: bool, refresh: bool) -> Option<u64> {
+    let dirty_idx: Option<u64> = .None
     if tp_find_provider(tp, provider_slot) is .Some(idx) {
         let changed: bool = tp.providers[idx].active || clear_cfg
         if clear_cfg {
@@ -619,7 +624,10 @@ priv fn tp_on_provider_closed(mut tp: TerrainPreviewState, provider_slot: u32, c
             tp.providers[idx].generation = tp_alloc_gen(mut tp)
         }
         if changed {
-            tp_refresh_from(mut tp, idx)
+            dirty_idx = .Some(idx)
+            if refresh {
+                tp_refresh_from(mut tp, idx)
+            }
         }
     }
     let i: u64 = 0u64
@@ -634,6 +642,7 @@ priv fn tp_on_provider_closed(mut tp: TerrainPreviewState, provider_slot: u32, c
         }
         i += 1u64
     }
+    dirty_idx
 }
 
 priv fn tp_register_provider_in(
@@ -744,6 +753,66 @@ priv fn tp_resolve_slot_mod_id(b: HostBridge, slot: u32) -> str {
     "mod_${slot}"
 }
 
+priv fn tp_sync_upsert_provider(
+    mut tp: TerrainPreviewState,
+    slot_u: u32,
+    move mid: str,
+    version: str,
+    rank: u32,
+    live: bool,
+    mut need_sort: bool,
+    mut dims_dirty: bool,
+    mut first_dirty: u64,
+) -> bool {
+    if tp_find_provider(tp, slot_u) is .Some(idx) {
+        let changed: bool = false
+        if tp.providers[idx].topo_rank != rank {
+            tp.providers[idx].topo_rank = rank
+            need_sort = true
+            changed = true
+        }
+        let was_active: bool = tp.providers[idx].active
+        if was_active != live {
+            tp.providers[idx].active = live
+            if !was_active && live {
+                tp.providers[idx].generation = tp_alloc_gen(mut tp)
+            }
+            dims_dirty = true
+            changed = true
+        }
+        if mid.len() > 0u64 && mid != "mod_${slot_u}" && tp.providers[idx].mod_id != mid {
+            tp.providers[idx].mod_id = move mid
+            changed = true
+        }
+        if version.len() > 0u64 && tp.providers[idx].version != version {
+            tp.providers[idx].version = version.clone()
+            changed = true
+        }
+        if changed && idx < first_dirty {
+            first_dirty = idx
+        }
+        return changed
+    }
+    let g: u64 = tp_alloc_gen(mut tp)
+    tp.providers.push(TpProvider {
+        mod_slot: slot_u
+        topo_rank: rank
+        active: live
+        generation: g
+        mod_id: move mid
+        version: version.clone()
+        flags: 0u32
+        replace_dims: Vec.new<i32>()
+        cfg: Vec.new<u8>()
+    })
+    let pidx: u64 = tp.providers.len() - 1u64
+    tp_slot_index_record_push(mut tp, slot_u, pidx)
+    need_sort = true
+    if pidx < first_dirty {
+        first_dirty = pidx
+    }
+    true
+}
 /// Synchronizes active `terrain_preview: true` providers, `SECT_TOPO_ORDER` ranks, and
 /// `unpreviewed_gen_count` from `ldr` into `b.world_query`. Zero-allocation when unused.
 pub fn rt_tp_sync_from_loader(ldr: BmodLoader, mut b: HostBridge) {
@@ -774,7 +843,13 @@ pub fn rt_tp_sync_from_loader(ldr: BmodLoader, mut b: HostBridge) {
     let sl: [WorldQueryState] = std.Box.view_of_mut<WorldQueryState>(mut bx)
     sl[0u64].preview.unpreviewed_gen_count = unprev
 
-    // Remove or deactivate providers whose loader slot is no longer a live GEN_PREVIEW slot.
+    let any_changed: bool = false
+    let need_sort: bool = false
+    let dims_dirty: bool = false
+    let first_dirty: u64 = std.u64.MAX
+
+    // Remove or deactivate providers whose loader slot is no longer a live GEN_PREVIEW slot,
+    // deferring hash/dimension-union refresh until the end of the batch.
     let pi: u64 = 0u64
     while pi < sl[0u64].preview.providers.len() {
         let ps: u32 = sl[0u64].preview.providers[pi].mod_slot
@@ -784,11 +859,19 @@ pub fn rt_tp_sync_from_loader(ldr: BmodLoader, mut b: HostBridge) {
             && !ldr.slots[psu].quarantined
             && ldr.slots[psu].gen_preview
         if !keep_entry {
-            tp_on_provider_closed(mut sl[0u64].preview, ps, true)
+            if tp_on_provider_closed_in(mut sl[0u64].preview, ps, true, false) is .Some(cidx) {
+                any_changed = true
+                dims_dirty = true
+                if cidx < first_dirty { first_dirty = cidx }
+            }
         } else {
             let live: bool = ldr.slots[psu].enabled
             if sl[0u64].preview.providers[pi].active && !live {
-                tp_on_provider_closed(mut sl[0u64].preview, ps, false)
+                if tp_on_provider_closed_in(mut sl[0u64].preview, ps, false, false) is .Some(cidx) {
+                    any_changed = true
+                    dims_dirty = true
+                    if cidx < first_dirty { first_dirty = cidx }
+                }
             }
             pi += 1u64
         }
@@ -806,40 +889,32 @@ pub fn rt_tp_sync_from_loader(ldr: BmodLoader, mut b: HostBridge) {
                 ldr.slots[s].topo_rank
             }
             let live: bool = ldr.slots[s].enabled
-            if tp_find_provider(sl[0u64].preview, slot_u) is .Some(idx) {
-                let was_active: bool = sl[0u64].preview.providers[idx].active
-                sl[0u64].preview.providers[idx].topo_rank = rank
-                sl[0u64].preview.providers[idx].active = live
-                if !was_active && live {
-                    sl[0u64].preview.providers[idx].generation = tp_alloc_gen(mut sl[0u64].preview)
-                }
-                if mid.len() > 0u64 && mid != "mod_${slot_u}" {
-                    sl[0u64].preview.providers[idx].mod_id = move mid
-                }
-                if ldr.slots[s].version.len() > 0u64 {
-                    sl[0u64].preview.providers[idx].version = ldr.slots[s].version.clone()
-                }
-            } else {
-                let g: u64 = tp_alloc_gen(mut sl[0u64].preview)
-                sl[0u64].preview.providers.push(TpProvider {
-                    mod_slot: slot_u
-                    topo_rank: rank
-                    active: live
-                    generation: g
-                    mod_id: move mid
-                    version: ldr.slots[s].version.clone()
-                    flags: 0u32
-                    replace_dims: Vec.new<i32>()
-                    cfg: Vec.new<u8>()
-                })
-                let pidx: u64 = sl[0u64].preview.providers.len() - 1u64
-                tp_slot_index_record_push(mut sl[0u64].preview, slot_u, pidx)
+            if tp_sync_upsert_provider(
+                mut sl[0u64].preview,
+                slot_u,
+                move mid,
+                ldr.slots[s].version,
+                rank,
+                live,
+                mut need_sort,
+                mut dims_dirty,
+                mut first_dirty,
+            ) {
+                any_changed = true
             }
         }
         s += 1u64
     }
-    tp_sort_providers(mut sl[0u64].preview)
-    tp_recompute_hash(mut sl[0u64].preview)
+    if need_sort {
+        tp_sort_providers(mut sl[0u64].preview)
+    }
+    if any_changed || sl[0u64].preview.hash_valid_prefix < sl[0u64].preview.providers.len() {
+        let start_d: u64 = if any_changed { first_dirty } else { sl[0u64].preview.hash_valid_prefix }
+        tp_recompute_hash_from(mut sl[0u64].preview, start_d)
+        if dims_dirty || !any_changed {
+            tp_rebuild_replaced_dims(mut sl[0u64].preview)
+        }
+    }
     b.world_query = .Some(move bx)
 }
 
