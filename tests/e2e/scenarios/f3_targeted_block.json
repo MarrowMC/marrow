@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "id": "f3_targeted_block",
+  "title": "Native F3 targeted block",
+  "description": "Capture native targeted-block coordinates, ID, and properties, an empty-space miss, and reduced-debug suppression without a replacement overlay.",
+  "mods": [],
+  "mc_versions": ["26.4.1"],
+  "seed": "0x6D6172726F77",
+  "viewport": [1280, 720],
+  "gui_scale": 2,
+  "env": {"ALSOFT_DRIVERS": "null"},
+  "options": {
+    "tutorialStep": "none",
+    "narrator": 0,
+    "soundCategory_master": 0,
+    "guiScale": 2,
+    "debugGuiScale": 2,
+    "overrideWidth": 1280,
+    "overrideHeight": 720,
+    "renderClouds": "false",
+    "bobView": false,
+    "pauseOnLostFocus": false
+  },
+  "world": {"name": "f3_targeted_block", "preset": "superflat", "mode": "creative", "cheats": true, "time": 6000, "weather": "clear"},
+  "preamble": [
+    {"method": "POST", "path": "/act", "body": {"type": "cmd", "text": "/gamerule send_command_feedback false"}},
+    {"method": "POST", "path": "/act", "body": {"type": "cmd", "text": "/gamerule advance_time false"}},
+    {"method": "POST", "path": "/act", "body": {"type": "cmd", "text": "/time set 6000"}},
+    {"method": "POST", "path": "/act", "body": {"type": "cmd", "text": "/fill -8 63 -8 8 63 8 minecraft:smooth_stone"}},
+    {"method": "POST", "path": "/act", "body": {"type": "cmd", "text": "/fill -8 64 -8 8 76 8 minecraft:air"}},
+    {"method": "POST", "path": "/act", "body": {"type": "cmd", "text": "/setblock 0 65 3 minecraft:oak_log[axis=x]"}},
+    {"method": "POST", "path": "/act", "body": {"type": "cmd", "text": "/tp @p 0.5 64 0.5 0 0"}},
+    {"method": "POST", "path": "/wait", "body": {"ticks": 40}}
+  ],
+  "assertions": [],
+  "steps": [
+    {"method": "POST", "path": "/act", "body": {"type": "key", "key": "F3", "action": "tap"}},
+    {"method": "POST", "path": "/wait", "body": {"ticks": 20, "frames": 20}},
+    {"method": "GET", "path": "/screenshot?stage=final", "expect_status": 200, "expect_content_type": "image/png", "save": "f3_targeted_block.png"},
+    {"type": "diff_png", "actual": "f3_targeted_block.png", "expected": "tests/e2e/snapshots/26.4.1/f3_targeted_block.png", "crop": [0, 182, 312, 76], "max_mae": 0.015},
+    {"method": "POST", "path": "/act", "body": {"type": "look", "yaw": 0, "pitch": -90}},
+    {"method": "POST", "path": "/wait", "body": {"ticks": 20, "frames": 20}},
+    {"method": "GET", "path": "/screenshot?stage=final", "expect_status": 200, "save": "f3_target_miss.png"},
+    {"type": "diff_png", "actual": "f3_target_miss.png", "expected": "tests/e2e/snapshots/26.4.1/f3_target_miss.png", "crop": [0, 236, 312, 76], "max_mae": 0.015},
+    {"method": "POST", "path": "/act", "body": {"type": "look", "yaw": 0, "pitch": 0}},
+    {"method": "POST", "path": "/act", "body": {"type": "cmd", "text": "/gamerule reduced_debug_info true"}},
+    {"method": "POST", "path": "/wait", "body": {"ticks": 20, "frames": 20}},
+    {"method": "GET", "path": "/screenshot?stage=final", "expect_status": 200, "save": "f3_target_reduced.png"},
+    {"type": "diff_png", "actual": "f3_target_reduced.png", "expected": "tests/e2e/snapshots/26.4.1/f3_target_reduced.png", "crop": [0, 146, 312, 76], "max_mae": 0.015},
+    {"method": "GET", "path": "/state", "expect_status": 200, "expect_json": {"trap_count": 0, "quarantined_count": 0}},
+    {"method": "POST", "path": "/act", "body": {"type": "quit"}, "expect_exit_code": 0, "max_exit_ms": 15000}
+  ]
+}

@@ -51,6 +51,7 @@ import net.minecraft.client.gui.components.debug.DebugFact;
 import net.minecraft.client.gui.components.debug.DebugGroup;
 import net.minecraft.client.gui.components.debug.DebugGroupContents;
 import net.minecraft.client.gui.components.debug.DebugScreenDisplayer;
+import net.minecraft.client.gui.components.debug.DebugScreenEntries;
 import net.minecraft.client.gui.components.debug.DebugScreenEntry;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryList;
 import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
@@ -214,7 +215,8 @@ public final class Mc264DebugScreen {
 
     /**
      * {@code HEAD} on {@code DebugScreenEntryList.rebuildCurrentList()}: seeds
-     * {@link DebugScreenEntryStatus#IN_OVERLAY} for mod entries registered with
+     * {@link DebugScreenEntryStatus#IN_OVERLAY} for vanilla targeted-block information and mod entries
+     * registered with
      * {@link DebugScreenCodec#ENTRY_FLAG_DEFAULT_IN_OVERLAY} only when the player has not
      * explicitly configured a status (preserving user {@code NEVER} choices and never calling {@code save()}).
      */
@@ -223,12 +225,14 @@ public final class Mc264DebugScreen {
         if (rawStatuses == null) {
             return;
         }
+        Map<ResourceKey<DebugScreenEntry>, DebugScreenEntryStatus> statuses =
+            (Map<ResourceKey<DebugScreenEntry>, DebugScreenEntryStatus>) rawStatuses;
+        // Reuse vanilla's target picker and debug group so the block details keep native styling and redaction.
+        statuses.putIfAbsent(DebugScreenEntries.LOOKING_AT_BLOCK_STATE, DebugScreenEntryStatus.IN_OVERLAY);
         synchronized (REG_LOCK) {
             if (DEFAULT_IN_OVERLAY_ENTRIES.isEmpty()) {
                 return;
             }
-            Map<ResourceKey<DebugScreenEntry>, DebugScreenEntryStatus> statuses =
-                (Map<ResourceKey<DebugScreenEntry>, DebugScreenEntryStatus>) rawStatuses;
             for (MarrowDebugScreenEntry e : DEFAULT_IN_OVERLAY_ENTRIES) {
                 if (e.active && !statuses.containsKey(e.key)) {
                     statuses.put(e.key, DebugScreenEntryStatus.IN_OVERLAY);

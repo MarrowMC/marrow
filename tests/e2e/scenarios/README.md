@@ -14,6 +14,9 @@ The scenarios share fixed environment defaults matching `tests/e2e/parity_cases.
 | File | Gates | Mods | Coverage |
 |---|---|---|---|
 | `hostcore_smoke.json` | `W5-P0-01..04` | `vitals` | Unauthed `401`, cross-origin `403`, `abi_schema_hash == 0x115DB6A9205AF6A3`, cold PNG (`0` `503`s), top-left `vitals` HUD `d80 > 5000` (`0,0,340,64`), `DualSpscRing` key/mouse/char/place dispatch, `0` traps, `0` dropped commands, clean exit `0`. |
+| `f3_targeted_block.json` | F3 defaults | None | Native block coordinates, ID, and properties; sky miss and reduced-debug suppression; cropped golden comparisons exclude changing FPS, memory, and server timings. |
+
+The `f3_targeted_block_before.png` snapshot records the original default profile for PR comparison. The three other `f3_target*.png` snapshots are live Minecraft `26.4.1` goldens for the scenario.
 
 A mod keeps its own scenarios and parity cases in its repository: `marrow mc-driver --scenario <file>`, `marrow e2e --dir <folder>` and `marrow mod-parity --cases <file>` take them from there.
 
