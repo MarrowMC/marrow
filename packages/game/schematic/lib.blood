@@ -131,6 +131,10 @@ pub struct Schematic {
     pub block_entities: Vec<SavedBlockEntity> = []
     /// Preserved entity payloads (armor stands, item frames, mobs, and similar).
     pub entities: Vec<SavedEntity> = []
+    /// `false` when decoded from a block-less schematic (such as an entity-only Sponge v3
+    /// file without a `Blocks` compound), so callers and `encode_sponge_v3` can avoid
+    /// writing or emitting an implicit all-air block volume.
+    pub has_blocks: bool = true
     /// Lazy palette lookup cache maintained by `Schematic.intern_state` (defaults to empty).
     pub palette_cache: PaletteCache = PaletteCache.new()
 }
@@ -1195,6 +1199,7 @@ pub fn Schematic.rotate_y(s: Schematic, steps_90: i32) -> Schematic {
         data_version: s.data_version,
         block_entities: rotate_block_entities_y(s.block_entities, k, wm1, lm1),
         entities: rotate_entities_y(s.entities, k, w, l),
+        has_blocks: s.has_blocks,
     }
 }
 
@@ -1239,6 +1244,7 @@ pub fn Schematic.mirror_x(s: Schematic) -> Schematic {
         data_version: s.data_version,
         block_entities: mirror_block_entities_x(s.block_entities, wm1),
         entities: mirror_entities_x(s.entities, s.width),
+        has_blocks: s.has_blocks,
     }
 }
 

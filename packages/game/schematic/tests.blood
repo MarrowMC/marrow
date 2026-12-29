@@ -2282,3 +2282,31 @@ test "issue_2886_structure_roundtrip_preserves_entity_block_pos" {
     let mir = s.mirror_x()
     assert mir.entities[0u64].block_pos == .Some((2i32, 0i32, 1i32))
 }
+
+test "issue_2887_sponge_v3_entity_only_without_blocks" {
+    let doc = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:2s,Height:3s,Length:1s,Entities:[{Id:'minecraft:armor_stand',Pos:[1.5d,0.0d,0.5d]}]}}")?
+    let raw = nbt.encode_nbt(doc)
+    let s = decode_schematic_auto(raw.view_of(), 6u64)?
+    assert !s.has_blocks
+    assert s.non_air_count() == 0u64
+    assert s.entities.len() == 1u64 && s.entities[0u64].x == 1.5f64
+    assert !s.rotate_y(1i32).has_blocks
+    assert !s.mirror_x().has_blocks
+
+    // Re-encoding preserves absence of Blocks.
+    let saved = encode_sponge_v3(s)
+    let out = nbt.decode_nbt(saved.view_of(), 64u32, 1024u32)?
+    let inner = out.get_field(out.root, "Schematic") ?? nbt.NO_NODE
+    assert out.get_field(inner, "Blocks").is_none()
+    let back = decode_sponge_doc(out, 6u64)?
+    assert !back.has_blocks && back.entities.len() == 1u64
+
+    // Explicit all-air Blocks keeps has_blocks == true.
+    let with_blocks = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:2s,Height:3s,Length:1s,Entities:[{Id:'minecraft:armor_stand',Pos:[1.5d,0.0d,0.5d]}],Blocks:{Palette:{'minecraft:air':0},Data:[B;0b,0b,0b,0b,0b,0b]}}}")?
+    let sb = decode_sponge_doc(with_blocks, 6u64)?
+    assert sb.has_blocks
+
+    // Present but incomplete Blocks still fails with MissingField.
+    let bad = nbt.parse_snbt("{Schematic:{Version:3,DataVersion:3953,Width:1s,Height:1s,Length:1s,Blocks:{}}}")?
+    assert (try decode_sponge_doc(bad, 1u64)) is .Err(SchemError.MissingField)
+}

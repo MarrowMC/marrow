@@ -337,7 +337,21 @@ pub fn decode_sponge_doc(doc: nbt.NbtDoc, max_voxels: u64) -> Schematic fails { 
         data_node = dn
     } else {
         let .Some(blocks_node) = doc.get_field(container, "Blocks") else {
-            fail SchemError.MissingField
+            // Sponge v3 allows omitting `Blocks` (for example entity-only or biome-only schematics).
+            let budget_nb: u64 = DEFAULT_MAX_NODES.to_u64()
+            let ents_nb: Vec<SavedEntity> = if doc.get_field(container, "Entities") is .Some(ent_list) {
+                decode_sponge_entities(doc, ent_list, true, mut budget_nb)?
+            } else {
+                Vec.new<SavedEntity>()
+            }
+            let s_nb: Schematic = make_empty_schematic(width, height, length, total)
+            s_nb.offset_x = off.0
+            s_nb.offset_y = off.1
+            s_nb.offset_z = off.2
+            s_nb.data_version = data_version
+            s_nb.entities = move ents_nb
+            s_nb.has_blocks = false
+            return s_nb
         }
         if doc.tag_of(blocks_node) != nbt.TAG_COMPOUND {
             fail SchemError.MissingField
@@ -539,19 +553,21 @@ pub fn encode_sponge_v3(s: Schematic) -> Vec<u8> {
     let off_arr: [i32; 3] = [s.offset_x, s.offset_y, s.offset_z]
     let _: u32 = doc.put_int_array(inner, "Offset", off_arr)
 
-    let blocks_comp: u32 = doc.new_compound()
-    let pal: u32 = doc.new_compound()
-    let plen: u64 = s.palette.len()
-    let p: u64 = 0u64
-    while p < plen {
-        let _: u32 = doc.put_int(pal, s.palette[p], p.to_i32())
-        p += 1u64
+    if s.has_blocks {
+        let blocks_comp: u32 = doc.new_compound()
+        let pal: u32 = doc.new_compound()
+        let plen: u64 = s.palette.len()
+        let p: u64 = 0u64
+        while p < plen {
+            let _: u32 = doc.put_int(pal, s.palette[p], p.to_i32())
+            p += 1u64
+        }
+        let _: bool = doc.put_child(blocks_comp, "Palette", pal)
+        let bbuf: std.bytes.Bytes = encode_sponge_varint_blocks(s)
+        let _: u32 = doc.put_byte_array(blocks_comp, "Data", bbuf.view_of())
+        write_sponge_block_entities(mut doc, blocks_comp, s.block_entities, true)
+        let _: bool = doc.put_child(inner, "Blocks", blocks_comp)
     }
-    let _: bool = doc.put_child(blocks_comp, "Palette", pal)
-    let bbuf: std.bytes.Bytes = encode_sponge_varint_blocks(s)
-    let _: u32 = doc.put_byte_array(blocks_comp, "Data", bbuf.view_of())
-    write_sponge_block_entities(mut doc, blocks_comp, s.block_entities, true)
-    let _: bool = doc.put_child(inner, "Blocks", blocks_comp)
 
     write_sponge_entities(mut doc, inner, s.entities, true)
     let _: bool = doc.put_child(doc.root, "Schematic", inner)

@@ -1091,6 +1091,9 @@ pub fn stamp_schematic(
     skip_air: bool,
     air_state: u32,
 ) -> u64 {
+    if !schem.has_blocks {
+        return 0u64
+    }
     let min_y64: i64 = work.min_y.to_i64()
     let max_y64: i64 = min_y64 + work.height.to_i64()
     let lo_xz64: i64 = -OVERFLOW_HALO.to_i64()
