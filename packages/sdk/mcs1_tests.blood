@@ -809,6 +809,41 @@ test "issue_2389_sim_chunk_events_follow_effective_loadedness" {
     }
 }
 
+test "issue_3129_sim_chunk_tickets_reject_client_and_gen_stage" {
+    for client in [false, true] {
+        let s = sim_new()
+        defer sim_close(move s)
+        provide { SimHost(s) } {
+            sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+            assert WorldWrite.chunk_ticket(0i32, 12i32, 0i32, 0u8, 20u32)
+            assert WorldWrite.chunk_ticket_ticking(0i32, 13i32, 0i32, 0u8, 20u32)
+            let ev: [ChunkEvent; 8] = [chunk_event_empty(); 8]
+            let n0: u32 = WorldRead.chunk_events(0u64, mut ev)
+            assert n0 == 2u32
+            let seq: u64 = ev[1u64].seq
+
+            if client {
+                sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+            } else {
+                sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_FULL, -4i32, 19i32, 0i32)
+            }
+            // Both acquire and release (ticks == 0) must fail closed without mutating leases or events.
+            assert !WorldWrite.chunk_ticket(0i32, 10i32, 0i32, 0u8, 20u32)
+            assert !WorldWrite.chunk_ticket_ticking(0i32, 11i32, 0i32, 0u8, 20u32)
+            assert !WorldWrite.chunk_ticket(0i32, 12i32, 0i32, 0u8, 0u32)
+            assert !WorldWrite.chunk_ticket_ticking(0i32, 13i32, 0i32, 0u8, 0u32)
+
+            sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+            sim_clear_gen_stage(s)
+            assert !WorldRead.is_loaded(0i32, 10i32, 0i32)
+            assert !WorldRead.is_loaded(0i32, 11i32, 0i32)
+            assert WorldRead.is_loaded(0i32, 12i32, 0i32)
+            assert WorldRead.is_loaded(0i32, 13i32, 0i32)
+            assert WorldRead.chunk_events(seq, mut ev) == 0u32
+        }
+    }
+}
+
 test "issue_2391_sim_chunk_tickets_reject_unknown_dimension" {
     let s = sim_new()
     defer sim_close(move s)
