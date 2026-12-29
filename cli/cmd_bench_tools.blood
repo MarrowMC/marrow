@@ -2,7 +2,7 @@ namespace cli
 
 // Subcommands:
 //   marrow audit-mods [--dir <label>=<path> | <path>]... [--all-prism] [--recursive] [--receipt] [--out <file>] [--json]
-//   marrow gen-200-mods --out <dir> [--count 200] [--seed 0x6D6172726F77] [--dep-format dep|spec|string] [--clean] [--json]
+//   marrow gen-200-mods --out <dir> [--count 200] [--seed 0x6D6172726F77] [--dep-format dep|string] [--clean] [--json]
 //
 // `audit-mods` is already implemented in `cli/cmd_audit_mods.blood` for the
 // labeled `--dir <label>=<path>` contract. This file adds the parity wrapper
@@ -659,8 +659,6 @@ pub fn cmd_audit_mods_entry(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
 pub enum Gen200DepFormat {
     /// Emit `Dep { id: "...", req: ">=0.1.0" },`.
     Dep,
-    /// Emit `DepSpec { id: "...", req: ">=0.1.0" },`.
-    Spec,
     /// Emit `"...",`.
     String,
 }
@@ -703,7 +701,7 @@ pub struct Gen200Mod {
     pub caps: Vec<str>,
     /// Declared hook literals.
     pub hooks: Vec<str>,
-    /// Sorted, deduplicated dependency mod IDs (each with req `>=0.1.0`).
+    /// Sorted, deduplicated dependency mod IDs (`>=0.1.0` for `dep`, `*` for `string`).
     pub dep_ids: Vec<str>,
     /// Number of generated recipe JSON files (`6` for `content_recipe`, else `0`).
     pub recipe_count: u32,
@@ -736,8 +734,14 @@ pub struct Gen200Plan {
 priv fn g2m_dep_format_name(fmt: Gen200DepFormat) -> str {
     match fmt {
         .Dep => "dep",
-        .Spec => "spec",
         .String => "string",
+    }
+}
+
+priv fn g2m_dep_format_req(fmt: Gen200DepFormat) -> str {
+    match fmt {
+        .Dep => ">=0.1.0",
+        .String => "*",
     }
 }
 
@@ -964,12 +968,10 @@ pub fn parse_gen_200_mods_args(args: Vec<str>) -> Result<Gen200ModsOptions, str>
             let f: str = args[i].clone()
             if f == "dep" {
                 dep_format = Gen200DepFormat.Dep
-            } else if f == "spec" {
-                dep_format = Gen200DepFormat.Spec
             } else if f == "string" {
                 dep_format = Gen200DepFormat.String
             } else {
-                return .Err("invalid --dep-format value '${diag.scrub_secrets(f)}' (expected dep|spec|string)")
+                return .Err("invalid --dep-format value '${diag.scrub_secrets(f)}' (expected dep|string)")
             }
         } else if a == "--clean" {
             clean = true
@@ -1366,11 +1368,6 @@ pub fn format_gen_200_manifest(m: Gen200Mod, dep_format: Gen200DepFormat) -> str
                     b.push_str(m.dep_ids[i])
                     b.push_str("\",\n")
                 },
-                .Spec => {
-                    b.push_str("        DepSpec { id: \"")
-                    b.push_str(m.dep_ids[i])
-                    b.push_str("\", req: \">=0.1.0\" },\n")
-                },
                 .Dep => {
                     b.push_str("        Dep { id: \"")
                     b.push_str(m.dep_ids[i])
@@ -1607,7 +1604,9 @@ pub fn format_gen_200_index_json(
                 }
                 b.push_str("        {\n          \"id\": ")
                 json_push_str(mut b, m.dep_ids[di])
-                b.push_str(",\n          \"req\": \">=0.1.0\"\n        }")
+                b.push_str(",\n          \"req\": ")
+                json_push_str(mut b, g2m_dep_format_req(dep_format))
+                b.push_str("\n        }")
                 di += 1u64
             }
             b.push_str("\n      ]")
@@ -1624,11 +1623,11 @@ pub fn format_gen_200_index_json(
 }
 
 priv fn g2m_print_usage() needs { std.sys.Stdio } {
-    out_line("usage: marrow gen-200-mods --out <dir> [--count 200] [--seed 0x6D6172726F77] [--dep-format dep|spec|string] [--clean] [--json]")
+    out_line("usage: marrow gen-200-mods --out <dir> [--count 200] [--seed 0x6D6172726F77] [--dep-format dep|string] [--clean] [--json]")
     out_line("  -o, --out <dir>               destination directory (required)")
     out_line("  --count <N>                   number of synthetic mods >= 1 (default: 200)")
     out_line("  --seed <N|0xHEX>              deterministic seed (default: 0x6D6172726F77)")
-    out_line("  --dep-format dep|spec|string  dependency syntax in marrow.blood (default: dep)")
+    out_line("  --dep-format dep|string       dependency syntax in marrow.blood (default: dep)")
     out_line("  --clean                       safely remove an existing destination directory first")
     out_line("  --json                        emit pack_index.json to stdout")
     out_line("  -h, --help                    show this help message")
@@ -1804,13 +1803,13 @@ test "cli_gen_200_mods_args_and_clean_guards" {
     }
     match parse_gen_200_mods_args([
         "gen-200-mods", "-o", "tmp/p8", "--count", "8",
-        "--seed", "0x6D61_7272_6F77", "--dep-format", "spec", "--clean", "--json",
+        "--seed", "0x6D61_7272_6F77", "--dep-format", "string", "--clean", "--json",
     ]) {
         .Ok { value } => {
             assert value.out_dir == "tmp/p8"
             assert value.count == 8u32
             assert value.seed == DEFAULT_GEN_PACK_SEED
-            assert value.dep_format == Gen200DepFormat.Spec
+            assert value.dep_format == Gen200DepFormat.String
             assert value.clean
             assert value.as_json
         },
@@ -1894,10 +1893,8 @@ test "cli_gen_200_mods_plan_matches_oracle_and_writes_disk" {
     // Verify dep-format variants.
     let idx_with_dep: u64 = 1u64
     let m_dep: str = format_gen_200_manifest(plan.mods[idx_with_dep], Gen200DepFormat.Dep)
-    let m_spec: str = format_gen_200_manifest(plan.mods[idx_with_dep], Gen200DepFormat.Spec)
     let m_str: str = format_gen_200_manifest(plan.mods[idx_with_dep], Gen200DepFormat.String)
     assert m_dep.contains("Dep { id: \"")
-    assert m_spec.contains("DepSpec { id: \"")
     assert !m_str.contains("Dep {")
 
     provide { std.sys.SystemStdio, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
@@ -1909,7 +1906,7 @@ test "cli_gen_200_mods_plan_matches_oracle_and_writes_disk" {
         assert fs_write_text(pjoin(base, "stale.txt"), "old")
         let rc: u8 = cmd_gen_200_mods([
             "gen-200-mods", "--out", base.clone(), "--count", "8",
-            "--seed", "42", "--dep-format", "spec", "--clean",
+            "--seed", "42", "--dep-format", "dep", "--clean",
         ])
         assert rc == 0u8
         assert !fs_exists(pjoin(base, "stale.txt"))
@@ -1923,7 +1920,7 @@ test "cli_gen_200_mods_plan_matches_oracle_and_writes_disk" {
         let idx_txt: str = fs_read_text(pjoin(base, "pack_index.json")) ?? ""
         assert idx_txt.contains("\"schema_version\": \"marrow.synth_pack/1\"")
         assert idx_txt.contains("\"seed_hex\": \"0x2A\"")
-        assert idx_txt.contains("\"dep_format\": \"spec\"")
+        assert idx_txt.contains("\"dep_format\": \"dep\"")
         assert idx_txt.contains("\"req\": \">=0.1.0\"")
         assert !idx_txt.contains("\"req\": \"^0.1.0\"")
         assert idx_txt.contains("\"total_files_written\": 38")
@@ -2033,5 +2030,52 @@ test "cli_audit_mods_receipt_args_and_walk" {
             source_ref: "absent",
         }, false)
         assert !miss.present
+    }
+}
+
+test "issue_2539_gen_200_mods_dep_formats_roundtrip_manifest_and_index" {
+    assert parse_gen_200_mods_args(["gen-200-mods", "--out", "tmp/p", "--dep-format", "spec"]) is .Err
+
+    let plan: Gen200Plan = match gen_200_mods_plan(16u32, 0xA11CEu64) {
+        .Ok(p) => move p,
+        .Err(_) => { assert false; return },
+    }
+    assert plan.total_edges > 0u64
+
+    let fmts: [Gen200DepFormat; 2] = [Gen200DepFormat.Dep, Gen200DepFormat.String]
+    let exp_reqs: [str; 2] = [">=0.1.0", "*"]
+    let fi: u64 = 0u64
+    while fi < 2u64 {
+        let fmt: Gen200DepFormat = fmts[fi]
+        let exp_req: str = exp_reqs[fi]
+        let idx_json: str = format_gen_200_index_json(plan, 0xA11CEu64, fmt, "2026-12-29T00:00:00Z", 0u64, 0u64, 0u64)
+        let cur: std.json.Cursor = std.json.Cursor.new(idx_json)
+        let mods_cur: std.json.Cursor = cur.field("mods")?
+        let seen_edges: u64 = 0u64
+        let mi: u64 = 0u64
+        while mi < plan.mods.len() {
+            let m: Gen200Mod = plan.mods[mi]
+            let parsed: manifest.ModManifest = manifest.parse_manifest(format_gen_200_manifest(m, fmt))?
+            assert parsed.id == m.id
+            assert parsed.deps.len() == m.dep_ids.len()
+
+            let jm: std.json.Cursor = mods_cur.index(mi)?
+            assert jm.field("id")?.as_str()? == m.id
+            let jdeps: std.json.Cursor = jm.field("deps")?
+            let di: u64 = 0u64
+            while di < parsed.deps.len() {
+                let jd: std.json.Cursor = jdeps.index(di)?
+                let jid: str = jd.field("id")?.as_str()?
+                let jreq: str = jd.field("req")?.as_str()?
+                assert parsed.deps[di].id == jid
+                assert parsed.deps[di].req == jreq
+                assert jreq == exp_req
+                seen_edges += 1u64
+                di += 1u64
+            }
+            mi += 1u64
+        }
+        assert seen_edges == plan.total_edges
+        fi += 1u64
     }
 }
