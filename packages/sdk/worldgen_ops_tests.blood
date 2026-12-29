@@ -1481,6 +1481,91 @@ test "issue_2336_sim_terrain_worker_stage_scope_and_section_range" {
         assert WorldRead.get_block(0i32, 80i32, 0i32, 0i32) == 11u32
     }
 }
+test "issue_3488_sim_biome_batch_updates_seeded_climate_hash" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let plains: u64 = std.hash.xxh64("minecraft:plains", 0u64)
+    let forest: u64 = std.hash.xxh64("minecraft:forest", 0u64)
+    sim_set_registry_ids(s, std.hash.xxh64("minecraft:worldgen/biome", 0u64), ["minecraft:plains", "minecraft:forest"])
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+
+    let c: BiomeClimate = biome_climate_empty()
+    c.biome_hash = plains
+    c.base_temp = 0.8f32
+    c.water_rgb = 0x3F_76E4u32
+    for x in 0i32..16i32 {
+        sim_set_biome_climate(s, 0i32, x, 64i32, 0i32, c)
+    }
+    // Same-coordinate fixture in another dimension must stay untouched.
+    sim_set_biome_climate(s, 1i32, 0i32, 64i32, 0i32, c)
+
+    provide { SimHost(s) } {
+        // 1. Immediate CHUNK_STAGE_NOISE batch updates all 16 seeded blocks (preserving other fields).
+        sim_set_event_cancelled(s, false)
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE, 4i32, 4i32, 0i32)
+        let b1: ChunkBiomeBatch = ChunkBiomeBatch.new()
+        assert b1.push_uniform(4i32, forest)
+        provide { TerrainWorker = SimTerrainWorker } {
+            assert TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut b1)
+        }
+        sim_clear_gen_stage(s)
+        for x in 0i32..16i32 {
+            assert WorldRead.biome_at(0i32, x, 64i32, 0i32) == 1u32
+            let .Some(g) = WorldRead.biome_climate_at(0i32, x, 64i32, 0i32) else { assert false; return }
+            assert g.biome_hash == forest && g.base_temp == 0.8f32 && g.water_rgb == 0x3F_76E4u32
+        }
+        // Unseeded block and other dimension remain untouched.
+        assert WorldRead.biome_climate_at(0i32, 0i32, 65i32, 0i32) is .None
+        let .Some(other_dim) = WorldRead.biome_climate_at(1i32, 0i32, 64i32, 0i32) else { assert false; return }
+        assert other_dim.biome_hash == plains
+
+        // Reset back to plains via set_biome.
+        for x in 0i32..16i32 {
+            assert WorldWrite.set_biome(0i32, x, 64i32, 0i32, plains)
+        }
+
+        // 2. Staged CHUNK_STAGE_NOISE_BIOMES discarded (not cancelled) leaves seeded hashes at plains.
+        sim_set_event_cancelled(s, false)
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE_BIOMES, 4i32, 4i32, 0i32)
+        let b_disc: ChunkBiomeBatch = ChunkBiomeBatch.new()
+        assert b_disc.push_uniform(4i32, forest)
+        provide { TerrainWorker = SimTerrainWorker } {
+            assert TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut b_disc)
+        }
+        let .Some(mid) = WorldRead.biome_climate_at(0i32, 0i32, 64i32, 0i32) else { assert false; return }
+        assert mid.biome_hash == plains
+        sim_clear_gen_stage(s)
+        let .Some(after_disc) = WorldRead.biome_climate_at(0i32, 0i32, 64i32, 0i32) else { assert false; return }
+        assert after_disc.biome_hash == plains
+
+        // 3. Staged CHUNK_STAGE_NOISE_BIOMES committed (cancelled + full) updates all 16 seeded blocks.
+        sim_set_event_cancelled(s, false)
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE_BIOMES, 4i32, 4i32, 0i32)
+        let b2: ChunkBiomeBatch = ChunkBiomeBatch.new()
+        assert b2.push_uniform(4i32, forest)
+        provide { TerrainWorker = SimTerrainWorker } {
+            assert TerrainWorker.submit_chunk_biome_batch(0i32, 0i32, 0i32, mut b2)
+            TerrainWorker.cancel_event()
+        }
+        sim_clear_gen_stage(s)
+        for x in 0i32..16i32 {
+            assert WorldRead.biome_at(0i32, x, 64i32, 0i32) == 1u32
+            let .Some(g) = WorldRead.biome_climate_at(0i32, x, 64i32, 0i32) else { assert false; return }
+            assert g.biome_hash == forest
+        }
+
+        // 4. CHUNK_BIOME_UNCHANGED quarts keep their existing climate hash while written quarts update.
+        let idxs: [u8; 64] = [CHUNK_BIOME_UNCHANGED; 64]
+        idxs[0u64] = 0u8
+        assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            sim_write_chunk_biomes_locked(mut st, 0i32, 0i32, 0i32, 4i32, [plains], idxs)
+        })
+        let .Some(q0) = WorldRead.biome_climate_at(0i32, 3i32, 64i32, 0i32) else { assert false; return }
+        let .Some(q1) = WorldRead.biome_climate_at(0i32, 4i32, 64i32, 0i32) else { assert false; return }
+        assert q0.biome_hash == plains && q1.biome_hash == forest
+    }
+}
+
 test "issue_2337_sim_noise_biomes_staging_commit_and_discard" {
     let reg_biome: u64 = std.hash.xxh64("minecraft:worldgen/biome", 0u64)
     let h_void: u64 = std.hash.xxh64("minecraft:the_void", 0u64)
