@@ -5971,23 +5971,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
             if ai.EntityId.is_null(resolved) { return false }
-            let i: u64 = 0u64
-            while i < st.wearables.equip_overrides.len() {
-                if st.wearables.equip_overrides[i].entity_bits == resolved.bits && st.wearables.equip_overrides[i].equip_slot == equip_slot {
-                    if mode == EQUIP_OVERRIDE_CLEAR {
-                        let last: u64 = st.wearables.equip_overrides.len() - 1u64
-                        let popped: Option<SimEquipOverride> = try { .Some(st.wearables.equip_overrides.pop()?) } catch { std.NotFound { .. } => .None }
-                        if popped is .Some(tail) && i < last { st.wearables.equip_overrides[i] = tail }
-                    } else {
-                        st.wearables.equip_overrides[i] = SimEquipOverride { entity_bits: resolved.bits, equip_slot, mode, item_hash, meta_id }
-                    }
-                    return true
-                }
-                i += 1u64
-            }
-            if mode != EQUIP_OVERRIDE_CLEAR {
-                st.wearables.equip_overrides.push(SimEquipOverride { entity_bits: resolved.bits, equip_slot, mode, item_hash, meta_id })
-            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_equip_override_set_locked(mut st.wearables, slot, resolved.bits, equip_slot, mode, item_hash, meta_id)
             true
         })
     }
@@ -5996,22 +5981,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let slot: u32 = st.active_mod_slot.to_u32()
             if ai.EntityId.is_null(entity) {
                 sim_clear_entity_attachments_slot_locked(mut st.wearables, slot)
-                st.wearables.equip_overrides.clear()
+                sim_equip_override_clear_slot_locked(mut st.wearables, slot, .None)
             } else {
                 let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
                 if ai.EntityId.is_null(resolved) { return true }
                 let empty: [EntityAttachment; 0] = []
                 sim_set_entity_attachments_locked(mut st.wearables, slot, resolved.bits, empty)
-                let i: u64 = 0u64
-                while i < st.wearables.equip_overrides.len() {
-                    if st.wearables.equip_overrides[i].entity_bits == resolved.bits {
-                        let last: u64 = st.wearables.equip_overrides.len() - 1u64
-                        let popped: Option<SimEquipOverride> = try { .Some(st.wearables.equip_overrides.pop()?) } catch { std.NotFound { .. } => .None }
-                        if popped is .Some(tail) && i < last { st.wearables.equip_overrides[i] = tail }
-                    } else {
-                        i += 1u64
-                    }
-                }
+                sim_equip_override_clear_slot_locked(mut st.wearables, slot, .Some(resolved.bits))
             }
             true
         })

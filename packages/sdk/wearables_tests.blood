@@ -561,6 +561,65 @@ test "issue_1817_first_person_arm_offset_sim_host" {
     sim_close(move s)
 }
 
+test "issue_2788_sim_entity_attachments_clear_scopes_equip_overrides_by_slot" {
+    let s = sim_new()
+    defer sim_close(move s)
+    let p: Vec3d = Vec3d { x: 8.0f64, y: 64.0f64, z: 3.0f64 }
+    let e: ai.EntityId = sim_add_entity(s, "minecraft:parrot", 0i32, p, 0.25f32, 0.9f32, 6.0f32)
+    let wing: EntityAttachment = entity_attachment_default()
+    wing.kind = ATTACH_KIND_WINGS
+    wing.item_hash = 123u64
+
+    provide { SimHost(s) } {
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.entity_attachments_set(e, [wing])
+        assert Gpu.entity_equip_override(e, 4u8, EQUIP_OVERRIDE_HIDE, 0u64, 0u32)
+
+        sim_set_active_mod_slot(s, 2u16)
+        assert Gpu.entity_attachments_set(e, [wing])
+        assert Gpu.entity_equip_override(e, 5u8, EQUIP_OVERRIDE_HIDE, 0u64, 0u32)
+
+        // Slot 2 cannot clear slot 1's override via EQUIP_OVERRIDE_CLEAR.
+        assert Gpu.entity_equip_override(e, 4u8, EQUIP_OVERRIDE_CLEAR, 0u64, 0u32)
+        assert std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            st.wearables.equip_overrides.len()
+        }) == 2u64
+
+        // Per-entity clear by slot 2 removes only slot 2's attachment and slot-5 override.
+        assert Gpu.entity_attachments_clear(e)
+        assert sim_entity_attachments_for_slot(s, 1u32, e).len() == 1u64
+        assert sim_entity_attachments_for_slot(s, 2u32, e).len() == 0u64
+        assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            st.wearables.equip_overrides.len() == 1u64 && st.wearables.equip_overrides[0u64].equip_slot == 4u8
+        })
+
+        // ENTITY_NULL clear by slot 2 also leaves slot 1's override intact.
+        assert Gpu.entity_attachments_set(e, [wing])
+        assert Gpu.entity_equip_override(e, 5u8, EQUIP_OVERRIDE_HIDE, 0u64, 0u32)
+        assert Gpu.entity_attachments_clear(ai.ENTITY_NULL)
+        assert sim_entity_attachments_for_slot(s, 1u32, e).len() == 1u64
+        assert sim_entity_attachments_for_slot(s, 2u32, e).len() == 0u64
+        assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            st.wearables.equip_overrides.len() == 1u64 && st.wearables.equip_overrides[0u64].equip_slot == 4u8
+        })
+
+        // Last-writer-wins takeover transfers ownership to slot 2.
+        assert Gpu.entity_equip_override(e, 4u8, EQUIP_OVERRIDE_REPLACE, 999u64, 7u32)
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.entity_attachments_clear(ai.ENTITY_NULL)
+        assert sim_entity_attachments_for_slot(s, 1u32, e).len() == 0u64
+        assert std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            st.wearables.equip_overrides.len() == 1u64 && st.wearables.equip_overrides[0u64].item_hash == 999u64
+        })
+
+        sim_set_active_mod_slot(s, 2u16)
+        assert Gpu.entity_attachments_clear(ai.ENTITY_NULL)
+        assert std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            st.wearables.equip_overrides.len()
+        }) == 0u64
+    }
+}
+
 test "issue_2175_entity_attachments_update_transforms_codec_and_simhost" {
     assert OP_GPU_ENTITY_ATTACHMENTS_UPDATE_TRANSFORMS == 0x067Cu32
     assert ENTITY_ATTACHMENT_TRANSFORM_BYTES == 40u64
