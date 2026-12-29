@@ -15,7 +15,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * Pure {@code java.base} scheduler, wire codec, reassembler, and operator policy engine for
@@ -790,6 +792,174 @@ public final class BulkNetScheduler {
         }
     }
 
+    /**
+     * Per-(peer, mod) outbound stream queue indexed by priority ({@code 0..255}) and split into
+     * started vs. unstarted FIFO deques so {@link #peekBest} and head completion run in O(1)
+     * (O(log distinct active priorities)) without scanning or shifting an {@link ArrayList}.
+     */
+    private static final class ModTxQueue {
+        private final TreeMap<Integer, ArrayDeque<TxStream>> startedByPrio = new TreeMap<>();
+        private final TreeMap<Integer, ArrayDeque<TxStream>> unstartedByPrio = new TreeMap<>();
+        private int size;
+
+        boolean isEmpty() {
+            return size == 0;
+        }
+
+        int size() {
+            return size;
+        }
+
+        void addUnstarted(TxStream s) {
+            pushLast(unstartedByPrio, s);
+            size++;
+        }
+
+        TxStream peekBest(boolean allowNewStart) {
+            TxStream s1 = peekFirst(startedByPrio);
+            if (!allowNewStart) {
+                return s1;
+            }
+            TxStream s2 = peekFirst(unstartedByPrio);
+            if (s1 == null) {
+                return s2;
+            }
+            if (s2 == null) {
+                return s1;
+            }
+            if (s1.priority < s2.priority || (s1.priority == s2.priority && s1.enqueueSeq <= s2.enqueueSeq)) {
+                return s1;
+            }
+            return s2;
+        }
+
+        /** Moves a just-started head stream from {@code unstartedByPrio} to {@code startedByPrio}. */
+        void promoteStartedHead(TxStream s) {
+            pollHead(unstartedByPrio, s);
+            pushLast(startedByPrio, s);
+        }
+
+        /** Removes a completed head stream in O(1) from whichever map currently holds it. */
+        void removeHead(TxStream s, boolean wasInStarted) {
+            if (pollHead(wasInStarted ? startedByPrio : unstartedByPrio, s)) {
+                size--;
+            }
+        }
+
+        boolean containsId(long id) {
+            return mapContainsId(startedByPrio, id) || mapContainsId(unstartedByPrio, id);
+        }
+
+        TxStream removeById(long id) {
+            TxStream s = mapRemoveById(startedByPrio, id);
+            if (s == null) {
+                s = mapRemoveById(unstartedByPrio, id);
+            }
+            if (s != null) {
+                size--;
+            }
+            return s;
+        }
+
+        void drainAll(ArrayList<TxStream> out) {
+            for (ArrayDeque<TxStream> dq : startedByPrio.values()) {
+                out.addAll(dq);
+            }
+            for (ArrayDeque<TxStream> dq : unstartedByPrio.values()) {
+                out.addAll(dq);
+            }
+            startedByPrio.clear();
+            unstartedByPrio.clear();
+            size = 0;
+        }
+
+        void removeMatching(Predicate<TxStream> pred, ArrayList<TxStream> removed) {
+            size -= mapRemoveMatching(startedByPrio, pred, removed);
+            size -= mapRemoveMatching(unstartedByPrio, pred, removed);
+        }
+
+        private static void pushLast(TreeMap<Integer, ArrayDeque<TxStream>> map, TxStream s) {
+            Integer pk = Integer.valueOf(s.priority);
+            ArrayDeque<TxStream> dq = map.get(pk);
+            if (dq == null) {
+                dq = new ArrayDeque<>();
+                map.put(pk, dq);
+            }
+            dq.addLast(s);
+        }
+
+        private static TxStream peekFirst(TreeMap<Integer, ArrayDeque<TxStream>> map) {
+            Map.Entry<Integer, ArrayDeque<TxStream>> e = map.firstEntry();
+            return e == null ? null : e.getValue().peekFirst();
+        }
+
+        private static boolean pollHead(TreeMap<Integer, ArrayDeque<TxStream>> map, TxStream s) {
+            Integer pk = Integer.valueOf(s.priority);
+            ArrayDeque<TxStream> dq = map.get(pk);
+            if (dq == null) {
+                return false;
+            }
+            boolean removed = dq.peekFirst() == s ? (dq.pollFirst() != null) : dq.remove(s);
+            if (dq.isEmpty()) {
+                map.remove(pk);
+            }
+            return removed;
+        }
+
+        private static boolean mapContainsId(TreeMap<Integer, ArrayDeque<TxStream>> map, long id) {
+            for (ArrayDeque<TxStream> dq : map.values()) {
+                for (TxStream s : dq) {
+                    if (s.id == id) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static TxStream mapRemoveById(TreeMap<Integer, ArrayDeque<TxStream>> map, long id) {
+            Iterator<Map.Entry<Integer, ArrayDeque<TxStream>>> mit = map.entrySet().iterator();
+            while (mit.hasNext()) {
+                ArrayDeque<TxStream> dq = mit.next().getValue();
+                Iterator<TxStream> it = dq.iterator();
+                while (it.hasNext()) {
+                    TxStream s = it.next();
+                    if (s.id == id) {
+                        it.remove();
+                        if (dq.isEmpty()) {
+                            mit.remove();
+                        }
+                        return s;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static int mapRemoveMatching(
+            TreeMap<Integer, ArrayDeque<TxStream>> map, Predicate<TxStream> pred, ArrayList<TxStream> out
+        ) {
+            int cnt = 0;
+            Iterator<Map.Entry<Integer, ArrayDeque<TxStream>>> mit = map.entrySet().iterator();
+            while (mit.hasNext()) {
+                ArrayDeque<TxStream> dq = mit.next().getValue();
+                Iterator<TxStream> it = dq.iterator();
+                while (it.hasNext()) {
+                    TxStream s = it.next();
+                    if (pred.test(s)) {
+                        it.remove();
+                        out.add(s);
+                        cnt++;
+                    }
+                }
+                if (dq.isEmpty()) {
+                    mit.remove();
+                }
+            }
+            return cnt;
+        }
+    }
+
     private static final class RxStream {
         final long modIdHash;
         final int channel;
@@ -826,7 +996,7 @@ public final class BulkNetScheduler {
         final LinkedHashSet<SubKey> remoteSubs = new LinkedHashSet<>();
         final HashMap<Long, Integer> remoteSubCountByMod = new HashMap<>();
 
-        final LinkedHashMap<Long, ArrayList<TxStream>> modQueues = new LinkedHashMap<>();
+        final LinkedHashMap<Long, ModTxQueue> modQueues = new LinkedHashMap<>();
         final ArrayList<Long> modOrder = new ArrayList<>();
         final HashMap<Long, TokenBucket> modBuckets = new HashMap<>();
         int modRrCursor;
@@ -1254,13 +1424,13 @@ public final class BulkNetScheduler {
             return STATUS_OVER_LIMIT;
         }
         Long modKey = Long.valueOf(modIdHash);
-        ArrayList<TxStream> q = p.modQueues.get(modKey);
+        ModTxQueue q = p.modQueues.get(modKey);
         if (q == null) {
-            q = new ArrayList<>();
+            q = new ModTxQueue();
             p.modQueues.put(modKey, q);
             p.modOrder.add(modKey);
         }
-        q.add(new TxStream(id, modIdHash, peerId, channel, priority, flags, nextEnqueueSeq++, data));
+        q.addUnstarted(new TxStream(id, modIdHash, peerId, channel, priority, flags, nextEnqueueSeq++, data));
         p.queuedBytes += data.length;
         p.activeStreams++;
         return STATUS_OK;
@@ -1288,21 +1458,18 @@ public final class BulkNetScheduler {
         }
         Long modKey = Long.valueOf(modIdHash);
         for (PeerState p : peers.values()) {
-            ArrayList<TxStream> q = p.modQueues.get(modKey);
+            ModTxQueue q = p.modQueues.get(modKey);
             if (q == null) {
                 continue;
             }
-            for (int i = 0; i < q.size(); i++) {
-                TxStream s = q.get(i);
-                if (s.id == id) {
-                    q.remove(i);
-                    onTxRemoved(p, modKey, q, s);
-                    if (s.started) {
-                        p.queueCancel(s.id, false);
-                    }
-                    emitTxDone(s.modIdHash, s.id, s.peerId, s.channel, STATUS_CANCELLED, s.data.length);
-                    return true;
+            TxStream s = q.removeById(id);
+            if (s != null) {
+                onTxRemoved(p, modKey, q, s);
+                if (s.started) {
+                    p.queueCancel(s.id, false);
                 }
+                emitTxDone(s.modIdHash, s.id, s.peerId, s.channel, STATUS_CANCELLED, s.data.length);
+                return true;
             }
         }
         return false;
@@ -1698,18 +1865,15 @@ public final class BulkNetScheduler {
             abortRx(p, streamId, false);
         } else {
             for (Long modKey : new ArrayList<>(p.modOrder)) {
-                ArrayList<TxStream> q = p.modQueues.get(modKey);
+                ModTxQueue q = p.modQueues.get(modKey);
                 if (q == null) {
                     continue;
                 }
-                for (int i = 0; i < q.size(); i++) {
-                    TxStream s = q.get(i);
-                    if (s.id == streamId) {
-                        q.remove(i);
-                        onTxRemoved(p, modKey, q, s);
-                        emitTxDone(s.modIdHash, s.id, s.peerId, s.channel, STATUS_CANCELLED, s.data.length);
-                        return InboundResult.ACCEPTED;
-                    }
+                TxStream s = q.removeById(streamId);
+                if (s != null) {
+                    onTxRemoved(p, modKey, q, s);
+                    emitTxDone(s.modIdHash, s.id, s.peerId, s.channel, STATUS_CANCELLED, s.data.length);
+                    return InboundResult.ACCEPTED;
                 }
             }
         }
@@ -2047,7 +2211,7 @@ public final class BulkNetScheduler {
         for (int step = 0; step < nMods; step++) {
             int mi = (start + step) % nMods;
             Long modKey = p.modOrder.get(mi);
-            ArrayList<TxStream> q = p.modQueues.get(modKey);
+            ModTxQueue q = p.modQueues.get(modKey);
             if (q == null || q.isEmpty()) {
                 continue;
             }
@@ -2066,11 +2230,10 @@ public final class BulkNetScheduler {
                     continue;
                 }
             }
-            int bestIdx = pickBestStream(q, allowNewStart);
-            if (bestIdx < 0) {
+            TxStream s = q.peekBest(allowNewStart);
+            if (s == null) {
                 continue;
             }
-            TxStream s = q.get(bestIdx);
             int rem = s.remaining();
             int fragLen;
             if (rem == 0) {
@@ -2097,14 +2260,15 @@ public final class BulkNetScheduler {
                 long charge = fragLen == 0 ? Math.min((long) MBL1_DATA_HDR_BYTES, modCap) : (long) fragLen;
                 modBucket.consume(charge);
             }
-            if (!s.started) {
+            boolean wasStarted = s.started;
+            if (!wasStarted) {
                 s.started = true;
                 p.startedStreams++;
             }
             s.sentBytes += fragLen;
             p.queuedBytes = Math.max(0L, p.queuedBytes - fragLen);
             if (s.sentBytes >= s.data.length) {
-                q.remove(bestIdx);
+                q.removeHead(s, wasStarted);
                 p.startedStreams = Math.max(0, p.startedStreams - 1);
                 p.activeStreams = Math.max(0, p.activeStreams - 1);
                 if (q.isEmpty()) {
@@ -2116,29 +2280,14 @@ public final class BulkNetScheduler {
                 }
                 emitTxDone(s.modIdHash, s.id, s.peerId, s.channel, STATUS_OK, s.data.length);
             } else {
+                if (!wasStarted) {
+                    q.promoteStartedHead(s);
+                }
                 p.modRrCursor = (mi + 1) % p.modOrder.size();
             }
             return fragLen;
         }
         return -1;
-    }
-
-    private static int pickBestStream(ArrayList<TxStream> q, boolean allowNewStart) {
-        int bestIdx = -1;
-        int bestPrio = Integer.MAX_VALUE;
-        long bestSeq = Long.MAX_VALUE;
-        for (int i = 0; i < q.size(); i++) {
-            TxStream s = q.get(i);
-            if (!allowNewStart && !s.started) {
-                continue;
-            }
-            if (s.priority < bestPrio || (s.priority == bestPrio && s.enqueueSeq < bestSeq)) {
-                bestPrio = s.priority;
-                bestSeq = s.enqueueSeq;
-                bestIdx = i;
-            }
-        }
-        return bestIdx;
     }
 
     private PeerState ensurePeer(int peerId) {
@@ -2153,17 +2302,15 @@ public final class BulkNetScheduler {
     }
 
     private static boolean hasActiveTxId(PeerState p, long id) {
-        for (ArrayList<TxStream> q : p.modQueues.values()) {
-            for (int i = 0; i < q.size(); i++) {
-                if (q.get(i).id == id) {
-                    return true;
-                }
+        for (ModTxQueue q : p.modQueues.values()) {
+            if (q.containsId(id)) {
+                return true;
             }
         }
         return false;
     }
 
-    private static void onTxRemoved(PeerState p, Long modKey, ArrayList<TxStream> q, TxStream s) {
+    private static void onTxRemoved(PeerState p, Long modKey, ModTxQueue q, TxStream s) {
         p.queuedBytes = Math.max(0L, p.queuedBytes - s.remaining());
         p.activeStreams = Math.max(0, p.activeStreams - 1);
         if (s.started) {
@@ -2180,7 +2327,7 @@ public final class BulkNetScheduler {
 
     private int cancelPeerModTx(PeerState p, long modIdHash, int status, boolean sendWireCancel, boolean emitEvent) {
         Long modKey = Long.valueOf(modIdHash);
-        ArrayList<TxStream> q = p.modQueues.remove(modKey);
+        ModTxQueue q = p.modQueues.remove(modKey);
         if (q == null || q.isEmpty()) {
             return 0;
         }
@@ -2188,9 +2335,11 @@ public final class BulkNetScheduler {
         if (p.modRrCursor >= p.modOrder.size()) {
             p.modRrCursor = 0;
         }
-        int n = q.size();
+        ArrayList<TxStream> drained = new ArrayList<>(q.size());
+        q.drainAll(drained);
+        int n = drained.size();
         for (int i = 0; i < n; i++) {
-            TxStream s = q.get(i);
+            TxStream s = drained.get(i);
             p.queuedBytes = Math.max(0L, p.queuedBytes - s.remaining());
             p.activeStreams = Math.max(0, p.activeStreams - 1);
             if (s.started) {
@@ -2220,20 +2369,19 @@ public final class BulkNetScheduler {
             return;
         }
         for (Long modKey : new ArrayList<>(p.modOrder)) {
-            ArrayList<TxStream> q = p.modQueues.get(modKey);
+            ModTxQueue q = p.modQueues.get(modKey);
             if (q == null) {
                 continue;
             }
-            for (int i = q.size() - 1; i >= 0; i--) {
-                TxStream s = q.get(i);
-                if ((s.flags & BULK_FLAG_CANCEL_ON_DIM) != 0) {
-                    q.remove(i);
-                    onTxRemoved(p, modKey, q, s);
-                    if (s.started) {
-                        p.queueCancel(s.id, false);
-                    }
-                    emitTxDone(s.modIdHash, s.id, s.peerId, s.channel, STATUS_CANCELLED, s.data.length);
+            ArrayList<TxStream> removed = new ArrayList<>();
+            q.removeMatching(s -> (s.flags & BULK_FLAG_CANCEL_ON_DIM) != 0, removed);
+            for (int i = 0; i < removed.size(); i++) {
+                TxStream s = removed.get(i);
+                onTxRemoved(p, modKey, q, s);
+                if (s.started) {
+                    p.queueCancel(s.id, false);
                 }
+                emitTxDone(s.modIdHash, s.id, s.peerId, s.channel, STATUS_CANCELLED, s.data.length);
             }
         }
     }
@@ -2243,20 +2391,19 @@ public final class BulkNetScheduler {
             return;
         }
         for (Long modKey : new ArrayList<>(p.modOrder)) {
-            ArrayList<TxStream> q = p.modQueues.get(modKey);
+            ModTxQueue q = p.modQueues.get(modKey);
             if (q == null) {
                 continue;
             }
-            for (int i = q.size() - 1; i >= 0; i--) {
-                TxStream s = q.get(i);
-                if (!p.remoteSubs.contains(new SubKey(s.modIdHash, s.channel))) {
-                    q.remove(i);
-                    onTxRemoved(p, modKey, q, s);
-                    if (s.started) {
-                        p.queueCancel(s.id, false);
-                    }
-                    emitTxDone(s.modIdHash, s.id, s.peerId, s.channel, STATUS_PEER_MISSING, s.data.length);
+            ArrayList<TxStream> removed = new ArrayList<>();
+            q.removeMatching(s -> !p.remoteSubs.contains(new SubKey(s.modIdHash, s.channel)), removed);
+            for (int i = 0; i < removed.size(); i++) {
+                TxStream s = removed.get(i);
+                onTxRemoved(p, modKey, q, s);
+                if (s.started) {
+                    p.queueCancel(s.id, false);
                 }
+                emitTxDone(s.modIdHash, s.id, s.peerId, s.channel, STATUS_PEER_MISSING, s.data.length);
             }
         }
     }

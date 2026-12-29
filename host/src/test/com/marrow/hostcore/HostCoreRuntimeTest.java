@@ -13079,6 +13079,48 @@ public final class HostCoreRuntimeTest {
         check(fs.onInboundFrame(6, BulkNetScheduler.encodeHello(0, List.of(new BulkNetScheduler.SubKey(9999L, 0)), 0, 1), ft, false)
             == BulkNetScheduler.InboundResult.REJECTED_LIMIT, "i369: HELLO >4096/peer rejected");
 
+        // #2910: 4,096 equal-priority 1-byte transfers drain in FIFO order, and urgent traffic
+        // preempts a partially sent lower-priority stream (plus blocked-link retry).
+        {
+            BulkNetScheduler s2910 = new BulkNetScheduler(true, BulkNetScheduler.Policy.defaults());
+            s2910.onMarrowPeerReady(1, true);
+            check(s2910.onInboundFrame(1, BulkNetScheduler.encodeHello(
+                BulkNetScheduler.HELLO_FLAG_RESET, List.of(new BulkNetScheduler.SubKey(modA, 1)), 0, 1),
+                70_000_000_000L, true) == BulkNetScheduler.InboundResult.ACCEPTED, "i2910: hello");
+            for (int i = 1; i <= BulkNetScheduler.MAX_QUEUED_STREAMS_PER_PEER; i++) {
+                checkEq(BulkNetScheduler.STATUS_OK, s2910.enqueueTx(i, modA, 1, 1, 5, 0, new byte[] { (byte) i }), "i2910: enq " + i);
+            }
+            BulkNetScheduler.LinkState mem = new BulkNetScheduler.LinkState(
+                true, true, BulkNetScheduler.MEMORY_LOCAL_TICK_BYTES, true);
+            long[] expectedId = { 1L };
+            long sent = s2910.drainTick(70_000_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if ((f[5] & 0xFF) == BulkNetScheduler.MBL1_OP_DATA) {
+                    checkEq(expectedId[0]++, BulkNetScheduler.le64(f, 8), "i2910: fifo order");
+                }
+                return true;
+            });
+            checkEq(4096L, sent, "i2910: all 4096 bytes sent");
+            checkEq(4097L, expectedId[0], "i2910: all 4096 frames sent");
+            checkEq(0L, s2910.peerQueuedTxBytes(1), "i2910: empty after drain");
+
+            // Partially sent prio 10 (2 frags), blocked link, then urgent prio 0 preempts before frag 2.
+            checkEq(BulkNetScheduler.STATUS_OK, s2910.enqueueTx(9001L, modA, 1, 1, 10, 0, new byte[BulkNetScheduler.S2C_FRAG_BYTES + 10]), "i2910: low enq");
+            int[] dataCount = { 0 };
+            s2910.drainTick(70_050_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if ((f[5] & 0xFF) == BulkNetScheduler.MBL1_OP_DATA) {
+                    if (++dataCount[0] == 2) return false;
+                }
+                return true;
+            });
+            checkEq(BulkNetScheduler.STATUS_OK, s2910.enqueueTx(9002L, modA, 1, 1, 0, 0, new byte[4]), "i2910: urgent enq");
+            List<Long> seq = new ArrayList<>();
+            s2910.drainTick(70_100_000_000L, 10.0, pid -> mem, (pid, f) -> {
+                if ((f[5] & 0xFF) == BulkNetScheduler.MBL1_OP_DATA) seq.add(BulkNetScheduler.le64(f, 8));
+                return true;
+            });
+            checkEq(List.of(9002L, 9001L), seq, "i2910: urgent preempts partial low-prio");
+        }
+
         // #2692: Multi-frame (>1,024) subscription refresh emits deltas (removals before additions)
         // so surviving channels in later frames are never withdrawn or cancelled with PEER_MISSING.
         for (int fullMods : new int[] { 3, 4 }) {
