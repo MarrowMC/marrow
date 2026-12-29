@@ -4349,7 +4349,17 @@ priv fn set_block_locked_ex(
         st.dims[idx].col_index_valid = false
     }
     let prev: u32 = st.dims[idx].blocks.lookup(key) ?? 0u32
-    st.dims[idx].blocks.insert(key, state_id)
+    if state_id == 0u32 {
+        if prev == 0u32 {
+            if st.signs.len() > 0u64 {
+                let _ = sim_remove_sign_locked(mut st, dim, x, y, z)
+            }
+            return false
+        }
+        let _ = st.dims[idx].blocks.remove(key)
+    } else if prev != state_id {
+        st.dims[idx].blocks.insert(key, state_id)
+    }
     if st.dims[idx].col_index_valid {
         let col_key: u64 = key >> 12u64
         let ck: u64 = pack_chunk_pos(x >> 4i32, z >> 4i32)

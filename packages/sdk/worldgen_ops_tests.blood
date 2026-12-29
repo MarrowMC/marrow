@@ -2501,3 +2501,62 @@ test "issue_3427_compact_section_batch_u8_sparse_uniform_and_rejections" {
     wire.put_u16_le(mut bad_sp, 8u64, (SEC_BATCH_FLAG_SPARSE | SEC_BATCH_FLAG_INDICES_U8).to_u16())
     assert validate_chunk_section_batch_framing(bad_sp) is .None
 }
+
+test "issue_3409_sim_paletted_air_stays_sparse_and_clears_existing" {
+    let s = sim_new()
+    defer sim_close(move s)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+
+    let pal: [u32; 3] = [0u32, 11u32, 22u32]
+    let idxs: [u16; 4096] = [0u16; 4096]
+    // Write 4 solid cells and 4,092 explicit air cells into a fresh section.
+    idxs[0u64] = 1u16
+    idxs[17u64] = 2u16
+    idxs[256u64] = 1u16
+    idxs[4095u64] = 2u16
+
+    provide { SimHost(s) } {
+        assert WorldWrite.write_chunk_sections(0i32, 0i32, 0i32, 0i32, 0u32, pal, idxs)
+        let len1: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            st.dims[0u64].blocks.len()
+        })
+        assert len1 == 4u64
+        assert WorldRead.get_block(0i32, 0i32, 0i32, 0i32) == 11u32
+        assert WorldRead.get_block(0i32, 1i32, 0i32, 1i32) == 22u32
+        assert WorldRead.get_block(0i32, 0i32, 1i32, 0i32) == 11u32
+        assert WorldRead.get_block(0i32, 15i32, 15i32, 15i32) == 22u32
+        assert WorldRead.get_block(0i32, 2i32, 0i32, 0i32) == 0u32
+
+        // Paletted batch with explicit air in a second section and carving two existing solids to air
+        // while keeping the other two via CHUNK_SECTION_UNCHANGED.
+        let carve: [u16; 4096] = [0u16; 4096]
+        carve[0u64] = CHUNK_SECTION_UNCHANGED
+        carve[4095u64] = CHUNK_SECTION_UNCHANGED
+        let batch: ChunkSectionBatch = ChunkSectionBatch.with_capacity(32768u64)
+        assert batch.push_section(0i32, pal, carve, 0u32)
+        assert batch.push_section(1i32, pal, idxs, 0u32)
+        sim_set_gen_stage(s, 0i32, 0i32, 0i32, CHUNK_STAGE_NOISE, -4i32, 19i32, 0i32)
+        provide { TerrainWorker = SimTerrainWorker } {
+            assert TerrainWorker.submit_chunk_section_batch(0i32, 0i32, 0i32, 0u32, mut batch)
+        }
+        sim_clear_gen_stage(s)
+
+        let len2: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            st.dims[0u64].blocks.len()
+        })
+        assert len2 == 6u64
+        assert WorldRead.get_block(0i32, 0i32, 0i32, 0i32) == 11u32
+        assert WorldRead.get_block(0i32, 1i32, 0i32, 1i32) == 0u32
+        assert WorldRead.get_block(0i32, 0i32, 1i32, 0i32) == 0u32
+        assert WorldRead.get_block(0i32, 15i32, 15i32, 15i32) == 22u32
+        assert WorldRead.get_block(0i32, 0i32, 16i32, 0i32) == 11u32
+        assert WorldRead.get_block(0i32, 15i32, 31i32, 15i32) == 22u32
+
+        // Direct set_block of air on an absent cell also does not insert into blocks.
+        WorldWrite.set_block(0i32, 5i32, 5i32, 5i32, 0u32)
+        let len3: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            st.dims[0u64].blocks.len()
+        })
+        assert len3 == 6u64
+    }
+}
