@@ -35,6 +35,7 @@ priv struct McpProjectState {
     pub sdk_dir: str
     pub allow_test: bool
     pub read_only: bool
+    pub project_only: bool = false
     pub next_rev: u64
     pub receipts: Vec<McpProjReceipt>
 }
@@ -809,7 +810,11 @@ priv fn mcp_dispatch_line_full(
         return .None
     }
     if req.method == "tools/list" {
-        let base_json: str = mcp_tools_list_json_with_opts(dialect, read_only)
+        let base_json: str = if proj.project_only {
+            "{\"tools\":[]}"
+        } else {
+            mcp_tools_list_json_with_opts(dialect, read_only)
+        }
         let full_json: str = mcp_project_append_tools_json(base_json, proj)
         return .Some(http.format_rpc_result(req.id, full_json))
     }
@@ -831,6 +836,12 @@ priv fn mcp_dispatch_line_full(
             }
             return .Some(mcp_handle_project_tool_call(req, tname, args_raw, mut proj))
         }
+        if proj.project_only {
+            let bad_name: str = tname_opt ?? ""
+            return .Some(http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "tool '${bad_name}' is not available in --tools project profile", ""))
+        }
+    } else if req.method == "tools/call" && proj.project_only {
+        return .Some(http.format_rpc_error(req.id, http.RPC_ERR_INVALID_PARAMS, "missing params for tools/call in --tools project profile", ""))
     }
     mcp_dispatch_line_with_state_opts(line, game_dir, mut dialect, mut cache, read_only)
 }
@@ -918,5 +929,84 @@ test "cli_issue_2488_mcp_project_workflow_opt_in_and_receipts" {
         let .Some(rr_bad) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":18,\"method\":\"resources/read\",\"params\":{\"uri\":\"marrow://project/receipt/../rev-1\"}}", empty_gd, mut d, mut rc_cache, false, mut proj) else { assert false; return }
         assert rr_bad.contains("-32602")
         assert !fs_exists(pjoin(empty_gd, ".marrow/control.json"))
+    }
+}
+
+test "cli_issue_2956_mcp_tools_project_profile" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-2956-${sys.SysC.msys_pid()}-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let missing_gd: str = pjoin(base, "does_not_exist_game_dir")
+        let mod_dir: str = pjoin(base, "reef")
+        let out_dir: str = pjoin(base, "out")
+        assert fs_mkdir_all(mod_dir)
+        assert fs_write_text(pjoin(mod_dir, "package.blood"), "Package {\n    name: \"reef\"\n    caps: []\n    unloaded: [\"marrow.blood\"]\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "marrow.blood"), "Mod {\n    id: \"reef\"\n    name: \"Reef\"\n    version: \"0.1.0\"\n    sdk: \"^0.3.23\"\n    side: .Both\n    mc: [\"26.4.1\"]\n    caps: []\n    hooks: []\n    deps: []\n}\n")
+        assert fs_write_text(pjoin(mod_dir, "lib.blood"), "namespace reef\n")
+
+        let dialects: [McpDialect; 3] = [McpDialect.V2024_11_05, McpDialect.V2025_06_18, McpDialect.V2025_11_25]
+        let di: u64 = 0u64
+        while di < 3u64 {
+            let ri: u64 = 0u64
+            while ri < 2u64 {
+                let ro: bool = ri == 1u64
+                let .Ok { value: proj } = mcp_project_init(mod_dir, out_dir, "", false, ro) else { assert false; return }
+                let d: McpDialect = dialects[di]
+                let rc: McpResourceCache = mcp_resource_cache_new("")
+
+                // Default (all) keeps game tools + project tools.
+                let .Some(all_resp) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", missing_gd, mut d, mut rc, ro, mut proj) else { assert false; return }
+                assert is_valid_json_text(all_resp) && all_resp.contains("\"mc_state\"") && all_resp.contains("\"project_check\"")
+
+                // Project-only profile exposes ONLY project_* tools, respecting --read-only.
+                proj.project_only = true
+                let .Some(po_resp) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", missing_gd, mut d, mut rc, ro, mut proj) else { assert false; return }
+                assert is_valid_json_text(po_resp)
+                assert !po_resp.contains("\"mc_state\"") && !po_resp.contains("\"mc_act\"") && !po_resp.contains("\"mc_bindings\"")
+                assert po_resp.contains("\"project_check\"")
+                if ro {
+                    assert !po_resp.contains("\"project_package\"")
+                } else {
+                    assert po_resp.contains("\"project_package\"")
+                }
+                assert po_resp.len() < all_resp.len()
+
+                // Excluded game tools are rejected before touching game_dir.
+                let .Some(rej_state) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_state\",\"arguments\":{}}}", missing_gd, mut d, mut rc, ro, mut proj) else { assert false; return }
+                assert is_valid_json_text(rej_state) && rej_state.contains("\"error\"") && rej_state.contains("--tools project")
+                assert !rej_state.contains("control.json")
+
+                let .Some(rej_act) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"mc_act\",\"arguments\":{}}}", missing_gd, mut d, mut rc, ro, mut proj) else { assert false; return }
+                assert is_valid_json_text(rej_act) && rej_act.contains("\"error\"") && rej_act.contains("--tools project")
+                ri += 1u64
+            }
+            di += 1u64
+        }
+
+        // project_check + project receipt resource + SDK resources/list remain accessible in project-only mode.
+        let .Ok { value: p2 } = mcp_project_init(mod_dir, out_dir, "", false, false) else { assert false; return }
+        p2.project_only = true
+        let d2: McpDialect = McpDialect.V2025_11_25
+        let rc2: McpResourceCache = mcp_resource_cache_new("")
+        let .Some(chk_r) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\",\"params\":{\"name\":\"project_check\",\"arguments\":{}}}", missing_gd, mut d2, mut rc2, false, mut p2) else { assert false; return }
+        assert is_valid_json_text(chk_r) && chk_r.contains("marrow://project/receipt/rev-1")
+        let .Some(rec_r) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"resources/read\",\"params\":{\"uri\":\"marrow://project/receipt/rev-1\"}}", missing_gd, mut d2, mut rc2, false, mut p2) else { assert false; return }
+        assert is_valid_json_text(rec_r) && !rec_r.contains("\"error\":{")
+        let .Some(rl_r) = mcp_dispatch_line_full("{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"resources/list\"}", missing_gd, mut d2, mut rc2, false, mut p2) else { assert false; return }
+        assert is_valid_json_text(rl_r) && rl_r.contains("\"resources\"")
+
+        // CLI validation: --tools project requires --project; unknown --tools value exits 2.
+        let out_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer { std.sync.Shared.release_mutex(move out_cap) }
+        let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
+        defer { std.sync.Shared.release_mutex(move err_cap) }
+        provide { InstallCaptureStdio(out_cap, err_cap) } {
+            assert cmd_mcp(["mcp", "--tools", "project"]) == 2u8
+            assert install_capture_take(err_cap).contains("--tools project requires --project")
+            assert cmd_mcp(["mcp", "--tools", "bogus"]) == 2u8
+            assert install_capture_take(err_cap).contains("invalid --tools")
+        }
     }
 }

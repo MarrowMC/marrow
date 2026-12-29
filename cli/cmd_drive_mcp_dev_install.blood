@@ -6733,15 +6733,17 @@ priv fn mcp_dispatch_line_with_opts(line: str, game_dir: str, mut dialect: McpDi
     }
 }
 
-priv const MCP_USAGE: str = "usage: marrow mcp [--game-dir <dir>] [--sdk <dir>] [--read-only] [--project <dir>] [--project-out <dir>] [--allow-project-test]"
+priv const MCP_USAGE: str = "usage: marrow mcp [--game-dir <dir>] [--sdk <dir>] [--read-only] [--project <dir>] [--project-out <dir>] [--allow-project-test] [--tools <all|project>]"
 
 priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
-    let game_dir: str = default_game_dir()
+    let game_dir: str = ""
+    let game_dir_set: bool = false
     let sdk_dir: str = ""
     let read_only: bool = false
     let project_dir: str = ""
     let project_out: str = ""
     let allow_project_test: bool = false
+    let tools_profile: str = "all"
     let i: u64 = 1u64
     while i < args.len() {
         let a: str = args[i].clone()
@@ -6755,6 +6757,7 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             }
             i += 1u64
             game_dir = args[i].clone()
+            game_dir_set = true
         } else if a == "--sdk" {
             if i + 1u64 >= args.len() {
                 err_line("error: missing value for --sdk")
@@ -6782,6 +6785,15 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             project_out = args[i].clone()
         } else if a == "--allow-project-test" {
             allow_project_test = true
+        } else if a == "--tools" {
+            if i + 1u64 >= args.len() {
+                err_line("error: missing value for --tools (expected all or project)")
+                return 2u8
+            }
+            i += 1u64
+            tools_profile = args[i].clone()
+        } else if a.starts_with("--tools=") {
+            tools_profile = a[8u64..a.len()].clone()
         } else {
             err_line("error: unknown argument: ${a}")
             return 2u8
@@ -6789,6 +6801,17 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         i += 1u64
     }
 
+    if tools_profile != "all" && tools_profile != "project" {
+        err_line("error: invalid --tools profile '${tools_profile}' (expected all or project)")
+        return 2u8
+    }
+    if tools_profile == "project" && project_dir.len() == 0u64 {
+        err_line("error: --tools project requires --project <dir>")
+        return 2u8
+    }
+    if !game_dir_set && tools_profile != "project" {
+        game_dir = default_game_dir()
+    }
     let proj_state: McpProjectState = match mcp_project_init(project_dir, project_out, sdk_dir, allow_project_test, read_only) {
         .Ok { value } => move value,
         .Err { error } => {
@@ -6796,6 +6819,7 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             return 2u8
         },
     }
+    proj_state.project_only = tools_profile == "project"
     let dialect: McpDialect = .V2024_11_05
     let res_cache: McpResourceCache = mcp_resource_cache_new(sdk_dir)
     let pending: std.bytes.Bytes = std.bytes.Bytes.new()
