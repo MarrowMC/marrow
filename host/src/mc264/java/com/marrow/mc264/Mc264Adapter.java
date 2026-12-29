@@ -10291,6 +10291,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     static final class OwnedMetaSlots {
         private final int[] ids;
         private final long[] epochs;
+        private Item[] cachedItems;
+        private net.minecraft.core.component.DataComponentMap[] cachedComponents;
+        private HolderLookup.Provider[] cachedRegistries;
+        private long[] cachedAliasEpochs;
         final long[] epochScratch = new long[1];
         private int activeCount;
         long seenStamp;
@@ -10300,7 +10304,58 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             this.epochs = new long[slotCount];
         }
 
+        boolean matchesCached(
+            int slot,
+            Item item,
+            net.minecraft.core.component.DataComponentMap components,
+            HolderLookup.Provider regs,
+            long clearEpoch,
+            long aliasEpoch
+        ) {
+            if (cachedItems == null || ids[slot] == ComponentInternBridge.META_ID_EMPTY) {
+                return false;
+            }
+            if (epochs[slot] != clearEpoch || cachedAliasEpochs[slot] != aliasEpoch) {
+                return false;
+            }
+            if (cachedItems[slot] != item || cachedRegistries[slot] != regs) {
+                return false;
+            }
+            net.minecraft.core.component.DataComponentMap prev = cachedComponents[slot];
+            return prev != null && prev.equals(components);
+        }
+
+        void recordCached(
+            int slot,
+            Item item,
+            net.minecraft.core.component.DataComponentMap immutableComponents,
+            HolderLookup.Provider regs,
+            long aliasEpoch
+        ) {
+            if (cachedItems == null) {
+                int n = ids.length;
+                cachedItems = new Item[n];
+                cachedComponents = new net.minecraft.core.component.DataComponentMap[n];
+                cachedRegistries = new HolderLookup.Provider[n];
+                cachedAliasEpochs = new long[n];
+            }
+            cachedItems[slot] = item;
+            cachedComponents[slot] = immutableComponents;
+            cachedRegistries[slot] = regs;
+            cachedAliasEpochs[slot] = aliasEpoch;
+        }
+
+        private void clearCached(int slot) {
+            if (cachedItems != null) {
+                cachedItems[slot] = null;
+                cachedComponents[slot] = null;
+                cachedRegistries[slot] = null;
+                cachedAliasEpochs[slot] = 0L;
+            }
+        }
+
         void replaceSlot(ComponentInternBridge bridge, int slot, int newId, long newEpoch) {
+            clearCached(slot);
             int prevId = ids[slot];
             long prevEpoch = epochs[slot];
             boolean prevValid = prevId != ComponentInternBridge.META_ID_EMPTY;
@@ -10340,6 +10395,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     long ep = epochs[i];
                     ids[i] = ComponentInternBridge.META_ID_EMPTY;
                     epochs[i] = 0L;
+                    clearCached(i);
                     if (bridge != null) {
                         bridge.releaseAtEpoch(id, ep);
                     }
@@ -10462,8 +10518,43 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     int putOwnedMirrorStack(byte[] buf, int off, ItemStack stack, OwnedMetaSlots owned, int slot) {
-        int metaId = putOwnedMirrorStack(buf, off, stack, owned.epochScratch);
-        owned.replaceSlot(runtime.componentBridge(), slot, metaId, owned.epochScratch[0]);
+        ComponentInternBridge bridge = runtime.componentBridge();
+        if (stack == null || stack.isEmpty()) {
+            PlayerInvSync.encodeStackLe(buf, off, 0L, 0, 0, 0);
+            owned.clearSlot(bridge, slot);
+            return ComponentInternBridge.META_ID_EMPTY;
+        }
+        Item item = stack.getItem();
+        long h = itemHash(item);
+        int count = stack.getCount();
+        if (h == 0L || count <= 0) {
+            PlayerInvSync.encodeStackLe(buf, off, 0L, 0, 0, 0);
+            owned.clearSlot(bridge, slot);
+            return ComponentInternBridge.META_ID_EMPTY;
+        }
+        int prevId = owned.ids[slot];
+        long aliasEp = bridge != null ? bridge.aliasEpoch() : 0L;
+        HolderLookup.Provider regs = null;
+        boolean haveRegs = false;
+        if (prevId != ComponentInternBridge.META_ID_EMPTY && bridge != null) {
+            regs = resolveLiveRegistryAccess();
+            haveRegs = true;
+            if (owned.matchesCached(slot, item, stack.getComponents(), regs, bridge.clearEpoch(), aliasEp)) {
+                PlayerInvSync.encodeStackLe(buf, off, h, count, stack.getMaxStackSize(), prevId);
+                return prevId;
+            }
+        }
+        int metaId = acquireItemStackMeta(stack, owned.epochScratch);
+        PlayerInvSync.encodeStackLe(buf, off, h, count, stack.getMaxStackSize(), metaId);
+        owned.replaceSlot(bridge, slot, metaId, owned.epochScratch[0]);
+        if (metaId != ComponentInternBridge.META_ID_EMPTY
+            && metaId != ComponentInternBridge.META_ID_INVALID
+            && bridge != null) {
+            if (!haveRegs) {
+                regs = resolveLiveRegistryAccess();
+            }
+            owned.recordCached(slot, item, stack.immutableComponents(), regs, aliasEp);
+        }
         return metaId;
     }
 

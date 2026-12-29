@@ -531,6 +531,7 @@ public final class ComponentInternBridge {
     private long evictedCount;
     private long emittedDeltaBytes;
     private volatile long clearEpoch;
+    private volatile long aliasEpoch;
 
     /** Creates a bridge with default limits ({@code 65,536} entries, {@code 16 MiB}) and no delta sink. */
     public ComponentInternBridge() {
@@ -1221,6 +1222,7 @@ public final class ComponentInternBridge {
             if (aliasTarget != null && byId.get(Integer.valueOf(aliasTarget.metaId)) == aliasTarget) {
                 added.alias = aliasTarget;
                 aliasTarget.alias = added;
+                aliasEpoch++;
             }
             byId.put(Integer.valueOf(metaId), added);
             byContent.put(added.key, added);
@@ -1403,6 +1405,11 @@ public final class ComponentInternBridge {
     /** Returns the monotonic count of {@link #clear()} calls completed on this bridge. */
     public long clearEpoch() {
         return clearEpoch;
+    }
+
+    /** Returns a monotonic counter incremented whenever a JVM and Blood handle are linked as aliases. */
+    public long aliasEpoch() {
+        return aliasEpoch;
     }
 
     /** Package-private test hook for positioning the monotonic JVM ID cursor near exhaustion. */

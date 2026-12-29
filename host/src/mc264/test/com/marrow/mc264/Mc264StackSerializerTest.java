@@ -1661,6 +1661,35 @@ public final class Mc264StackSerializerTest {
                 adapter.putServerPlayerMirrorSlot(p1, 2, ItemStack.EMPTY, slotBuf, 0);
                 checkEq(1, bridge.refCount(aliasBlood), "i489: clearing slot keeps mod's Blood pin");
 
+                // #3723: slot cache reuses handle across count changes, detects in-place component edits,
+                // re-validates when item changes with the same patch, and recovers after META_ID_INVALID.
+                ItemStack named = new ItemStack(Items.STONE, 1);
+                named.set(DataComponents.CUSTOM_NAME, Component.literal("i3723-a"));
+                int idA = adapter.putServerPlayerMirrorSlot(p1, 3, named, slotBuf, 0);
+                check(idA != ComponentInternBridge.META_ID_EMPTY && idA != ComponentInternBridge.META_ID_INVALID, "i3723: valid idA");
+                named.setCount(16);
+                checkEq(idA, adapter.putServerPlayerMirrorSlot(p1, 3, named, slotBuf, 0), "i3723: count change reuses idA");
+                checkEq(16, java.nio.ByteBuffer.wrap(slotBuf).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(8), "i3723: live count encoded");
+                checkEq(1, bridge.refCount(idA), "i3723: single ref retained");
+                named.set(DataComponents.CUSTOM_NAME, Component.literal("i3723-b"));
+                int idB = adapter.putServerPlayerMirrorSlot(p1, 3, named, slotBuf, 0);
+                check(idB != idA && idB != ComponentInternBridge.META_ID_INVALID, "i3723: in-place rename updates id");
+                checkEq(0, bridge.refCount(idA), "i3723: old idA released");
+                ItemStack diaPick = new ItemStack(Items.DIAMOND_PICKAXE);
+                diaPick.set(DataComponents.DAMAGE, Integer.valueOf(100));
+                int diaId = adapter.putServerPlayerMirrorSlot(p1, 3, diaPick, slotBuf, 0);
+                check(diaId != ComponentInternBridge.META_ID_INVALID && diaId != ComponentInternBridge.META_ID_EMPTY, "i3723: diamond dmg=100 valid");
+                ItemStack woodPick = new ItemStack(Items.WOODEN_PICKAXE);
+                woodPick.set(DataComponents.DAMAGE, Integer.valueOf(100));
+                checkEq(ComponentInternBridge.META_ID_INVALID,
+                    adapter.putServerPlayerMirrorSlot(p1, 3, woodPick, slotBuf, 0),
+                    "i3723: wooden dmg=100 rejected");
+                checkEq(0, bridge.refCount(diaId), "i3723: diamond ref released on invalid replace");
+                int recId = adapter.putServerPlayerMirrorSlot(p1, 3, diaPick, slotBuf, 0);
+                check(recId != ComponentInternBridge.META_ID_INVALID && recId != ComponentInternBridge.META_ID_EMPTY, "i3723: recovers after invalid");
+                adapter.putServerPlayerMirrorSlot(p1, 3, ItemStack.EMPTY, slotBuf, 0);
+                checkEq(0, bridge.refCount(recId), "i3723: cleared after recovery");
+
                 // Player 1 disconnect releases heldId and lastId, leaving only the 2 mod-pinned entries.
                 adapter.releaseServerPlayerInvMeta(p1);
                 checkEq(0, bridge.refCount(heldId), "i489: p1 disconnect releases heldId");
