@@ -46,6 +46,7 @@ priv struct InspectKeySpec {
     pub native_key_code: i32
     pub native_key: str
     pub mod_mask: u16
+    pub has_explicit_mods: bool
     pub unbound: bool
 }
 
@@ -390,16 +391,26 @@ priv fn ib_parse_key_spec(raw: str, allow_unbound: bool) -> Result<InspectKeySpe
         return .Err("invalid key '${raw}' (expected key name, key.keyboard.*, key.mouse.*, mouse0..mouse31, or GLFW code 10..=512)")
     }
     let mod_mask: u16 = 0u16
+    let has_explicit_mods: bool = false
+    let saw_none_mod: bool = false
     let start: u64 = 0u64
     let i: u64 = 0u64
     while i < raw.len() {
         if raw.byte(i) == '+' {
             let part: str = ib_ascii_lower_norm(raw[start..i])
-            if part == "shift" { mod_mask = mod_mask | content.KEYMOD_SHIFT }
+            if part == "none" {
+                if mod_mask != 0u16 || saw_none_mod {
+                    return .Err("modifier 'none' cannot be combined with other modifiers in '${raw}'")
+                }
+                saw_none_mod = true
+            } else if saw_none_mod {
+                return .Err("modifier 'none' cannot be combined with other modifiers in '${raw}'")
+            } else if part == "shift" { mod_mask = mod_mask | content.KEYMOD_SHIFT }
             else if part == "ctrl" || part == "control" { mod_mask = mod_mask | content.KEYMOD_CTRL }
             else if part == "alt" { mod_mask = mod_mask | content.KEYMOD_ALT }
             else if part == "super" || part == "win" || part == "cmd" { mod_mask = mod_mask | content.KEYMOD_SUPER }
             else { return .Err("invalid modifier '${part}' in key '${raw}'") }
+            has_explicit_mods = true
             start = i + 1u64
         }
         i += 1u64
@@ -413,7 +424,7 @@ priv fn ib_parse_key_spec(raw: str, allow_unbound: bool) -> Result<InspectKeySpe
         if !allow_unbound {
             return .Err("candidate --key '${raw}' cannot be unbound")
         }
-        if mod_mask != 0u16 {
+        if has_explicit_mods {
             return .Err("unbound key '${raw}' cannot specify modifiers")
         }
         return .Ok(InspectKeySpec {
@@ -423,6 +434,7 @@ priv fn ib_parse_key_spec(raw: str, allow_unbound: bool) -> Result<InspectKeySpe
             native_key_code: 0i32
             native_key: "key.keyboard.unknown"
             mod_mask: 0u16
+            has_explicit_mods: false
             unbound: true
         })
     }
@@ -443,22 +455,23 @@ priv fn ib_parse_key_spec(raw: str, allow_unbound: bool) -> Result<InspectKeySpe
             native_key_code: sdl_btn
             native_key: ib_sdl_mouse_name(sdl_btn)
             mod_mask: mod_mask
+            has_explicit_mods: has_explicit_mods
             unbound: false
         })
     }
     if norm == "mouse.left" || norm == "mouse0" {
-        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: 0i32, native_key_code: 1i32, native_key: "key.mouse.left", mod_mask: mod_mask, unbound: false })
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: 0i32, native_key_code: 1i32, native_key: "key.mouse.left", mod_mask: mod_mask, has_explicit_mods: has_explicit_mods, unbound: false })
     }
     if norm == "mouse.right" || norm == "mouse1" {
-        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: 1i32, native_key_code: 3i32, native_key: "key.mouse.right", mod_mask: mod_mask, unbound: false })
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: 1i32, native_key_code: 3i32, native_key: "key.mouse.right", mod_mask: mod_mask, has_explicit_mods: has_explicit_mods, unbound: false })
     }
     if norm == "mouse.middle" || norm == "mouse2" {
-        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: 2i32, native_key_code: 2i32, native_key: "key.mouse.middle", mod_mask: mod_mask, unbound: false })
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: 2i32, native_key_code: 2i32, native_key: "key.mouse.middle", mod_mask: mod_mask, has_explicit_mods: has_explicit_mods, unbound: false })
     }
     if norm.starts_with("mouse") && norm.len() > 5u64 {
         if parse_u64_dec_opt(norm[5u64..norm.len()]) is .Some(mb) && mb <= 31u64 {
             let sdl_btn: i32 = ib_sdk_button_to_sdl(mb.to_i32())
-            return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: mb.to_i32(), native_key_code: sdl_btn, native_key: ib_sdl_mouse_name(sdl_btn), mod_mask: mod_mask, unbound: false })
+            return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_MOUSE, sdk_key: mb.to_i32(), native_key_code: sdl_btn, native_key: ib_sdl_mouse_name(sdl_btn), mod_mask: mod_mask, has_explicit_mods: has_explicit_mods, unbound: false })
         }
     }
     if norm.starts_with("key.keyboard.") && norm.len() > 13u64 {
@@ -466,21 +479,21 @@ priv fn ib_parse_key_spec(raw: str, allow_unbound: bool) -> Result<InspectKeySpe
         let gk: i32 = ib_parse_keyboard_suffix_to_glfw(suf)
         if gk > 0i32 {
             let scan: i32 = ib_glfw_to_sdl_scancode(gk)
-            return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: gk, native_key_code: scan, native_key: ib_sdl_scancode_name(scan), mod_mask: mod_mask, unbound: false })
+            return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: gk, native_key_code: scan, native_key: ib_sdl_scancode_name(scan), mod_mask: mod_mask, has_explicit_mods: has_explicit_mods, unbound: false })
         }
         // Preserve valid canonical non-GLFW 26.4.1 key.keyboard.* names (e.g. international/media keys).
-        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: -1i32, native_key_code: -1i32, native_key: move norm, mod_mask: mod_mask, unbound: false })
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: -1i32, native_key_code: -1i32, native_key: move norm, mod_mask: mod_mask, has_explicit_mods: has_explicit_mods, unbound: false })
     }
     let gk: i32 = ib_parse_keyboard_suffix_to_glfw(norm)
     if gk > 0i32 {
         let scan: i32 = ib_glfw_to_sdl_scancode(gk)
-        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: gk, native_key_code: scan, native_key: ib_sdl_scancode_name(scan), mod_mask: mod_mask, unbound: false })
+        return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: gk, native_key_code: scan, native_key: ib_sdl_scancode_name(scan), mod_mask: mod_mask, has_explicit_mods: has_explicit_mods, unbound: false })
     }
     if body.len() >= 2u64 {
         if parse_u64_dec_opt(body) is .Some(num) && num >= 1u64 && num <= 512u64 {
             let scan: i32 = ib_glfw_to_sdl_scancode(num.to_i32())
             if scan > 0i32 {
-                return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: num.to_i32(), native_key_code: scan, native_key: ib_sdl_scancode_name(scan), mod_mask: mod_mask, unbound: false })
+                return .Ok(InspectKeySpec { input: raw.clone(), key_type: content.KEYTYPE_KEYBOARD, sdk_key: num.to_i32(), native_key_code: scan, native_key: ib_sdl_scancode_name(scan), mod_mask: mod_mask, has_explicit_mods: has_explicit_mods, unbound: false })
             }
         }
     }
@@ -869,7 +882,14 @@ priv fn ib_apply_override(mut e: InspectBindingEntry, spec: InspectKeySpec) {
     e.sdk_key = spec.sdk_key
     e.native_key_code = spec.native_key_code
     e.native_key = spec.native_key.clone()
-    e.mod_mask = spec.mod_mask
+    // Vanilla options.txt rows carry only the physical key; preserve the binding's
+    // existing modifier mask unless the row explicitly specifies modifiers (including
+    // `none+<key>` to clear) or unbinds the mapping.
+    if spec.unbound {
+        e.mod_mask = 0u16
+    } else if spec.has_explicit_mods {
+        e.mod_mask = spec.mod_mask
+    }
     e.unbound = spec.unbound
     e.is_default = false
     e.origin = "bindings_file"
@@ -1228,6 +1248,7 @@ priv fn ib_build_report(
             native_key_code: parsed_keys[pi].native_key_code
             native_key: parsed_keys[pi].native_key.clone()
             mod_mask: parsed_keys[pi].mod_mask
+            has_explicit_mods: parsed_keys[pi].has_explicit_mods
             unbound: parsed_keys[pi].unbound
         }
         key_checks.push(InspectKeyCheck { spec: move spec_copy, matches: move matches })
@@ -1795,5 +1816,83 @@ test "issue_3836_inspect_bindings_modifier_subset_and_coactivation" {
         assert is_valid_json_text(js)
         assert js.contains("\"exact_modifiers\":false")
         assert js.contains("\"combined_modifiers\":[\"shift\",\"alt\"]")
+    }
+}
+
+test "issue_3842_bindings_file_preserves_mod_modifiers_on_key_only_rows" {
+    // Key-only tokens leave has_explicit_mods false; modifier prefixes and `none+` set it true.
+    let .Ok(kp) = ib_parse_key_spec("key.keyboard.u", true) else { assert false; return }
+    assert !kp.has_explicit_mods && kp.mod_mask == 0u16
+    let .Ok(kn) = ib_parse_key_spec("none+key.keyboard.u", true) else { assert false; return }
+    assert kn.has_explicit_mods && kn.mod_mask == 0u16 && kn.native_key == "key.keyboard.u"
+    let .Ok(ka) = ib_parse_key_spec("alt+key.keyboard.u", true) else { assert false; return }
+    assert ka.has_explicit_mods && ka.mod_mask == content.KEYMOD_ALT
+    assert ib_parse_key_spec("none+shift+u", true) is .Err
+    assert ib_parse_key_spec("shift+none+u", true) is .Err
+    assert ib_parse_key_spec("none+key.keyboard.unknown", true) is .Err
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let dir: str = pjoin(std.sys.temp_dir(), "marrow-i3842-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(dir)
+        defer { fs_remove_tree_quiet(dir) }
+        assert fs_mkdir_all(dir)
+        let man: str = pjoin(dir, "marrow.blood")
+        let src: str = """
+            Mod {
+                id: "helm"
+                version: "1.0.0"
+                side: .Client
+                mc: ["26.4.1"]
+                caps: [.Input]
+                hooks: []
+                keybinds: [
+                    Keybind { id: "helm:open", category: "helm:flight", default_key: 74 },
+                    Keybind { id: "helm:hold", category: "helm:flight", default_key: 74, mods: [.Shift] },
+                    Keybind { id: "helm:alt", category: "helm:flight", default_key: 74, mods: [.Alt] }
+                ]
+            }
+            """
+        assert fs_write_text(man, src)
+
+        // 1. Default snapshot: helm:hold has Shift (1).
+        let .Ok(r_def) = ib_build_report(man, [], [], "26.4.1", "") else { assert false; return }
+        assert r_def.bindings[1u64].id == "helm:hold"
+        assert r_def.bindings[1u64].mod_mask == content.KEYMOD_SHIFT
+        assert r_def.bindings[1u64].origin == "default"
+
+        // 2. Unchanged vanilla key-only row keeps Shift (1).
+        let f_same: str = pjoin(dir, "unchanged.keys")
+        assert fs_write_text(f_same, "key_key.helm.hold:key.keyboard.j\n")
+        let .Ok(r_same) = ib_build_report(man, [], [], "26.4.1", f_same) else { assert false; return }
+        assert r_same.bindings[1u64].native_key == "key.keyboard.j"
+        assert r_same.bindings[1u64].mod_mask == content.KEYMOD_SHIFT
+        assert r_same.bindings[1u64].origin == "bindings_file"
+
+        // 3. Rebound vanilla key-only row (J -> U) keeps Shift (1): plain U does not match, Shift+U does.
+        let f_move: str = pjoin(dir, "rebound.keys")
+        assert fs_write_text(f_move, "key_key.helm.hold:key.keyboard.u\n")
+        let .Ok(r_move) = ib_build_report(man, [], ["u", "shift+u"], "26.4.1", f_move) else { assert false; return }
+        assert r_move.bindings[1u64].native_key == "key.keyboard.u"
+        assert r_move.bindings[1u64].mod_mask == content.KEYMOD_SHIFT
+        assert r_move.key_checks[0u64].matches.len() == 1u64
+        assert r_move.key_checks[0u64].matches[0u64].kind == "modifier_mismatch"
+        assert !r_move.key_checks[0u64].matches[0u64].active_collision
+        assert r_move.key_checks[1u64].matches.len() == 1u64
+        assert r_move.key_checks[1u64].matches[0u64].kind == "direct"
+        assert r_move.key_checks[1u64].matches[0u64].active_collision
+        assert r_move.key_checks[1u64].matches[0u64].exact_modifiers
+
+        // 4. Explicit `none+` clears modifiers, explicit `ctrl+` replaces them, and unbinding clears them.
+        let f_exp: str = pjoin(dir, "explicit.keys")
+        assert fs_write_text(f_exp, "key_key.helm.hold:none+key.keyboard.u\nkey_key.helm.alt:ctrl+key.keyboard.u\nkey_key.helm.open:key.keyboard.unknown\n")
+        let .Ok(r_exp) = ib_build_report(man, [], [], "26.4.1", f_exp) else { assert false; return }
+        assert r_exp.bindings[0u64].unbound && r_exp.bindings[0u64].mod_mask == 0u16
+        assert r_exp.bindings[1u64].native_key == "key.keyboard.u" && r_exp.bindings[1u64].mod_mask == 0u16
+        assert r_exp.bindings[2u64].native_key == "key.keyboard.u" && r_exp.bindings[2u64].mod_mask == content.KEYMOD_CTRL
+
+        let f_unb: str = pjoin(dir, "unbind.keys")
+        assert fs_write_text(f_unb, "key_key.helm.hold:key.keyboard.unknown\n")
+        let .Ok(r_unb) = ib_build_report(man, [], [], "26.4.1", f_unb) else { assert false; return }
+        assert r_unb.bindings[1u64].unbound && r_unb.bindings[1u64].mod_mask == 0u16
     }
 }
