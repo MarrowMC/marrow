@@ -1659,10 +1659,61 @@ public final class Mc264LodRenderer implements AutoCloseable {
         LodHeap heap = allocScratch.heap;
         TlsfAllocator.Allocation alloc = allocScratch.alloc;
         long byteOff = alloc.getOffsetFromHeap();
+        // Rebase large local u16 V16 offsets into the f64 region origin so narrowing (origin - cam)
+        // to f32 does not cancel against local * scale in lod_v16.vert, bs/lod_gbuf.vert, or dh_terrain.
+        long minPacked = findMinLocalV16(src, vOff, vertBytes);
+        int baseLx = (int) (minPacked & 0xFFFFL);
+        int baseLy = (int) ((minPacked >>> 16) & 0xFFFFL);
+        int baseLz = (int) ((minPacked >>> 32) & 0xFFFFL);
+        double ox = desc.originX();
+        double oy = desc.originY();
+        double oz = desc.originZ();
+        float minX = desc.minX();
+        float minY = desc.minY();
+        float minZ = desc.minZ();
+        float maxX = desc.maxX();
+        float maxY = desc.maxY();
+        float maxZ = desc.maxZ();
+        if (baseLx > 0) {
+            double shift = (double) baseLx * (double) desc.scaleXz();
+            double nox = ox + shift;
+            float nmin = (float) ((double) minX - shift);
+            float nmax = (float) ((double) maxX - shift);
+            if (Double.isFinite(nox) && Float.isFinite(nmin) && Float.isFinite(nmax)) {
+                ox = nox; minX = nmin; maxX = nmax;
+            } else {
+                baseLx = 0;
+            }
+        }
+        if (baseLy > 0) {
+            double shift = (double) baseLy * (double) desc.scaleY();
+            double noy = oy + shift;
+            float nmin = (float) ((double) minY - shift);
+            float nmax = (float) ((double) maxY - shift);
+            if (Double.isFinite(noy) && Float.isFinite(nmin) && Float.isFinite(nmax)) {
+                oy = noy; minY = nmin; maxY = nmax;
+            } else {
+                baseLy = 0;
+            }
+        }
+        if (baseLz > 0) {
+            double shift = (double) baseLz * (double) desc.scaleXz();
+            double noz = oz + shift;
+            float nmin = (float) ((double) minZ - shift);
+            float nmax = (float) ((double) maxZ - shift);
+            if (Double.isFinite(noz) && Float.isFinite(nmin) && Float.isFinite(nmax)) {
+                oz = noz; minZ = nmin; maxZ = nmax;
+            } else {
+                baseLz = 0;
+            }
+        }
         if (encoder != null && heap.buffer != null) {
             ByteBuffer direct = ensureUploadDirect(vertBytes);
             direct.clear();
             direct.put(src, vOff, vertBytes);
+            if ((baseLx | baseLy | baseLz) != 0) {
+                rebaseV16InPlace(direct, vertBytes, baseLx, baseLy, baseLz);
+            }
             direct.flip();
             encoder.writeToBuffer(heap.buffer.slice(byteOff, vertBytes), direct);
         }
@@ -1690,17 +1741,17 @@ public final class Mc264LodRenderer implements AutoCloseable {
         rFormat[idx] = (byte) desc.format();
         rLodLevel[idx] = (byte) desc.lodLevel();
         rFlags[idx] = (byte) desc.flags();
-        rOriginX[idx] = desc.originX();
-        rOriginY[idx] = desc.originY();
-        rOriginZ[idx] = desc.originZ();
+        rOriginX[idx] = ox;
+        rOriginY[idx] = oy;
+        rOriginZ[idx] = oz;
         rScaleXz[idx] = desc.scaleXz();
         rScaleY[idx] = desc.scaleY();
-        rMinX[idx] = desc.minX();
-        rMinY[idx] = desc.minY();
-        rMinZ[idx] = desc.minZ();
-        rMaxX[idx] = desc.maxX();
-        rMaxY[idx] = desc.maxY();
-        rMaxZ[idx] = desc.maxZ();
+        rMinX[idx] = minX;
+        rMinY[idx] = minY;
+        rMinZ[idx] = minZ;
+        rMaxX[idx] = maxX;
+        rMaxY[idx] = maxY;
+        rMaxZ[idx] = maxZ;
         rMinDist[idx] = desc.minDist();
         rMaxDist[idx] = desc.maxDist();
         rFade[idx] = 1.0f;
@@ -1711,6 +1762,40 @@ public final class Mc264LodRenderer implements AutoCloseable {
         rAlloc[idx] = alloc;
         lodUsedBytes = baseUsed + vertBytes;
         return vertBytes;
+    }
+
+    /** Returns packed {@code minLx | (minLy << 16) | (minLz << 32)} across {@code LodVertex16} records. */
+    static long findMinLocalV16(byte[] src, int vOff, int vertBytes) {
+        if (vertBytes < VERTEX_STRIDE) return 0L;
+        int minX = 0xFFFF;
+        int minY = 0xFFFF;
+        int minZ = 0xFFFF;
+        int end = vOff + vertBytes;
+        for (int p = vOff; p < end; p += VERTEX_STRIDE) {
+            int lx = (src[p] & 0xFF) | ((src[p + 1] & 0xFF) << 8);
+            int ly = (src[p + 2] & 0xFF) | ((src[p + 3] & 0xFF) << 8);
+            int lz = (src[p + 4] & 0xFF) | ((src[p + 5] & 0xFF) << 8);
+            if (lx < minX) minX = lx;
+            if (ly < minY) minY = ly;
+            if (lz < minZ) minZ = lz;
+            if ((minX | minY | minZ) == 0) return 0L;
+        }
+        return (minX & 0xFFFFL) | ((minY & 0xFFFFL) << 16) | ((minZ & 0xFFFFL) << 32);
+    }
+
+    /** Subtracts {@code (baseX, baseY, baseZ)} from each little-endian {@code u16} position in {@code dst[0..vertBytes)}. */
+    static void rebaseV16InPlace(ByteBuffer dst, int vertBytes, int baseX, int baseY, int baseZ) {
+        for (int p = 0; p < vertBytes; p += VERTEX_STRIDE) {
+            int lx = ((dst.get(p) & 0xFF) | ((dst.get(p + 1) & 0xFF) << 8)) - baseX;
+            int ly = ((dst.get(p + 2) & 0xFF) | ((dst.get(p + 3) & 0xFF) << 8)) - baseY;
+            int lz = ((dst.get(p + 4) & 0xFF) | ((dst.get(p + 5) & 0xFF) << 8)) - baseZ;
+            dst.put(p, (byte) lx);
+            dst.put(p + 1, (byte) (lx >>> 8));
+            dst.put(p + 2, (byte) ly);
+            dst.put(p + 3, (byte) (ly >>> 8));
+            dst.put(p + 4, (byte) lz);
+            dst.put(p + 5, (byte) (lz >>> 8));
+        }
     }
 
     boolean removeRegion(int modSlot, long id) {

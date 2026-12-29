@@ -779,6 +779,53 @@ public final class TerrainSwOccluderTest {
                 check(tr.sortedRegionIdForTest(0) == 1L && tr.sortedRegionIdForTest(1) == 5L && tr.sortedRegionIdForTest(2) == 2L,
                     "i3396: deterministic tie-break");
             }
+
+            // #3405: large local V16 offsets are rebased into the f64 region origin at upload time.
+            try (Mc264LodRenderer rr = new Mc264LodRenderer(8192, null, 4096)) {
+                rr.setLodBudgetForTest(8192L);
+                byte[] farQuad = new byte[64];
+                int[] lxs = { 0, 1, 1, 0 };
+                int[] lys = { 0, 0, 256, 256 };
+                for (int vi = 0; vi < 4; vi++) {
+                    int p = vi * 16;
+                    farQuad[p] = (byte) lxs[vi];
+                    farQuad[p + 1] = (byte) (lxs[vi] >>> 8);
+                    farQuad[p + 2] = (byte) lys[vi];
+                    farQuad[p + 3] = (byte) (lys[vi] >>> 8);
+                    farQuad[p + 4] = (byte) 50000;
+                    farQuad[p + 5] = (byte) (50000 >>> 8);
+                    farQuad[p + 8] = (byte) 0xAB;
+                }
+                long mins = Mc264LodRenderer.findMinLocalV16(farQuad, 0, 64);
+                check((mins & 0xFFFFL) == 0 && ((mins >>> 16) & 0xFFFFL) == 0 && ((mins >>> 32) & 0xFFFFL) == 50000L,
+                    "i3405: findMinLocalV16");
+                java.nio.ByteBuffer copy = java.nio.ByteBuffer.allocate(64);
+                copy.put(farQuad);
+                Mc264LodRenderer.rebaseV16InPlace(copy, 64, 0, 0, 50000);
+                check(copy.get(4) == 0 && copy.get(5) == 0 && (copy.get(8) & 0xFF) == 0xAB,
+                    "i3405: rebaseV16InPlace zeroes local_z and keeps payload");
+                check(((farQuad[4] & 0xFF) | ((farQuad[5] & 0xFF) << 8)) == 50000, "i3405: caller src untouched");
+
+                var farDesc = new com.marrow.hostcore.LodBridgeCodec.RegionDesc(
+                    1L, 0, 0, 0, 0, com.marrow.hostcore.LodBridgeCodec.FLAG_DOUBLE_SIDED,
+                    0.0, 0.0, 3_400_000.0, 512.0f, 1.0f,
+                    0.0f, 0.0f, 25_600_000.0f, 512.0f, 256.0f, 25_600_000.0f, 0.0f, 0.0f);
+                int nn = com.marrow.hostcore.LodBridgeCodec.encodeUpsert(rec, 0, 1, farDesc, farQuad, 0, 64);
+                check(rr.applyCommand(rec, nn, null, null) == 64, "i3405: upsert farQuad");
+                Matrix4f near05 = reverseZPerspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 0.05f, 1000.0f);
+                int misses = 0;
+                for (int k = 1; k <= 1024; k++) {
+                    double eyeZ = 29_000_000.0 + k / 1024.0;
+                    double cpu = (3_400_000.0 - eyeZ) + 25_600_000.0;
+                    rr.cullAndBucket(0, 256.0, 128.0, eyeZ, near05, true);
+                    if (cpu <= -0.05) {
+                        check(rr.preparedVisCountForTest() == 1, "i3405: visible at k=" + k);
+                        float relZ = rr.sortedRelZForTest(0);
+                        if (relZ != (float) (29_000_000.0 - eyeZ)) misses++;
+                    }
+                }
+                check(misses == 0, "i3405: zero f32 cancellation mismatches across 1024 steps");
+            }
             System.out.println("[TerrainSwOccluderTest] Mc264LodRenderer + TlsfAllocator lifecycle PASS");
         }
     }
