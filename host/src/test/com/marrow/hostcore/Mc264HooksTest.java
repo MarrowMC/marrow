@@ -10794,6 +10794,12 @@ public final class Mc264HooksTest {
                             .replaceAll("exception handler \\d+", "exception handler *")))
                         .toList();
                     check(newErrs.isEmpty(), "ClassFile.verify introduced errors in " + internal + ": " + newErrs);
+                    for (ClassFileHooker.Hook hk : Mc264Hooks.hooksFor(internal, false, true, true)) {
+                        check(methodInvokes(patched, hk.methodName(), hk.methodDesc())
+                                .contains(hk.targetOwner() + "." + hk.targetName()),
+                            "i4099: patched 26.4.1 " + internal + "." + hk.methodName() + hk.methodDesc()
+                                + " missing registered hook " + hk.targetOwner() + "." + hk.targetName());
+                    }
                     if (!verifyRealPatchedClassPart1(internal, raw, patched, resolver, jar, baseline)
                         && !verifyRealPatchedClassPart2(internal, raw, patched, resolver, jar, baseline)) {
                         verifyRealPatchedClassPart3(internal, raw, patched, resolver, jar, baseline);
@@ -15234,7 +15240,141 @@ public final class Mc264HooksTest {
     private static void verifyRealPatchedClassPart3(
         String internal, byte[] raw, byte[] patched, ClassHierarchyResolver resolver, JarFile jar, Set<String> baseline
     ) throws Exception {
-        if (Mc264Hooks.CLS_LEVEL_EVENT_HANDLER.equals(internal)) {
+        if (Mc264Hooks.CLS_FOOD_DATA.equals(internal)) {
+            for (boolean dedSrv : new boolean[] { false, true }) {
+                byte[] fdBytes = dedSrv ? Mc264Hooks.patchClass(internal, raw, true, resolver) : patched;
+                String side = dedSrv ? "server" : "client";
+                check(fdBytes != null && fdBytes.length > 0, "i4099: patched 26.4.1 FoodData (" + side + ")");
+                if (dedSrv) {
+                    List<VerifyError> srvErrs = ClassFileHooker.verify(fdBytes, resolver).stream()
+                        .filter(e -> !baseline.contains(String.valueOf(e.getMessage())
+                            .replaceAll(" @\\d+", " @*")
+                            .replaceAll("exception handler \\d+", "exception handler *")))
+                        .toList();
+                    check(srvErrs.isEmpty(), "i4099: FoodData server verify errors: " + srvErrs);
+                }
+                ClassModel fdModel = ClassFile.of().parse(fdBytes);
+                check(fdModel.interfaces().stream().anyMatch(
+                        ie -> Mc264Hooks.IFACE_FOOD_DATA_ACCESS.equals(ie.asInternalName())),
+                    "i4099: FoodData (" + side + ") implements MarrowFoodDataAccess");
+                check(methodInvokes(fdBytes, "add", "(IF)V")
+                        .contains(Mc264Hooks.SERVER_POLICY + ".clampFoodAdd"),
+                    "i4099: FoodData.add (" + side + ") invokes clampFoodAdd");
+                check(methodInvokes(fdBytes, "needsFood", "()Z")
+                        .contains(Mc264Hooks.SERVER_POLICY + ".filterNeedsFood"),
+                    "i4099: FoodData.needsFood (" + side + ") invokes filterNeedsFood");
+                Set<String> tickInv = methodInvokes(fdBytes, "tick", "(Lnet/minecraft/server/level/ServerPlayer;)V");
+                check(tickInv.contains(Mc264Hooks.SERVER_POLICY + ".onFoodDataTick"),
+                    "i4099: FoodData.tick (" + side + ") invokes onFoodDataTick");
+                check(tickInv.contains(Mc264Hooks.SERVER_POLICY + ".allowNaturalHungerHeal"),
+                    "i4099: FoodData.tick (" + side + ") invokes allowNaturalHungerHeal");
+                check(tickInv.contains(Mc264Hooks.SERVER_POLICY + ".isHungerDrainOff"),
+                    "i4099: FoodData.tick (" + side + ") invokes isHungerDrainOff");
+                check(tickInv.contains(Mc264Hooks.SERVER_POLICY + ".isHungerStarveOff"),
+                    "i4099: FoodData.tick (" + side + ") invokes isHungerStarveOff");
+            }
+            // Execute the transformed 26.4.1 FoodData (no override vs custom food max + exhaustion accessor).
+            JarEntry fcEntry = jar.getJarEntry("net/minecraft/world/food/FoodConstants.class");
+            if (fcEntry != null) {
+                byte[] fcBytes;
+                try (var in = jar.getInputStream(fcEntry)) {
+                    fcBytes = in.readAllBytes();
+                }
+                var cdPol = java.lang.constant.ClassDesc.ofInternalName(Mc264Hooks.SERVER_POLICY);
+                var cdFd = java.lang.constant.ClassDesc.ofInternalName(Mc264Hooks.CLS_FOOD_DATA);
+                var cdMath = java.lang.constant.ClassDesc.ofInternalName("java/lang/Math");
+                byte[] stubPolicy = ClassFile.of().build(cdPol, cb -> {
+                    cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+                    cb.withField("maxFood", java.lang.constant.ConstantDescs.CD_int,
+                        ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC);
+                    cb.withMethodBody("clampFoodAdd",
+                        java.lang.constant.MethodTypeDesc.ofDescriptor("(JIILnet/minecraft/world/food/FoodData;)I"),
+                        ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> {
+                            var useDef = code.newLabel();
+                            var done = code.newLabel();
+                            code.lload(0);
+                            code.iload(2);
+                            code.getstatic(cdPol, "maxFood", java.lang.constant.ConstantDescs.CD_int);
+                            code.ifle(useDef);
+                            code.getstatic(cdPol, "maxFood", java.lang.constant.ConstantDescs.CD_int);
+                            code.goto_(done);
+                            code.labelBinding(useDef);
+                            code.iload(3);
+                            code.labelBinding(done);
+                            code.invokestatic(cdMath, "clamp",
+                                java.lang.constant.MethodTypeDesc.ofDescriptor("(JII)I"));
+                            code.ireturn();
+                        });
+                    cb.withMethodBody("filterNeedsFood",
+                        java.lang.constant.MethodTypeDesc.ofDescriptor("(ZLnet/minecraft/world/food/FoodData;)Z"),
+                        ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> {
+                            var useVan = code.newLabel();
+                            var retFalse = code.newLabel();
+                            code.getstatic(cdPol, "maxFood", java.lang.constant.ConstantDescs.CD_int);
+                            code.ifle(useVan);
+                            code.aload(1);
+                            code.invokevirtual(cdFd, "getFoodLevel",
+                                java.lang.constant.MethodTypeDesc.ofDescriptor("()I"));
+                            code.getstatic(cdPol, "maxFood", java.lang.constant.ConstantDescs.CD_int);
+                            code.if_icmpge(retFalse);
+                            code.iconst_1();
+                            code.ireturn();
+                            code.labelBinding(retFalse);
+                            code.iconst_0();
+                            code.ireturn();
+                            code.labelBinding(useVan);
+                            code.iload(0);
+                            code.ireturn();
+                        });
+                });
+                IsolatedSdlLoader fdLoader = new IsolatedSdlLoader(
+                    Mc264HooksTest.class.getClassLoader(),
+                    Map.of(
+                        "net.minecraft.world.food.FoodData", patched,
+                        "net.minecraft.world.food.FoodConstants", fcBytes,
+                        "com.marrow.mc264.Mc264ServerPolicy", stubPolicy
+                    )
+                );
+                Class<?> fdCls = fdLoader.loadClass("net.minecraft.world.food.FoodData");
+                Class<?> polCls = fdLoader.loadClass("com.marrow.mc264.Mc264ServerPolicy");
+                Object fd = fdCls.getDeclaredConstructor().newInstance();
+                var lookup = java.lang.invoke.MethodHandles.publicLookup();
+                var getFood = lookup.findVirtual(fdCls, "getFoodLevel",
+                    java.lang.invoke.MethodType.methodType(int.class));
+                var setFood = lookup.findVirtual(fdCls, "setFoodLevel",
+                    java.lang.invoke.MethodType.methodType(void.class, int.class));
+                var needsFood = lookup.findVirtual(fdCls, "needsFood",
+                    java.lang.invoke.MethodType.methodType(boolean.class));
+                var eat = lookup.findVirtual(fdCls, "eat",
+                    java.lang.invoke.MethodType.methodType(void.class, int.class, float.class));
+                try {
+                    // Vanilla default (maxFood == 0 -> no override).
+                    check((int) getFood.invoke(fd) == 20, "i4099: default food 20");
+                    check(!(boolean) needsFood.invoke(fd), "i4099: default 20 does not need food");
+                    setFood.invoke(fd, 15);
+                    check((boolean) needsFood.invoke(fd), "i4099: default 15 needs food");
+                    eat.invoke(fd, 10, 0.5f);
+                    check((int) getFood.invoke(fd) == 20, "i4099: default eat clamps to 20");
+                    // Custom maxFood == 40.
+                    polCls.getField("maxFood").setInt(null, 40);
+                    check((boolean) needsFood.invoke(fd), "i4099: 20 < 40 needs food");
+                    eat.invoke(fd, 10, 0.5f);
+                    check((int) getFood.invoke(fd) == 30, "i4099: eat reaches 30");
+                    eat.invoke(fd, 25, 0.5f);
+                    check((int) getFood.invoke(fd) == 40, "i4099: eat clamps to 40");
+                    check(!(boolean) needsFood.invoke(fd), "i4099: 40 == 40 full");
+                } catch (RuntimeException | Error ex) {
+                    throw ex;
+                } catch (Throwable ex) {
+                    throw new AssertionError("i4099: FoodData invoke failed", ex);
+                }
+                // Exhaustion accessor still works on the same transformed class.
+                check(fd instanceof com.marrow.bridge.MarrowFoodDataAccess, "i4099: runtime MarrowFoodDataAccess");
+                var acc = (com.marrow.bridge.MarrowFoodDataAccess) fd;
+                acc.marrow$setExhaustion(2.5f);
+                check(acc.marrow$getExhaustion() == 2.5f, "i4099: exhaustion accessor round-trip");
+            }
+        } else if (Mc264Hooks.CLS_LEVEL_EVENT_HANDLER.equals(internal)) {
             check(methodInvokes(patched, "playJukeboxSong", "(Lnet/minecraft/core/Holder;Lnet/minecraft/core/BlockPos;)V")
                     .contains(Mc264Hooks.CLIENT_VOICES + ".onJukeboxSongPlayed"),
                 "patched 26.4.1 LevelEventHandler.playJukeboxSong calls onJukeboxSongPlayed");

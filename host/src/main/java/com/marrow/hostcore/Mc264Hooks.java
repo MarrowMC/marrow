@@ -7274,27 +7274,6 @@ public final class Mc264Hooks {
         if (CLS_VILLAGE_SIEGE.equals(internalName)) {
             return patchVillageSiege(classBytes, resolver);
         }
-        if (CLS_FOOD_DATA.equals(internalName)) {
-            byte[] cur = classBytes;
-            boolean changed = false;
-            byte[] acc = ClassFileHooker.implementFieldAccessors(
-                cur,
-                IFACE_FOOD_DATA_ACCESS,
-                List.of(new ClassFileHooker.FieldAccessor(
-                    "exhaustionLevel", "F", "marrow$getExhaustion", "marrow$setExhaustion")),
-                resolver
-            );
-            if (acc != null) {
-                cur = acc;
-                changed = true;
-            }
-            byte[] hr = patchFoodDataHungerRules(cur, resolver);
-            if (hr != null) {
-                cur = hr;
-                changed = true;
-            }
-            return changed ? cur : null;
-        }
         if (CLS_ABSTRACT_HORSE.equals(internalName)) {
             return ClassFileHooker.implementFieldAccessors(
                 classBytes,
@@ -7445,6 +7424,27 @@ public final class Mc264Hooks {
             );
             if (acc != null) return acc;
             return crit != null ? crit : patched;
+        }
+        if (CLS_FOOD_DATA.equals(internalName)) {
+            byte[] cur = patched != null ? patched : classBytes;
+            boolean changed = patched != null;
+            byte[] acc = ClassFileHooker.implementFieldAccessors(
+                cur,
+                IFACE_FOOD_DATA_ACCESS,
+                List.of(new ClassFileHooker.FieldAccessor(
+                    "exhaustionLevel", "F", "marrow$getExhaustion", "marrow$setExhaustion")),
+                resolver
+            );
+            if (acc != null) {
+                cur = acc;
+                changed = true;
+            }
+            byte[] hr = patchFoodDataHungerRules(cur, resolver);
+            if (hr != null) {
+                cur = hr;
+                changed = true;
+            }
+            return changed ? cur : null;
         }
         if (CLS_SERVER_PLAYER_GAME_MODE.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;
