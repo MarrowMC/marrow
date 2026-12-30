@@ -125,6 +125,7 @@ public final class Mc264Hooks {
     public static final String XP_ORB_BRIDGE = "com/marrow/mc264/Mc264XpOrbBridge";
     public static final String IFACE_XP_ORB_ACCESS = "com/marrow/bridge/MarrowXpOrbAccess";
     public static final String IFACE_FISHING_HOOK_ACCESS = "com/marrow/bridge/MarrowFishingHookAccess";
+    public static final String IFACE_PLAYER_SLEEP_ACCESS = "com/marrow/bridge/MarrowPlayerSleepAccess";
     public static final String ITEM_ENTITY_ACCESS = "com/marrow/mc264/ItemEntityAccess";
     public static final String BASE_SPAWNER_ACCESS = "com/marrow/mc264/BaseSpawnerAccess";
     public static final String IFACE_PALETTED_CONTAINER_ACCESS = "com/marrow/bridge/MarrowPalettedContainerAccess";
@@ -1027,6 +1028,12 @@ public final class Mc264Hooks {
                 Arg.aload(0))
         )),
         Map.entry(CLS_LIVING_ENTITY, List.of(
+            // #4029: keep non-bed sleepers started by WorldWrite.player_sleep_at asleep (server-only in LivingEntity.tick).
+            Hook.tailFilterReturn(
+                "checkBedExists", "()Z",
+                SERVER_POLICY, "filterCheckBedExists",
+                "(ZLnet/minecraft/world/entity/LivingEntity;)Z",
+                Arg.THIS),
             Hook.headVeto(
                 "setSprinting", "(Z)V",
                 SERVER_POLICY, "shouldBlockSetSprinting",
@@ -7353,8 +7360,19 @@ public final class Mc264Hooks {
         }
         if (CLS_PLAYER.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;
-            byte[] next = patchPlayerCritDamage(base, resolver);
-            return next != null ? next : patched;
+            byte[] crit = patchPlayerCritDamage(base, resolver);
+            byte[] cur = crit != null ? crit : base;
+            byte[] acc = ClassFileHooker.implementFieldAccessors(
+                cur,
+                IFACE_PLAYER_SLEEP_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor("sleepCounter", "I", "marrow$getSleepCounter", "marrow$setSleepCounter")
+                ),
+                List.of(),
+                resolver
+            );
+            if (acc != null) return acc;
+            return crit != null ? crit : patched;
         }
         if (CLS_SERVER_PLAYER_GAME_MODE.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;

@@ -918,6 +918,51 @@ public final class Mc264PillarOPr1Test {
                 && HostCallCodec.getLe32(diOut, 12) == 3 && HostCallCodec.getLe32(diOut, 16) == 7,
                 "i4025: Some(stack) encoded");
 
+            // #4029: SYNC_OP_PLAYER_SLEEP_AT framing, height bounds, +0.125 offset, and sleeper cleanup.
+            {
+                int opPs = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT;
+                byte[] psOut = new byte[1];
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264ServerPolicy.handleSyncCall(null, opPs, new byte[23], 23, psOut, 1), "i4029: short req");
+                byte[] psReq = new byte[24];
+                checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                    Mc264ServerPolicy.handleSyncCall(null, opPs, psReq, 24, psOut, 0), "i4029: small out");
+                HostCallCodec.putLe32(psReq, 0, 2);
+                HostCallCodec.putLe32(psReq, 4, 7);
+                HostCallCodec.putLe32(psReq, 8, 1);
+                HostCallCodec.putLe32(psReq, 12, 64);
+                HostCallCodec.putLe32(psReq, 16, 2);
+                HostCallCodec.putLe32(psReq, 20, Float.floatToRawIntBits(0.5625f));
+                psOut[0] = 0;
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opPs, psReq, 24, psOut, 1), "i4029: null ad rc=1");
+                checkEq(com.marrow.hostcore.HostCoreRuntime.SLEEP_RESULT_OTHER, psOut[0] & 0xFF,
+                    "i4029: null ad -> SLEEP_RESULT_OTHER (not OK)");
+                check(Mc264ServerPolicy.isValidSleepHeight(0.0f), "i4029: h=0 ok");
+                check(Mc264ServerPolicy.isValidSleepHeight(0.5625f), "i4029: h=0.5625 ok");
+                check(Mc264ServerPolicy.isValidSleepHeight(2.0f), "i4029: h=2 ok");
+                check(!Mc264ServerPolicy.isValidSleepHeight(-0.01f), "i4029: h<0 rejected");
+                check(!Mc264ServerPolicy.isValidSleepHeight(2.01f), "i4029: h>2 rejected");
+                check(!Mc264ServerPolicy.isValidSleepHeight(Float.NaN), "i4029: NaN rejected");
+                check(!Mc264ServerPolicy.isValidSleepHeight(Float.POSITIVE_INFINITY), "i4029: Inf rejected");
+                check(Mc264ServerPolicy.customSleepPosY(64, 0.5625f) == 64.6875, "i4029: +0.125 Y offset");
+                check(Mc264ServerPolicy.filterCheckBedExists(true, null), "i4029: orig true preserved");
+                check(!Mc264ServerPolicy.filterCheckBedExists(false, null), "i4029: null entity false");
+                java.util.UUID u1 = new java.util.UUID(0L, 40291L);
+                java.util.UUID u2 = new java.util.UUID(0L, 40292L);
+                java.util.UUID u3 = new java.util.UUID(0L, 40293L);
+                Mc264ServerPolicy.putCustomSleeperForTest(u1, new Mc264ServerPolicy.CustomSleep(null, 1, 64, 2, 0.5625f, 3));
+                Mc264ServerPolicy.putCustomSleeperForTest(u2, new Mc264ServerPolicy.CustomSleep(null, 2, 64, 2, 0.5625f, 4));
+                Mc264ServerPolicy.putCustomSleeperForTest(u3, new Mc264ServerPolicy.CustomSleep(null, 3, 64, 2, 0.5625f, 3));
+                Mc264ServerPolicy.clearSlot(3);
+                check(!Mc264ServerPolicy.hasCustomSleeperForTest(u1) && !Mc264ServerPolicy.hasCustomSleeperForTest(u3),
+                    "i4029: clearSlot drops owned sleepers");
+                check(Mc264ServerPolicy.hasCustomSleeperForTest(u2), "i4029: clearSlot keeps other slot");
+                Mc264ServerPolicy.onPlayerLeave(u2);
+                check(!Mc264ServerPolicy.hasCustomSleeperForTest(u2), "i4029: onPlayerLeave drops sleeper");
+                Mc264ServerPolicy.putCustomSleeperForTest(u1, new Mc264ServerPolicy.CustomSleep(null, 1, 64, 2, 0.5625f, 1));
+                Mc264ServerPolicy.onBeforeServerStop(null, null);
+                check(!Mc264ServerPolicy.hasCustomSleeperForTest(u1), "i4029: onBeforeServerStop clears all");
+            }
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

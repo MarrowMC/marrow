@@ -10302,6 +10302,28 @@ pub shareable service WorldWrite {
     /// `sim_set_next_dispense_result`, `sim_dispense_item_calls`, and
     /// `sim_clear_dispense_item_calls`. Server-only.
     fn dispense_item(dim: i32, x: i32, y: i32, z: i32, facing: u8, stack: StackHandle) -> Option<StackHandle>
+    /// Puts `player_id` to sleep at block `(x, y, z)` in the player's current dimension without
+    /// requiring a vanilla `AbstractBedBlock`, returning a `SLEEP_RESULT_*` code (`0..=6`).
+    ///
+    /// `height` is the sleeping surface above the bottom of `(x, y, z)` (`0.0..=2.0`, finite;
+    /// vanilla beds use `0.5625`). The player is placed at `(x + 0.5, y + height + 0.125, z + 0.5)`
+    /// matching `LivingEntity.setPosToBed`, dismounted if riding, given `Pose.SLEEPING`, has their
+    /// `sleepCounter` and `TIME_SINCE_REST` phantom timer reset, is awarded `SLEEP_IN_BED`, and is
+    /// counted by `ServerLevel.updateSleepingPlayerList` for skipping the night. The respawn point
+    /// is never changed (use `player_set_respawn` separately).
+    ///
+    /// Checks vanilla bed reach (`|dx| <= 3`, `|dy| <= 2`, `|dz| <= 3` from bottom center),
+    /// non-suffocating space at `(x, y + 1, z)`, `EnvironmentAttributes.BED_RULE`, and nearby
+    /// monsters (`8 x 5 x 8` box when not in creative mode, using vanilla's
+    /// `Monster.isPreventingPlayerRest`). Wakes the player automatically when `BED_RULE` stops
+    /// allowing sleep, when the chunk unloads, or when the owning mod slot is unloaded. Because
+    /// this runs inside a synchronous host call, it does not re-entrantly fire `BEV_START_SLEEP`,
+    /// `.MonsterPreventsRest`, or `.PlayerSleep`; `.PlayerWake` fires normally on wake. Returns
+    /// `SLEEP_RESULT_OTHER` on invalid args, missing/dead/spectator/synthetic/already-sleeping
+    /// player, unloaded chunk, or non-server context. Test offline with
+    /// `sim_set_next_player_sleep_result`, `sim_player_sleep_at_entry`, and
+    /// `sim_clear_player_sleep_at`. Server-only.
+    fn player_sleep_at(player_id: u32, x: i32, y: i32, z: i32, height: f32) -> u8
     /// Server-only (active `CommandExec` callback only): parses `component_json` (`1..=16384` UTF-8
     /// bytes, same strict component rules as `chat_message_set`: allows `text`/`translatable`/`keybind`
     /// and `hover_event`, rejects `click_event`, `nbt`/`selector`/`score`/`object`, and NUL) and

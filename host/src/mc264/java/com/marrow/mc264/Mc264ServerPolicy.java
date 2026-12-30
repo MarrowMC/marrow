@@ -1023,6 +1023,236 @@ public final class Mc264ServerPolicy {
         return encodeDispenseItemResp(out, true, rh, rem.getCount(), rmeta);
     }
 
+    // -------------------------------------------------------------------------
+    // WorldWrite.player_sleep_at (#4029)
+    // -------------------------------------------------------------------------
+
+    /** Tracked non-bed sleeper started by {@code WorldWrite.player_sleep_at}. */
+    record CustomSleep(
+        net.minecraft.resources.ResourceKey<Level> dim,
+        int x,
+        int y,
+        int z,
+        float height,
+        int ownerSlot
+    ) {}
+
+    /** Vanilla {@code LivingEntity.setPosToBed(double, BlockPos)} vertical clearance above the surface. */
+    static final double CUSTOM_SLEEP_Y_OFFSET = 0.125;
+
+    private static final java.util.concurrent.ConcurrentHashMap<UUID, CustomSleep> CUSTOM_SLEEPERS =
+        new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile boolean hasAnyCustomSleeper;
+
+    /** Pure validation for {@code WorldWrite.player_sleep_at} surface height (zero MC {@code <clinit>}). */
+    static boolean isValidSleepHeight(float height) {
+        return Float.isFinite(height) && height >= 0.0f && height <= ServerPolicyCodec.PLAYER_SLEEP_AT_MAX_HEIGHT;
+    }
+
+    /** Computes the exact sleeping Y coordinate matching {@code LivingEntity.setPosToBed(double, BlockPos)}. */
+    static double customSleepPosY(int y, float height) {
+        return (double) y + (double) height + CUSTOM_SLEEP_Y_OFFSET;
+    }
+
+    /** Package-private test hook inserting a tracked custom sleeper without a live {@link MinecraftServer}. */
+    static void putCustomSleeperForTest(UUID uuid, CustomSleep entry) {
+        if (uuid == null || entry == null) return;
+        CUSTOM_SLEEPERS.put(uuid, entry);
+        hasAnyCustomSleeper = true;
+    }
+
+    /** Package-private test hook checking whether {@code uuid} is currently tracked as a custom sleeper. */
+    static boolean hasCustomSleeperForTest(UUID uuid) {
+        return uuid != null && CUSTOM_SLEEPERS.containsKey(uuid);
+    }
+
+    /** Clears any tracked custom-sleep entry for {@code uuid}. */
+    static void clearCustomSleepForPlayer(UUID uuid) {
+        if (!hasAnyCustomSleeper || uuid == null) {
+            return;
+        }
+        if (CUSTOM_SLEEPERS.remove(uuid) != null && CUSTOM_SLEEPERS.isEmpty()) {
+            hasAnyCustomSleeper = false;
+        }
+    }
+
+    /** Clears all tracked custom-sleep entries owned by {@code slot} so the next tick wakes them cleanly. */
+    static void clearCustomSleepForSlot(int slot) {
+        if (!hasAnyCustomSleeper) {
+            return;
+        }
+        CUSTOM_SLEEPERS.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+        if (CUSTOM_SLEEPERS.isEmpty()) {
+            hasAnyCustomSleeper = false;
+        }
+    }
+
+    /** Clears all tracked custom-sleep entries (server stop / reset). */
+    static void clearAllCustomSleepers() {
+        CUSTOM_SLEEPERS.clear();
+        hasAnyCustomSleeper = false;
+    }
+
+    /**
+     * {@code tailFilterReturn} on {@code LivingEntity.checkBedExists()Z} (server-only inside
+     * {@code LivingEntity.tick}). Keeps a player put to sleep by {@code WorldWrite.player_sleep_at}
+     * asleep while they remain in the same dimension and at the same {@code sleepingPos}.
+     */
+    public static boolean filterCheckBedExists(boolean orig, net.minecraft.world.entity.LivingEntity entity) {
+        if (orig || !hasAnyCustomSleeper || !(entity instanceof ServerPlayer sp)) {
+            return orig;
+        }
+        UUID uuid = sp.getUUID();
+        CustomSleep cs = CUSTOM_SLEEPERS.get(uuid);
+        if (cs == null) {
+            return false;
+        }
+        ServerLevel sl = sp.level();
+        java.util.Optional<BlockPos> opt = sp.getSleepingPos();
+        if (sl == null || !sl.dimension().equals(cs.dim()) || opt.isEmpty()) {
+            clearCustomSleepForPlayer(uuid);
+            return false;
+        }
+        BlockPos cur = opt.get();
+        if (cur.getX() != cs.x() || cur.getY() != cs.y() || cur.getZ() != cs.z()) {
+            clearCustomSleepForPlayer(uuid);
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Mirrors {@code Player.tick}'s {@code BedRule.canSleep} wake check for non-bed sleepers
+     * (since vanilla only checks it when {@code getInBlockState()} is an {@code AbstractBedBlock}).
+     */
+    private static void tickCustomSleepers(MinecraftServer srv) {
+        if (!hasAnyCustomSleeper || srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return;
+        }
+        for (Map.Entry<UUID, CustomSleep> entry : CUSTOM_SLEEPERS.entrySet()) {
+            UUID uuid = entry.getKey();
+            CustomSleep cs = entry.getValue();
+            ServerPlayer sp = srv.getPlayerList().getPlayer(uuid);
+            if (sp == null || sp.isRemoved() || !sp.isAlive() || !sp.isSleeping()) {
+                CUSTOM_SLEEPERS.remove(uuid, cs);
+                continue;
+            }
+            ServerLevel sl = sp.level();
+            if (sl == null || !sl.dimension().equals(cs.dim())) {
+                CUSTOM_SLEEPERS.remove(uuid, cs);
+                continue;
+            }
+            BlockPos pos = new BlockPos(cs.x(), cs.y(), cs.z());
+            if (sl.getChunkSource().getChunkNow(cs.x() >> 4, cs.z() >> 4) == null) {
+                CUSTOM_SLEEPERS.remove(uuid, cs);
+                sp.stopSleepInBed(false, true);
+                continue;
+            }
+            net.minecraft.world.attribute.BedRule rule = sl.environmentAttributes()
+                .getValue(net.minecraft.world.attribute.EnvironmentAttributes.BED_RULE, pos);
+            if (rule == null || !rule.canSleep(sl)) {
+                CUSTOM_SLEEPERS.remove(uuid, cs);
+                sp.stopSleepInBed(false, true);
+            }
+        }
+        if (CUSTOM_SLEEPERS.isEmpty()) {
+            hasAnyCustomSleeper = false;
+        }
+    }
+
+    /** Server-only, mutating handler for {@link ServerPolicyCodec#SYNC_OP_PLAYER_SLEEP_AT}. */
+    static int hcPlayerSleepAt(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.PLAYER_SLEEP_AT_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = (byte) HostCoreRuntime.SLEEP_RESULT_OTHER;
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        int x = HostCallCodec.getLe32(in, 8);
+        int y = HostCallCodec.getLe32(in, 12);
+        int z = HostCallCodec.getLe32(in, 16);
+        float height = Float.intBitsToFloat(HostCallCodec.getLe32(in, 20));
+        if (ownerSlot < 0 || ownerSlot >= ServerPolicyCodec.MAX_MOD_SLOTS
+            || playerId == 0 || !isValidSleepHeight(height)) {
+            return 1;
+        }
+        if (ad == null || ad.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(ad)) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (sp == null || sp.isRemoved() || !sp.isAlive() || sp.isSpectator() || sp.isSleeping()
+            || sp.connection == null || Mc264FakePlayer.isSyntheticPlayer(sp)
+            || !(sp instanceof com.marrow.bridge.MarrowPlayerSleepAccess sleepAcc)) {
+            return 1;
+        }
+        ServerLevel sl = sp.level();
+        if (sl == null || sl.isOutsideBuildHeight(y)
+            || sl.getChunkSource().getChunkNow(x >> 4, z >> 4) == null) {
+            return 1;
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        if (!Mc264BlockLifecycle.isBedInRange(sp.getX(), sp.getY(), sp.getZ(), pos, null)) {
+            out[0] = (byte) HostCoreRuntime.SLEEP_RESULT_TOO_FAR_AWAY;
+            return 1;
+        }
+        BlockPos above = pos.above();
+        if (!sl.isOutsideBuildHeight(above.getY()) && sl.getBlockState(above).isSuffocating(sl, above)) {
+            out[0] = (byte) HostCoreRuntime.SLEEP_RESULT_OBSTRUCTED;
+            return 1;
+        }
+        net.minecraft.world.attribute.BedRule rule = sl.environmentAttributes()
+            .getValue(net.minecraft.world.attribute.EnvironmentAttributes.BED_RULE, pos);
+        if (rule == null) {
+            return 1;
+        }
+        if (!rule.canSleep(sl)) {
+            out[0] = (byte) Mc264BlockLifecycle.classifySleepResult(
+                com.mojang.datafixers.util.Either.left(rule.asProblem()), rule);
+            return 1;
+        }
+        if (!sp.isCreative()) {
+            Vec3 c = Vec3.atBottomCenterOf(pos);
+            AABB box = new AABB(
+                c.x() - 8.0, c.y() - 5.0, c.z() - 8.0,
+                c.x() + 8.0, c.y() + 5.0, c.z() + 8.0
+            );
+            if (!sl.getEntitiesOfClass(
+                net.minecraft.world.entity.monster.Monster.class,
+                box,
+                m -> m.isPreventingPlayerRest(sl, sp)
+            ).isEmpty()) {
+                out[0] = (byte) HostCoreRuntime.SLEEP_RESULT_NOT_SAFE;
+                return 1;
+            }
+        }
+        if (sp.isPassenger()) {
+            sp.stopRiding();
+        }
+        sp.setPos((double) x + 0.5, customSleepPosY(y, height), (double) z + 0.5);
+        sp.setPose(net.minecraft.world.entity.Pose.SLEEPING);
+        sp.setSleepingPos(pos);
+        sp.setDeltaMovement(Vec3.ZERO);
+        sp.needsSync = true;
+        sleepAcc.marrow$setSleepCounter(0);
+        sp.resetStat(net.minecraft.stats.Stats.CUSTOM.get(net.minecraft.stats.Stats.TIME_SINCE_REST));
+        sp.awardStat(net.minecraft.stats.Stats.SLEEP_IN_BED);
+        sp.connection.teleport(sp.getX(), sp.getY(), sp.getZ(), sp.getYRot(), sp.getXRot());
+        CUSTOM_SLEEPERS.put(sp.getUUID(), new CustomSleep(sl.dimension(), x, y, z, height, ownerSlot));
+        hasAnyCustomSleeper = true;
+        if (!sl.canSleepThroughNights()) {
+            sp.sendOverlayMessage(net.minecraft.network.chat.Component.translatable("sleep.not_possible"));
+        }
+        sl.updateSleepingPlayerList();
+        out[0] = (byte) HostCoreRuntime.SLEEP_RESULT_OK;
+        return 1;
+    }
     private static final Object MAP_CREATE_LOCK = new Object();
     private static int mapCreateTick = Integer.MIN_VALUE;
     private static int mapCreateCountInTick;
@@ -1472,6 +1702,8 @@ public final class Mc264ServerPolicy {
                 hcFishingSetBite(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DISPENSE_ITEM ->
                 hcDispenseItem(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT ->
+                hcPlayerSleepAt(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->
@@ -3740,6 +3972,9 @@ public final class Mc264ServerPolicy {
     static void onServerTickAfter(Mc264Adapter ad, MinecraftServer srv) {
         Mc264ItemComponents.drainDeferredConsumeFinish(ad);
         Mc264PortBeOps.drainPendingUnpackLoot(ad, srv);
+        if (hasAnyCustomSleeper) {
+            tickCustomSleepers(srv);
+        }
         if (hasAnyWaypoint) {
             pruneWaypointsOnTick(srv);
         }
@@ -5640,7 +5875,16 @@ public final class Mc264ServerPolicy {
 
     /** Clears and untracks any waypoints belonging to {@code player} whose dimension no longer matches. */
     static void onPlayerDimensionCheck(ServerPlayer player) {
-        if (!hasAnyWaypoint || player == null || player.level() == null) {
+        if (player == null || player.level() == null) {
+            return;
+        }
+        if (hasAnyCustomSleeper) {
+            CustomSleep cs = CUSTOM_SLEEPERS.get(player.getUUID());
+            if (cs != null && !player.level().dimension().equals(cs.dim())) {
+                clearCustomSleepForPlayer(player.getUUID());
+            }
+        }
+        if (!hasAnyWaypoint) {
             return;
         }
         java.util.List<UUID> stale = drainWaypointsForPlayerDimMismatch(player.getUUID(), player.level().dimension());
@@ -6209,6 +6453,7 @@ public final class Mc264ServerPolicy {
         clearAllMinecartMaxSpeeds();
         clearAllMobTargetRules();
         clearAllBlockPickItems();
+        clearAllCustomSleepers();
         clearAllWaypoints();
         clearAllPlayerDisplayNames();
         Set<UUID> hadSprintBlocked;
@@ -6270,6 +6515,7 @@ public final class Mc264ServerPolicy {
         Mc264BlockCollider.clearServerSlot(slot);
         Mc264EntityBases.clearRaidWavesForSlot(slot);
         clearBlockPickItemsForSlot(slot);
+        clearCustomSleepForSlot(slot);
         clearWaypointsForSlot(ad, slot);
         synchronized (MG_LOCK) {
             if (MG_WATCH_SLOT_COUNTS[slot] > 0) {
@@ -6541,6 +6787,7 @@ public final class Mc264ServerPolicy {
             return;
         }
         MOVE_DISCONTINUITIES.remove(uuid);
+        clearCustomSleepForPlayer(uuid);
         clearWaypointsForPlayer(uuid);
         if (hasAnyPlayerDisplayName) {
             synchronized (DISPLAY_NAME_LOCK) {
@@ -6582,6 +6829,7 @@ public final class Mc264ServerPolicy {
         MOVE_DISCONTINUITIES.clear();
         cachedRecipeKeyMgr = null;
         cachedRecipeKeys = null;
+        clearAllCustomSleepers();
         REMOTE_MERCHANT_MENUS.clear();
         hasRemoteMerchantMenus = false;
         Mc264Brigadier.clearActiveServerContexts();

@@ -4260,3 +4260,61 @@ test "issue_4025_dispense_item_codec_and_sim" {
     assert sim_dispense_item_calls(s).len() == 0u64
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4029_player_sleep_at_codec_and_sim" {
+    assert OP_WW_PLAYER_SLEEP_AT == 0x010811u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let nan32: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let inf32: f32 = std.f32.from_bits(0x7F80_0000u32)
+    assert player_sleep_at_height_valid(0.0f32)
+    assert player_sleep_at_height_valid(0.5625f32)
+    assert player_sleep_at_height_valid(2.0f32)
+    assert !player_sleep_at_height_valid(-0.01f32)
+    assert !player_sleep_at_height_valid(2.01f32)
+    assert !player_sleep_at_height_valid(nan32)
+    assert !player_sleep_at_height_valid(inf32)
+
+    let req: [u8; 20] = [0u8; 20]
+    assert !encode_player_sleep_at_req(mut req, 0u32, 1i32, 64i32, 2i32, 0.5625f32)
+    assert !encode_player_sleep_at_req(mut req, 7u32, 1i32, 64i32, 2i32, nan32)
+    assert !encode_player_sleep_at_req(mut req, 7u32, 1i32, 64i32, 2i32, 2.5f32)
+    assert encode_player_sleep_at_req(mut req, 7u32, -3i32, 64i32, 9i32, 0.5625f32)
+    assert wire.get_u32_le(req, 0u64) == 7u32
+    assert wire.get_i32_le(req, 4u64) == -3i32
+    assert wire.get_i32_le(req, 8u64) == 64i32
+    assert wire.get_i32_le(req, 12u64) == 9i32
+    assert wire.get_f32_le(req, 16u64) == 0.5625f32
+
+    let sreq: [u8; 24] = [0u8; 24]
+    assert encode_player_sleep_at_sync_req(mut sreq, 3u32, 7u32, -3i32, 64i32, 9i32, 0.5625f32)
+    assert wire.get_u32_le(sreq, 0u64) == 3u32
+    assert wire.get_u32_le(sreq, 4u64) == 7u32
+    assert wire.get_f32_le(sreq, 20u64) == 0.5625f32
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let _p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 1.5f64, y: 64.0f64, z: 2.5f64 })
+    provide { SimHost(s) } {
+        assert WorldWrite.player_sleep_at(0u32, 1i32, 64i32, 2i32, 0.5625f32) == SLEEP_RESULT_OTHER
+        assert WorldWrite.player_sleep_at(99u32, 1i32, 64i32, 2i32, 0.5625f32) == SLEEP_RESULT_OTHER
+        assert WorldWrite.player_sleep_at(7u32, 1i32, 64i32, 2i32, -1.0f32) == SLEEP_RESULT_OTHER
+        assert WorldWrite.player_sleep_at(7u32, 10i32, 64i32, 2i32, 0.5625f32) == SLEEP_RESULT_TOO_FAR_AWAY
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldWrite.player_sleep_at(7u32, 1i32, 64i32, 2i32, 0.5625f32) == SLEEP_RESULT_OTHER
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        sim_set_next_player_sleep_result(s, .Some(SLEEP_RESULT_NOT_SAFE))
+        assert WorldWrite.player_sleep_at(7u32, 1i32, 64i32, 2i32, 0.5625f32) == SLEEP_RESULT_NOT_SAFE
+        assert sim_player_sleep_at_entry(s, 7u32).is_none()
+        assert WorldWrite.player_sleep_at(7u32, 1i32, 64i32, 2i32, 0.5625f32) == SLEEP_RESULT_OK
+        // Already sleeping returns SLEEP_RESULT_OTHER.
+        assert WorldWrite.player_sleep_at(7u32, 1i32, 64i32, 2i32, 0.5625f32) == SLEEP_RESULT_OTHER
+        let pos: Vec3d = WorldRead.player_pos(7u32)
+        assert pos.x == 1.5f64 && pos.y == 64.6875f64 && pos.z == 2.5f64
+    }
+    assert sim_player_sleep_at_entry(s, 7u32) == .Some(SimCustomSleeper {
+        player_id: 7u32, dim: 0i32, x: 1i32, y: 64i32, z: 2i32, height: 0.5625f32,
+    })
+    sim_clear_player_sleep_at(s, 7u32)
+    assert sim_player_sleep_at_entry(s, 7u32).is_none()
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

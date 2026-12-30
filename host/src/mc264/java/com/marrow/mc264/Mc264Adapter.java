@@ -19686,6 +19686,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null || player == null) {
             return;
         }
+        Mc264ServerPolicy.clearCustomSleepForPlayer(player.getUUID());
         if (Mc264PlayerTrace.isArmed()) {
             Mc264PlayerTrace.onPlayerDeath(player);
         }
@@ -19813,6 +19814,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.runtime.commandSuggestions().migratePlayer(oldPlayer.getId(), newPlayer.getId());
         }
         Mc264EntityInspect.onPlayerRespawn(ad, newPlayer, oldPlayer, keepEverything);
+        if (oldPlayer != null) {
+            Mc264ServerPolicy.clearCustomSleepForPlayer(oldPlayer.getUUID());
+        }
+        if (newPlayer != null) {
+            Mc264ServerPolicy.clearCustomSleepForPlayer(newPlayer.getUUID());
+        }
         Mc264ServerPolicy.onPlayerDimensionCheck(newPlayer);
         if (!ad.runtime.hasActiveExtHooks()) {
             return newPlayer;

@@ -1222,6 +1222,9 @@ public final class Mc264BlockLifecycle {
 
     /** {@code FINALLY} hook on {@code ServerPlayer.stopSleepInBed(boolean, boolean)} firing {@code .PlayerWake} once awake. */
     public static void onAfterStopSleepInBed(ServerPlayer player) {
+        if (player != null && !player.isSleeping()) {
+            Mc264ServerPolicy.clearCustomSleepForPlayer(player.getUUID());
+        }
         if (player == null || !playerWakeScopeTouched) {
             return;
         }

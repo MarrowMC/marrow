@@ -23511,6 +23511,10 @@ public final class HostCoreRuntimeTest {
         checkEq(971, ServerPolicyCodec.SYNC_OP_OPEN_MERCHANT_MENU, "i4027: SYNC_OP_OPEN_MERCHANT_MENU == 971");
         checkEq(972, ServerPolicyCodec.SYNC_OP_FISHING_SET_BITE, "i4026: SYNC_OP_FISHING_SET_BITE == 972");
         checkEq(973, ServerPolicyCodec.SYNC_OP_DISPENSE_ITEM, "i4025: SYNC_OP_DISPENSE_ITEM == 973");
+        checkEq(974, ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT, "i4029: SYNC_OP_PLAYER_SLEEP_AT == 974");
+        check(VersionPolicy.checkClotCompat("prev-1041.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xED1D8066E783B451L, 0L, 5141, "0.3.25"),
+            HostAbi.MC_26_4_1, true).ok(), "i4029: prior 1041-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1040.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xF6F5B13EEA3B89F9L, 0L, 5141, "0.3.25"),
             HostAbi.MC_26_4_1, true).ok(), "i4025: prior 1040-op SDK_SCHEMA_HASH stays compatible");

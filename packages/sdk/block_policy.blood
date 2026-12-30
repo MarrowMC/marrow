@@ -392,6 +392,10 @@ pub struct SimBlockPolicyState {
     pub dispense_item_calls: Vec<SimDispenseItemCall>
     /// Optional programmed next remainder for `WorldWrite.dispense_item` (consumed once).
     pub next_dispense_result: Option<StackHandle>
+    /// Active simulated non-bed sleepers started by `WorldWrite.player_sleep_at` in `SimHost`.
+    pub custom_sleepers: Vec<SimCustomSleeper>
+    /// Optional programmed next `SLEEP_RESULT_*` for `WorldWrite.player_sleep_at` (consumed once).
+    pub next_player_sleep_result: Option<u8>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -843,6 +847,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         fishing_bobbers: Vec.new<SimFishingBobber>(),
         dispense_item_calls: Vec.new<SimDispenseItemCall>(),
         next_dispense_result: .None,
+        custom_sleepers: Vec.new<SimCustomSleeper>(),
+        next_player_sleep_result: .None,
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -10897,4 +10903,173 @@ pub fn sim_dispense_item_locked(
         return .Some(stack_handle_empty())
     }
     .Some(StackHandle { key: stack.key, amount: stack.amount - 1i64, aux_val: stack.aux_val })
+}
+
+// ---------------------------------------------------------------------------
+// WorldWrite.player_sleep_at (#4029)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian vtable request size of `OP_WW_PLAYER_SLEEP_AT`
+/// (`20` bytes: `player_id: u32, x: i32, y: i32, z: i32, height: f32`).
+pub const PLAYER_SLEEP_AT_REQ_WIRE_BYTES: u64 = 20u64
+/// Fixed little-endian host sync-call request size of `SYNC_OP_PLAYER_SLEEP_AT`
+/// (`24` bytes: `owner_slot: u32, player_id: u32, x: i32, y: i32, z: i32, height: f32`).
+pub const PLAYER_SLEEP_AT_SYNC_REQ_WIRE_BYTES: u64 = 24u64
+/// Maximum allowed surface `height` for `WorldWrite.player_sleep_at` (`2.0`).
+pub const PLAYER_SLEEP_AT_MAX_HEIGHT: f32 = 2.0f32
+
+/// Simulated non-bed sleeper entry recorded by `WorldWrite.player_sleep_at` in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimCustomSleeper {
+    /// Sleeping player identifier.
+    pub player_id: u32
+    /// Dimension identifier where the player started sleeping.
+    pub dim: i32
+    /// Sleeping block X coordinate.
+    pub x: i32
+    /// Sleeping block Y coordinate.
+    pub y: i32
+    /// Sleeping block Z coordinate.
+    pub z: i32
+    /// Surface height above the bottom of `(x, y, z)`.
+    pub height: f32
+}
+
+/// Returns `true` when `height` is finite and in `0.0..=PLAYER_SLEEP_AT_MAX_HEIGHT`.
+@budget(max_heap_allocs: 0)
+pub fn player_sleep_at_height_valid(height: f32) -> bool {
+    std.f32.is_finite(height) && height >= 0.0f32 && height <= PLAYER_SLEEP_AT_MAX_HEIGHT
+}
+
+/// Encodes an `OP_WW_PLAYER_SLEEP_AT` vtable request (`20` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_player_sleep_at_req(mut dst: [u8], player_id: u32, x: i32, y: i32, z: i32, height: f32) -> bool {
+    if dst.len() < PLAYER_SLEEP_AT_REQ_WIRE_BYTES || player_id == 0u32 || !player_sleep_at_height_valid(height) {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, player_id)
+    wire.put_i32_le(mut dst, 4u64, x)
+    wire.put_i32_le(mut dst, 8u64, y)
+    wire.put_i32_le(mut dst, 12u64, z)
+    wire.put_f32_le(mut dst, 16u64, height)
+    true
+}
+
+/// Encodes a `SYNC_OP_PLAYER_SLEEP_AT` host sync-call request (`24` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_player_sleep_at_sync_req(
+    mut dst: [u8],
+    owner_slot: u32,
+    player_id: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    height: f32,
+) -> bool {
+    if dst.len() < PLAYER_SLEEP_AT_SYNC_REQ_WIRE_BYTES || player_id == 0u32 || !player_sleep_at_height_valid(height) {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, owner_slot)
+    wire.put_u32_le(mut dst, 4u64, player_id)
+    wire.put_i32_le(mut dst, 8u64, x)
+    wire.put_i32_le(mut dst, 12u64, y)
+    wire.put_i32_le(mut dst, 16u64, z)
+    wire.put_f32_le(mut dst, 20u64, height)
+    true
+}
+
+/// Programs a one-shot `SLEEP_RESULT_*` override for the next `WorldWrite.player_sleep_at` call in `SimHost`.
+pub fn sim_set_next_player_sleep_result(s: std.sync.Shared<std.sync.Mutex<SimState>>, result: Option<u8>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.next_player_sleep_result = match result {
+            .Some(r) => if r <= SLEEP_RESULT_OTHER { .Some(r) } else { .Some(SLEEP_RESULT_OTHER) },
+            .None => .None,
+        }
+    })
+}
+
+/// Returns the active simulated non-bed sleeper entry for `player_id` in `SimHost`, if any.
+pub fn sim_player_sleep_at_entry(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) -> Option<SimCustomSleeper> {
+    std.sync.Shared.with_mutex<SimState, Option<SimCustomSleeper>>(s, |mut st: SimState| -> Option<SimCustomSleeper> {
+        let i: u64 = 0u64
+        while i < st.block_policy.custom_sleepers.len() {
+            if st.block_policy.custom_sleepers[i].player_id == player_id {
+                return .Some(st.block_policy.custom_sleepers[i])
+            }
+            i += 1u64
+        }
+        .None
+    })
+}
+
+/// Clears one (`player_id != 0`) or all (`player_id == 0`) simulated non-bed sleepers in `SimHost`.
+pub fn sim_clear_player_sleep_at(s: std.sync.Shared<std.sync.Mutex<SimState>>, player_id: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        if player_id == 0u32 {
+            st.block_policy.custom_sleepers.clear()
+            return
+        }
+        let i: u64 = 0u64
+        while i < st.block_policy.custom_sleepers.len() {
+            if st.block_policy.custom_sleepers[i].player_id == player_id {
+                try { let _ = st.block_policy.custom_sleepers.remove(i)? } catch { std.NotFound { .. } => {} }
+                return
+            }
+            i += 1u64
+        }
+    })
+}
+
+/// `SimHost` implementation of `WorldWrite.player_sleep_at`.
+pub fn sim_player_sleep_at_locked(
+    mut st: SimState,
+    player_id: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    height: f32,
+) -> u8 {
+    if player_id == 0u32 || !player_sleep_at_height_valid(height) {
+        return SLEEP_RESULT_OTHER
+    }
+    let found_idx: Option<u64> = .None
+    let pi: u64 = 0u64
+    while pi < st.players.len() {
+        if st.players[pi].id == player_id {
+            found_idx = .Some(pi)
+            break
+        }
+        pi += 1u64
+    }
+    let .Some(idx) = found_idx else { return SLEEP_RESULT_OTHER }
+    if st.players[idx].hp <= 0.0f32 { return SLEEP_RESULT_OTHER }
+    let si: u64 = 0u64
+    while si < st.block_policy.custom_sleepers.len() {
+        if st.block_policy.custom_sleepers[si].player_id == player_id {
+            return SLEEP_RESULT_OTHER
+        }
+        si += 1u64
+    }
+    let dim: i32 = st.players[idx].dim
+    if (sim_dimension_flags_locked(st, dim) & DIM_FLAG_LOADED) == 0u32 {
+        return SLEEP_RESULT_OTHER
+    }
+    let cx: f64 = x.to_f64() + 0.5f64
+    let cy: f64 = y.to_f64()
+    let cz: f64 = z.to_f64() + 0.5f64
+    let dx: f64 = std.f64.abs(st.players[idx].pos.x - cx)
+    let dy: f64 = std.f64.abs(st.players[idx].pos.y - cy)
+    let dz: f64 = std.f64.abs(st.players[idx].pos.z - cz)
+    if dx > 3.0f64 || dy > 2.0f64 || dz > 3.0f64 {
+        return SLEEP_RESULT_TOO_FAR_AWAY
+    }
+    if st.block_policy.next_player_sleep_result is .Some(forced) {
+        st.block_policy.next_player_sleep_result = .None
+        if forced != SLEEP_RESULT_OK {
+            return forced
+        }
+    }
+    st.players[idx].pos = Vec3d { x: cx, y: cy + height.to_f64() + 0.125f64, z: cz }
+    st.block_policy.custom_sleepers.push(SimCustomSleeper { player_id, dim, x, y, z, height })
+    SLEEP_RESULT_OK
 }

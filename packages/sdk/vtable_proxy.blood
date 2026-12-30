@@ -14477,6 +14477,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_dispense_item_locked(mut st, dim, x, y, z, facing, stack)
         })
     }
+    fn player_sleep_at(player_id: u32, x: i32, y: i32, z: i32, height: f32) -> u8 {
+        std.sync.Shared.with_mutex<SimState, u8>(s, |mut st: SimState| -> u8 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return SLEEP_RESULT_OTHER
+            }
+            sim_player_sleep_at_locked(mut st, player_id, x, y, z, height)
+        })
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !command_send_success_json_valid(component_json) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

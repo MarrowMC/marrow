@@ -943,6 +943,12 @@ public final class ServerPolicyCodec {
     public static final int FISHING_BITE_NEVER = -1;
     /** {@code WorldWrite.dispense_item} (server-only, mutating; {@code 40 B} -> {@code 20 B} optional stack). */
     public static final int SYNC_OP_DISPENSE_ITEM = 973;
+    /** {@code WorldWrite.player_sleep_at} (server-only, mutating; {@code 24 B} -> {@code 1 B} {@code SLEEP_RESULT_*}). */
+    public static final int SYNC_OP_PLAYER_SLEEP_AT = 974;
+    /** Request byte size for {@link #SYNC_OP_PLAYER_SLEEP_AT} ({@code owner_slot:u32, player_id:u32, x:i32, y:i32, z:i32, height:f32}). */
+    public static final int PLAYER_SLEEP_AT_REQ_BYTES = 24;
+    /** Maximum allowed surface {@code height} for {@link #SYNC_OP_PLAYER_SLEEP_AT}. */
+    public static final float PLAYER_SLEEP_AT_MAX_HEIGHT = 2.0f;
     /** Request byte size for {@link #SYNC_OP_DISPENSE_ITEM}. */
     public static final int DISPENSE_ITEM_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_DISPENSE_ITEM}. */
