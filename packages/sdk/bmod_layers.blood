@@ -6847,6 +6847,31 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         wire.put_u32_le(mut req, 16u64, mimic_state_id)
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_BLOCK_MIMIC, req)
     }
+    fn set_block_quads(dim: i32, x: i32, y: i32, z: i32, quads: [BlockQuad], flags: u32) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return BLOCK_QUADS_ERR_DENIED }
+        if (flags & (~BLOCK_QUADS_FLAG_VALID_MASK)) != 0u32 || quads.len() > BLOCK_QUADS_MAX_PER_POS {
+            return BLOCK_QUADS_ERR_INVALID
+        }
+        let total: u64 = SET_BLOCK_QUADS_HDR_WIRE_BYTES + quads.len() * BLOCK_QUAD_WIRE_BYTES
+        let buf: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        let bm: [u8] = buf.view_of_mut()
+        wire.put_i32_le(mut bm, 0u64, dim)
+        wire.put_i32_le(mut bm, 4u64, x)
+        wire.put_i32_le(mut bm, 8u64, y)
+        wire.put_i32_le(mut bm, 12u64, z)
+        wire.put_u32_le(mut bm, 16u64, flags)
+        wire.put_u32_le(mut bm, 20u64, quads.len().to_u32())
+        let i: u64 = 0u64
+        while i < quads.len() {
+            if !encode_block_quad_le(quads[i], mut bm, SET_BLOCK_QUADS_HDR_WIRE_BYTES + i * BLOCK_QUAD_WIRE_BYTES) {
+                return BLOCK_QUADS_ERR_INVALID
+            }
+            i += 1u64
+        }
+        let out: [u8; 4] = [0u8; 4]
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_BLOCK_QUADS, buf.view_of(), mut out)
+        if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { BLOCK_QUADS_ERR_DENIED }
+    }
     fn set_block_materials(dim: i32, x: i32, y: i32, z: i32, slots: [BlockMaterialSlot], flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
         if (flags & (~BLOCK_MAT_FLAG_VALID_MASK)) != 0u32 || slots.len() > BLOCK_MATERIAL_MAX_SLOTS.to_u64() {

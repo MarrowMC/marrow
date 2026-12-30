@@ -209,3 +209,340 @@ pub fn encode_material_overrides_text(pairs: [(str, str)]) -> Vec<u8> {
     }
     std.bytes.Bytes.into_vec(move out)
 }
+
+// ---------------------------------------------------------------------------
+// Per-position chunk-baked textured block quads (`Gpu.set_block_quads`, #4100)
+// ---------------------------------------------------------------------------
+
+/// Maximum `BlockQuad` entries accepted at one block position (`256`).
+pub const BLOCK_QUADS_MAX_PER_POS: u64 = 256u64
+/// Maximum active `Gpu.set_block_quads` block positions owned by one mod slot (`16384`).
+pub const BLOCK_QUADS_MAX_POS_PER_SLOT: u64 = 16_384u64
+/// Maximum active `Gpu.set_block_quads` block positions across all mod slots (`32768`).
+pub const BLOCK_QUADS_MAX_POS_GLOBAL: u64 = 32_768u64
+/// Maximum total active `BlockQuad`s owned by one mod slot (`131072`).
+pub const BLOCK_QUADS_MAX_QUADS_PER_SLOT: u64 = 131_072u64
+/// Maximum total active `BlockQuad`s across all mod slots (`262144`).
+pub const BLOCK_QUADS_MAX_QUADS_GLOBAL: u64 = 262_144u64
+/// Minimum allowed block-local vertex coordinate (`-0.5`).
+pub const BLOCK_QUAD_MIN_COORD: f32 = -0.5f32
+/// Maximum allowed block-local vertex coordinate (`1.5`).
+pub const BLOCK_QUAD_MAX_COORD: f32 = 1.5f32
+/// Fixed little-endian wire byte size of one `BlockQuad` (`104` bytes).
+pub const BLOCK_QUAD_WIRE_BYTES: u64 = 104u64
+/// Fixed little-endian header size of an `OP_GPU_SET_BLOCK_QUADS` vtable request (`24` bytes).
+pub const SET_BLOCK_QUADS_HDR_WIRE_BYTES: u64 = 24u64
+
+/// `BlockQuad.cull_face`: never cull this quad against an adjacent opaque block.
+pub const BLOCK_QUAD_CULL_NONE: u8 = 255u8
+
+/// `BlockQuad.layer`: inherit the `ChunkSectionLayer` from the resolved material block face/sprite.
+pub const BLOCK_QUAD_LAYER_AUTO: u8 = 0u8
+/// `BlockQuad.layer`: bake into the `SOLID` chunk section layer.
+pub const BLOCK_QUAD_LAYER_SOLID: u8 = 1u8
+/// `BlockQuad.layer`: bake into the `CUTOUT` chunk section layer.
+pub const BLOCK_QUAD_LAYER_CUTOUT: u8 = 2u8
+/// `BlockQuad.layer`: bake into the `TRANSLUCENT` chunk section layer.
+pub const BLOCK_QUAD_LAYER_TRANSLUCENT: u8 = 3u8
+
+/// `BlockQuad.flags` bit 0: bake this quad with flat lighting instead of ambient occlusion.
+pub const BLOCK_QUAD_FLAG_NO_AO: u8 = 1u8 << 0u8
+/// `BlockQuad.flags` bit 1: ignore the material block's biome `BlockTintSource` and apply only `tint_rgba`.
+pub const BLOCK_QUAD_FLAG_NO_BIOME_TINT: u8 = 1u8 << 1u8
+/// Bitmask of all valid `BlockQuad.flags` bits.
+pub const BLOCK_QUAD_FLAG_VALID_MASK: u8 = BLOCK_QUAD_FLAG_NO_AO | BLOCK_QUAD_FLAG_NO_BIOME_TINT
+
+/// `Gpu.set_block_quads` `flags` bit 0: keep rendering the block's base model (plus any mimic/materials/CTM) underneath the quads.
+pub const BLOCK_QUADS_FLAG_KEEP_BASE: u32 = 1u32 << 0u32
+/// `Gpu.set_block_quads` `flags` bit 1: clear all `set_block_quads` entries owned by the calling mod slot (requires `quads` empty).
+pub const BLOCK_QUADS_FLAG_CLEAR_SLOT: u32 = 1u32 << 1u32
+/// Bitmask of all valid `Gpu.set_block_quads` `flags` bits.
+pub const BLOCK_QUADS_FLAG_VALID_MASK: u32 = BLOCK_QUADS_FLAG_KEEP_BASE | BLOCK_QUADS_FLAG_CLEAR_SLOT
+
+/// `Gpu.set_block_quads` status: submission or clear succeeded.
+pub const BLOCK_QUADS_OK: u32 = 0u32
+/// `Gpu.set_block_quads` status: invalid flags, count, coordinates, UVs, face, layer, light, or non-Marrow target block.
+pub const BLOCK_QUADS_ERR_INVALID: u32 = 1u32
+/// `Gpu.set_block_quads` status: per-slot or global position/quad quota exceeded (retry after clearing or unloading).
+pub const BLOCK_QUADS_ERR_QUOTA: u32 = 2u32
+/// `Gpu.set_block_quads` status: target dimension/chunk is not loaded on the client, or the block is still air (retry later).
+pub const BLOCK_QUADS_ERR_UNLOADED: u32 = 3u32
+/// `Gpu.set_block_quads` status: a quad's material block did not resolve to a valid non-missing block-atlas sprite.
+pub const BLOCK_QUADS_ERR_MATERIAL: u32 = 4u32
+/// `Gpu.set_block_quads` status: another mod slot currently owns the quad override at this position.
+pub const BLOCK_QUADS_ERR_OWNED: u32 = 5u32
+/// `Gpu.set_block_quads` status: missing `.Render` capability, server-side call, wrong thread, or mutation blocked.
+pub const BLOCK_QUADS_ERR_DENIED: u32 = 6u32
+
+/// One textured quad baked into a Marrow block's chunk section mesh by `Gpu.set_block_quads` (`104` bytes on the wire).
+@repr(C)
+@derive(Copy)
+pub struct BlockQuad {
+    /// Four block-local vertices `(x0, y0, z0, ..., x3, y3, z3)` in CCW winding, each finite in `[-0.5, 1.5]`.
+    pub pos: [f32; 12]
+    /// Four normalized sprite-local UVs `(u0, v0, ..., u3, v3)`, each finite in `[0.0, 1.0]`.
+    pub uv: [f32; 8]
+    /// `xxh64("ns:block", 0)` (or `BlockItem` ID hash) of the material block; `0` when using `material_state_id`.
+    pub material_hash: u64
+    /// Explicit `BlockState` ID of the material block (used when non-zero; otherwise `material_hash`'s default state).
+    pub material_state_id: u32
+    /// Canonical `0xRRGGBBAA` color multiplier (`0xFFFF_FFFF` for untinted; multiplies any material biome tint).
+    pub tint_rgba: u32
+    /// Shading/normal direction (`0..=5` = `DOWN, UP, NORTH, SOUTH, WEST, EAST`).
+    pub face: u8
+    /// Neighbor-culling face (`0..=5` = `DOWN..EAST`, or `BLOCK_QUAD_CULL_NONE` = `255` for unculled interior/inset quads).
+    pub cull_face: u8
+    /// Material block face to sample (`0..=5`, `MAT_FACE_PARTICLE` = `254`, or `MAT_FACE_AUTO` = `255`).
+    pub source_face: u8
+    /// Target chunk section layer (`BLOCK_QUAD_LAYER_AUTO`, `SOLID`, `CUTOUT`, or `TRANSLUCENT`).
+    pub layer: u8
+    /// Minimum emissive block light (`0..=15`).
+    pub light_emission: u8
+    /// `BLOCK_QUAD_FLAG_*` bitmask.
+    pub flags: u8
+    /// Reserved padding (must be `0`).
+    pub pad: u16
+}
+
+/// Recorded `Gpu.set_block_quads` override stored in `SimState.block_quads`.
+pub struct SimBlockQuads {
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// `BLOCK_QUADS_FLAG_*` bitmask (excluding `BLOCK_QUADS_FLAG_CLEAR_SLOT`).
+    pub flags: u32
+    /// Validated quad list (`1..=BLOCK_QUADS_MAX_PER_POS`).
+    pub quads: Vec<BlockQuad>
+}
+
+/// Returns `true` when `q` satisfies all `BlockQuad` range, finiteness, and enum invariants.
+@budget(max_heap_allocs: 0)
+pub fn block_quad_valid(q: BlockQuad) -> bool {
+    if q.pad != 0u16 || (q.flags & (~BLOCK_QUAD_FLAG_VALID_MASK)) != 0u8 {
+        return false
+    }
+    if q.face > 5u8 || (q.cull_face > 5u8 && q.cull_face != BLOCK_QUAD_CULL_NONE) {
+        return false
+    }
+    if q.source_face > 5u8 && q.source_face != MAT_FACE_PARTICLE && q.source_face != MAT_FACE_AUTO {
+        return false
+    }
+    if q.layer > BLOCK_QUAD_LAYER_TRANSLUCENT || q.light_emission > 15u8 {
+        return false
+    }
+    if q.material_hash == 0u64 && (q.material_state_id == 0u32 || q.material_state_id == 0xFFFF_FFFFu32) {
+        return false
+    }
+    if q.material_state_id == 0xFFFF_FFFFu32 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < 12u64 {
+        let v: f32 = q.pos[i]
+        if !std.f32.is_finite(v) || v < BLOCK_QUAD_MIN_COORD || v > BLOCK_QUAD_MAX_COORD {
+            return false
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < 8u64 {
+        let v: f32 = q.uv[i]
+        if !std.f32.is_finite(v) || v < 0.0f32 || v > 1.0f32 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes one validated `BlockQuad` (`104` bytes LE) into `dst[off..off+104]`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_quad_le(q: BlockQuad, mut dst: [u8], off: u64) -> bool {
+    if off > dst.len() || dst.len() - off < BLOCK_QUAD_WIRE_BYTES || !block_quad_valid(q) {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < 12u64 {
+        wire.put_f32_le(mut dst, off + i * 4u64, q.pos[i])
+        i += 1u64
+    }
+    i = 0u64
+    while i < 8u64 {
+        wire.put_f32_le(mut dst, off + 48u64 + i * 4u64, q.uv[i])
+        i += 1u64
+    }
+    wire.put_u64_le(mut dst, off + 80u64, q.material_hash)
+    wire.put_u32_le(mut dst, off + 88u64, q.material_state_id)
+    wire.put_u32_le(mut dst, off + 92u64, q.tint_rgba)
+    dst[off + 96u64] = q.face
+    dst[off + 97u64] = q.cull_face
+    dst[off + 98u64] = q.source_face
+    dst[off + 99u64] = q.layer
+    dst[off + 100u64] = q.light_emission
+    dst[off + 101u64] = q.flags
+    wire.put_u16_le(mut dst, off + 102u64, 0u16)
+    true
+}
+
+/// Decodes and validates one `BlockQuad` (`104` bytes LE) from `src[off..off+104]`.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_quad_le(src: [u8], off: u64) -> Option<BlockQuad> {
+    if off > src.len() || src.len() - off < BLOCK_QUAD_WIRE_BYTES {
+        return .None
+    }
+    let pos: [f32; 12] = [0.0f32; 12]
+    let uv: [f32; 8] = [0.0f32; 8]
+    let i: u64 = 0u64
+    while i < 12u64 {
+        pos[i] = wire.get_f32_le(src, off + i * 4u64)
+        i += 1u64
+    }
+    i = 0u64
+    while i < 8u64 {
+        uv[i] = wire.get_f32_le(src, off + 48u64 + i * 4u64)
+        i += 1u64
+    }
+    let q: BlockQuad = BlockQuad {
+        pos: pos,
+        uv: uv,
+        material_hash: wire.get_u64_le(src, off + 80u64),
+        material_state_id: wire.get_u32_le(src, off + 88u64),
+        tint_rgba: wire.get_u32_le(src, off + 92u64),
+        face: src[off + 96u64],
+        cull_face: src[off + 97u64],
+        source_face: src[off + 98u64],
+        layer: src[off + 99u64],
+        light_emission: src[off + 100u64],
+        flags: src[off + 101u64],
+        pad: wire.get_u16_le(src, off + 102u64),
+    }
+    if block_quad_valid(q) { .Some(q) } else { .None }
+}
+
+/// Clears all `SimState.block_quads` entries owned by `owner_slot`.
+pub fn sim_clear_block_quads_slot_locked(mut st: SimState, owner_slot: u32) -> u32 {
+    let rm: Vec<BlockMimicKey> = Vec.new<BlockMimicKey>()
+    for k in st.block_quads.keys_view() {
+        if st.block_quads.get_view(k) is .Some(e) {
+            if e.owner_slot == owner_slot {
+                rm.push(k)
+            }
+        }
+    }
+    let i: u64 = 0u64
+    while i < rm.len() {
+        let _ = st.block_quads.remove(rm[i])
+        i += 1u64
+    }
+    rm.len().to_u32()
+}
+
+/// Clears all `SimState.block_quads` entries inside chunk `(dim, cx, cz)`.
+pub fn sim_clear_block_quads_chunk(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    dim: i32,
+    cx: i32,
+    cz: i32,
+) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        let rm: Vec<BlockMimicKey> = Vec.new<BlockMimicKey>()
+        for k in st.block_quads.keys_view() {
+            if k.dim == dim && (k.x >> 4i32) == cx && (k.z >> 4i32) == cz {
+                rm.push(k)
+            }
+        }
+        let i: u64 = 0u64
+        while i < rm.len() {
+            let _ = st.block_quads.remove(rm[i])
+            i += 1u64
+        }
+        rm.len().to_u32()
+    })
+}
+
+/// Locked `SimHost` implementation of `Gpu.set_block_quads`.
+pub fn sim_set_block_quads_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    quads: [BlockQuad],
+    flags: u32,
+) -> u32 {
+    if (flags & (~BLOCK_QUADS_FLAG_VALID_MASK)) != 0u32 || quads.len() > BLOCK_QUADS_MAX_PER_POS {
+        return BLOCK_QUADS_ERR_INVALID
+    }
+    if (flags & BLOCK_QUADS_FLAG_CLEAR_SLOT) != 0u32 {
+        if quads.len() != 0u64 || (flags & BLOCK_QUADS_FLAG_KEEP_BASE) != 0u32 {
+            return BLOCK_QUADS_ERR_INVALID
+        }
+        let _ = sim_clear_block_quads_slot_locked(mut st, owner_slot)
+        return BLOCK_QUADS_OK
+    }
+    if x < -30_000_000i32 || x > 30_000_000i32 || z < -30_000_000i32 || z > 30_000_000i32
+        || y < -2048i32 || y > 2047i32
+    {
+        return BLOCK_QUADS_ERR_INVALID
+    }
+    let key: BlockMimicKey = BlockMimicKey { dim: dim, x: x, y: y, z: z }
+    if quads.len() == 0u64 {
+        if st.block_quads.get_view(key) is .Some(cur) {
+            if cur.owner_slot != owner_slot {
+                return BLOCK_QUADS_ERR_OWNED
+            }
+            let _ = st.block_quads.remove(key)
+        }
+        return BLOCK_QUADS_OK
+    }
+    let i: u64 = 0u64
+    while i < quads.len() {
+        if !block_quad_valid(quads[i]) {
+            return BLOCK_QUADS_ERR_INVALID
+        }
+        i += 1u64
+    }
+    let prev_q: u64 = 0u64
+    let had_prev: bool = false
+    if st.block_quads.get_view(key) is .Some(cur) {
+        if cur.owner_slot != owner_slot {
+            return BLOCK_QUADS_ERR_OWNED
+        }
+        had_prev = true
+        prev_q = cur.quads.len()
+    }
+    let slot_pos: u64 = 0u64
+    let slot_q: u64 = 0u64
+    let total_q: u64 = 0u64
+    for k in st.block_quads.keys_view() {
+        if st.block_quads.get_view(k) is .Some(e) {
+            total_q += e.quads.len()
+            if e.owner_slot == owner_slot {
+                slot_pos += 1u64
+                slot_q += e.quads.len()
+            }
+        }
+    }
+    let add_pos: u64 = if had_prev { 0u64 } else { 1u64 }
+    let next_slot_q: u64 = slot_q - prev_q + quads.len()
+    let next_total_q: u64 = total_q - prev_q + quads.len()
+    if slot_pos + add_pos > BLOCK_QUADS_MAX_POS_PER_SLOT
+        || st.block_quads.len() + add_pos > BLOCK_QUADS_MAX_POS_GLOBAL
+        || next_slot_q > BLOCK_QUADS_MAX_QUADS_PER_SLOT
+        || next_total_q > BLOCK_QUADS_MAX_QUADS_GLOBAL
+    {
+        return BLOCK_QUADS_ERR_QUOTA
+    }
+    let copy: Vec<BlockQuad> = Vec.with_capacity<BlockQuad>(quads.len())
+    i = 0u64
+    while i < quads.len() {
+        copy.push(quads[i])
+        i += 1u64
+    }
+    let _ = st.block_quads.insert(key, SimBlockQuads {
+        owner_slot: owner_slot,
+        flags: flags,
+        quads: move copy,
+    })
+    BLOCK_QUADS_OK
+}

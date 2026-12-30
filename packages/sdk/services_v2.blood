@@ -4437,6 +4437,18 @@ pub shareable service Gpu {
     /// Clears all `set_block_mimic` and `set_block_materials` overrides owned by the calling mod
     /// and marks their affected chunk sections dirty. Does not clear `set_block_tint_batch` tints.
     fn clear_block_mimics() -> bool
+    /// Replaces or clears up to `BLOCK_QUADS_MAX_PER_POS` (`256`) textured quads baked directly into
+    /// the chunk section mesh for a Marrow mod block at `(dim, x, y, z)` (for multiparts, covers,
+    /// and microblocks). Each quad samples a material block's atlas sprite, `ChunkSectionLayer`
+    /// (`SOLID`, `CUTOUT`, or `TRANSLUCENT`), and biome tint (with optional per-quad `layer`,
+    /// `tint_rgba`, `light_emission`, `cull_face`, and `NO_AO` / `NO_BIOME_TINT` flags). Set
+    /// `BLOCK_QUADS_FLAG_KEEP_BASE` to keep the base block model underneath; pass an empty `quads`
+    /// slice to clear `(dim, x, y, z)`, or `BLOCK_QUADS_FLAG_CLEAR_SLOT` (with empty `quads`) to
+    /// clear all positions owned by the calling mod slot. Marks affected chunk sections dirty,
+    /// re-bakes automatically on resource reload, and discards entries on client chunk unload, mod
+    /// disable/reload/unload/quarantine, world change, disconnect, and shutdown. Returns
+    /// `BLOCK_QUADS_OK` (`0`) or a `BLOCK_QUADS_ERR_*` code so callers can retry rejected bursts.
+    fn set_block_quads(dim: i32, x: i32, y: i32, z: i32, quads: [BlockQuad], flags: u32) -> u32
     /// Queues in-world 3D Minecraft-font text commands with an explicit per-command 8-way outline
     /// color (`outlines_rgba`, canonical `0xRRGGBBAA` order, parallel to `cmds`).
     ///

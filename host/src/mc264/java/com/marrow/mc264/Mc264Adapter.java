@@ -15018,11 +15018,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ChunkPos cp = chunk.getPos();
                 bs.onChunkDirty(cp.x(), cp.z());
             }
+            ChunkPos pos = chunk.getPos();
+            int dim = dimensionId(asLevel(level));
+            Mc264MimicModels.onClientChunkUnloaded(dim, pos.x(), pos.z());
             if (!ad.isClientChunkOwner()) {
                 return;
             }
-            ChunkPos pos = chunk.getPos();
-            int dim = dimensionId(asLevel(level));
             if (!ad.runtime.isShutdown() && ad.runtime.backend().isBound()) {
                 ad.clientSignSync.onChunkUnloaded(dim, pos.x(), pos.z());
             }

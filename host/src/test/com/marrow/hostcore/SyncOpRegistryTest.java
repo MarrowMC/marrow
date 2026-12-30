@@ -942,6 +942,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_RETARGET_BREAKING_OVERLAY"), "retarget_breaking_overlay must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_RETARGET_BREAKING_OVERLAY), "retarget_breaking_overlay routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_RETARGET_BREAKING_OVERLAY), "retarget_breaking_overlay not common");
+        check(mutatingOps.contains("SYNC_OP_SET_BLOCK_QUADS"), "set_block_quads must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_BLOCK_QUADS), "set_block_quads routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_BLOCK_QUADS), "set_block_quads not common");
         check(mutatingOps.contains("SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES"), "set_entity_invisible_overrides must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES), "set_entity_invisible_overrides routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_SET_ENTITY_INVISIBLE_OVERRIDES), "set_entity_invisible_overrides not common");

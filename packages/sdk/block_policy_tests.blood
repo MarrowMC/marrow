@@ -4584,3 +4584,77 @@ test "issue_4055_gpu_retarget_breaking_overlay_codec_and_sim" {
     sim_clear_breaking_overlays(s)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn i4100_codec_zero_alloc(q: BlockQuad) -> bool {
+    let buf: [u8; 104] = [0u8; 104]
+    if !encode_block_quad_le(q, mut buf, 0u64) { return false }
+    let .Some(d) = decode_block_quad_le(buf, 0u64) else { return false }
+    d.material_hash == q.material_hash && d.tint_rgba == q.tint_rgba
+        && d.face == q.face && d.cull_face == q.cull_face && d.layer == q.layer
+        && d.light_emission == q.light_emission && d.flags == q.flags
+        && d.pos[0u64] == q.pos[0u64] && d.uv[7u64] == q.uv[7u64]
+}
+
+test "issue_4100_block_quads_codec_and_simhost" {
+    assert OP_GPU_SET_BLOCK_QUADS == 0x0682u32
+    assert BLOCK_QUAD_WIRE_BYTES == 104u64
+    let q: BlockQuad = BlockQuad {
+        pos: [0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32],
+        uv: [0.0f32, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32],
+        material_hash: std.hash.xxh64("minecraft:stone", 0u64),
+        material_state_id: 0u32,
+        tint_rgba: 0xFFFF_FFFFu32,
+        face: 2u8,
+        cull_face: BLOCK_QUAD_CULL_NONE,
+        source_face: MAT_FACE_AUTO,
+        layer: BLOCK_QUAD_LAYER_AUTO,
+        light_emission: 4u8,
+        flags: BLOCK_QUAD_FLAG_NO_AO,
+        pad: 0u16,
+    }
+    assert i4100_codec_zero_alloc(q)
+
+    // Validation rejects OOB pos, OOB uv, NaN, missing material, bad layer/light/pad/flags.
+    let bad: BlockQuad = q
+    bad.pos[0u64] = -0.6f32
+    assert !block_quad_valid(bad)
+    bad = q; bad.pos[1u64] = std.f32.from_bits(0x7FC0_0000u32)
+    assert !block_quad_valid(bad)
+    bad = q; bad.uv[0u64] = 1.01f32
+    assert !block_quad_valid(bad)
+    bad = q; bad.material_hash = 0u64
+    assert !block_quad_valid(bad)
+    bad = q; bad.layer = 4u8
+    assert !block_quad_valid(bad)
+    bad = q; bad.light_emission = 16u8
+    assert !block_quad_valid(bad)
+    bad = q; bad.pad = 1u16
+    assert !block_quad_valid(bad)
+    bad = q; bad.flags = 0x80u8
+    assert !block_quad_valid(bad)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let empty: [BlockQuad; 0] = []
+    provide { SimHost(s) } {
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.set_block_quads(0i32, 10i32, 64i32, 10i32, [q, q], BLOCK_QUADS_FLAG_KEEP_BASE) == BLOCK_QUADS_OK
+        assert Gpu.set_block_quads(0i32, 32i32, 64i32, 0i32, [q], 0u32) == BLOCK_QUADS_OK
+        assert Gpu.set_block_quads(0i32, 10i32, 64i32, 10i32, [bad], 0u32) == BLOCK_QUADS_ERR_INVALID
+        assert Gpu.set_block_quads(0i32, 0i32, 0i32, 0i32, [q], BLOCK_QUADS_FLAG_CLEAR_SLOT) == BLOCK_QUADS_ERR_INVALID
+
+        // Ownership isolation across mod slots.
+        sim_set_active_mod_slot(s, 2u16)
+        assert Gpu.set_block_quads(0i32, 10i32, 64i32, 10i32, [q], 0u32) == BLOCK_QUADS_ERR_OWNED
+        assert Gpu.set_block_quads(0i32, 10i32, 64i32, 10i32, empty, 0u32) == BLOCK_QUADS_ERR_OWNED
+        assert Gpu.set_block_quads(0i32, 11i32, 64i32, 10i32, [q], 0u32) == BLOCK_QUADS_OK
+
+        // Chunk unload discards only chunk (0, 0), keeping (2, 0).
+        assert sim_clear_block_quads_chunk(s, 0i32, 0i32, 0i32) == 2u32
+        sim_set_active_mod_slot(s, 1u16)
+        assert Gpu.set_block_quads(0i32, 0i32, 0i32, 0i32, empty, BLOCK_QUADS_FLAG_CLEAR_SLOT) == BLOCK_QUADS_OK
+        let rem: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 { st.block_quads.len() })
+        assert rem == 0u64
+    }
+}

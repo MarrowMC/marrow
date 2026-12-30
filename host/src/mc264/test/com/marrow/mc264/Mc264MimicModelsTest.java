@@ -286,6 +286,84 @@ public final class Mc264MimicModelsTest {
         } else {
             System.out.println("[Mc264MimicModelsTest] NOTE: skipped EntityItemBootstrapChecks/PatternedBootstrapChecks/ComponentNbtBootstrapChecks (compile-only MARROW_MC264_CP)");
         }
+        // #4100: SYNC_OP_SET_BLOCK_QUADS validation, ownership, replace, chunk unload, reload epoch, and quota.
+        {
+            Mc264MimicModels.reset();
+            byte[] out4 = new byte[4];
+            long hStone = Xxh64.hash("minecraft:stone");
+            java.util.function.BiFunction<int[], Integer, byte[]> mkReq = (meta, cnt) -> {
+                byte[] b = new byte[com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_SYNC_HDR_BYTES
+                    + cnt * com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_WIRE_BYTES];
+                ByteBuffer bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
+                for (int i = 0; i < 6; i++) bb.putInt(i * 4, meta[i]);
+                bb.putInt(24, cnt);
+                for (int q = 0; q < cnt; q++) {
+                    int o = 28 + q * 104;
+                    float[] ps = { 0f, 0f, 0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f, 0f, 0f };
+                    for (int k = 0; k < 12; k++) bb.putFloat(o + k * 4, ps[k]);
+                    float[] uvs = { 0f, 0f, 0f, 1f, 1f, 1f, 1f, 0f };
+                    for (int k = 0; k < 8; k++) bb.putFloat(o + 48 + k * 4, uvs[k]);
+                    bb.putLong(o + 80, hStone);
+                    bb.putInt(o + 88, 0);
+                    bb.putInt(o + 92, 0xFFFF_FFFF);
+                    bb.put(o + 96, (byte) 2);
+                    bb.put(o + 97, (byte) 255);
+                    bb.put(o + 98, (byte) 255);
+                    bb.put(o + 99, (byte) 0);
+                    bb.put(o + 100, (byte) 0);
+                    bb.put(o + 101, (byte) 0);
+                    bb.putShort(o + 102, (short) 0);
+                }
+                return b;
+            };
+            byte[] r1 = mkReq.apply(new int[] { 1, 0, 5, 64, 5, 0 }, 3);
+            check(Mc264MimicModels.syncSetBlockQuads(null, r1, r1.length, out4, 4) == 4
+                && HostCallCodec.getLe32(out4, 0) == com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_OK, "i4100: set 3 quads");
+            check(Mc264MimicModels.totalBlockQuadPositions() == 1 && Mc264MimicModels.totalBlockQuadCount() == 3, "i4100: counts 1/3");
+            // Replace same position updates quad count accurately (3 -> 1).
+            byte[] r1b = mkReq.apply(new int[] { 1, 0, 5, 64, 5, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_FLAG_KEEP_BASE }, 1);
+            check(Mc264MimicModels.syncSetBlockQuads(null, r1b, r1b.length, out4, 4) == 4
+                && HostCallCodec.getLe32(out4, 0) == 0 && Mc264MimicModels.totalBlockQuadCount() == 1, "i4100: replace 3->1");
+            // Another slot cannot overwrite or clear.
+            byte[] rOther = mkReq.apply(new int[] { 2, 0, 5, 64, 5, 0 }, 1);
+            Mc264MimicModels.syncSetBlockQuads(null, rOther, rOther.length, out4, 4);
+            check(HostCallCodec.getLe32(out4, 0) == com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_OWNED, "i4100: ERR_OWNED");
+            // Invalid coord / UV / pad rejected without altering counts.
+            byte[] rBad = mkReq.apply(new int[] { 1, 0, 6, 64, 5, 0 }, 1);
+            ByteBuffer.wrap(rBad).order(ByteOrder.LITTLE_ENDIAN).putFloat(28, Float.NaN);
+            Mc264MimicModels.syncSetBlockQuads(null, rBad, rBad.length, out4, 4);
+            check(HostCallCodec.getLe32(out4, 0) == com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_INVALID, "i4100: NaN rejected");
+            // Chunk unload discards (0, 0) only, keeping (2, 0).
+            byte[] rFar = mkReq.apply(new int[] { 1, 0, 33, 64, 1, 0 }, 2);
+            Mc264MimicModels.syncSetBlockQuads(null, rFar, rFar.length, out4, 4);
+            check(Mc264MimicModels.onClientChunkUnloaded(0, 0, 0) == 1
+                && Mc264MimicModels.totalBlockQuadPositions() == 1
+                && Mc264MimicModels.totalBlockQuadCount() == 2, "i4100: chunk unload isolated");
+            // Resource reload bumps epoch (requires full runtime CP for Mc264LayeredItemModel/Identifier <clinit>).
+            if (ranEntityItemBoot) {
+                int ep0 = Mc264MimicModels.blockQuadModelEpoch();
+                Mc264MimicModels.onModelsReloaded(null);
+                check(Mc264MimicModels.blockQuadModelEpoch() == ep0 + 1, "i4100: reload bumps epoch");
+            }
+            // CLEAR_SLOT clears slot 1.
+            byte[] rClr = mkReq.apply(new int[] { 1, 0, 0, 0, 0, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_FLAG_CLEAR_SLOT }, 0);
+            Mc264MimicModels.syncSetBlockQuads(null, rClr, rClr.length, out4, 4);
+            check(HostCallCodec.getLe32(out4, 0) == 0 && Mc264MimicModels.totalBlockQuadPositions() == 0
+                && Mc264MimicModels.totalBlockQuadCount() == 0, "i4100: CLEAR_SLOT");
+            // Per-slot quad quota (512 * 256 = 131,072 OK; +1 -> ERR_QUOTA).
+            byte[] r256 = mkReq.apply(new int[] { 3, 0, 0, 64, 0, 0 }, 256);
+            ByteBuffer bb256 = ByteBuffer.wrap(r256).order(ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < 512; i++) {
+                bb256.putInt(8, i);
+                Mc264MimicModels.syncSetBlockQuads(null, r256, r256.length, out4, 4);
+                check(HostCallCodec.getLe32(out4, 0) == 0, "i4100: quota fill " + i);
+            }
+            byte[] rOver = mkReq.apply(new int[] { 3, 0, 512, 64, 0, 0 }, 1);
+            Mc264MimicModels.syncSetBlockQuads(null, rOver, rOver.length, out4, 4);
+            check(HostCallCodec.getLe32(out4, 0) == com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_QUOTA, "i4100: ERR_QUOTA");
+            Mc264MimicModels.reset();
+            check(Mc264MimicModels.totalBlockQuadPositions() == 0 && Mc264MimicModels.totalBlockQuadCount() == 0, "i4100: reset");
+        }
         System.out.println("[Mc264MimicModelsTest] PASS (" + checks + " checks, entityItemBootstrap=" + ranEntityItemBoot + ")");
     }
 

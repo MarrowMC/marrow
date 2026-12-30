@@ -6265,6 +6265,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn set_block_quads(dim: i32, x: i32, y: i32, z: i32, quads: [BlockQuad], flags: u32) -> u32 {
+        let copy: Vec<BlockQuad> = Vec.with_capacity<BlockQuad>(quads.len())
+        let i: u64 = 0u64
+        while i < quads.len() {
+            copy.push(quads[i])
+            i += 1u64
+        }
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            let owner: u32 = st.active_mod_slot.to_u32()
+            sim_set_block_quads_locked(mut st, owner, dim, x, y, z, copy.view_of(), flags)
+        })
+    }
     fn set_block_materials(dim: i32, x: i32, y: i32, z: i32, slots: [BlockMaterialSlot], flags: u32) -> bool {
         if (flags & (~BLOCK_MAT_FLAG_VALID_MASK)) != 0u32 || slots.len() > BLOCK_MATERIAL_MAX_SLOTS.to_u64() {
             return false

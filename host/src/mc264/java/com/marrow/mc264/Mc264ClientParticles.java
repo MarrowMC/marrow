@@ -366,6 +366,7 @@ public final class Mc264ClientParticles {
         Mc264WeatherControl.clearSlot(slot);
         Mc264BlockScene.clearSlot(slot);
         Mc264MimicModels.clearTintsBySlot(slot);
+        Mc264MimicModels.clearQuadsBySlot(slot);
         Mc264WorldItemText.clearWorldEntitiesBySlot(slot);
         Mc264EntityGlow.clearSlot(slot);
         Mc264HiddenBlocks.clearSlot(slot);
@@ -1432,6 +1433,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_UI_MAP -> Mc264HudPhases.syncUiMap(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_WEATHER_LEAN -> Mc264WeatherControl.syncSetWeatherLean(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_BLOCK_TINT_BATCH -> Mc264MimicModels.syncSetBlockTintBatch(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_SET_BLOCK_QUADS -> Mc264MimicModels.syncSetBlockQuads(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW -> Mc264WorldItemText.syncWorldEntityDraw(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_PREVIEW_INTERN -> Mc264WorldItemText.syncEntityPreviewIntern(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW_EX -> Mc264WorldItemText.syncWorldEntityDrawEx(mc, in, inLen, out, outCap);

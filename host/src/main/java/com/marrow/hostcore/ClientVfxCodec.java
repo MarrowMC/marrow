@@ -170,6 +170,37 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_HEIGHTMAP_Y_BATCH = 460;
     /** Client-only: retarget an existing mining-crack overlay to a mod-owned controller ({@code 40 B} -> {@code 1 B} bool). */
     public static final int SYNC_OP_RETARGET_BREAKING_OVERLAY = 461;
+    /** Replace or clear client-side per-position chunk-baked textured block quads ({@code Gpu.set_block_quads}). */
+    public static final int SYNC_OP_SET_BLOCK_QUADS = 462;
+    /** Fixed sync-call header byte size for {@link #SYNC_OP_SET_BLOCK_QUADS} ({@code slot, dim, x, y, z, flags, count}). */
+    public static final int BLOCK_QUADS_SYNC_HDR_BYTES = 28;
+    /** Fixed wire byte size of one {@code BlockQuad} record ({@code 104} bytes). */
+    public static final int BLOCK_QUAD_WIRE_BYTES = 104;
+    public static final int BLOCK_QUADS_MAX_PER_POS = 256;
+    public static final int BLOCK_QUADS_MAX_POS_PER_SLOT = 16_384;
+    public static final int BLOCK_QUADS_MAX_POS_GLOBAL = 32_768;
+    public static final int BLOCK_QUADS_MAX_QUADS_PER_SLOT = 131_072;
+    public static final int BLOCK_QUADS_MAX_QUADS_GLOBAL = 262_144;
+    public static final float BLOCK_QUAD_MIN_COORD = -0.5f;
+    public static final float BLOCK_QUAD_MAX_COORD = 1.5f;
+    public static final int BLOCK_QUAD_CULL_NONE = 255;
+    public static final int BLOCK_QUAD_LAYER_AUTO = 0;
+    public static final int BLOCK_QUAD_LAYER_SOLID = 1;
+    public static final int BLOCK_QUAD_LAYER_CUTOUT = 2;
+    public static final int BLOCK_QUAD_LAYER_TRANSLUCENT = 3;
+    public static final int BLOCK_QUAD_FLAG_NO_AO = 1;
+    public static final int BLOCK_QUAD_FLAG_NO_BIOME_TINT = 2;
+    public static final int BLOCK_QUAD_FLAG_VALID_MASK = BLOCK_QUAD_FLAG_NO_AO | BLOCK_QUAD_FLAG_NO_BIOME_TINT;
+    public static final int BLOCK_QUADS_FLAG_KEEP_BASE = 1;
+    public static final int BLOCK_QUADS_FLAG_CLEAR_SLOT = 2;
+    public static final int BLOCK_QUADS_FLAG_VALID_MASK = BLOCK_QUADS_FLAG_KEEP_BASE | BLOCK_QUADS_FLAG_CLEAR_SLOT;
+    public static final int BLOCK_QUADS_OK = 0;
+    public static final int BLOCK_QUADS_ERR_INVALID = 1;
+    public static final int BLOCK_QUADS_ERR_QUOTA = 2;
+    public static final int BLOCK_QUADS_ERR_UNLOADED = 3;
+    public static final int BLOCK_QUADS_ERR_MATERIAL = 4;
+    public static final int BLOCK_QUADS_ERR_OWNED = 5;
+    public static final int BLOCK_QUADS_ERR_DENIED = 6;
     /** Fixed request byte size for {@link #SYNC_OP_RETARGET_BREAKING_OVERLAY}. */
     public static final int RETARGET_BREAKING_OVERLAY_SYNC_BYTES = 40;
     /** Maximum active {@link #SYNC_OP_RETARGET_BREAKING_OVERLAY} redirects owned by one mod slot. */
@@ -496,7 +527,8 @@ public final class ClientVfxCodec {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
             || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_WORLD_ENTITY_DRAW_EX)
-            || op == SYNC_OP_RETARGET_BREAKING_OVERLAY;
+            || op == SYNC_OP_RETARGET_BREAKING_OVERLAY
+            || op == SYNC_OP_SET_BLOCK_QUADS;
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

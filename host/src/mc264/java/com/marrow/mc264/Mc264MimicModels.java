@@ -527,6 +527,527 @@ public final class Mc264MimicModels {
         return (int) (packed << 26 >> 38);
     }
 
+    // -----------------------------------------------------------------------
+    // Per-position chunk-baked textured block quads (Gpu.set_block_quads, #4100)
+    // -----------------------------------------------------------------------
+
+    private record RawBlockQuad(
+        float[] pos,
+        float[] uv,
+        long materialHash,
+        int materialStateId,
+        int tintArgb,
+        int face,
+        int cullFace,
+        int sourceFace,
+        int layer,
+        int lightEmission,
+        int flags
+    ) {}
+
+    private record QuadTint(BlockState state, int tintIndex, int mulArgb) {}
+
+    private record BakedQuadModel(int epoch, BlockStateModel model, IdentityHashMap<BakedQuad, QuadTint> tints) {}
+
+    private static final class QuadEntry {
+        final int ownerSlot;
+        final int flags;
+        final RawBlockQuad[] quads;
+        volatile BakedQuadModel baked;
+
+        QuadEntry(int ownerSlot, int flags, RawBlockQuad[] quads) {
+            this.ownerSlot = ownerSlot;
+            this.flags = flags;
+            this.quads = quads;
+        }
+    }
+
+    private static final Object QUAD_LOCK = new Object();
+    private static final ConcurrentHashMap<Integer, ConcurrentHashMap<Long, QuadEntry>> QUADS_BY_DIM = new ConcurrentHashMap<>();
+    private static final HashMap<Integer, HashMap<Long, java.util.HashSet<Long>>> QUAD_POS_BY_CHUNK = new HashMap<>();
+    private static final HashMap<Integer, int[]> QUAD_SLOT_COUNTS = new HashMap<>(); // [0]=positions, [1]=quads
+    private static int totalQuadPositions;
+    private static int totalQuadCount;
+    private static volatile boolean hasAnyBlockQuads;
+    private static volatile int quadModelEpoch;
+
+    private static long packChunkKey(int cx, int cz) {
+        return (((long) cx) << 32) | (cz & 0xFFFF_FFFFL);
+    }
+
+    /** Returns the total number of active {@code Gpu.set_block_quads} positions (for tests). */
+    public static int totalBlockQuadPositions() {
+        synchronized (QUAD_LOCK) {
+            return totalQuadPositions;
+        }
+    }
+
+    /** Returns the total number of active {@code Gpu.set_block_quads} quads (for tests). */
+    public static int totalBlockQuadCount() {
+        synchronized (QUAD_LOCK) {
+            return totalQuadCount;
+        }
+    }
+
+    /** Returns the current resource-reload epoch for cached {@code Gpu.set_block_quads} models (for tests). */
+    static int blockQuadModelEpoch() {
+        return quadModelEpoch;
+    }
+
+    private static int replyStatus(byte[] out, int status) {
+        com.marrow.hostcore.HostCallCodec.putLe32(out, 0, status);
+        return 4;
+    }
+
+    private static void indexChunkPosLocked(int dim, int x, int z, long pk) {
+        QUAD_POS_BY_CHUNK
+            .computeIfAbsent(Integer.valueOf(dim), k -> new HashMap<>())
+            .computeIfAbsent(Long.valueOf(packChunkKey(x >> 4, z >> 4)), k -> new java.util.HashSet<>())
+            .add(Long.valueOf(pk));
+    }
+
+    private static void unindexChunkPosLocked(int dim, int x, int z, long pk) {
+        HashMap<Long, java.util.HashSet<Long>> byChunk = QUAD_POS_BY_CHUNK.get(Integer.valueOf(dim));
+        if (byChunk == null) return;
+        Long ck = Long.valueOf(packChunkKey(x >> 4, z >> 4));
+        java.util.HashSet<Long> set = byChunk.get(ck);
+        if (set == null) return;
+        set.remove(Long.valueOf(pk));
+        if (set.isEmpty()) {
+            byChunk.remove(ck);
+            if (byChunk.isEmpty()) {
+                QUAD_POS_BY_CHUNK.remove(Integer.valueOf(dim));
+            }
+        }
+    }
+
+    private static void adjustSlotCountsLocked(int slot, int dPos, int dQuads) {
+        Integer sk = Integer.valueOf(slot);
+        int[] sc = QUAD_SLOT_COUNTS.get(sk);
+        if (sc == null) {
+            if (dPos <= 0 && dQuads <= 0) return;
+            sc = new int[2];
+            QUAD_SLOT_COUNTS.put(sk, sc);
+        }
+        sc[0] = Math.max(0, sc[0] + dPos);
+        sc[1] = Math.max(0, sc[1] + dQuads);
+        if (sc[0] == 0 && sc[1] == 0) {
+            QUAD_SLOT_COUNTS.remove(sk);
+        }
+        totalQuadPositions = Math.max(0, totalQuadPositions + dPos);
+        totalQuadCount = Math.max(0, totalQuadCount + dQuads);
+        hasAnyBlockQuads = totalQuadPositions > 0;
+    }
+
+    private static BlockState resolveQuadMaterial(long materialHash, int materialStateId) {
+        if (materialStateId != 0) {
+            BlockState st = resolveStateById(materialStateId);
+            return (st != null && !st.isAir()) ? st : null;
+        }
+        Block blk = resolveBlockByHash(materialHash);
+        if (blk == null || blk == Blocks.AIR) return null;
+        BlockState st = blk.defaultBlockState();
+        return (st != null && !st.isAir()) ? st : null;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean isValidBlockAtlasSprite(TextureAtlasSprite sp) {
+        if (sp == null || sp.contents() == null || sp.contents().name() == null) {
+            return false;
+        }
+        if (!net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS.equals(sp.atlasLocation())) {
+            return false;
+        }
+        return !net.minecraft.client.renderer.texture.MissingTextureAtlasSprite.getLocation().equals(sp.contents().name());
+    }
+
+    private static RawBlockQuad decodeRawBlockQuad(byte[] in, int off) {
+        float[] pos = new float[12];
+        for (int i = 0; i < 12; i++) {
+            float v = Float.intBitsToFloat(com.marrow.hostcore.HostCallCodec.getLe32(in, off + i * 4));
+            if (!Float.isFinite(v) || v < com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_MIN_COORD
+                || v > com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_MAX_COORD) {
+                return null;
+            }
+            pos[i] = v;
+        }
+        float[] uv = new float[8];
+        for (int i = 0; i < 8; i++) {
+            float v = Float.intBitsToFloat(com.marrow.hostcore.HostCallCodec.getLe32(in, off + 48 + i * 4));
+            if (!Float.isFinite(v) || v < 0.0f || v > 1.0f) {
+                return null;
+            }
+            uv[i] = v;
+        }
+        long matHash = com.marrow.hostcore.HostCallCodec.getLe64(in, off + 80);
+        int matState = com.marrow.hostcore.HostCallCodec.getLe32(in, off + 88);
+        int tintRgba = com.marrow.hostcore.HostCallCodec.getLe32(in, off + 92);
+        int face = in[off + 96] & 0xFF;
+        int cullFace = in[off + 97] & 0xFF;
+        int srcFace = in[off + 98] & 0xFF;
+        int layer = in[off + 99] & 0xFF;
+        int light = in[off + 100] & 0xFF;
+        int qFlags = in[off + 101] & 0xFF;
+        int pad = (in[off + 102] & 0xFF) | ((in[off + 103] & 0xFF) << 8);
+        if (pad != 0 || (qFlags & ~com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_FLAG_VALID_MASK) != 0) {
+            return null;
+        }
+        if (face > 5 || (cullFace > 5 && cullFace != com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_CULL_NONE)) {
+            return null;
+        }
+        if (srcFace > 5 && srcFace != MimicCodec.FACE_PARTICLE && srcFace != MimicCodec.FACE_AUTO) {
+            return null;
+        }
+        if (layer > com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_LAYER_TRANSLUCENT || light > 15) {
+            return null;
+        }
+        if (matState == -1 || (matHash == 0L && matState == 0)) {
+            return null;
+        }
+        return new RawBlockQuad(pos, uv, matHash, matState, rgbaToArgb(tintRgba), face, cullFace, srcFace, layer, light, qFlags);
+    }
+
+    /** Handles {@link com.marrow.hostcore.ClientVfxCodec#SYNC_OP_SET_BLOCK_QUADS}. */
+    static int syncSetBlockQuads(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        final int hdrLen = com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_SYNC_HDR_BYTES;
+        final int stride = com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_WIRE_BYTES;
+        if (in == null || inLen < hdrLen || out == null || outCap < 4) return -1;
+        int slot = com.marrow.hostcore.HostCallCodec.getLe32(in, 0);
+        int dim = com.marrow.hostcore.HostCallCodec.getLe32(in, 4);
+        int x = com.marrow.hostcore.HostCallCodec.getLe32(in, 8);
+        int y = com.marrow.hostcore.HostCallCodec.getLe32(in, 12);
+        int z = com.marrow.hostcore.HostCallCodec.getLe32(in, 16);
+        int flags = com.marrow.hostcore.HostCallCodec.getLe32(in, 20);
+        int count = com.marrow.hostcore.HostCallCodec.getLe32(in, 24);
+        if (slot < 0 || slot >= 1024 || count < 0 || count > com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_MAX_PER_POS
+            || inLen != hdrLen + count * stride) {
+            return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_INVALID);
+        }
+        if ((flags & ~com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_FLAG_VALID_MASK) != 0) {
+            return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_INVALID);
+        }
+        if (mc != null && !mc.isSameThread()) {
+            return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_DENIED);
+        }
+        if (mc != null) {
+            if (mc.getModelManager() != null) cachedModelSet = mc.getModelManager().getBlockStateModelSet();
+            if (mc.getBlockColors() != null) cachedBlockColors = mc.getBlockColors();
+            if (mc.level != null) activeDim = Mc264Adapter.dimensionId(mc.level);
+        }
+        if ((flags & com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_FLAG_CLEAR_SLOT) != 0) {
+            if (count != 0 || (flags & com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_FLAG_KEEP_BASE) != 0) {
+                return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_INVALID);
+            }
+            clearQuadsBySlot(mc, slot);
+            return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_OK);
+        }
+        if (x < -30_000_000 || x > 30_000_000 || z < -30_000_000 || z > 30_000_000 || y < -2048 || y > 2047) {
+            return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_INVALID);
+        }
+        long pk = packPos(x, y, z);
+        if (count == 0) {
+            boolean removed = false;
+            synchronized (QUAD_LOCK) {
+                ConcurrentHashMap<Long, QuadEntry> map = QUADS_BY_DIM.get(Integer.valueOf(dim));
+                if (map != null) {
+                    QuadEntry cur = map.get(Long.valueOf(pk));
+                    if (cur != null) {
+                        if (cur.ownerSlot != slot) {
+                            return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_OWNED);
+                        }
+                        map.remove(Long.valueOf(pk));
+                        if (map.isEmpty()) QUADS_BY_DIM.remove(Integer.valueOf(dim));
+                        unindexChunkPosLocked(dim, x, z, pk);
+                        adjustSlotCountsLocked(slot, -1, -cur.quads.length);
+                        removed = true;
+                    }
+                }
+            }
+            if (removed) {
+                markDirty(mc, dim, x, y, z);
+            }
+            return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_OK);
+        }
+        RawBlockQuad[] parsed = new RawBlockQuad[count];
+        for (int i = 0; i < count; i++) {
+            RawBlockQuad rq = decodeRawBlockQuad(in, hdrLen + i * stride);
+            if (rq == null) {
+                return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_INVALID);
+            }
+            parsed[i] = rq;
+        }
+        if (mc != null) {
+            ClientLevel level = mc.level;
+            if (level == null || Mc264Adapter.dimensionId(level) != dim || !level.hasChunk(x >> 4, z >> 4)) {
+                return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_UNLOADED);
+            }
+            BlockState target = level.getBlockState(new BlockPos(x, y, z));
+            if (target == null || target.isAir()) {
+                return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_UNLOADED);
+            }
+            if (!(target.getBlock() instanceof MarrowBlockBases.MarrowBlockRef)) {
+                return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_INVALID);
+            }
+            BlockStateModelSet ms = modelSet();
+            if (ms == null) {
+                return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_UNLOADED);
+            }
+            for (RawBlockQuad rq : parsed) {
+                BlockState mat = resolveQuadMaterial(rq.materialHash(), rq.materialStateId());
+                if (mat == null) {
+                    return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_MATERIAL);
+                }
+                Direction dir = faceFromCode(rq.face(), Direction.NORTH);
+                ResolvedMat rm = resolveMaterialFace(ms, mat, rq.sourceFace(), dir);
+                TextureAtlasSprite sp = rm == null ? null
+                    : (rm.info() != null ? rm.info().sprite() : (rm.particle() != null ? rm.particle().sprite() : null));
+                if (!isValidBlockAtlasSprite(sp)) {
+                    return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_MATERIAL);
+                }
+            }
+        }
+        QuadEntry next = new QuadEntry(slot, flags, parsed);
+        synchronized (QUAD_LOCK) {
+            ConcurrentHashMap<Long, QuadEntry> map = QUADS_BY_DIM.get(Integer.valueOf(dim));
+            QuadEntry prev = map != null ? map.get(Long.valueOf(pk)) : null;
+            if (prev != null && prev.ownerSlot != slot) {
+                return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_OWNED);
+            }
+            int dPos = prev == null ? 1 : 0;
+            int prevQ = prev == null ? 0 : prev.quads.length;
+            int dQuads = count - prevQ;
+            int[] sc = QUAD_SLOT_COUNTS.get(Integer.valueOf(slot));
+            int curSlotPos = sc != null ? sc[0] : 0;
+            int curSlotQ = sc != null ? sc[1] : 0;
+            if (curSlotPos + dPos > com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_MAX_POS_PER_SLOT
+                || totalQuadPositions + dPos > com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_MAX_POS_GLOBAL
+                || curSlotQ + dQuads > com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_MAX_QUADS_PER_SLOT
+                || totalQuadCount + dQuads > com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_MAX_QUADS_GLOBAL) {
+                return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_ERR_QUOTA);
+            }
+            if (map == null) {
+                map = new ConcurrentHashMap<>();
+                QUADS_BY_DIM.put(Integer.valueOf(dim), map);
+            }
+            map.put(Long.valueOf(pk), next);
+            if (prev == null) {
+                indexChunkPosLocked(dim, x, z, pk);
+            }
+            adjustSlotCountsLocked(slot, dPos, dQuads);
+        }
+        markDirty(mc, dim, x, y, z);
+        return replyStatus(out, com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_OK);
+    }
+
+    /** Clears all {@code Gpu.set_block_quads} overrides owned by {@code slot} and dirties affected sections. */
+    public static int clearQuadsBySlot(int slot) {
+        if (!hasAnyBlockQuads) return 0;
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        Minecraft mc = (ad != null && ad.runtime() != null && !ad.runtime().isDedicatedServer()) ? ad.clientInstance() : null;
+        return clearQuadsBySlot(mc, slot);
+    }
+
+    private static int clearQuadsBySlot(Minecraft mc, int slot) {
+        if (!hasAnyBlockQuads) return 0;
+        ArrayList<long[]> dirty = (mc != null && mc.level != null) ? new ArrayList<>() : null;
+        int removed = 0;
+        synchronized (QUAD_LOCK) {
+            ArrayList<Integer> emptyDims = new ArrayList<>();
+            for (Map.Entry<Integer, ConcurrentHashMap<Long, QuadEntry>> de : QUADS_BY_DIM.entrySet()) {
+                int dim = de.getKey().intValue();
+                ConcurrentHashMap<Long, QuadEntry> map = de.getValue();
+                for (Map.Entry<Long, QuadEntry> e : map.entrySet()) {
+                    QuadEntry qe = e.getValue();
+                    if (slot == MimicCodec.ALL_SLOTS || qe.ownerSlot == slot) {
+                        long pk = e.getKey().longValue();
+                        if (map.remove(e.getKey(), qe)) {
+                            int x = unpackX(pk);
+                            int z = unpackZ(pk);
+                            unindexChunkPosLocked(dim, x, z, pk);
+                            adjustSlotCountsLocked(qe.ownerSlot, -1, -qe.quads.length);
+                            removed++;
+                            if (dirty != null) dirty.add(new long[] { dim, pk });
+                        }
+                    }
+                }
+                if (map.isEmpty()) emptyDims.add(de.getKey());
+            }
+            for (Integer d : emptyDims) QUADS_BY_DIM.remove(d);
+        }
+        if (dirty != null && !dirty.isEmpty() && mc.isSameThread()) {
+            for (long[] dp : dirty) {
+                long pk = dp[1];
+                markDirty(mc, (int) dp[0], unpackX(pk), unpackY(pk), unpackZ(pk));
+            }
+        }
+        return removed;
+    }
+
+    /** Discards all {@code Gpu.set_block_quads} overrides in an unloaded client chunk {@code (dim, cx, cz)}. */
+    public static int onClientChunkUnloaded(int dim, int cx, int cz) {
+        if (!hasAnyBlockQuads) return 0;
+        int removed = 0;
+        synchronized (QUAD_LOCK) {
+            HashMap<Long, java.util.HashSet<Long>> byChunk = QUAD_POS_BY_CHUNK.get(Integer.valueOf(dim));
+            if (byChunk == null) return 0;
+            java.util.HashSet<Long> set = byChunk.remove(Long.valueOf(packChunkKey(cx, cz)));
+            if (byChunk.isEmpty()) QUAD_POS_BY_CHUNK.remove(Integer.valueOf(dim));
+            if (set == null || set.isEmpty()) return 0;
+            ConcurrentHashMap<Long, QuadEntry> map = QUADS_BY_DIM.get(Integer.valueOf(dim));
+            if (map == null) return 0;
+            for (Long pk : set) {
+                QuadEntry qe = map.remove(pk);
+                if (qe != null) {
+                    adjustSlotCountsLocked(qe.ownerSlot, -1, -qe.quads.length);
+                    removed++;
+                }
+            }
+            if (map.isEmpty()) QUADS_BY_DIM.remove(Integer.valueOf(dim));
+        }
+        return removed;
+    }
+
+    private static QuadEntry lookupActiveQuads(BlockPos pos) {
+        if (!hasAnyBlockQuads || pos == null) return null;
+        ConcurrentHashMap<Long, QuadEntry> map = QUADS_BY_DIM.get(Integer.valueOf(activeDim));
+        return map != null ? map.get(Long.valueOf(packPos(pos.getX(), pos.getY(), pos.getZ()))) : null;
+    }
+
+    private static BakedQuadModel getOrBakeQuadEntry(QuadEntry entry, BlockStateModelSet ms, BlockStateModel baseModel) {
+        int epoch = quadModelEpoch;
+        BakedQuadModel cur = entry.baked;
+        if (cur != null && cur.epoch() == epoch) {
+            return cur;
+        }
+        @SuppressWarnings("unchecked")
+        ArrayList<BakedQuad>[] aoByDir = (ArrayList<BakedQuad>[]) new ArrayList<?>[7];
+        @SuppressWarnings("unchecked")
+        ArrayList<BakedQuad>[] flatByDir = (ArrayList<BakedQuad>[]) new ArrayList<?>[7];
+        int aoFlags = 0;
+        int flatFlags = 0;
+        boolean hasAo = false;
+        boolean hasFlat = false;
+        IdentityHashMap<BakedQuad, QuadTint> tints = new IdentityHashMap<>();
+        Material.Baked primaryParticle = baseModel != null ? baseModel.particleMaterial() : null;
+        boolean setParticle = false;
+        for (RawBlockQuad rq : entry.quads) {
+            BlockState mat = resolveQuadMaterial(rq.materialHash(), rq.materialStateId());
+            if (mat == null) continue;
+            Direction dir = faceFromCode(rq.face(), Direction.NORTH);
+            ResolvedMat rm = resolveMaterialFace(ms, mat, rq.sourceFace(), dir);
+            if (rm == null) continue;
+            BakedQuad.MaterialInfo dmi = rm.info();
+            TextureAtlasSprite sp = dmi != null ? dmi.sprite() : (rm.particle() != null ? rm.particle().sprite() : null);
+            if (!isValidBlockAtlasSprite(sp)) continue;
+            ChunkSectionLayer layer = switch (rq.layer()) {
+                case com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_LAYER_SOLID -> ChunkSectionLayer.SOLID;
+                case com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_LAYER_CUTOUT -> ChunkSectionLayer.CUTOUT;
+                case com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_LAYER_TRANSLUCENT -> ChunkSectionLayer.TRANSLUCENT;
+                default -> dmi != null ? dmi.layer() : ChunkSectionLayer.byTransparency(sp.transparency());
+            };
+            int light = dmi != null ? Math.max(rq.lightEmission(), dmi.lightEmission()) : rq.lightEmission();
+            BakedQuad.MaterialInfo mi;
+            if (dmi != null) {
+                mi = new BakedQuad.MaterialInfo(
+                    sp, layer, dmi.itemRenderType(), dmi.itemGlintRenderType(), dmi.itemGlintSpecialRenderType(),
+                    -1, null, light);
+            } else {
+                BakedQuad.MaterialInfo baseMi = BakedQuad.MaterialInfo.of(rm.particle(), sp.transparency(), -1, null, light);
+                mi = baseMi.layer() == layer ? baseMi : new BakedQuad.MaterialInfo(
+                    sp, layer, baseMi.itemRenderType(), baseMi.itemGlintRenderType(), baseMi.itemGlintSpecialRenderType(),
+                    -1, null, light);
+            }
+            float[] p = rq.pos();
+            float[] u = rq.uv();
+            BakedQuad bq = new BakedQuad(
+                new org.joml.Vector3f(p[0], p[1], p[2]),
+                new org.joml.Vector3f(p[3], p[4], p[5]),
+                new org.joml.Vector3f(p[6], p[7], p[8]),
+                new org.joml.Vector3f(p[9], p[10], p[11]),
+                UVPair.pack(sp.getU(u[0]), sp.getV(u[1])),
+                UVPair.pack(sp.getU(u[2]), sp.getV(u[3])),
+                UVPair.pack(sp.getU(u[4]), sp.getV(u[5])),
+                UVPair.pack(sp.getU(u[6]), sp.getV(u[7])),
+                dir,
+                mi
+            );
+            boolean useBiome = (rq.flags() & com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_FLAG_NO_BIOME_TINT) == 0
+                && rm.tintIndex() >= 0;
+            if (useBiome || rq.tintArgb() != -1) {
+                tints.put(bq, new QuadTint(useBiome ? rm.state() : null, useBiome ? rm.tintIndex() : -1, rq.tintArgb()));
+            }
+            if (!setParticle && rm.particle() != null) {
+                primaryParticle = rm.particle();
+                setParticle = true;
+            }
+            int bucket = rq.cullFace() <= 5 ? faceFromCode(rq.cullFace(), dir).ordinal() : 6;
+            if ((rq.flags() & com.marrow.hostcore.ClientVfxCodec.BLOCK_QUAD_FLAG_NO_AO) != 0) {
+                if (flatByDir[bucket] == null) flatByDir[bucket] = new ArrayList<>();
+                flatByDir[bucket].add(bq);
+                flatFlags |= mi.flags();
+                hasFlat = true;
+            } else {
+                if (aoByDir[bucket] == null) aoByDir[bucket] = new ArrayList<>();
+                aoByDir[bucket].add(bq);
+                aoFlags |= mi.flags();
+                hasAo = true;
+            }
+        }
+        ArrayList<BlockStateModelPart> parts = new ArrayList<>(2);
+        if (hasAo) parts.add(new SimplePart(freezeBuckets(aoByDir), true, primaryParticle, aoFlags));
+        if (hasFlat) parts.add(new SimplePart(freezeBuckets(flatByDir), false, primaryParticle, flatFlags));
+        BakedQuadModel built = new BakedQuadModel(epoch, new SimpleModel(List.copyOf(parts), primaryParticle, aoFlags | flatFlags), tints);
+        entry.baked = built;
+        return built;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<BakedQuad>[] freezeBuckets(ArrayList<BakedQuad>[] src) {
+        List<BakedQuad>[] out = (List<BakedQuad>[]) new List<?>[7];
+        for (int i = 0; i < 7; i++) {
+            out[i] = src[i] != null ? List.copyOf(src[i]) : List.of();
+        }
+        return out;
+    }
+
+    private static void tesselateQuadEntry(
+        ModelBlockRenderer renderer,
+        BlockQuadOutput targetOut,
+        float ox, float oy, float oz,
+        BlockAndTintGetter getter,
+        BlockPos pos,
+        BlockState state,
+        BlockStateModel baseModel,
+        long seed,
+        QuadEntry qe
+    ) {
+        BlockStateModelSet ms = modelSet();
+        if (ms == null) return;
+        BakedQuadModel bm = getOrBakeQuadEntry(qe, ms, baseModel);
+        IdentityHashMap<BakedQuad, QuadTint> tintMap = bm.tints();
+        if (tintMap.isEmpty()) {
+            renderer.tesselateBlock(targetOut, ox, oy, oz, getter, pos, state, bm.model(), seed);
+            return;
+        }
+        BlockColors bc = blockColors();
+        BlockQuadOutput qOut = (qx, qy, qz, quad, qi) -> {
+            QuadTint qt = tintMap.get(quad);
+            if (qt != null) {
+                int c = -1;
+                if (qt.state() != null && bc != null) {
+                    BlockTintSource src = bc.getTintSource(qt.state(), qt.tintIndex());
+                    if (src != null) c = src.colorInWorld(qt.state(), getter, pos);
+                }
+                if (qt.mulArgb() != -1) {
+                    c = multiplyArgb(c, qt.mulArgb());
+                }
+                qi.setColor(c);
+            }
+            targetOut.put(qx, qy, qz, quad, qi);
+        };
+        renderer.tesselateBlock(qOut, ox, oy, oz, getter, pos, state, bm.model(), seed);
+    }
+
     /** Installs the active client dimension ID and quiet {@code stateId -> BlockState} resolver. */
     public static void setActiveContext(int dim, IntFunction<BlockState> resolver) {
         activeDim = dim;
@@ -539,6 +1060,7 @@ public final class Mc264MimicModels {
     public static void onModelsReloaded(ModelManager modelManager) {
         RETEXTURED_CACHE.clear();
         MAT_FACE_CACHE.clear();
+        quadModelEpoch++;
         if (modelManager != null) {
             cachedModelSet = modelManager.getBlockStateModelSet();
         }
@@ -562,6 +1084,14 @@ public final class Mc264MimicModels {
         TOTAL_LAYER_TINTS.set(0);
         hasAnyTints = false;
         hasAnyLayerTints = false;
+        synchronized (QUAD_LOCK) {
+            QUADS_BY_DIM.clear();
+            QUAD_POS_BY_CHUNK.clear();
+            QUAD_SLOT_COUNTS.clear();
+            totalQuadPositions = 0;
+            totalQuadCount = 0;
+            hasAnyBlockQuads = false;
+        }
         RETEXTURED_CACHE.clear();
         MAT_FACE_CACHE.clear();
         blockByHash = Collections.emptyMap();
@@ -781,7 +1311,7 @@ public final class Mc264MimicModels {
         BlockStateModel model,
         long seed
     ) {
-        if ((!hasAnyOverrides && !hasAnyTints && !Mc264ConnectedModels.hasAnyRules
+        if ((!hasAnyOverrides && !hasAnyTints && !hasAnyBlockQuads && !Mc264ConnectedModels.hasAnyRules
                 && !Mc264ConnectedRadiusModel.hasAnySpecs)
             || state == null || !(state.getBlock() instanceof MarrowBlockBases.MarrowBlockRef)) {
             renderer.tesselateBlock(out, ox, oy, oz, getter, pos, state, model, seed);
@@ -809,6 +1339,13 @@ public final class Mc264MimicModels {
             };
         } else {
             targetOut = out;
+        }
+        QuadEntry quadEntry = lookupActiveQuads(pos);
+        if (quadEntry != null) {
+            tesselateQuadEntry(renderer, targetOut, ox, oy, oz, getter, pos, state, model, seed, quadEntry);
+            if ((quadEntry.flags & com.marrow.hostcore.ClientVfxCodec.BLOCK_QUADS_FLAG_KEEP_BASE) == 0) {
+                return;
+            }
         }
         OverrideEntry entry = lookupActive(pos);
         if (entry == null) {

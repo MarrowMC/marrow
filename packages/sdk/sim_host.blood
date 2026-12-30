@@ -2130,6 +2130,8 @@ pub struct SimState {
     pub block_mimics: Map<BlockMimicKey, (u32, u32)>
     /// Active `Gpu.set_block_materials` overrides mapped from position to `SimBlockMaterials`.
     pub block_materials: Map<BlockMimicKey, SimBlockMaterials>
+    /// Per-position chunk-baked textured block quads recorded by `Gpu.set_block_quads`.
+    pub block_quads: Map<BlockMimicKey, SimBlockQuads>
     /// Per-slot `Gpu.set_terrain_subdivision` class masks.
     pub terrain_subdiv: SimTerrainSubdiv
     /// OR-composed effective `Gpu.set_terrain_subdivision` class mask across active mod slots.
@@ -3217,6 +3219,7 @@ pub fn SimState.new() -> SimState {
         player_arm_draws: Vec.new<SimPlayerArmDraw>()
         block_mimics: Map.new<BlockMimicKey, (u32, u32)>()
         block_materials: Map.new<BlockMimicKey, SimBlockMaterials>()
+        block_quads: Map.new<BlockMimicKey, SimBlockQuads>()
         terrain_subdiv: sim_terrain_subdiv_new()
         terrain_subdiv_mask: 0u32
         terrain_subdiv_rebuilds: 0u32

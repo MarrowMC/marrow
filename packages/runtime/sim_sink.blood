@@ -1836,6 +1836,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_BLOCK_COLLIDER_FREE
         || op == SYNC_OP_SET_BLOCKS_HIDDEN
         || op == SYNC_OP_RETARGET_BREAKING_OVERLAY
+        || op == SYNC_OP_SET_BLOCK_QUADS
     {
         return true
     }
