@@ -34,7 +34,7 @@ public final class Mc264ClientDig {
     // A scheduled drain and the post-dispatch drain race for the same object, never its successor.
     private static volatile Step pending;
     private static volatile Step owner;
-    private static boolean usedThisTick;
+    private static volatile boolean usedThisTick;
 
     static synchronized void reset() {
         pending = null;
@@ -142,9 +142,14 @@ public final class Mc264ClientDig {
     }
 
     private static void drain(Mc264Adapter ad, Minecraft mc, Step step) {
-        if (pending != step || !mc.isSameThread()) return;
+        if (pending != step || ad == null || mc == null) return;
         HostCoreRuntime rt = ad.hostRuntime();
-        if (rt.isInNativeDispatch() || rt.isInHostCall()) return;
+        if (rt == null || rt.isDedicatedServer()) return;
+        if (rt.isShutdown()) {
+            finish(step, false);
+            return;
+        }
+        if (!mc.isSameThread() || rt.isInNativeDispatch() || rt.isInHostCall()) return;
         boolean keep = false;
         try {
             if (!isDigBlockAllowedNow(ad, mc, step)) {

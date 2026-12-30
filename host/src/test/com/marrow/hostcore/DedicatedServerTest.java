@@ -108,6 +108,8 @@ public final class DedicatedServerTest {
         "GuiGraphicsBlitAccess",
         "Mc264HeldCanvas",
         "Mc264ClientVoices",
+        "Mc264ClientDig",
+        "ClientDigAccess",
         "Mc264FrameReadback",
         "Mc264WeatherControl",
         "Mc264Clipboard",
