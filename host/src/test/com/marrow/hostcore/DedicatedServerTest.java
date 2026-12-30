@@ -109,6 +109,7 @@ public final class DedicatedServerTest {
         "Mc264HeldCanvas",
         "Mc264ClientVoices",
         "Mc264ClientDig",
+        "Mc264ClientProtocol",
         "ClientDigAccess",
         "Mc264FrameReadback",
         "Mc264WeatherControl",

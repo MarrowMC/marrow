@@ -140,6 +140,7 @@ public final class HostCoreRuntimeTest {
             testIssue1448BlockRandomTickDispatch(tmp);
             testIssue1488ScreenshotSavedDispatch(tmp);
             testIssue1679ChatLineAddedDispatch(tmp);
+            testClientProtocol(tmp);
             testIssue1788AdvancementDispatch(tmp);
             testIssue1852PlayerWakeDispatch(tmp);
             testIssue1873PrecipitationPlaceDispatch(tmp);
@@ -24135,6 +24136,41 @@ public final class HostCoreRuntimeTest {
         }
     }
 
+    private static void testClientProtocol(Path tmp) throws Exception {
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, Files.createDirectories(tmp.resolve("protocol")),
+            HostAbi.MC_26_4_1, true, false, false);
+        try {
+            check(rt.init(0L), "protocol init");
+            OffHeapRegion frame = rt.hostFrame();
+            long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            int before = be.dispatchedHooks.size();
+            rt.dispatchClientProtocol(1, 9, -7, 64, 1, 2, 0, 255);
+            checkEq(before, be.dispatchedHooks.size(), "no protocol observer");
+            be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+            frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, be.hooksMask);
+            rt.extHooksMaskRegion().storeLongRelease(0L, 1L << 46);
+            rt.syncHooksMask();
+            for (int i = 0; i < 4; i++) frame.putLong(base + 8L * i, -1L - i);
+            be.onDispatch = () -> {
+                checkEq(HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 47L, be.dispatchedHooks.getLast().longValue(), "protocol tag");
+                checkEq(0x3158504D, frame.getInt(base), "MPX1 magic");
+                checkEq(1, frame.getShort(base + 4L), "version");
+                checkEq(1, frame.getByte(base + 6L), "use on block");
+                checkEq(2, frame.getByte(base + 7L), "north");
+                checkEq(9, frame.getInt(base + 8L), "prediction number");
+                checkEq(-7, frame.getInt(base + 12L), "signed X");
+                checkEq(0xff00L, frame.getLong(base + 24L), "main hand, no slot, clean padding");
+                rt.dispatchClientProtocol(6, 9, 0, 0, 0, 255, 255, 255);
+            };
+            rt.dispatchClientProtocol(1, 9, -7, 64, 1, 2, 0, 255);
+            be.onDispatch = null;
+            checkEq(before + 1, be.dispatchedHooks.size(), "nested notification skipped");
+            for (int i = 0; i < 4; i++) checkEq(-1L - i, frame.getLong(base + 8L * i), "mailbox restored");
+        } finally {
+            rt.shutdown();
+        }
+    }
     private static void testIssue1679ChatLineAddedDispatch(Path tmp) throws Exception {
         checkEq(38, HostCoreRuntime.EXT_HOOK_ID_CHAT_LINE_ADDED, "i1679: ext hook id 38");
         checkEq(0x314C_434D, HostCoreRuntime.CHAT_LINE_ADDED_MAGIC, "i1679: MCL1 magic");

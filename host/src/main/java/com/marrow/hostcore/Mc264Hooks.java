@@ -173,6 +173,7 @@ public final class Mc264Hooks {
     public static final String PLAYER_ADVANCEMENTS_ACCESS = "com/marrow/mc264/PlayerAdvancementsAccess";
     public static final String HELD_CANVAS = "com/marrow/mc264/Mc264HeldCanvas";
     public static final String CLIENT_VOICES = "com/marrow/mc264/Mc264ClientVoices";
+    private static final String CLIENT_PROTOCOL = "com/marrow/mc264/Mc264ClientProtocol";
     private static final String CLIENT_DIG = "com/marrow/mc264/Mc264ClientDig";
     private static final String CLIENT_DIG_ACCESS = "com/marrow/mc264/ClientDigAccess";
     public static final String ANVIL_SCREEN_ACCESS = "com/marrow/mc264/AnvilScreenAccess";
@@ -6095,6 +6096,10 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/gui/screens/Screen;DDDD)Z")
         )),
         Map.entry(CLS_CLIENT_COMMON_NET, List.of(
+            Hook.tail("send", "(Lnet/minecraft/network/protocol/Packet;)V",
+                CLIENT_PROTOCOL, "onSend",
+                "(Lnet/minecraft/client/multiplayer/ClientCommonPacketListenerImpl;Lnet/minecraft/network/protocol/Packet;)V",
+                Arg.THIS, Arg.aload(1)),
             Hook.tail(
                 "<init>",
                 "(Lnet/minecraft/client/Minecraft;Lnet/minecraft/network/Connection;Lnet/minecraft/client/multiplayer/CommonListenerCookie;)V",
@@ -6140,6 +6145,10 @@ public final class Mc264Hooks {
                 Arg.THIS)
         )),
         Map.entry(CLS_CLIENT_PACKET_LISTENER, List.of(
+            Hook.tail("handleSetHeldSlot", "(Lnet/minecraft/network/protocol/game/ClientboundSetHeldSlotPacket;)V",
+                CLIENT_PROTOCOL, "onSetHeldSlot",
+                "(Lnet/minecraft/client/multiplayer/ClientPacketListener;Lnet/minecraft/network/protocol/game/ClientboundSetHeldSlotPacket;)V",
+                Arg.THIS, Arg.aload(1)),
             Hook.headVeto(
                 "sendCommand", "(Ljava/lang/String;)V",
                 ADAPTER, "onClientSendCommand", "(Ljava/lang/String;)Z",

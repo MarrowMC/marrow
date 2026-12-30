@@ -3416,13 +3416,23 @@ priv layer SsDyn(sh: u64): LoaderDyn needs { sys.SysC, RtC } {
         let sr: u32 = st0.s_remote
         std.hot.box_put<SsDynState>(sh, move st0)
         if op == wire.BMOD_OP_ABI_VER {
-            let mask: u64 = if slot == sl || slot == sr { wire.EXT_HOOK_SCREENSHOT_SAVED } else { 0u64 }
+            let mask: u64 = if slot == sl || slot == sr { wire.EXT_HOOK_SCREENSHOT_SAVED | wire.EXT_HOOK_CLIENT_PROTOCOL } else { 0u64 }
             if a0 == 4u64 { return (wire.BMOD_SLOT_FEAT_TAG | (if mask != 0u64 { wire.BMOD_SLOT_FEAT_EXT_HOOKS } else { 0u64 })).to_i64() }
             if a0 == 5u64 { return (wire.BMOD_EXT_HOOKS_TAG | (if (a1 >> 16u64) == 0u64 { mask & 0xFFFF_FFFFu64 } else if (a1 >> 16u64) == 1u64 { mask >> 32u64 } else { 0u64 })).to_i64() }
             return abi_vtable.ABI_VTABLE_VERSION.to_i64()
         }
         if op != wire.BMOD_OP_EXT_HOOK { return 0i64 }
         let ext_id: u64 = a1 & wire.EXT_HOOK_ID_MASK
+        if ext_id == wire.EXT_HOOK_ID_CLIENT_PROTOCOL.to_u64() {
+            let raw: [u8; 32] = [0u8; 32]
+            sys.SysC.msys_mem_copy(a0, mut raw)
+            let .Some(event) = marrow.decode_client_protocol_event(raw) else { return -3i64 }
+            let state = std.hot.box_take<SsDynState>(sh)
+            state.seen_slots.push(slot)
+            state.last_id = event.sequence
+            std.hot.box_put<SsDynState>(sh, move state)
+            return (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT).to_i64()
+        }
         if ext_id != wire.EXT_HOOK_ID_SCREENSHOT_SAVED.to_u64() { return 0i64 }
         let raw: [u8; 152] = [0u8; 152]
         sys.SysC.msys_mem_copy(a0, mut raw)
@@ -3491,16 +3501,18 @@ test "issue_1488_rt_screenshot_saved_local_only_and_non_cancellable" {
         })
         defer { let _d: SsDynState = std.hot.box_take<SsDynState>(sh) }
 
-        let ok_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "shot_local", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 }]
+        let caps = manifest.CAP_HUD | manifest.CAP_WORLD_READ
+        let ok_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "shot_local", caps_mask: caps, hooks_mask: 0u64 }]
         let bad_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "shot_bad", caps_mask: manifest.CAP_WORLD_READ, hooks_mask: 0u64 }]
-        let rem_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "shot_remote", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 }]
+        let rem_sib: [FusedSiblingEntry; 1] = [FusedSiblingEntry { id: "shot_remote", caps_mask: caps, hooks_mask: 0u64 }]
         provide { SsDyn(sh) } {
             assert validate_slot_run_ext_hook_caps(s_local, 1u32, ok_sib, abi_vtable.SVC_ALL_MASK) is .Ok
             assert validate_slot_run_ext_hook_caps(s_local, 1u32, bad_sib, abi_vtable.SVC_ALL_MASK) is .Err
         }
 
-        RtC.mrt_slot_caps_set(s_local, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
-        RtC.mrt_slot_caps_set(s_remote, abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE)
+        let services = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_WORLD_READ
+        RtC.mrt_slot_caps_set(s_local, services, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(s_remote, services, BMOD_SLOT_FLAG_ACTIVE)
         defer RtC.mrt_slot_caps_set(s_local, 0u64, 0u32)
         defer RtC.mrt_slot_caps_set(s_remote, 0u64, 0u32)
 
@@ -3524,13 +3536,27 @@ test "issue_1488_rt_screenshot_saved_local_only_and_non_cancellable" {
         c0.agent.mod_enabled[s_local.to_u64()] = true
         c0.agent.mod_enabled[s_remote.to_u64()] = true
         sync_mod_tables(mut c0, mut b0)
-        assert !c0.screenshot_hook_blocked
+        assert c0.blocked_local_hooks == 0u64
         c0.active_hooks_mask = compute_active_hooks(c0, b0.mods)
         write_core_active_masks(c0, f_addr)
         rt_slot_put<HostBridge>(bh, move b0)
         rt_slot_put<RuntimeCore>(ch, move c0)
 
         assert (sys.SysC.msys_atomic_load_u64_acq(m_addr) & wire.EXT_HOOK_SCREENSHOT_SAVED) != 0u64
+
+        let ack = marrow.ClientProtocolEvent {
+            kind: marrow.PROTOCOL_BLOCK_ACK, sequence: 27u32, x: 0i32, y: 0i32, z: 0i32, face: 255u8, hand: 255u8, slot: 255u8
+        }
+        let payload: [u8; 32] = [0u8; 32]
+        assert marrow.encode_client_protocol_event(mut payload, ack)
+        sys.SysC.msys_mem_write(f_addr + wire.HF_COMBAT_LOOT_MAILBOX, payload)
+        let tag = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_CLIENT_PROTOCOL.to_u64()
+        let flags = provide { SsDyn(sh) } { rt_dispatch_inner(f_addr, tag) }
+        assert (flags & (wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT)) == 0u32
+        let observed = std.hot.box_take<SsDynState>(sh)
+        assert observed.seen_slots.len() == 1u64 && observed.seen_slots[0u64] == s_local && observed.last_id == 27u32
+        observed.seen_slots.clear()
+        std.hot.box_put<SsDynState>(sh, move observed)
 
         // Dispatch MSS1: only s_local runs; s_remote is skipped; cancel bit is stripped.
         let ev: marrow.ScreenshotSavedEvent = marrow.screenshot_saved_event(7u32, 1920u32, 1080u32, "2026-12-27_18.00.00.png")
@@ -3556,7 +3582,7 @@ test "issue_1488_rt_screenshot_saved_local_only_and_non_cancellable" {
         c1.loader.slots[s_local.to_u64()].enabled = false
         loader_refresh_hooks(mut c1.loader)
         sync_mod_tables(mut c1, mut b1)
-        assert c1.screenshot_hook_blocked
+        assert (compute_active_ext_hooks(c1) & (wire.EXT_HOOK_SCREENSHOT_SAVED | wire.EXT_HOOK_CLIENT_PROTOCOL)) == 0u64
         write_core_active_masks(c1, f_addr)
         rt_slot_put<HostBridge>(bh, move b1)
         rt_slot_put<RuntimeCore>(ch, move c1)
@@ -3571,7 +3597,7 @@ test "issue_1488_rt_screenshot_saved_local_only_and_non_cancellable" {
         c2.host_flags = c2.host_flags | wire.HOST_FLAG_SERVER
         loader_refresh_hooks(mut c2.loader)
         sync_mod_tables(mut c2, mut b2)
-        assert (compute_active_ext_hooks(c2) & wire.EXT_HOOK_SCREENSHOT_SAVED) == 0u64
+        assert (compute_active_ext_hooks(c2) & (wire.EXT_HOOK_SCREENSHOT_SAVED | wire.EXT_HOOK_CLIENT_PROTOCOL)) == 0u64
         rt_slot_put<HostBridge>(bh, move b2)
         rt_slot_put<RuntimeCore>(ch, move c2)
         let _ds: u32 = provide { SsDyn(sh) } { rt_dispatch_inner(f_addr, word) }

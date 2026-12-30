@@ -991,6 +991,11 @@ public final class HostCoreRuntime {
     public static final int COMMAND_SUGGEST_MBOX_BYTES = 32;
     public static final int COMMAND_SUGGEST_BUF_BYTES = 1024;
     public static final int COMMAND_SUGGEST_MAX_PREFIX_BYTES = 128;
+    /** Client-only observer of selected vanilla play messages, non-cancellable (MPX1). */
+    public static final int EXT_HOOK_ID_CLIENT_PROTOCOL = 47;
+    public static final int CLIENT_PROTOCOL_MAGIC = 0x3158_504D;
+    public static final int CLIENT_PROTOCOL_VERSION = 1;
+    public static final int CLIENT_PROTOCOL_BYTES = 32;
     /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
     public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
     /** Wire format version for {@code MAD1} mailbox payloads. */
@@ -12926,6 +12931,40 @@ public final class HostCoreRuntime {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
                 frame.putLong(base + 16L, s2);
+            }
+        }
+    }
+
+    /** Writes a flat MPX1 event. No packet, buffer or connection escapes into the mod. */
+    public void dispatchClientProtocol(int kind, int sequence, int x, int y, int z, int face, int hand, int slot) {
+        if (dedicatedServer || shutdownDone || !initialized || sequence < 0
+            || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_PROTOCOL) || isInHostCall() || isInNativeDispatch()) return;
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_PROTOCOL)) return;
+            long a = frame.getLong(base);
+            long b = frame.getLong(base + 8L);
+            long c = frame.getLong(base + 16L);
+            long d = frame.getLong(base + 24L);
+            try {
+                frame.putInt(base, CLIENT_PROTOCOL_MAGIC);
+                frame.putShort(base + 4L, (short) CLIENT_PROTOCOL_VERSION);
+                frame.putByte(base + 6L, (byte) kind);
+                frame.putByte(base + 7L, (byte) face);
+                frame.putInt(base + 8L, sequence);
+                frame.putInt(base + 12L, x);
+                frame.putInt(base + 16L, y);
+                frame.putInt(base + 20L, z);
+                frame.putLong(base + 24L, 0L);
+                frame.putByte(base + 24L, (byte) hand);
+                frame.putByte(base + 25L, (byte) slot);
+                dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_CLIENT_PROTOCOL);
+            } finally {
+                frame.putLong(base, a);
+                frame.putLong(base + 8L, b);
+                frame.putLong(base + 16L, c);
+                frame.putLong(base + 24L, d);
             }
         }
     }

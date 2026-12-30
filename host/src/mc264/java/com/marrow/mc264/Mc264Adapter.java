@@ -6736,6 +6736,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         int curSent = handler != null ? handler.currentSequence() : 0;
         ad.clientBlockAcks.recordAck(level, handler, curSent, sequence);
+        if (mc != null && mc.isSameThread() && ad.runtime.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CLIENT_PROTOCOL)) {
+            Mc264ClientProtocol.onBlockAck(ad.runtime, sequence);
+        }
     }
 
     private void syncClientBlockAcks(Minecraft mc) {

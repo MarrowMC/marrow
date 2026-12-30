@@ -8846,7 +8846,7 @@ priv fn dispatch_dynamic_ext_mods_with(
     let an: u64 = core.active_dyn_slots.len()
     let ext_order: [u16; 1024] = [0u16; 1024]
     let is_cli_sound: bool = ext_id == wire.EXT_HOOK_ID_CLIENT_SOUND
-    let is_screenshot: bool = ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED
+    let local_only: bool = (ext_bit & LOCAL_CLIENT_HOOKS) != 0u64
     let cli_sound_hash: u64 = if is_cli_sound {
         wire.get_u64_le(core.frame.bytes, wire.HF_COMBAT_LOOT_MAILBOX + 8u64)
     } else {
@@ -8881,7 +8881,7 @@ priv fn dispatch_dynamic_ext_mods_with(
                 && (!is_cli_sound || rt_sound_watch_slot_matches_boxed(cs, cli_sound_hash))
                 && (!is_blk_rt || rt_random_tick_watch_slot_matches_boxed(cs, blk_rt_hash))
                 && (!is_mob_grief || rt_mob_grief_watch_slot_matches_boxed(cs, mob_grief_type_hash))
-                && (!is_screenshot || rt_client_session_slot_allowed_boxed(cs))
+                && (!local_only || rt_client_session_slot_allowed_boxed(cs))
                 && (!is_cmd_sug || core.active_dyn_labels[ci] == cmd_sug_owner)
             {
                 ext_order[ext_n] = ci.to_u16()
@@ -9082,6 +9082,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT
         || ext_id == wire.EXT_HOOK_ID_CLIENT_SOUND
         || ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED
+        || ext_id == wire.EXT_HOOK_ID_CLIENT_PROTOCOL
         || ext_id == wire.EXT_HOOK_ID_CHAT_LINE_ADDED)
         && (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32
     {
@@ -9320,6 +9321,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.advancement_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_CLIENT_PROTOCOL {
+        match marrow.decode_client_protocol_event(mbox[0u64..wire.CLIENT_PROTOCOL_BYTES]) {
+            .Some(ev) => .Some(marrow.client_protocol_event_context(ev)),
+            .None => .None,
+        }
     } else if ext_id == wire.EXT_HOOK_ID_CHAT_LINE_ADDED {
         match marrow.decode_chat_line_added_event(mbox) {
             .Some(ev) => .Some(marrow.chat_line_added_event_context(ev)),
@@ -9356,6 +9362,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST
         || ext_id == wire.EXT_HOOK_ID_HIT_BLOCKED
         || ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED
+        || ext_id == wire.EXT_HOOK_ID_CLIENT_PROTOCOL
         || ext_id == wire.EXT_HOOK_ID_CHAT_LINE_ADDED
         || ext_id == wire.EXT_HOOK_ID_ADVANCEMENT
         || ext_id == wire.EXT_HOOK_ID_PLAYER_WAKE

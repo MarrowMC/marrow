@@ -1974,8 +1974,8 @@ pub struct RuntimeCore {
     pub active_caps_mask: u64
     /// Optional 8-byte aligned off-heap address receiving `compute_active_ext_hooks` (`0` when unset).
     pub ext_hooks_mask_addr: u64
-    /// `true` when `.ScreenshotSaved` is subscribed only by non-local/remote-pushed slots, hiding it from the host mask so zero screenshot RAM is retained.
-    pub screenshot_hook_blocked: bool
+    /// Local-only subscriptions with no eligible local subscriber. Excluded from the host mask.
+    pub blocked_local_hooks: u64
     /// Total loaded mod count (`>= BUILTIN_MOD_COUNT`).
     pub mod_count: u32
     /// 512-bit bitmap of currently held keys.
@@ -4181,7 +4181,7 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         active_hooks_mask: 0u64,
         active_caps_mask: 0u64,
         ext_hooks_mask_addr: 0u64,
-        screenshot_hook_blocked: false,
+        blocked_local_hooks: 0u64,
         mod_count: BUILTIN_MOD_COUNT,
         keys_down: [0u64; 8],
         keys_tapped_tick: [0u64; 8],
@@ -12651,6 +12651,8 @@ pub fn rt_has_pending_dirty_saves(core: RuntimeCore) -> bool {
     rt_has_pending_dirty_saves_in(core.world_dir, core.save_blobs, core.dirty_saves)
 }
 
+priv const LOCAL_CLIENT_HOOKS: u64 = wire.EXT_HOOK_SCREENSHOT_SAVED | wire.EXT_HOOK_CLIENT_PROTOCOL
+
 /// Computes the effective 64-bit extended-hook subscription mask for the current host side,
 /// masking out client-only extended hooks on dedicated servers.
 pub fn compute_active_ext_hooks(core: RuntimeCore) -> u64 {
@@ -12659,11 +12661,7 @@ pub fn compute_active_ext_hooks(core: RuntimeCore) -> u64 {
     } else {
         core.loader.active_ext_hooks_mask & (~manifest.EXT_HOOK_CLIENT_MASK)
     }
-    if core.screenshot_hook_blocked {
-        base & (~wire.EXT_HOOK_SCREENSHOT_SAVED)
-    } else {
-        base
-    }
+    base & (~core.blocked_local_hooks)
 }
 
 /// Computes the union of enabled, non-quarantined hook bits across built-in and dynamic mods.
@@ -13000,25 +12998,17 @@ priv fn sync_mod_tables_inner(mut core: RuntimeCore, mut bridge: HostBridge, ids
     core.mod_timings_mods_len = bridge.mods.len()
     loader_rebuild_hook_subscribers(mut core.loader)
     core.mod_health_subs_gen = core.loader.hook_subs_gen
-    if (core.loader.active_ext_hooks_mask & wire.EXT_HOOK_SCREENSHOT_SAVED) != 0u64 {
-        let has_local_ss: bool = false
-        let si: u64 = 0u64
-        while si < core.loader.slots.len() {
-            if core.loader.slots[si].active
-                && core.loader.slots[si].enabled
-                && !core.loader.slots[si].quarantined
-                && (core.loader.slots[si].ext_hooks_mask & wire.EXT_HOOK_SCREENSHOT_SAVED) != 0u64
-                && rt_client_session_slot_allowed(bridge, si.to_u32())
-            {
-                has_local_ss = true
-                break
-            }
-            si += 1u64
+    let blocked = core.loader.active_ext_hooks_mask & LOCAL_CLIENT_HOOKS
+    let si = 0u64
+    while blocked != 0u64 && si < core.loader.slots.len() {
+        let wanted = core.loader.slots[si].ext_hooks_mask & blocked
+        if wanted != 0u64 && core.loader.slots[si].active && core.loader.slots[si].enabled
+            && !core.loader.slots[si].quarantined && rt_client_session_slot_allowed(bridge, si.to_u32()) {
+            blocked = blocked & (~wanted)
         }
-        core.screenshot_hook_blocked = !has_local_ss
-    } else {
-        core.screenshot_hook_blocked = false
+        si += 1u64
     }
+    core.blocked_local_hooks = blocked
 }
 
 /// Clamps `v` into `[lo, hi]` using `math.clamp_f32` (keeps `math` dependency live).
