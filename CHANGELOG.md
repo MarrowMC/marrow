@@ -2,6 +2,81 @@
 
 What changed in Marrow, newest first.
 
+## 2026-12-30 v0.3.26
+
+### Highlights
+
+- **19 New SDK v3 Opcodes (`1,045` Total)**: Mods can now start and poll world backups (`Admin.world_backup_start` / `world_backup_status`), queue deferred synthetic player actions (`synthetic_player_act_later` / `take`), read resolved datapack tags (`Data.resolved_tag_entries`), and call new `WorldRead`, `WorldWrite`, and `Ui` helpers for POIs, maps, merchant menus, dispensing, fishing, sleeping, ammo rules, block ticks, breaking overlays, and locale number symbols. Existing ABI v4 `.clot` builds remain compatible (`378` prior hashes). ([#4046](https://github.com/MarrowMC/marrow/pull/4046), [#4020](https://github.com/MarrowMC/marrow/pull/4020), [#4017](https://github.com/MarrowMC/marrow/pull/4017), [#4007](https://github.com/MarrowMC/marrow/pull/4007))
+- **Opt-In Extended Render Distance up to 125 and Tiered Memory**: Pass `-Dmarrow.max_render_distance` (up to `125`) to scale chunk-mirror budgets, `NetSyncAccelRuntime` tracking, and `RenderpearlTerrainAccel` draw lists and heap tiers. Pair it with default-off dormant `SimpleBitStorage` LZ4 compression, Ring 2 whole-chunk NVMe mmap cold spill, tiered light residency, and `16 B/face` opaque terrain records. ([#3993](https://github.com/MarrowMC/marrow/pull/3993), [#3997](https://github.com/MarrowMC/marrow/pull/3997), [#4011](https://github.com/MarrowMC/marrow/pull/4011), [#4019](https://github.com/MarrowMC/marrow/pull/4019), [#4021](https://github.com/MarrowMC/marrow/pull/4021), [#4024](https://github.com/MarrowMC/marrow/pull/4024))
+- **On-Demand Vanilla Unifont Glyphs**: Mod UIs now load vanilla Unifont `unihex` glyphs on demand, expanding non-ASCII and CJK text rendering without bundling extra font atlases. ([#3998](https://github.com/MarrowMC/marrow/pull/3998))
+- **Faster Tag Snapshots and Zero-Alloc Fluid Lookups**: Vanilla `MTAG` data now publishes through a binary region instead of lazy hex decoding, and `MEXT` content packs open without heap allocation during `Data.fluid_texture` and `Data.fluid_flags` lookups. ([#4016](https://github.com/MarrowMC/marrow/pull/4016), [#4045](https://github.com/MarrowMC/marrow/pull/4045))
+- **Linux `marrow bench-ab` and Leaner Agent Queries**: Run `marrow bench-ab` on Linux with a local-only host profile, per-trial `p99.9`, worst-frame, and hitch counts, and stricter `26.4.1` readiness and option checks. Agent and `marrow mcp` callers can also pass `omit_failed_payload` on events and `view=screen` on state. ([#3956](https://github.com/MarrowMC/marrow/pull/3956), [#3982](https://github.com/MarrowMC/marrow/pull/3982), [#3994](https://github.com/MarrowMC/marrow/pull/3994))
+
+### Core & Runtime
+
+#### Improvements
+
+- Publish vanilla `MTAG` tag snapshots via a binary region instead of lazy hex decoding to cut first-read tag latency. Thanks [@AdityaVG13](https://github.com/AdityaVG13) for [#4015](https://github.com/MarrowMC/marrow/issues/4015). ([#4016](https://github.com/MarrowMC/marrow/pull/4016))
+- Load vanilla Unifont `unihex` glyphs on demand across `ui`, `runtime`, and `host`. ([#3998](https://github.com/MarrowMC/marrow/pull/3998))
+
+#### Bug fixes
+
+- Open `MEXT` content packs without heap allocation so `Data.fluid_texture` and `Data.fluid_flags` stay allocation-free. Thanks [@dab-ac](https://github.com/dab-ac). ([#4045](https://github.com/MarrowMC/marrow/pull/4045))
+- Align and expose `RadiationField` sub-nSv dose remainders in `thermo`. ([#3978](https://github.com/MarrowMC/marrow/pull/3978))
+
+### SDK
+
+#### Improvements
+
+- **Admin & data**: Add `Admin.world_backup_start` and `Admin.world_backup_status` ([#4046](https://github.com/MarrowMC/marrow/pull/4046); thanks [@dab-ac](https://github.com/dab-ac)) and `Data.resolved_tag_entries` for datapack-resolved tags including `replace: true` ([#4017](https://github.com/MarrowMC/marrow/pull/4017); thanks [@AdityaVG13](https://github.com/AdityaVG13)).
+- **Deferred synthetic actions**: Add `synthetic_player_act_later` and `synthetic_player_act_take` so automation mods can invoke item hooks without triggering nested native-dispatch skips. Thanks [@AdityaVG13](https://github.com/AdityaVG13) for [#4013](https://github.com/MarrowMC/marrow/issues/4013). ([#4020](https://github.com/MarrowMC/marrow/pull/4020))
+- **World queries & UI**: Add `WorldRead.poi_find` ([#4037](https://github.com/MarrowMC/marrow/pull/4037)) and `WorldRead.map_info` ([#4035](https://github.com/MarrowMC/marrow/pull/4035); thanks [@dab-ac](https://github.com/dab-ac)), plus `WorldRead.breaking_overlays` ([#4010](https://github.com/MarrowMC/marrow/pull/4010)), `WorldRead.dimension_is_day` ([#4006](https://github.com/MarrowMC/marrow/pull/4006)), and `Ui.number_format_symbols` ([#4007](https://github.com/MarrowMC/marrow/pull/4007); thanks [@dillyyss](https://github.com/dillyyss)).
+- **World mutations**: Add `WorldWrite.weapon_ammo_rule` ([#4044](https://github.com/MarrowMC/marrow/pull/4044)), `WorldWrite.player_sleep_at` ([#4043](https://github.com/MarrowMC/marrow/pull/4043)), `WorldWrite.dispense_item` ([#4042](https://github.com/MarrowMC/marrow/pull/4042)), `WorldWrite.fishing_set_bite` ([#4041](https://github.com/MarrowMC/marrow/pull/4041)), `WorldWrite.open_merchant_menu` ([#4039](https://github.com/MarrowMC/marrow/pull/4039)), `WorldWrite.player_recipe_crafted` ([#4036](https://github.com/MarrowMC/marrow/pull/4036)), and `WorldWrite.schedule_block_tick` ([#4034](https://github.com/MarrowMC/marrow/pull/4034); thanks [@dab-ac](https://github.com/dab-ac)), plus `WorldWrite.command_send_success` ([#4009](https://github.com/MarrowMC/marrow/pull/4009)) and `WorldWrite.drop_container_stack` ([#4008](https://github.com/MarrowMC/marrow/pull/4008); thanks [@dillyyss](https://github.com/dillyyss)).
+- **Schema compatibility**: SDK v3 advances from `1,026` to `1,045` opcodes (`SDK_SCHEMA_HASH = 0x0E7C79905CECE7B2`, `ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3` unchanged), keeping `378` prior ABI v4 schema hashes compatible (`379` total, including `v0.3.25` `0xE67F81E5CAD711B6`).
+
+### Host
+
+#### Improvements
+
+- **Extended render distance & chunk streaming**: Add opt-in `-Dmarrow.max_render_distance` up to `125` ([#3993](https://github.com/MarrowMC/marrow/pull/3993)), scale the default chunk-mirror section budget with it ([#3999](https://github.com/MarrowMC/marrow/pull/3999)), add opt-in movement-based forward chunk pre-send ([#3988](https://github.com/MarrowMC/marrow/pull/3988)), extend `NetSyncAccelRuntime` tracking and forward pre-send up to RD `125` ([#3995](https://github.com/MarrowMC/marrow/pull/3995)), collect integrated-server chunks without streams with opt-in paced batches ([#4040](https://github.com/MarrowMC/marrow/pull/4040)), and enable serial feature and network sync acceleration for local Vessel packs ([#3985](https://github.com/MarrowMC/marrow/pull/3985)). Thanks [@FloorIsGround](https://github.com/FloorIsGround).
+- **Chunk memory & tiered residency**: Deduplicate `PalettedContainer` `ThreadingDetector` and `ZeroBitStorage` in `WorldgenAccel` ([#3996](https://github.com/MarrowMC/marrow/pull/3996)), elide dead `ImposterProtoChunk` sections and intern uniform `PalettedContainer$Data` ([#4018](https://github.com/MarrowMC/marrow/pull/4018)), and add default-off dormant `SimpleBitStorage` LZ4 compression ([#4011](https://github.com/MarrowMC/marrow/pull/4011)), Ring 2 whole-chunk NVMe mmap cold spill ([#4019](https://github.com/MarrowMC/marrow/pull/4019)), and tiered light residency ([#4024](https://github.com/MarrowMC/marrow/pull/4024)). Thanks [@FloorIsGround](https://github.com/FloorIsGround).
+- **Lighting, heightmaps & saves**: Schedule `26.4.1` light updates eagerly at `POST_UPDATE` barriers ([#3984](https://github.com/MarrowMC/marrow/pull/3984); thanks [@FloorIsGround](https://github.com/FloorIsGround)). Skip redundant skylight returns to valid level-15 sources ([#3960](https://github.com/MarrowMC/marrow/pull/3960)), skip neighbor pull when queuing level-15 block emission ([#3959](https://github.com/MarrowMC/marrow/pull/3959)), skip repeated 4-bit rows in `primeHeightmapsSections` ([#3980](https://github.com/MarrowMC/marrow/pull/3980)), defer `MCD1` component delta ring allocation until first use ([#3949](https://github.com/MarrowMC/marrow/pull/3949)), and skip replacing unchanged `pack.lock.json` on world saves ([#3947](https://github.com/MarrowMC/marrow/pull/3947); thanks [@G9Pedro](https://github.com/G9Pedro)).
+
+#### Bug fixes
+
+- Track `MmapLightStore` flush state explicitly in `close` ([#4038](https://github.com/MarrowMC/marrow/pull/4038)) and release cold-spilled client chunks after `flushAndUnloadColumn` ([#4033](https://github.com/MarrowMC/marrow/pull/4033)).
+- Register `forward_presend` properties and drop out-of-range chunks before center shift ([#3989](https://github.com/MarrowMC/marrow/pull/3989)), and check per-module disable flags in `FeatureAccelState` and `NetSyncAccelState` `isActive` ([#3986](https://github.com/MarrowMC/marrow/pull/3986)).
+
+### Renderer
+
+#### Improvements
+
+- Pack opaque terrain records to `16 B/face`, defer `RenderSection` AABB creation, and skip distant slab tables ([#4021](https://github.com/MarrowMC/marrow/pull/4021)), and optimize `RenderpearlTerrainAccel` draw-list rebuilds and heap tiers for extended render distances ([#3997](https://github.com/MarrowMC/marrow/pull/3997)). Thanks [@FloorIsGround](https://github.com/FloorIsGround).
+- Skip uniform air rows in `compileSectionLoopPalette` ([#3972](https://github.com/MarrowMC/marrow/pull/3972)), reuse column neighbor readiness within one dirty extraction pass ([#3962](https://github.com/MarrowMC/marrow/pull/3962)), and walk contiguous X air runs in section visibility flood ([#3951](https://github.com/MarrowMC/marrow/pull/3951)). Thanks [@G9Pedro](https://github.com/G9Pedro).
+
+#### Bug fixes
+
+- Guard `Mc264SeamMask` against premature `EMPTY`-section and horizontal Octree-swap masking to prevent transient LOD seam holes during chunk arrival. Thanks [@FloorIsGround](https://github.com/FloorIsGround). ([#3987](https://github.com/MarrowMC/marrow/pull/3987))
+
+### CLI & Installers
+
+#### Improvements
+
+- Add opt-in `omit_failed_payload` for events and `view=screen` for state in the agent driver and `marrow mcp`. Thanks [@Sinan53x](https://github.com/Sinan53x) for [#3992](https://github.com/MarrowMC/marrow/issues/3992). ([#3994](https://github.com/MarrowMC/marrow/pull/3994))
+- Add a local-only host profile and Linux support to `marrow bench-ab` ([#3956](https://github.com/MarrowMC/marrow/pull/3956)) and retain worst-frame, `p99.9`, and hitch counts per trial ([#3982](https://github.com/MarrowMC/marrow/pull/3982)). Thanks [@G9Pedro](https://github.com/G9Pedro).
+
+#### Bug fixes
+
+- **Benchmark accuracy & resume**: Record observed accel state and label Arm M honestly ([#3983](https://github.com/MarrowMC/marrow/pull/3983)), reject timed `bench-probe` trials that hit the sample cap early ([#3976](https://github.com/MarrowMC/marrow/pull/3976)), enforce `26.4.1` chunk readiness and terrain stability ([#3974](https://github.com/MarrowMC/marrow/pull/3974)), honor `--frames` past `durationMs` and add `--duration-ms` ([#3970](https://github.com/MarrowMC/marrow/pull/3970)), pin `graphicsPreset:"custom"` and verify `26.4.1` options ([#3969](https://github.com/MarrowMC/marrow/pull/3969)), emit and verify the canonical `native_status` marker ([#3966](https://github.com/MarrowMC/marrow/pull/3966)), preserve `loaded_mod_ids` across `bench-ab` resume checkpoints ([#3964](https://github.com/MarrowMC/marrow/pull/3964)), and emit a valid JSON array for multi-cell `bench-ab --dry-run --json` ([#3954](https://github.com/MarrowMC/marrow/pull/3954)). Thanks [@G9Pedro](https://github.com/G9Pedro).
+
+### Site & Docs
+
+#### Improvements
+
+- Update `README.md`, `quickstart.md`, and `gen_registry.ts` `SEED_RUNTIME` to `v0.3.26` (Blood `0.0.26`, `host: "26.4.1+1"`, `1,045` SDK v3 opcodes, `SDK_SCHEMA_HASH = 0x0E7C79905CECE7B2`, `378` prior compatible ABI v4 hashes; all historical release pins preserved), alongside docs for the 19 new SDK v3 opcodes and Linux `bench-ab` ([#3956](https://github.com/MarrowMC/marrow/pull/3956)).
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.25...v0.3.26
+
 ## 2026-12-29 v0.3.25
 
 ### Highlights
