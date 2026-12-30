@@ -8581,6 +8581,9 @@ priv fn fuse_cex_match_pub_fn(
 }
 
 priv fn fuse_cex_scan_source(src: str, mod_id: str, pkg_name: str) -> Option<FuseContentBuilderHit> {
+    // Every name accepted by fuse_cex_builder_rank ends in _clot or starts
+    // with register_. Keep the full signature and priority checks for hits.
+    if !src.contains("_clot") && !src.contains("register_") { return .None }
     let clean: str = strip_utf8_bom(src)
     let n: u64 = clean.len()
     let mod_slug: str = sanitize_ident(mod_id)
@@ -8849,6 +8852,7 @@ priv fn fuse_cfg_schema_match_pub_fn(src: str, start: u64, file_ns: str) -> Opti
 }
 
 priv fn fuse_cfg_schema_scan_source(src: str, mod_id: str, pkg_name: str) -> Option<FuseConfigSchemaHit> {
+    if !src.contains("config_schema") { return .None }
     let clean: str = strip_utf8_bom(src)
     let n: u64 = clean.len()
     let mod_slug: str = sanitize_ident(mod_id)
@@ -15784,6 +15788,27 @@ test "cli_fuse_release_default_cross_mod_recipes_and_upstream_json" {
         }
         assert cmd_fuse(["fuse", "--opt=9", pack_dir.clone(), "-o", pjoin(base, "bad.clot")]) == 2u8
     }
+}
+
+test "cli_fuse_content_prefilter_preserves_every_exporter_family" {
+    // The fast negative path must not miss a supported mod or package alias.
+    for name in ["build_ember_mcnt_clot", "build_tools_mcnt_clot", "build_ember_companion_clot",
+                 "build_tools_companion_clot", "build_content_clot", "build_mod_clot"] {
+        let src = "namespace tools\npub fn ${name}() -> Vec<u8> { Vec.new<u8>() }"
+        let .Some(hit) = fuse_cex_scan_source(src, "ember", "tools") else { assert false; return }
+        assert hit.fn_name == name && !hit.is_registrar
+    }
+    for name in ["register_content", "register_ember_content", "register_tools_content"] {
+        let src = "namespace tools\npub fn ${name}(mut b: content.ContentPackBuilder) {}"
+        let .Some(hit) = fuse_cex_scan_source(src, "ember", "tools") else { assert false; return }
+        assert hit.fn_name == name && hit.is_registrar
+    }
+    let plain = "namespace tools\npub fn unrelated() {}"
+    assert fuse_cex_scan_source(plain, "ember", "tools").is_none()
+    assert fuse_cfg_schema_scan_source(plain, "ember", "tools").is_none()
+    let decoy = "// register_content, build_content_clot and config_schema are comments\n"
+    assert fuse_cex_scan_source(decoy, "ember", "tools").is_none()
+    assert fuse_cfg_schema_scan_source(decoy, "ember", "tools").is_none()
 }
 
 test "cli_fuse_registrar_discovery_and_missing_mcnt_warning" {
