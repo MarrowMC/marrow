@@ -8069,9 +8069,7 @@ public final class HostCoreRuntime {
             componentBridge.advanceDrainEpoch();
         }
         if (dedicatedServer) {
-            if (initialized && agentEnabled) {
-                servicePendingAssetReloads();
-            }
+            out |= pollDedicatedServerControl();
             drainNativeDiag();
             publishDiagnostics();
         } else {
@@ -8082,6 +8080,37 @@ public final class HostCoreRuntime {
         return out;
     }
 
+    /**
+     * Polls the loopback agent control server once on a dedicated server's server thread,
+     * outside any native hook dispatch. No-op on client/integrated-server runtimes (where the
+     * client thread is the sole owner of {@code pollControl}), when the agent is disabled,
+     * before init, after shutdown, or when called re-entrantly.
+     *
+     * <p>Returns any {@link HostAbi#HF_OUT_FLAGS} bits observed after polling (such as
+     * {@link HostAbi#OUT_QUIT}).
+     */
+    public int pollDedicatedServerControl() {
+        if (!dedicatedServer || !initialized || !agentEnabled || shutdownDone
+            || !backend.isBound() || isInNativeDispatch() || isInHostCall()) {
+            return 0;
+        }
+        OffHeapRegion frame = this.hostFrame;
+        if (frame == null) {
+            return 0;
+        }
+        int rc = backend.pollControl(frame.address());
+        if (rc < 0) {
+            diagRing.warn("POLL_CONTROL_FAIL", "pollControl returned " + rc);
+        }
+        syncHooksMask();
+        int frameOut = frame.getInt(HostAbi.HF_OUT_FLAGS);
+        if ((frameOut & HostAbi.OUT_QUIT) != 0) {
+            lastOutFlags |= HostAbi.OUT_QUIT;
+        }
+        servicePendingAssetReloads();
+        drainServerCommands();
+        return frameOut;
+    }
     /** Runs the start-of-frame render hook on the client/render thread. */
     public int onFrameBegin() {
         return onFrameBegin(null);

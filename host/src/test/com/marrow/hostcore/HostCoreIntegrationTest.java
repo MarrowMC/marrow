@@ -919,6 +919,39 @@ public final class HostCoreIntegrationTest {
         rtSrv.onClientTick();
         checkEq(1, bSrv.pollControlCalls.get(), "dedicated server still polls control after onHud2d");
 
+        // #4072: Dedicated server polls control on onServerTick() (even with hooksMask == 0),
+        // refreshes activeHooksMask, propagates OUT_QUIT, and never polls on integrated singleplayer
+        // or when agentEnabled is false.
+        MockBackend bDed = new MockBackend();
+        bDed.hooksMask = 0L;
+        HostCoreRuntime rtDed = new HostCoreRuntime(bDed, tmp.resolve("pc-ded-4072"), HostAbi.MC_26_4_1, true, true, true);
+        rtDed.init();
+        rtDed.onServerTick();
+        checkEq(1, bDed.pollControlCalls.get(), "i4072: dedicated onServerTick polls control even with hooksMask=0");
+        rtDed.hostFrame().putInt(HostAbi.HF_OUT_FLAGS, HostAbi.OUT_QUIT);
+        int dedOut = rtDed.onServerTick();
+        checkEq(2, bDed.pollControlCalls.get(), "i4072: dedicated onServerTick polls every tick");
+        check((dedOut & HostAbi.OUT_QUIT) != 0, "i4072: dedicated onServerTick returns OUT_QUIT");
+        check((rtDed.lastOutFlags() & HostAbi.OUT_QUIT) != 0, "i4072: dedicated lastOutFlags latches OUT_QUIT");
+        rtDed.pollDedicatedServerControl();
+        checkEq(3, bDed.pollControlCalls.get(), "i4072: pollDedicatedServerControl works directly (timeline bypass)");
+        rtDed.shutdown();
+        rtDed.pollDedicatedServerControl();
+        checkEq(3, bDed.pollControlCalls.get(), "i4072: pollDedicatedServerControl no-op after shutdown");
+
+        MockBackend bDedOff = new MockBackend();
+        bDedOff.hooksMask = HostAbi.HOOK_SERVER_TICK;
+        HostCoreRuntime rtDedOff = new HostCoreRuntime(bDedOff, tmp.resolve("pc-ded-off-4072"), HostAbi.MC_26_4_1, true, false, true);
+        rtDedOff.init();
+        rtDedOff.onServerTick();
+        checkEq(0, bDedOff.pollControlCalls.get(), "i4072: dedicated onServerTick skips pollControl when agentEnabled=false");
+        rtDedOff.shutdown();
+
+        int intBefore = b21.pollControlCalls.get();
+        rt21.onServerTick();
+        rt21.pollDedicatedServerControl();
+        checkEq(intBefore, b21.pollControlCalls.get(), "i4072: integrated server onServerTick never calls pollControl");
+
         rt17.shutdown();
         check(!rt17.isHudActive(), "shutdown clears hudActive");
         rt21.shutdown();

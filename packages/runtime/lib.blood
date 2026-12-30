@@ -6585,6 +6585,7 @@ priv fn rt_drain_deferred_exclusive_agent_ops_locked_with(ch: u64) needs { sys.S
     if do_rel && core_sl[0u64].agent.pending_reloads.len() > 0u64 {
         let _cfg_flushed: u32 = rt_flush_mod_configs(core_sl[0u64].game_dir)
         rt_drain_agent_reloads_locked(mut core_sl[0u64])
+        rt_refresh_active_hooks_mask(mut core_sl[0u64], core_sl[0u64].frame_addr)
     }
     if do_cfg {
         rt_dispatch_config_reload_with(mut core_sl[0u64])

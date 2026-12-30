@@ -698,3 +698,96 @@ test "issue_2350_agent_java_block_entities_cfg_is_host_only_and_resets_on_world_
         rt_shutdown()
     }
 }
+
+test "issue_4072_dedicated_server_poll_control_serves_state_auth_reload_and_rejects_client_only" {
+    provide { std.tasks.PoolTasks } {
+        if std.tasks.Tasks.width() < 2u64 {
+            return
+        }
+        let (f_addr, port, token): (u64, u32, str) = provide {
+            sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv,
+        } {
+            let dir: str = test_temp_subdir("agent_poll_ded_4072")
+            assert try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+            let fa: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+            let flags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_AGENT | wire.HOST_FLAG_SERVER
+            test_init_offheap_frame(fa, 0u64, 0u64, 0u64, wire.MC_26_4_1, flags)
+            rt_shutdown()
+            assert test_set_cfg(flags.to_u64(), "game_dir", dir) == 0i32
+            assert rt_init(fa, 0u64) == 0i32
+            let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+            let c: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
+            assert c.agent.ready
+            c.dev_mode = true
+            let p: u32 = c.agent.port
+            let tok: str = c.agent.token.clone()
+            rt_slot_put<RuntimeCore>(ch, move c)
+            (fa, p, move tok)
+        }
+
+        let mr_body: str = "{\"type\":\"mod_reload\",\"slot\":0}"
+        let q_body: str = "{\"type\":\"quit\"}"
+        let reqs: Vec<str> = [
+            "GET /state HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n",
+            "GET /state HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: https://evil.test\r\nAuthorization: Bearer ${token}\r\n\r\n",
+            "GET /state HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\n\r\n",
+            "GET /screenshot HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\n\r\n",
+            "GET /bindings HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\n\r\n",
+            "POST /act HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${mr_body.len()}\r\n\r\n${mr_body}",
+            "POST /act HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${token}\r\nContent-Type: application/json\r\nContent-Length: ${q_body.len()}\r\n\r\n${q_body}",
+        ]
+        let resps: Vec<str> = Vec.with_capacity<str>(reqs.len())
+        let ri: u64 = 0u64
+        while ri < reqs.len() {
+            let req_copy: str = reqs[ri].clone()
+            let (resp, _handled): (str, i32) = scope {
+                let t_cli = fork {
+                    provide { sys.SysC } {
+                        let buf: Vec<u8> = Vec.filled<u8>(65536u64, 0u8)
+                        let n: i32 = sys.SysC.msys_http_get_local(port, req_copy, mut buf.view_of_mut(), 4000u32)
+                        if n <= 0i32 {
+                            ""
+                        } else {
+                            std.text.from_utf8_lossy(buf.view_of()[0u64..n.to_u64()])
+                        }
+                    }
+                }
+                let t_srv = fork {
+                    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live } {
+                        let start: u64 = std.sys.Clock.now()
+                        let handled: i32 = 0i32
+                        while handled == 0i32 && std.sys.Clock.now() - start < 3_500_000_000u64 {
+                            // Dedicated server keeps HF_FRAME_INDEX == 0 and never runs client hooks.
+                            raw_write_u64(f_addr + wire.HF_FRAME_INDEX, 0u64)
+                            raw_write_u64(f_addr + wire.HF_WALL_TIME_NS, std.sys.Clock.now())
+                            handled = rt_poll_control(f_addr)
+                        }
+                        handled
+                    }
+                }
+                let got: str = std.tasks.Task.join_ok(move t_cli)
+                (got, std.tasks.Task.join_ok(move t_srv))
+            }
+            resps.push(move resp)
+            ri += 1u64
+        }
+
+        // 1. Auth / Origin firewall stays intact (401 / 403).
+        assert resps[0u64].starts_with("HTTP/1.1 401 ")
+        assert resps[1u64].starts_with("HTTP/1.1 403 ")
+        // 2. Authenticated GET /state answers 200 with no client hooks run.
+        assert resps[2u64].starts_with("HTTP/1.1 200 ")
+        // 3. Client-only endpoints fail cleanly instead of hanging.
+        assert resps[3u64].starts_with("HTTP/1.1 503 ") && resps[3u64].contains("gpu_unavailable")
+        assert resps[4u64].starts_with("HTTP/1.1 409 ") && resps[4u64].contains("dedicated_server")
+        // 4. POST /act mod_reload drains via rt_drain_deferred_exclusive_agent_ops and replies without hanging.
+        assert resps[5u64].starts_with("HTTP/1.1 ") && resps[5u64].contains("\"ok\":false")
+        // 5. POST /act quit replies 200 and sets OUT_QUIT in HF_OUT_FLAGS.
+        assert resps[6u64].starts_with("HTTP/1.1 200 ")
+
+        provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live } {
+            assert (raw_read_u32(f_addr + wire.HF_OUT_FLAGS) & wire.OUT_QUIT) != 0u32
+            rt_shutdown()
+        }
+    }
+}

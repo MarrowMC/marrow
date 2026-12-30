@@ -16849,10 +16849,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.worldQuery.onServerTickBefore(srv);
             ad.timelineSidecar.onServerTick(srv, ad.runtime, ad.timelineHooks);
         }
+        int srvOut = 0;
         if (ad.timelineSidecar.isJobActive() || ad.timelineSidecar.isFlushPending()) {
             ad.runtime.drainServerCommands();
+            if (ad.runtime.isDedicatedServer()) {
+                srvOut = ad.runtime.pollDedicatedServerControl();
+            }
         } else {
-            ad.runtime.onServerTick(srv);
+            srvOut = ad.runtime.onServerTick(srv);
         }
         if (ad.runtime.isInitialized()) {
             if (!ad.deferredChunkGen.isEmpty()) {
@@ -16900,6 +16904,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 Mc264PlayerTrace.onServerTick(srv, ad.runtime);
                 ad.runtime.flushPendingAgentDriverPlayerResults();
             }
+        }
+        if (srv != null && ad.runtime.isDedicatedServer()
+            && ((srvOut | ad.runtime.lastOutFlags()) & HostAbi.OUT_QUIT) != 0) {
+            srv.halt(false);
         }
     }
 
