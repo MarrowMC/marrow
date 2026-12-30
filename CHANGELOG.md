@@ -2,6 +2,67 @@
 
 What changed in Marrow, newest first.
 
+## 2026-12-30 v0.3.28
+
+### Highlights
+
+- **Blood `0.0.28` Toolchain**: Marrow now builds and ships on Blood `0.0.28` (`#905363dd`, store vintage `#b6a0044a`, `CACHE_FORMAT` `47` / `f47/` unchanged) with zero compatibility source edits across all 68 workspace packages. `marrow doctor` now checks for Blood `0.0.28+`. ([#4091](https://github.com/MarrowMC/marrow/pull/4091))
+- **Visible Mod Traps and Immediate Stranded-State Quarantine (`BMP1`)**: Mod traps are now logged to `logs/latest.log` instead of staying hidden, and a mod that traps while holding a `marrow.state_claim` lease is quarantined on the first trap instead of leaving its state permanently busy. Callers and tests must use `marrow.state_try_claim` / `state_release` instead of raw `std.hot.try_box_claim` on `marrow.state_claim`-managed handles, and re-fuse `.bmod`s for `BMP1`. ([#4089](https://github.com/MarrowMC/marrow/pull/4089))
+- **Custom Baked Block Quads (`Gpu.set_block_quads`) and `.ClientProtocol`**: Client mods can now push custom per-position `BlockQuad` snapshots (up to `256` quads per block, baked lock-free into chunk sections) with `Gpu.set_block_quads` (`1,055` SDK v3 opcodes, `388` prior ABI v4 hashes still compatible), and observe eight vanilla client block-action, item-use, hotbar, and block-acknowledgement events through the read-only `.ClientProtocol` extended hook (`EXT_HOOK_COUNT = 47`). ([#4102](https://github.com/MarrowMC/marrow/pull/4102), [#4081](https://github.com/MarrowMC/marrow/pull/4081))
+- **Richer Blocks, Connected Textures, and Crafting**: Declare shared block shapes (`MBSA`) and held-item-only block outlines (`MBHO`, `39` total `MEXT` tags), pack all 47 `marrow_ctm` connected-texture cases into a base sprite plus one 2x2 `"mode": "quarters"` sheet, compute stateful crafting remainders (`MITX_FLAG_DYNAMIC_CRAFT_REMAINDER` / `CRAFT_KIND_REMAINDER`), and author untrimmed, non-mirrored `marrow:crafting_shaped_exact` recipes anchored at `(0, 0)`. ([#4085](https://github.com/MarrowMC/marrow/pull/4085), [#4086](https://github.com/MarrowMC/marrow/pull/4086), [#4093](https://github.com/MarrowMC/marrow/pull/4093), [#4090](https://github.com/MarrowMC/marrow/pull/4090), [#4095](https://github.com/MarrowMC/marrow/pull/4095))
+- **`FoodData` Hooks Fix and Headless `--max-fps`**: All four registered `FoodData` hooks now apply properly in Minecraft `26.4.1`, and headless runs now default `maxFps` to `120` (instead of unlimited `260`) with a new `marrow mc-driver --max-fps <10..260>` flag. ([#4101](https://github.com/MarrowMC/marrow/pull/4101), [#4098](https://github.com/MarrowMC/marrow/pull/4098))
+
+### Core & Runtime
+
+#### Improvements
+
+- Upgrade the pinned Blood toolchain from `0.0.27` to `0.0.28` (`#905363dd`, store vintage `#b6a0044a`, `CACHE_FORMAT` `47` / `f47/` unchanged) across CI, release, and site workflows, `marrow doctor`, templates, and docs, while preserving all historical release Blood pins (`0.3.27` stays on `0.0.27`, `0.3.23..0.3.26` stay on `0.0.26`). ([#4091](https://github.com/MarrowMC/marrow/pull/4091))
+- Add declarative `MEXT`/`MBSA` v1 shared block shapes (38th `MEXT` tag) ([#4085](https://github.com/MarrowMC/marrow/pull/4085)) and `MEXT`/`MBHO` v1 held-item block outlines (39th `MEXT` tag, `ContentPackBuilder.set_block_held_outline`) so blocks can show an alternate outline only when a player holds an item matching an `item_tag` in the main hand ([#4086](https://github.com/MarrowMC/marrow/pull/4086)). Thanks [@OneNoted](https://github.com/OneNoted).
+
+#### Bug fixes
+
+- Log mod traps (including traps 1 and 2 and repeated `MOD_QUARANTINED` diagnostics across mods) to `logs/latest.log`, and immediately quarantine a mod on its first trap when it strands a `marrow.state_claim` lease using `BMP1` `StateGuard`. **Migration note:** callers and tests must use `marrow.state_try_claim` and `state_release` instead of raw `std.hot.try_box_claim` on `marrow.state_claim`-managed handles, and re-fuse `.bmod`s for `BMP1`. Thanks [@OneNoted](https://github.com/OneNoted) for [#4087](https://github.com/MarrowMC/marrow/issues/4087). ([#4089](https://github.com/MarrowMC/marrow/pull/4089))
+
+### SDK
+
+#### Improvements
+
+- **Custom block quads**: Add client-only `Gpu.set_block_quads(dim, x, y, z, quads, flags) -> u32` (`BlockQuad`, bounded to `256` quads/pos, `16,384` pos / `131,072` quads per slot, `32,768` pos / `262,144` quads globally) with per-slot ownership isolation, automatic re-bake on model reload, cleanup on chunk unload/disable/reload/quarantine, and `SimHost` parity. Thanks [@dab-ac](https://github.com/dab-ac) for [#4100](https://github.com/MarrowMC/marrow/issues/4100). ([#4102](https://github.com/MarrowMC/marrow/pull/4102))
+- **Client protocol hook**: Add the read-only, non-cancellable, local-only `.ClientProtocol` extended hook (`EXT_HOOK_COUNT = 47`, `MPX1` 32-byte mailbox record) to observe eight vanilla client block-action, item-use, hotbar, and block-acknowledgement events and correlate them with `WorldRead.block_acks()`. Thanks [@aksnnn](https://github.com/aksnnn). ([#4081](https://github.com/MarrowMC/marrow/pull/4081))
+- **Dynamic crafting remainders**: Add `MITX_FLAG_DYNAMIC_CRAFT_REMAINDER` and `CRAFT_KIND_REMAINDER` so mods can compute stateful crafting remainders on the server thread via `.CraftEval` (including an explicit empty `WorldWrite.set_craft_output` to leave nothing, distinct from keeping the static remainder). Thanks [@OneNoted](https://github.com/OneNoted) for [#4088](https://github.com/MarrowMC/marrow/issues/4088). ([#4090](https://github.com/MarrowMC/marrow/pull/4090))
+- **Schema compatibility**: SDK v3 advances from `1,054` to `1,055` opcodes (`SDK_SCHEMA_HASH = 0x8F404B6796D99DF1`, `ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3` unchanged), keeping `388` prior ABI v4 schema hashes compatible (`389` total, including `v0.3.27` `0xE96ABDA453490C51`).
+
+### Host
+
+#### Improvements
+
+- Add the `marrow:crafting_shaped_exact` recipe serializer for Minecraft `26.4.1`, preserving empty outer rows and columns, disabling horizontal mirroring, anchoring patterns and recipe-book auto-fill at `(0, 0)`, and using a position-aware `CrafterBlock` cache when any exact recipe is loaded. Thanks [@OneNoted](https://github.com/OneNoted) for [#4094](https://github.com/MarrowMC/marrow/issues/4094). ([#4095](https://github.com/MarrowMC/marrow/pull/4095))
+
+#### Bug fixes
+
+- Apply all four registered `FoodData` hooks (`clampFoodAdd`, `filterNeedsFood`, `onFoodDataTick`, and `allowNaturalHungerHeal`) in `Mc264Hooks.patchClass` before returning from the custom `FoodData` patch so per-player food limits and natural-healing toggles take effect. Thanks [@dab-ac](https://github.com/dab-ac) for [#4099](https://github.com/MarrowMC/marrow/issues/4099). ([#4101](https://github.com/MarrowMC/marrow/pull/4101))
+
+### Renderer
+
+#### Improvements
+
+- Add `"mode": "quarters"` to `marrow:connected` (`assets/<ns>/marrow_ctm/*.json`) so mods can cover all 47 connected-texture cases from the base sprite plus a single 2x2 tile sheet (including animated strips with `.mcmeta`). Thanks [@OneNoted](https://github.com/OneNoted) for [#4092](https://github.com/MarrowMC/marrow/issues/4092). ([#4093](https://github.com/MarrowMC/marrow/pull/4093))
+
+### CLI & Installers
+
+#### Improvements
+
+- Change `launcher.OptionsConfig.silent_headless()` from `maxFps:260` (unlimited) to `maxFps:120` (matching vanilla `26.4.1`) and add `marrow mc-driver --max-fps <10..260>`. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4097](https://github.com/MarrowMC/marrow/issues/4097). ([#4098](https://github.com/MarrowMC/marrow/pull/4098))
+
+### Site & Docs
+
+#### Improvements
+
+- Sync the `20` allowed SPDX license identifiers with `MarrowMC/registry#313` (adding `MIT AND Apache-2.0`, `MIT AND LGPL-3.0-only`, and `MIT AND LGPL-3.0-or-later`, plus matching aliases). ([#4096](https://github.com/MarrowMC/marrow/pull/4096))
+- Update `README.md`, `quickstart.md`, and `gen_registry.ts` `SEED_RUNTIME` to `v0.3.28` (Blood `0.0.28`, `host: "26.4.1+1"`, `1,055` SDK v3 opcodes, `SDK_SCHEMA_HASH = 0x8F404B6796D99DF1`, `388` prior compatible ABI v4 hashes; all 26 historical release pins preserved), alongside docs for Blood `0.0.28` ([#4091](https://github.com/MarrowMC/marrow/pull/4091)), `Gpu.set_block_quads`, `MBSA`/`MBHO`, `marrow:crafting_shaped_exact`, dynamic crafting remainders, and `mc-driver --max-fps`.
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.27...v0.3.28
+
 ## 2026-12-30 v0.3.27
 
 ### Highlights
