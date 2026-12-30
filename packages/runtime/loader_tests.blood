@@ -737,7 +737,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 1049u32
+        assert total_ops == 1050u32
         let adm_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_ADMIN)
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_START) == adm_bit
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_STATUS) == adm_bit
@@ -1059,7 +1059,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_STREAM_INFO) == abi_vtable.SVC_BIT_GPU
         assert required_cap_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_UPLOAD_R8) == abi_vtable.SVC_BIT_GPU
         assert required_cap_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_TEX_WRITE_R8) == abi_vtable.SVC_BIT_GPU
-        assert required_cap_for_op(abi_vtable.SVC_GPU, 0x0681u32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_RETARGET_BREAKING_OVERLAY) == abi_vtable.SVC_BIT_GPU
+        assert required_cap_for_op(abi_vtable.SVC_GPU, 0x0682u32) == 0u64
 
         // Contiguous WorldRead opcodes through OP_WR_BLOCK_PLACEMENT_STATE (0x075A) and bounds check at 0x075B.
         let wr_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_WORLD_READ)

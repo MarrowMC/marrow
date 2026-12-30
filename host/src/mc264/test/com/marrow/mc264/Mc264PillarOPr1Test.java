@@ -1220,6 +1220,123 @@ public final class Mc264PillarOPr1Test {
             Mc264ServerPolicy.encodeSunAngleResp(dsaOut, true, Float.NaN);
             checkEq(0, dsaOut[0], "i4057: NaN -> None");
 
+            // #4055: Mc264BreakingRedirect framing, ownership, two-breaker redirect, expiry, cancel, caps, and cleanup.
+            {
+                Mc264BreakingRedirect.reset();
+                byte[] rOut = new byte[1];
+                byte[] rIn = new byte[com.marrow.hostcore.ClientVfxCodec.RETARGET_BREAKING_OVERLAY_SYNC_BYTES];
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264BreakingRedirect.syncRetarget(null, new byte[39], 39, rOut, 1), "i4055: short req");
+                checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                    Mc264BreakingRedirect.syncRetarget(null, rIn, 40, rOut, 0), "i4055: small out");
+                HostCallCodec.putLe32(rIn, 0, 1024);
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264BreakingRedirect.syncRetarget(null, rIn, 40, rOut, 1), "i4055: bad slot");
+                HostCallCodec.putLe32(rIn, 0, 1);
+                rOut[0] = 9;
+                checkEq(1, Mc264BreakingRedirect.syncRetarget(null, rIn, 40, rOut, 1), "i4055: null mc rc=1");
+                checkEq(0, rOut[0], "i4055: null mc -> false");
+
+                long modH = com.marrow.hostcore.Xxh64.hash("dyson_demo");
+                check(Mc264BreakingRedirect.isNamespaceOwned("dyson_demo", modH), "i4055: own ns");
+                check(!Mc264BreakingRedirect.isNamespaceOwned("minecraft", com.marrow.hostcore.Xxh64.hash("minecraft")), "i4055: reject vanilla");
+                check(!Mc264BreakingRedirect.isNamespaceOwned("other_mod", modH), "i4055: reject other ns");
+                check(!Mc264BreakingRedirect.isNamespaceOwned("", modH), "i4055: reject empty ns");
+                check(!Mc264BreakingRedirect.isNamespaceOwned("dyson_demo", 0L), "i4055: reject zero hash");
+
+                // Verify clearSlot/onWorldSwap stay safe on slim CP without Minecraft/netty-codec.
+                Mc264ClientParticles.clearSlot(3);
+                Mc264BreakingRedirect.onWorldSwap();
+                check(!Mc264BreakingRedirect.hasAny(), "i4055: slim empty");
+                // BlockPos -> Vec3i.<clinit> needs netty-codec (absent from CI's slim 18-JAR compile-only CP).
+                if (hasBootstrapRuntimeDeps()) {
+                var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();
+                long srcA = net.minecraft.core.BlockPos.asLong(10, 64, 10);
+                long srcB = net.minecraft.core.BlockPos.asLong(11, 64, 10);
+                long dst = net.minecraft.core.BlockPos.asLong(10, 64, 11);
+                long other = net.minecraft.core.BlockPos.asLong(20, 64, 20);
+                var p7 = new net.minecraft.server.level.BlockDestructionProgress(7, net.minecraft.core.BlockPos.of(srcA));
+                p7.setProgress(2);
+                p7.updateTick(100L);
+                var p9 = new net.minecraft.server.level.BlockDestructionProgress(9, net.minecraft.core.BlockPos.of(srcB));
+                p9.setProgress(5);
+                p9.updateTick(100L);
+                map.computeIfAbsent(srcA, k -> new java.util.TreeSet<>()).add(p7);
+                map.computeIfAbsent(srcB, k -> new java.util.TreeSet<>()).add(p9);
+
+                // Reject mismatched source and expired entry (> 400 ticks).
+                check(Mc264BreakingRedirect.planRetarget(map, 100L, 1, modH, 7, other, dst) == null, "i4055: mismatch src");
+                check(Mc264BreakingRedirect.planRetarget(map, 501L, 1, modH, 7, srcA, dst) == null, "i4055: expired src");
+                check(!Mc264BreakingRedirect.hasAny(), "i4055: still empty after rejects");
+
+                // Redirect two breakers (7 and 9) to the same controller dst.
+                var m7 = Mc264BreakingRedirect.planRetarget(map, 120L, 1, modH, 7, srcA, dst);
+                map.remove(srcA);
+                var d7 = new net.minecraft.server.level.BlockDestructionProgress(7, net.minecraft.core.BlockPos.of(dst));
+                d7.setProgress(2);
+                d7.updateTick(100L);
+                var dstSet = map.computeIfAbsent(dst, k -> new java.util.TreeSet<>());
+                dstSet.add(d7);
+                var m9 = Mc264BreakingRedirect.planRetarget(map, 120L, 1, modH, 9, srcB, dst);
+                map.remove(srcB);
+                var d9 = new net.minecraft.server.level.BlockDestructionProgress(9, net.minecraft.core.BlockPos.of(dst));
+                d9.setProgress(5);
+                d9.updateTick(100L);
+                dstSet.add(d9);
+                check(m7 == p7 && m9 == p9 && Mc264BreakingRedirect.activeCount() == 2, "i4055: two breakers planned");
+
+                // Cross-slot hijack rejected; same-slot idempotent re-call returns d7 with orig tick.
+                check(Mc264BreakingRedirect.planRetarget(map, 130L, 2, modH, 7, srcA, dst) == null, "i4055: cross-slot rejected");
+                check(Mc264BreakingRedirect.planRetarget(map, 130L, 1, modH, 7, srcA, dst) == d7, "i4055: idempotent");
+
+                // Incoming stage update on srcA matches; cancel on 9 clears only 9; new target on 7 clears 7.
+                check(Mc264BreakingRedirect.matchIncoming(map, 130L, 7, srcA, 4) != null, "i4055: stage update matches");
+                check(Mc264BreakingRedirect.matchIncoming(map, 130L, 9, srcB, -1) == null, "i4055: cancel clears 9");
+                checkEq(1, Mc264BreakingRedirect.activeCount(), "i4055: 7 remains after 9 cancel");
+                check(Mc264BreakingRedirect.matchIncoming(map, 130L, 7, other, 1) == null, "i4055: new target clears 7");
+                check(!Mc264BreakingRedirect.hasAny(), "i4055: empty after both cleared");
+
+                // Expired redirect does not hijack a fresh mining session.
+                map.clear();
+                map.computeIfAbsent(srcA, k -> new java.util.TreeSet<>()).add(p7);
+                check(Mc264BreakingRedirect.planRetarget(map, 100L, 1, modH, 7, srcA, dst) == p7, "i4055: re-plan 7");
+                map.clear();
+                map.computeIfAbsent(dst, k -> new java.util.TreeSet<>()).add(d7);
+                check(Mc264BreakingRedirect.matchIncoming(map, 501L, 7, srcA, 0) == null, "i4055: expired cleared on incoming");
+                check(!Mc264BreakingRedirect.hasAny(), "i4055: empty after expiry");
+
+                // Per-slot cap (64) and clearSlot isolation + onWorldSwap reset.
+                map.clear();
+                for (int i = 0; i < 65; i++) {
+                    long sp = net.minecraft.core.BlockPos.asLong(100 + i, 64, 0);
+                    var pi = new net.minecraft.server.level.BlockDestructionProgress(1000 + i, net.minecraft.core.BlockPos.of(sp));
+                    pi.setProgress(1);
+                    pi.updateTick(100L);
+                    map.computeIfAbsent(sp, k -> new java.util.TreeSet<>()).add(pi);
+                    var res = Mc264BreakingRedirect.planRetarget(map, 100L, 3, modH, 1000 + i, sp, dst);
+                    if (i < 64) {
+                        check(res == pi, "i4055: cap accept " + i);
+                        var di = new net.minecraft.server.level.BlockDestructionProgress(1000 + i, net.minecraft.core.BlockPos.of(dst));
+                        di.setProgress(1);
+                        di.updateTick(100L);
+                        map.computeIfAbsent(dst, k -> new java.util.TreeSet<>()).add(di);
+                    } else {
+                        check(res == null, "i4055: cap reject 65th");
+                    }
+                }
+                long sp4 = net.minecraft.core.BlockPos.asLong(300, 64, 0);
+                var p4 = new net.minecraft.server.level.BlockDestructionProgress(2000, net.minecraft.core.BlockPos.of(sp4));
+                p4.setProgress(3);
+                p4.updateTick(100L);
+                map.computeIfAbsent(sp4, k -> new java.util.TreeSet<>()).add(p4);
+                check(Mc264BreakingRedirect.planRetarget(map, 100L, 4, modH, 2000, sp4, dst) == p4, "i4055: slot 4 independent");
+                Mc264ClientParticles.clearSlot(3);
+                checkEq(1, Mc264BreakingRedirect.activeCount(), "i4055: clearSlot(3) keeps slot 4");
+                Mc264BreakingRedirect.onWorldSwap();
+                check(!Mc264BreakingRedirect.hasAny(), "i4055: onWorldSwap clears all");
+                }
+            }
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

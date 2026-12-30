@@ -4536,3 +4536,51 @@ test "issue_4057_world_read_dimension_sun_angle_codec_and_sim" {
     sim_clear_dimension_sun_angles(s)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4055_gpu_retarget_breaking_overlay_codec_and_sim" {
+    assert OP_GPU_RETARGET_BREAKING_OVERLAY == 0x0681u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let req: [u8; 28] = [0u8; 28]
+    assert encode_retarget_breaking_overlay_req(mut req, 7i32, 10i32, 64i32, 10i32, 10i32, 64i32, 11i32)
+    assert wire.get_i32_le(req, 0u64) == 7i32
+    assert wire.get_i32_le(req, 24u64) == 11i32
+    assert !encode_retarget_breaking_overlay_req(mut req[0u64..27u64], 7i32, 0i32, 0i32, 0i32, 0i32, 0i32, 1i32)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+    sim_set_breaking_overlay(s, 7i32, 10i32, 64i32, 10i32, 2i32)
+    sim_set_breaking_overlay(s, 9i32, 11i32, 64i32, 10i32, 5i32)
+    provide { SimHost(s) } {
+        // Mismatched source and missing breaker are rejected.
+        assert !Gpu.retarget_breaking_overlay(7i32, 99i32, 64i32, 10i32, 10i32, 64i32, 11i32)
+        assert !Gpu.retarget_breaking_overlay(42i32, 10i32, 64i32, 10i32, 10i32, 64i32, 11i32)
+        // Two independent breakers on different children retarget to the same controller.
+        assert Gpu.retarget_breaking_overlay(7i32, 10i32, 64i32, 10i32, 10i32, 64i32, 11i32)
+        assert Gpu.retarget_breaking_overlay(9i32, 11i32, 64i32, 10i32, 10i32, 64i32, 11i32)
+        // Idempotent re-call for already-redirected breaker succeeds.
+        assert Gpu.retarget_breaking_overlay(7i32, 10i32, 64i32, 10i32, 10i32, 64i32, 11i32)
+        assert sim_breaking_redirects(s).len() == 2u64
+        // Subsequent stage update on child A follows controller.
+        sim_set_breaking_overlay(s, 7i32, 10i32, 64i32, 10i32, 6i32)
+        let out: [BreakOverlay; 4] = [BreakOverlay { breaker_id: 0i32, x: 0i32, y: 0i32, z: 0i32, stage: 0u8 }; 4]
+        let .Some(cnt) = WorldRead.breaking_overlays(mut out) else { assert false; return }
+        assert cnt.written == 2u32
+        assert out[0u64] == BreakOverlay { breaker_id: 7i32, x: 10i32, y: 64i32, z: 11i32, stage: 6u8 }
+        assert out[1u64] == BreakOverlay { breaker_id: 9i32, x: 10i32, y: 64i32, z: 11i32, stage: 5u8 }
+        // Cancel breaker 9; breaker 7 stays at controller.
+        sim_set_breaking_overlay(s, 9i32, 11i32, 64i32, 10i32, -1i32)
+        assert sim_breaking_redirects(s).len() == 1u64
+        // Explicit dst == src restores breaker 7 to child A.
+        assert Gpu.retarget_breaking_overlay(7i32, 10i32, 64i32, 10i32, 10i32, 64i32, 10i32)
+        assert sim_breaking_redirects(s).len() == 0u64
+        let .Some(cnt2) = WorldRead.breaking_overlays(mut out) else { assert false; return }
+        assert cnt2.written == 1u32
+        assert out[0u64] == BreakOverlay { breaker_id: 7i32, x: 10i32, y: 64i32, z: 10i32, stage: 6u8 }
+        // Server domain is denied.
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert !Gpu.retarget_breaking_overlay(7i32, 10i32, 64i32, 10i32, 10i32, 64i32, 11i32)
+    }
+    sim_clear_breaking_overlays(s)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

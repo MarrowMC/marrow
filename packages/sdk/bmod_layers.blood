@@ -6499,6 +6499,12 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_BLOCKS_HIDDEN, buf.view_of(), mut out)
         if rc < 4i32 { 0u32 } else { wire.get_u32_le(out, 0u64) }
     }
+    fn retarget_breaking_overlay(breaker_id: i32, src_x: i32, src_y: i32, src_z: i32, dst_x: i32, dst_y: i32, dst_z: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
+        let req: [u8; 28] = [0u8; 28]
+        let _ = encode_retarget_breaking_overlay_req(mut req, breaker_id, src_x, src_y, src_z, dst_x, dst_y, dst_z)
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_RETARGET_BREAKING_OVERLAY, req)
+    }
     fn set_entity_invisible_overrides(entities: [ai.EntityId], invisible: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || entities.len() > ENTITY_INVISIBLE_MAX_PER_SLOT { return false }
         let req: [u8; 2056] = [0u8; 2056]

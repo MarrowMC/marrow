@@ -13501,6 +13501,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_SET_BLOCKS_HIDDEN {
         return rt_dispatch_gpu_blocks_hidden_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_RETARGET_BREAKING_OVERLAY {
+        return rt_dispatch_gpu_retarget_breaking_overlay_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_SET_ENTITY_INVISIBLE_OVERRIDES {
         return rt_dispatch_gpu_entity_invisible_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }

@@ -12326,8 +12326,8 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CHUNK_MAP, true), "server targets ChunkMap");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_LEVEL, false), "client targets ClientLevel");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CLIENT_LEVEL, true), "dedicated server skips ClientLevel");
-        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_LEVEL, false, false, false).size() == 19,
-            "ClientLevel has 19 client hooks (incl. block-ack prediction, mimic particle, particle-filter, animated-block watch, explosion-scope, weather, held-item tint prune, and sky-override hooks)");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_LEVEL, false, false, false).size() == 20,
+            "ClientLevel has 20 client hooks (incl. breaking-overlay retarget, block-ack prediction, mimic particle, particle-filter, animated-block watch, explosion-scope, weather, held-item tint prune, and sky-override hooks)");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CLIENT_LEVEL, true, false, false).isEmpty(),
             "dedicated server has 0 ClientLevel hooks");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_WEATHER_EFFECT_RENDERER, false, false, false).size() == 5,
@@ -15603,6 +15603,10 @@ public final class Mc264HooksTest {
                     "(ILnet/minecraft/world/entity/Entity$RemovalReason;)V")
                     .contains(Mc264Hooks.HELD_ITEM_TINT + ".onEntityRemoved"),
                 "patched 26.4.1 ClientLevel.removeEntity calls Mc264HeldItemTint.onEntityRemoved");
+            check(methodInvokes(patched, "destroyBlockProgress",
+                    "(ILnet/minecraft/core/BlockPos;I)V")
+                    .contains(Mc264Hooks.CLIENT_PARTICLES + ".onDestroyBlockProgress"),
+                "patched 26.4.1 ClientLevel.destroyBlockProgress calls Mc264ClientParticles.onDestroyBlockProgress");
             java.util.List<String> ackOrder = new java.util.ArrayList<>();
             for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
                 if ("handleBlockChangedAck".equals(mm.methodName().stringValue())

@@ -5074,6 +5074,30 @@ pub shareable service Gpu {
     /// handoff). Cleared on slot disable, reload, unload, quarantine, pack swap, world change,
     /// disconnect, client close, and uninstall. Client-only (`0` / `SVC_ERR_DENIED` on server).
     fn set_blocks_hidden(dim: i32, coords: [i32], hidden: bool) -> u32
+    /// Retargets an existing, unexpired client-side block-breaking crack overlay for `breaker_id`
+    /// from `(src_x, src_y, src_z)` to `(dst_x, dst_y, dst_z)` on the viewing client only (for
+    /// example, moving a crack on an invisible multiblock child to its controller).
+    ///
+    /// Both positions must be inside build height, already loaded in the active `ClientLevel` (no
+    /// forced chunk loads), and hold Marrow blocks whose registry namespace matches the calling
+    /// mod's `mod_id`. Preserves `breaker_id`, `stage` (`0..=9`), and the original expiry tick
+    /// (`400` game ticks), and forwards subsequent stage updates on `src` to `dst` without sending
+    /// server packets or changing server mining state. Clears automatically on cancel, completion,
+    /// new target, expiry, chunk unload, block-ownership change, slot unload/reload/quarantine,
+    /// world change, or disconnect. Pass `dst == src` to clear an existing redirect owned by the
+    /// calling slot and restore the overlay to `src`. Bounded to
+    /// `RETARGET_BREAKING_OVERLAY_MAX_PER_SLOT` (`64`) per slot and
+    /// `RETARGET_BREAKING_OVERLAY_MAX_TOTAL` (`256`) total. Returns `false` if rejected.
+    /// Client-only (`false` / `SVC_ERR_DENIED` on server).
+    fn retarget_breaking_overlay(
+        breaker_id: i32,
+        src_x: i32,
+        src_y: i32,
+        src_z: i32,
+        dst_x: i32,
+        dst_y: i32,
+        dst_z: i32,
+    ) -> bool
     /// Replaces the calling mod slot's client-side force-invisible (`invisible == true`) or
     /// force-visible (`invisible == false`) entity render override set (max
     /// `ENTITY_INVISIBLE_MAX_PER_SLOT = 256` IDs per set; empty slice clears that set; null IDs

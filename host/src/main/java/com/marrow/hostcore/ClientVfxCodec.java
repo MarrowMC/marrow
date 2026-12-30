@@ -168,6 +168,14 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_WORLD_ENTITY_DRAW_EX = 459;
     /** Batch-query up to {@link #HEIGHTMAP_Y_BATCH_MAX} loaded-chunk heightmap Y values ({@code WorldRead.heightmap_y_batch}, common). */
     public static final int SYNC_OP_HEIGHTMAP_Y_BATCH = 460;
+    /** Client-only: retarget an existing mining-crack overlay to a mod-owned controller ({@code 40 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_RETARGET_BREAKING_OVERLAY = 461;
+    /** Fixed request byte size for {@link #SYNC_OP_RETARGET_BREAKING_OVERLAY}. */
+    public static final int RETARGET_BREAKING_OVERLAY_SYNC_BYTES = 40;
+    /** Maximum active {@link #SYNC_OP_RETARGET_BREAKING_OVERLAY} redirects owned by one mod slot. */
+    public static final int RETARGET_BREAKING_OVERLAY_MAX_PER_SLOT = 64;
+    /** Maximum active {@link #SYNC_OP_RETARGET_BREAKING_OVERLAY} redirects across all mod slots. */
+    public static final int RETARGET_BREAKING_OVERLAY_MAX_TOTAL = 256;
     /** Fixed byte size of a {@link #SYNC_OP_SET_LIGHTMAP_NIGHT_VISION} request ({@code slot: u32, intensity: f32, rgb: u32}). */
     public static final int SET_LIGHTMAP_NIGHT_VISION_SYNC_BYTES = 12;
     /** Sentinel {@code intensity} clearing a slot's lightmap night-vision override (any finite {@code < 0} clears). */
@@ -487,7 +495,8 @@ public final class ClientVfxCodec {
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_SPAWN_CLIENT_PARTICLE && op <= SYNC_OP_SET_CLIENT_PARTICLE_WIND)
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
-            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_WORLD_ENTITY_DRAW_EX);
+            || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_WORLD_ENTITY_DRAW_EX)
+            || op == SYNC_OP_RETARGET_BREAKING_OVERLAY;
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

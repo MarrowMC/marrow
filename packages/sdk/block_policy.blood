@@ -400,6 +400,8 @@ pub struct SimBlockPolicyState {
     pub next_damage_stack_result: Option<StackDamageResult>
     /// Simulated solar angles `(dim, deg)` in `[0, 360)` for `WorldRead.dimension_sun_angle`.
     pub dimension_sun_angles: Vec<(i32, f32)>
+    /// Active simulated client breaking-overlay redirects for `Gpu.retarget_breaking_overlay`.
+    pub breaking_redirects: Vec<SimBreakRedirect>
     /// Active simulated non-bed sleepers started by `WorldWrite.player_sleep_at` in `SimHost`.
     pub custom_sleepers: Vec<SimCustomSleeper>
     /// Optional programmed next `SLEEP_RESULT_*` for `WorldWrite.player_sleep_at` (consumed once).
@@ -865,6 +867,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         damage_stack_calls: Vec.new<SimDamageStackCall>(),
         next_damage_stack_result: .None,
         dimension_sun_angles: Vec.new<(i32, f32)>(),
+        breaking_redirects: Vec.new<SimBreakRedirect>(),
         custom_sleepers: Vec.new<SimCustomSleeper>(),
         next_player_sleep_result: .None,
         weapon_ammo_rules: Vec.new<SimWeaponAmmoRule>(),
@@ -10016,6 +10019,24 @@ pub fn sim_set_breaking_overlay(
 ) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         let remove: bool = stage < 0i32 || stage > 9i32
+        let tx: i32 = x
+        let ty: i32 = y
+        let tz: i32 = z
+        let ri: u64 = 0u64
+        while ri < st.block_policy.breaking_redirects.len() {
+            let r: SimBreakRedirect = st.block_policy.breaking_redirects[ri]
+            if r.breaker_id == breaker_id {
+                if remove || r.src_x != x || r.src_y != y || r.src_z != z {
+                    try { let _ = st.block_policy.breaking_redirects.swap_remove(ri)? } catch { std.NotFound { .. } => {} }
+                } else {
+                    tx = r.dst_x
+                    ty = r.dst_y
+                    tz = r.dst_z
+                }
+                break
+            }
+            ri += 1u64
+        }
         let i: u64 = 0u64
         while i < st.block_policy.breaking_overlays.len() {
             if st.block_policy.breaking_overlays[i].breaker_id == breaker_id {
@@ -10027,7 +10048,7 @@ pub fn sim_set_breaking_overlay(
                     }
                 } else {
                     st.block_policy.breaking_overlays[i] = BreakOverlay {
-                        breaker_id, x, y, z, stage: stage.to_u8(),
+                        breaker_id, x: tx, y: ty, z: tz, stage: stage.to_u8(),
                     }
                 }
                 return
@@ -10046,6 +10067,7 @@ pub fn sim_set_breaking_overlay(
 pub fn sim_clear_breaking_overlays(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.block_policy.breaking_overlays.clear()
+        st.block_policy.breaking_redirects.clear()
     })
 }
 
@@ -11707,4 +11729,186 @@ pub fn sim_dimension_sun_angle_locked(st: SimState, dim: i32) -> Option<f32> {
         i += 1u64
     }
     .None
+}
+
+// ---------------------------------------------------------------------------
+// Gpu.retarget_breaking_overlay (#4055)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian vtable request size for `OP_GPU_RETARGET_BREAKING_OVERLAY` (`28` bytes: `breaker_id, src_x/y/z, dst_x/y/z: i32`).
+pub const RETARGET_BREAKING_OVERLAY_REQ_WIRE_BYTES: u64 = 28u64
+/// Fixed little-endian host sync request size for `SYNC_OP_RETARGET_BREAKING_OVERLAY` (`40` bytes: `slot: u32, mod_id_hash: u64, breaker_id, src_x/y/z, dst_x/y/z: i32`).
+pub const RETARGET_BREAKING_OVERLAY_SYNC_WIRE_BYTES: u64 = 40u64
+/// Maximum active `Gpu.retarget_breaking_overlay` redirects owned by one mod slot (`64`).
+pub const RETARGET_BREAKING_OVERLAY_MAX_PER_SLOT: u64 = 64u64
+/// Maximum active `Gpu.retarget_breaking_overlay` redirects across all mod slots (`256`).
+pub const RETARGET_BREAKING_OVERLAY_MAX_TOTAL: u64 = 256u64
+
+/// One active simulated `Gpu.retarget_breaking_overlay` redirect in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimBreakRedirect {
+    /// Owning mod slot.
+    pub slot: u32
+    /// Breaker entity/overlay ID.
+    pub breaker_id: i32
+    /// Expected source block X.
+    pub src_x: i32
+    /// Expected source block Y.
+    pub src_y: i32
+    /// Expected source block Z.
+    pub src_z: i32
+    /// Destination controller block X.
+    pub dst_x: i32
+    /// Destination controller block Y.
+    pub dst_y: i32
+    /// Destination controller block Z.
+    pub dst_z: i32
+}
+
+/// Encodes an `OP_GPU_RETARGET_BREAKING_OVERLAY` vtable request (`28` bytes LE).
+@budget(max_heap_allocs: 0)
+pub fn encode_retarget_breaking_overlay_req(
+    mut dst: [u8],
+    breaker_id: i32,
+    src_x: i32,
+    src_y: i32,
+    src_z: i32,
+    dst_x: i32,
+    dst_y: i32,
+    dst_z: i32,
+) -> bool {
+    if dst.len() < RETARGET_BREAKING_OVERLAY_REQ_WIRE_BYTES { return false }
+    wire.put_i32_le(mut dst, 0u64, breaker_id)
+    wire.put_i32_le(mut dst, 4u64, src_x)
+    wire.put_i32_le(mut dst, 8u64, src_y)
+    wire.put_i32_le(mut dst, 12u64, src_z)
+    wire.put_i32_le(mut dst, 16u64, dst_x)
+    wire.put_i32_le(mut dst, 20u64, dst_y)
+    wire.put_i32_le(mut dst, 24u64, dst_z)
+    true
+}
+
+/// Returns a snapshot of active simulated `Gpu.retarget_breaking_overlay` redirects in `SimHost`.
+pub fn sim_breaking_redirects(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimBreakRedirect> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimBreakRedirect>>(s, |mut st: SimState| -> Vec<SimBreakRedirect> {
+        let out: Vec<SimBreakRedirect> = Vec.with_capacity<SimBreakRedirect>(st.block_policy.breaking_redirects.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.breaking_redirects.len() {
+            out.push(st.block_policy.breaking_redirects[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Removes all simulated `Gpu.retarget_breaking_overlay` redirects owned by `slot`, restoring active overlays to `src`.
+@budget(max_heap_allocs: 0)
+pub fn sim_clear_breaking_redirects_slot_locked(mut st: SimState, slot: u32) {
+    let i: u64 = 0u64
+    while i < st.block_policy.breaking_redirects.len() {
+        let r: SimBreakRedirect = st.block_policy.breaking_redirects[i]
+        if r.slot == slot {
+            let j: u64 = 0u64
+            while j < st.block_policy.breaking_overlays.len() {
+                let ov: BreakOverlay = st.block_policy.breaking_overlays[j]
+                if ov.breaker_id == r.breaker_id && ov.x == r.dst_x && ov.y == r.dst_y && ov.z == r.dst_z {
+                    st.block_policy.breaking_overlays[j] = BreakOverlay {
+                        breaker_id: ov.breaker_id, x: r.src_x, y: r.src_y, z: r.src_z, stage: ov.stage,
+                    }
+                    break
+                }
+                j += 1u64
+            }
+            try { let _ = st.block_policy.breaking_redirects.swap_remove(i)? } catch { std.NotFound { .. } => {} }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Evaluates `Gpu.retarget_breaking_overlay` against an already-locked `SimState`.
+pub fn sim_retarget_breaking_overlay_locked(
+    mut st: SimState,
+    slot: u32,
+    breaker_id: i32,
+    src_x: i32,
+    src_y: i32,
+    src_z: i32,
+    dst_x: i32,
+    dst_y: i32,
+    dst_z: i32,
+) -> bool {
+    let ex_idx: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < st.block_policy.breaking_redirects.len() {
+        if st.block_policy.breaking_redirects[i].breaker_id == breaker_id {
+            ex_idx = .Some(i)
+            break
+        }
+        i += 1u64
+    }
+    let ov_idx: Option<u64> = .None
+    let j: u64 = 0u64
+    while j < st.block_policy.breaking_overlays.len() {
+        if st.block_policy.breaking_overlays[j].breaker_id == breaker_id {
+            ov_idx = .Some(j)
+            break
+        }
+        j += 1u64
+    }
+    if src_x == dst_x && src_y == dst_y && src_z == dst_z {
+        let .Some(ei) = ex_idx else { return false }
+        let r: SimBreakRedirect = st.block_policy.breaking_redirects[ei]
+        if r.slot != slot || r.src_x != src_x || r.src_y != src_y || r.src_z != src_z { return false }
+        try { let _ = st.block_policy.breaking_redirects.swap_remove(ei)? } catch { std.NotFound { .. } => {} }
+        let .Some(oi) = ov_idx else { return false }
+        let ov: BreakOverlay = st.block_policy.breaking_overlays[oi]
+        if ov.x == r.dst_x && ov.y == r.dst_y && ov.z == r.dst_z {
+            st.block_policy.breaking_overlays[oi] = BreakOverlay {
+                breaker_id, x: src_x, y: src_y, z: src_z, stage: ov.stage,
+            }
+            return true
+        }
+        return false
+    }
+    if ex_idx is .Some(ei) {
+        if st.block_policy.breaking_redirects[ei].slot != slot { return false }
+    }
+    let .Some(oi) = ov_idx else {
+        if ex_idx is .Some(ei) {
+            try { let _ = st.block_policy.breaking_redirects.swap_remove(ei)? } catch { std.NotFound { .. } => {} }
+        }
+        return false
+    }
+    let ov: BreakOverlay = st.block_policy.breaking_overlays[oi]
+    let matches_src: bool = ov.x == src_x && ov.y == src_y && ov.z == src_z
+    let matches_prev_dst: bool = match ex_idx {
+        .Some(ei) => {
+            let r: SimBreakRedirect = st.block_policy.breaking_redirects[ei]
+            r.src_x == src_x && r.src_y == src_y && r.src_z == src_z
+                && ov.x == r.dst_x && ov.y == r.dst_y && ov.z == r.dst_z
+        },
+        .None => false,
+    }
+    if !matches_src && !matches_prev_dst { return false }
+    let next_r: SimBreakRedirect = SimBreakRedirect {
+        slot, breaker_id, src_x, src_y, src_z, dst_x, dst_y, dst_z,
+    }
+    if ex_idx is .Some(ei) {
+        st.block_policy.breaking_redirects[ei] = next_r
+    } else {
+        if st.block_policy.breaking_redirects.len() >= RETARGET_BREAKING_OVERLAY_MAX_TOTAL { return false }
+        let sc: u64 = 0u64
+        let k: u64 = 0u64
+        while k < st.block_policy.breaking_redirects.len() {
+            if st.block_policy.breaking_redirects[k].slot == slot { sc += 1u64 }
+            k += 1u64
+        }
+        if sc >= RETARGET_BREAKING_OVERLAY_MAX_PER_SLOT { return false }
+        st.block_policy.breaking_redirects.push(next_r)
+    }
+    st.block_policy.breaking_overlays[oi] = BreakOverlay {
+        breaker_id, x: dst_x, y: dst_y, z: dst_z, stage: ov.stage,
+    }
+    true
 }

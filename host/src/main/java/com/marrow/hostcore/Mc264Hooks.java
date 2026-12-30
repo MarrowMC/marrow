@@ -4712,6 +4712,13 @@ public final class Mc264Hooks {
                     "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/sounds/SoundEvent;Lnet/minecraft/sounds/SoundSource;FFZ)V"),
                 WEATHER_CTRL, "onWeatherPlayLocalSound",
                 "(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/sounds/SoundEvent;Lnet/minecraft/sounds/SoundSource;FFZ)V"),
+            // Zero-tax client-local breaking-overlay retargeting (single volatile boolean when unused).
+            Hook.headVeto(
+                "destroyBlockProgress",
+                "(ILnet/minecraft/core/BlockPos;I)V",
+                CLIENT_PARTICLES, "onDestroyBlockProgress",
+                "(Lnet/minecraft/client/multiplayer/ClientLevel;ILnet/minecraft/core/BlockPos;I)Z",
+                Arg.THIS, Arg.iload(1), Arg.aload(2), Arg.iload(3)),
             // Zero-tax per-mod client particle filter & animateTick/entityTick source tracking.
             Hook.headVeto(
                 "doAddParticle",

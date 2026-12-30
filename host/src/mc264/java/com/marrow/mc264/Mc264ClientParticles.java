@@ -302,6 +302,7 @@ public final class Mc264ClientParticles {
         Mc264WorldItemText.clearEntityPreviews();
         Mc264EntityGlow.reset();
         Mc264HiddenBlocks.onWorldSwap();
+        Mc264BreakingRedirect.onWorldSwap();
         Mc264EntityTextures.reset();
         Mc264CameraOps.resetHurtTilt();
     }
@@ -324,6 +325,7 @@ public final class Mc264ClientParticles {
         HASH_BY_TYPE.clear();
         Mc264EntityGlow.reset();
         Mc264HiddenBlocks.reset();
+        Mc264BreakingRedirect.reset();
         Mc264EntityTextures.reset();
         typeByHash = null;
         cachedRegistrySize = -1;
@@ -367,6 +369,7 @@ public final class Mc264ClientParticles {
         Mc264WorldItemText.clearWorldEntitiesBySlot(slot);
         Mc264EntityGlow.clearSlot(slot);
         Mc264HiddenBlocks.clearSlot(slot);
+        Mc264BreakingRedirect.clearSlot(slot);
         Mc264EntityTextures.clearSlot(slot);
         Mc264HeldItemTint.clearTextureSlot(slot);
         Mc264HeldItemTint.clearFirstPersonOffsetSlot(slot);
@@ -1441,6 +1444,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_SET_OWN_NAME_TAG -> Mc264EntityGlow.syncSetOwnNameTag(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_NAME_TAG_STYLE -> Mc264EntityGlow.syncSetNameTagStyle(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_BLOCKS_HIDDEN -> Mc264HiddenBlocks.syncSetBlocksHidden(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_RETARGET_BREAKING_OVERLAY -> Mc264BreakingRedirect.syncRetarget(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_TEXTURE_SET -> Mc264EntityTextures.syncEntityTextureSet(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_LAYERS_SET -> Mc264EntityTextures.syncEntityLayersSet(ad, mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_SKY_OVERRIDE -> Mc264WeatherControl.syncSetSkyOverride(mc, in, inLen, out, outCap);
@@ -1460,6 +1464,11 @@ public final class Mc264ClientParticles {
                  ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY -> Mc264BlockScene.handleSyncCall(mc, op, in, inLen, out, outCap);
             default -> -1;
         };
+    }
+
+    /** Head-veto hook on {@code ClientLevel.destroyBlockProgress(int, BlockPos, int)} for {@link Mc264BreakingRedirect}. */
+    public static boolean onDestroyBlockProgress(ClientLevel level, int breakerId, BlockPos pos, int stage) {
+        return Mc264BreakingRedirect.onDestroyBlockProgress(level, breakerId, pos, stage);
     }
 
     private static int syncSpawnClientParticle(
