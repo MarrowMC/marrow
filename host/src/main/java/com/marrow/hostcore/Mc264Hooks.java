@@ -520,6 +520,7 @@ public final class Mc264Hooks {
         "net/minecraft/world/level/storage/loot/predicates/LootItemRandomChanceWithEnchantedBonusCondition";
     public static final String CLS_ABSTRACT_VILLAGER = "net/minecraft/world/entity/npc/villager/AbstractVillager";
     public static final String CLS_VILLAGER = "net/minecraft/world/entity/npc/villager/Villager";
+    public static final String CLS_MERCHANT_MENU = "net/minecraft/world/inventory/MerchantMenu";
     public static final String CLS_MOB_EFFECT_INSTANCE = "net/minecraft/world/effect/MobEffectInstance";
     public static final String CLS_ITEM_DISPLAY = "net/minecraft/world/entity/Display$ItemDisplay";
     public static final String CLS_BLOCK_DISPLAY = "net/minecraft/world/entity/Display$BlockDisplay";
@@ -1605,6 +1606,19 @@ public final class Mc264Hooks {
                 ENTITY_TRAITS, "filterFishingTimeReduction",
                 "(FLnet/minecraft/world/entity/Entity;)F",
                 Arg.aload(2))
+        )),
+        // #4027: lift only the distance check in MerchantMenu.stillValid for menus opened via WorldWrite.open_merchant_menu.
+        Map.entry(CLS_MERCHANT_MENU, List.of(
+            Hook.redirectInvoke(
+                "stillValid",
+                "(Lnet/minecraft/world/entity/player/Player;)Z",
+                InvokeMatch.first(
+                    "net/minecraft/world/item/trading/Merchant",
+                    "stillValid",
+                    "(Lnet/minecraft/world/entity/player/Player;)Z"),
+                SERVER_POLICY, "isMerchantMenuStillValid",
+                "(Lnet/minecraft/world/item/trading/Merchant;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/inventory/MerchantMenu;)Z",
+                Arg.THIS)
         )),
         Map.entry(CLS_VILLAGER, List.of(
             Hook.redirectInvoke(

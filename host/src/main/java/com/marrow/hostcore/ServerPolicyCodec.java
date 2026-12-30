@@ -931,6 +931,10 @@ public final class ServerPolicyCodec {
     public static final int POI_FIND_MAX_RADIUS = 128;
     /** Maximum returned entries for {@link #SYNC_OP_POI_FIND}. */
     public static final int POI_FIND_MAX_RESULTS = 256;
+    /** {@code WorldWrite.open_merchant_menu} (server-only, mutating; {@code 16 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_OPEN_MERCHANT_MENU = 971;
+    /** Request byte size for {@link #SYNC_OP_OPEN_MERCHANT_MENU}. */
+    public static final int OPEN_MERCHANT_MENU_REQ_BYTES = 16;
 
     /**
      * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla

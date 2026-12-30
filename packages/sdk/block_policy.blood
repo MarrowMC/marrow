@@ -382,6 +382,10 @@ pub struct SimBlockPolicyState {
     pub recipe_crafted_calls: Vec<SimRecipeCraftedCall>
     /// Simulated POI entries for `WorldRead.poi_find`.
     pub pois: Vec<SimPoiEntry>
+    /// Entity ID bits marked openable for `WorldWrite.open_merchant_menu` in `SimHost`.
+    pub openable_merchants: Vec<u64>
+    /// Recorded `(player_id, entity_bits)` calls from `WorldWrite.open_merchant_menu` in `SimHost`.
+    pub opened_merchant_menus: Vec<(u32, u64)>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -828,6 +832,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         map_infos: Vec.new<(i32, MapInfo)>(),
         recipe_crafted_calls: Vec.new<SimRecipeCraftedCall>(),
         pois: Vec.new<SimPoiEntry>(),
+        openable_merchants: Vec.new<u64>(),
+        opened_merchant_menus: Vec.new<(u32, u64)>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -10566,4 +10572,86 @@ pub fn sim_poi_find_locked(
         k += 1u64
     }
     n.to_u32()
+}
+
+// ---------------------------------------------------------------------------
+// WorldWrite.open_merchant_menu (#4027)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian request size of `OP_WW_OPEN_MERCHANT_MENU` (`16` bytes: `player_id: u32, rsv: u32, entity_bits: u64`).
+pub const OPEN_MERCHANT_MENU_REQ_WIRE_BYTES: u64 = 16u64
+
+/// Encodes an `OP_WW_OPEN_MERCHANT_MENU` request (`16` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_open_merchant_menu_req(mut dst: [u8], player_id: u32, entity: ai.EntityId) -> bool {
+    if dst.len() < OPEN_MERCHANT_MENU_REQ_WIRE_BYTES || player_id == 0u32 || entity.bits == 0u64 {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, player_id)
+    wire.put_u32_le(mut dst, 4u64, 0u32)
+    wire.put_u64_le(mut dst, 8u64, entity.bits)
+    true
+}
+
+/// Marks whether `entity` accepts `WorldWrite.open_merchant_menu` in `SimHost`.
+pub fn sim_set_merchant_openable(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId, openable: bool) {
+    if entity.bits == 0u64 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.block_policy.openable_merchants.len() {
+            if st.block_policy.openable_merchants[i] == entity.bits {
+                if !openable {
+                    try { let _ = st.block_policy.openable_merchants.remove(i)? } catch { std.NotFound { .. } => {} }
+                }
+                return
+            }
+            i += 1u64
+        }
+        if openable {
+            st.block_policy.openable_merchants.push(entity.bits)
+        }
+    })
+}
+
+/// Returns recorded `(player_id, entity)` pairs opened via `WorldWrite.open_merchant_menu` in `SimHost`.
+pub fn sim_opened_merchant_menus(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<(u32, ai.EntityId)> {
+    std.sync.Shared.with_mutex<SimState, Vec<(u32, ai.EntityId)>>(s, |mut st: SimState| -> Vec<(u32, ai.EntityId)> {
+        let out: Vec<(u32, ai.EntityId)> = Vec.with_capacity<(u32, ai.EntityId)>(st.block_policy.opened_merchant_menus.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.opened_merchant_menus.len() {
+            let (pid, eb): (u32, u64) = st.block_policy.opened_merchant_menus[i]
+            out.push((pid, ai.EntityId { bits: eb }))
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears recorded `WorldWrite.open_merchant_menu` calls and openable-merchant flags in `SimHost`.
+pub fn sim_clear_opened_merchant_menus(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.opened_merchant_menus.clear()
+        st.block_policy.openable_merchants.clear()
+    })
+}
+
+/// Applies `WorldWrite.open_merchant_menu` against an already-locked `SimState`.
+pub fn sim_open_merchant_menu_locked(mut st: SimState, player_id: u32, entity: ai.EntityId) -> bool {
+    if player_id == 0u32 || entity.bits == 0u64 { return false }
+    let has_p: bool = false
+    let pi: u64 = 0u64
+    while pi < st.players.len() {
+        if st.players[pi].id == player_id { has_p = true; break }
+        pi += 1u64
+    }
+    if !has_p { return false }
+    if !st.block_policy.openable_merchants.contains(entity.bits) { return false }
+    let oi: u64 = 0u64
+    while oi < st.block_policy.opened_merchant_menus.len() {
+        let (_p, eb): (u32, u64) = st.block_policy.opened_merchant_menus[oi]
+        if eb == entity.bits { return false }
+        oi += 1u64
+    }
+    st.block_policy.opened_merchant_menus.push((player_id, entity.bits))
+    true
 }

@@ -1808,6 +1808,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_SYNTH_ACT_TAKE
         || op == SYNC_OP_SCHEDULE_BLOCK_TICK
         || op == SYNC_OP_PLAYER_RECIPE_CRAFTED
+        || op == SYNC_OP_OPEN_MERCHANT_MENU
         || op == SYNC_OP_ENCHANTMENT_DENY_PAIR
         || op == SYNC_OP_ENCHANTMENT_DENY
         || op == SYNC_OP_RECIPE_FILTER

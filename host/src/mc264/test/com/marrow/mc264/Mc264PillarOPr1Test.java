@@ -844,6 +844,24 @@ public final class Mc264PillarOPr1Test {
             checkEq(2, HostCallCodec.getLe32(poiOut, 16), "i4030: freeTickets=2");
             checkEq(3, HostCallCodec.getLe32(poiOut, 28), "i4030: x=3 second");
 
+            // #4027: SYNC_OP_OPEN_MERCHANT_MENU framing, reserved field, null adapter, and null trader guard.
+            int opOmm = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_OPEN_MERCHANT_MENU;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opOmm, new byte[15], 15, out1, 1), "i4027: short req");
+            byte[] ommBad = new byte[16];
+            HostCallCodec.putLe32(ommBad, 4, 1);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opOmm, ommBad, 16, out1, 1), "i4027: rsv != 0");
+            byte[] ommOk = new byte[16];
+            HostCallCodec.putLe32(ommOk, 0, 7);
+            HostCallCodec.putLe64(ommOk, 8, 42L);
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opOmm, ommOk, 16, out1, 0), "i4027: small out");
+            out1[0] = 9;
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opOmm, ommOk, 16, out1, 1), "i4027: null ad rc=1");
+            checkEq(0, out1[0], "i4027: null ad -> false");
+            check(!Mc264ServerPolicy.isMerchantMenuStillValid(null, null, null), "i4027: null trader -> false");
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

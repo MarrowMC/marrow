@@ -746,6 +746,115 @@ public final class Mc264ServerPolicy {
         return 1;
     }
 
+    private static final java.util.Map<
+        net.minecraft.world.inventory.MerchantMenu,
+        net.minecraft.world.entity.npc.villager.AbstractVillager> REMOTE_MERCHANT_MENUS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static volatile boolean hasRemoteMerchantMenus;
+
+    /**
+     * {@code redirectInvoke} hook for {@code Merchant.stillValid(Player)} inside
+     * {@code MerchantMenu.stillValid(Player)}. Lifts only the interaction-range check for menus
+     * opened via {@code WorldWrite.open_merchant_menu}; still closes when the trader dies, is
+     * removed, leaves a loaded chunk, changes dimension, or stops trading with {@code player}.
+     */
+    public static boolean isMerchantMenuStillValid(
+        net.minecraft.world.item.trading.Merchant trader,
+        net.minecraft.world.entity.player.Player player,
+        net.minecraft.world.inventory.MerchantMenu menu
+    ) {
+        if (hasRemoteMerchantMenus && menu != null
+            && trader instanceof net.minecraft.world.entity.npc.villager.AbstractVillager av) {
+            var bound = REMOTE_MERCHANT_MENUS.get(menu);
+            if (bound == av) {
+                boolean ok = player != null
+                    && player.isAlive()
+                    && !player.isRemoved()
+                    && !player.isSpectator()
+                    && av.getTradingPlayer() == player
+                    && av.isAlive()
+                    && !av.isRemoved()
+                    && av.level() == player.level()
+                    && av.level() instanceof ServerLevel sl
+                    && sl.getChunkSource().getChunkNow(
+                        av.blockPosition().getX() >> 4, av.blockPosition().getZ() >> 4) != null;
+                if (!ok) {
+                    REMOTE_MERCHANT_MENUS.remove(menu, av);
+                    if (REMOTE_MERCHANT_MENUS.isEmpty()) {
+                        hasRemoteMerchantMenus = false;
+                    }
+                }
+                return ok;
+            }
+        }
+        return trader != null && trader.stillValid(player);
+    }
+
+    /** Server-only, mutating handler for {@link ServerPolicyCodec#SYNC_OP_OPEN_MERCHANT_MENU}. */
+    static int hcOpenMerchantMenu(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.OPEN_MERCHANT_MENU_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (HostCallCodec.getLe32(in, 4) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        int playerId = HostCallCodec.getLe32(in, 0);
+        long entityBits = HostCallCodec.getLe64(in, 8);
+        if (playerId == 0 || entityBits == 0L || ad == null || ad.isServerStoppingOrStopped()
+            || Mc264StagedChunkGen.isInChunkGen(ad)) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()
+            || srv.getPlayerList() == null) {
+            return 1;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (sp == null || sp.isRemoved() || !sp.isAlive() || sp.isSpectator()
+            || sp.connection == null || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return 1;
+        }
+        net.minecraft.world.entity.Entity e = ad.resolveTargetEntity(srv, entityBits, (int) entityBits);
+        if (!(e instanceof net.minecraft.world.entity.npc.villager.Villager)
+            && !(e instanceof net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader)) {
+            return 1;
+        }
+        var av = (net.minecraft.world.entity.npc.villager.AbstractVillager) e;
+        if (!av.isAlive() || av.isRemoved() || av.level() != sp.level()
+            || !(sp.level() instanceof ServerLevel sl)) {
+            return 1;
+        }
+        var bp = av.blockPosition();
+        if (sl.getChunkSource().getChunkNow(bp.getX() >> 4, bp.getZ() >> 4) == null) {
+            return 1;
+        }
+        if (av.isBaby() || av.isSleeping() || av.isTrading()) {
+            return 1;
+        }
+        var offers = av.getOffers();
+        if (offers == null || offers.isEmpty()) {
+            return 1;
+        }
+        var prevMenu = sp.containerMenu;
+        if (av instanceof net.minecraft.world.entity.npc.villager.Villager v) {
+            v.mobInteract(sp, net.minecraft.world.InteractionHand.MAIN_HAND);
+        } else if (av instanceof net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader wt) {
+            wt.mobInteract(sp, net.minecraft.world.InteractionHand.MAIN_HAND);
+        }
+        if (sp.containerMenu != prevMenu
+            && sp.containerMenu instanceof net.minecraft.world.inventory.MerchantMenu mm
+            && av.getTradingPlayer() == sp) {
+            REMOTE_MERCHANT_MENUS.put(mm, av);
+            hasRemoteMerchantMenus = true;
+            out[0] = 1;
+        }
+        return 1;
+    }
+
     private static final Object MAP_CREATE_LOCK = new Object();
     private static int mapCreateTick = Integer.MIN_VALUE;
     private static int mapCreateCountInTick;
@@ -1189,6 +1298,8 @@ public final class Mc264ServerPolicy {
                 hcScheduleBlockTick(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_RECIPE_CRAFTED ->
                 hcPlayerRecipeCrafted(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_OPEN_MERCHANT_MENU ->
+                hcOpenMerchantMenu(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->
@@ -6299,6 +6410,8 @@ public final class Mc264ServerPolicy {
         MOVE_DISCONTINUITIES.clear();
         cachedRecipeKeyMgr = null;
         cachedRecipeKeys = null;
+        REMOTE_MERCHANT_MENUS.clear();
+        hasRemoteMerchantMenus = false;
         Mc264Brigadier.clearActiveServerContexts();
         Mc264BlockCollider.resetServer();
         Mc264EntityBases.clearAllRaidWaves();

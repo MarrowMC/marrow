@@ -4147,3 +4147,37 @@ test "issue_4030_world_read_poi_find_codec_and_sim" {
     sim_clear_pois(s)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4027_open_merchant_menu_codec_and_sim" {
+    assert OP_WW_OPEN_MERCHANT_MENU == 0x01080Eu32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let v1: ai.EntityId = ai.EntityId { bits: 0x1_0000_002Au64 }
+    let v2: ai.EntityId = ai.EntityId { bits: 0x1_0000_002Bu64 }
+    let req: [u8; 16] = [0u8; 16]
+    assert !encode_open_merchant_menu_req(mut req, 0u32, v1)
+    assert !encode_open_merchant_menu_req(mut req, 7u32, ai.ENTITY_NULL)
+    assert encode_open_merchant_menu_req(mut req, 7u32, v1)
+    assert wire.get_u32_le(req, 0u64) == 7u32 && wire.get_u32_le(req, 4u64) == 0u32 && wire.get_u64_le(req, 8u64) == v1.bits
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let _p: ai.EntityId = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    sim_set_merchant_openable(s, v1, true)
+    provide { SimHost(s) } {
+        assert !WorldWrite.open_merchant_menu(99u32, v1)
+        assert !WorldWrite.open_merchant_menu(7u32, v2)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !WorldWrite.open_merchant_menu(7u32, v1)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldWrite.open_merchant_menu(7u32, v1)
+        // Already trading.
+        assert !WorldWrite.open_merchant_menu(7u32, v1)
+    }
+    let opened: Vec<(u32, ai.EntityId)> = sim_opened_merchant_menus(s)
+    assert opened.len() == 1u64
+    let (opid, oent): (u32, ai.EntityId) = opened[0u64]
+    assert opid == 7u32 && oent == v1
+    sim_clear_opened_merchant_menus(s)
+    assert sim_opened_merchant_menus(s).len() == 0u64
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

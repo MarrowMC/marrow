@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 435] = [
+    let ops: [u32; 436] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -641,6 +641,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_SYNTH_ACT_TAKE,
         SYNC_OP_SCHEDULE_BLOCK_TICK,
         SYNC_OP_PLAYER_RECIPE_CRAFTED,
+        SYNC_OP_OPEN_MERCHANT_MENU,
         SYNC_OP_ENCHANTMENT_DENY_PAIR,
         SYNC_OP_ENCHANTMENT_DENY,
         SYNC_OP_PLAYER_HAS_ADVANCEMENT,
@@ -864,6 +865,7 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_MAP_INFO == 968u32
     assert SYNC_OP_PLAYER_RECIPE_CRAFTED == 969u32
     assert SYNC_OP_POI_FIND == 970u32
+    assert SYNC_OP_OPEN_MERCHANT_MENU == 971u32
     assert SYNC_OP_ENCHANTMENT_DENY_PAIR == 936u32
     assert SYNC_OP_ENCHANTMENT_DENY == 937u32
     assert SYNC_OP_PLAYER_HAS_ADVANCEMENT == 938u32

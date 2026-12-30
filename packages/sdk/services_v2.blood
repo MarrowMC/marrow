@@ -10261,6 +10261,19 @@ pub shareable service WorldWrite {
     /// unknown/air/zero ingredient, or `ingredients.len() > RECIPE_CRAFTED_MAX_INGREDIENTS`.
     /// Test offline with `sim_recipe_crafted_calls` and `sim_clear_recipe_crafted_calls`. Server-only.
     fn player_recipe_crafted(player_id: u32, recipe: u64, ingredients: [u64]) -> bool
+    /// Opens the vanilla merchant trading window of a loaded `Villager` or `WanderingTrader`
+    /// (`entity`) in `player_id`'s dimension from any distance, delegating to `mobInteract` so
+    /// reputation and Hero of the Village special prices, the `talked_to_villager` statistic, and
+    /// offer syncing match a normal trade.
+    ///
+    /// Lifts only the distance check in `MerchantMenu.stillValid` for the window opened by this
+    /// call; the window still closes automatically if the trader dies, is removed, leaves a loaded
+    /// chunk, changes dimension, or stops trading with `player_id`, or if the player dies or enters
+    /// spectator mode. Returns `false` when the player is unknown, synthetic, dead, or a spectator,
+    /// or when the trader is missing, in another dimension, in an unloaded chunk, a baby, asleep,
+    /// already trading, or has no offers. Test offline with `sim_set_merchant_openable`,
+    /// `sim_opened_merchant_menus`, and `sim_clear_opened_merchant_menus`. Server-only.
+    fn open_merchant_menu(player_id: u32, entity: ai.EntityId) -> bool
     /// Server-only (active `CommandExec` callback only): parses `component_json` (`1..=16384` UTF-8
     /// bytes, same strict component rules as `chat_message_set`: allows `text`/`translatable`/`keybind`
     /// and `hover_event`, rejects `click_event`, `nbt`/`selector`/`score`/`object`, and NUL) and
