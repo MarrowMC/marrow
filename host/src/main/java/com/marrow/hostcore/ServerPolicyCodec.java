@@ -969,6 +969,10 @@ public final class ServerPolicyCodec {
     public static final int SYNC_OP_WORLD_BACKUP_START = 976;
     /** {@code Admin.world_backup_status} (server-only, read-only; {@code 0 B} -> {@code 48 B} status). */
     public static final int SYNC_OP_WORLD_BACKUP_STATUS = 977;
+    /** {@code WorldRead.should_tick_blocks_at} (server-only, read-only, zero-load; {@code 12 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_SHOULD_TICK_BLOCKS_AT = 978;
+    /** Request byte size for {@link #SYNC_OP_SHOULD_TICK_BLOCKS_AT}. */
+    public static final int SHOULD_TICK_BLOCKS_AT_REQ_BYTES = 12;
     /** Request byte size for {@link #SYNC_OP_WORLD_BACKUP_START} ({@code keep:u32, label_len:u32, label:[u8;32]}). */
     public static final int WORLD_BACKUP_START_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_WORLD_BACKUP_STATUS}. */

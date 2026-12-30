@@ -1162,6 +1162,18 @@ public final class Mc264PillarOPr1Test {
                     throw new RuntimeException("i4032 temp-dir IO failed", ioe);
                 }
             }
+            // #4049: SYNC_OP_SHOULD_TICK_BLOCKS_AT framing and null adapter.
+            int opStba = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_SHOULD_TICK_BLOCKS_AT;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opStba, new byte[11], 11, out1, 1), "i4049: short req");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opStba, new byte[13], 13, out1, 1), "i4049: long req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opStba, new byte[12], 12, out1, 0), "i4049: small out");
+            out1[0] = 9;
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opStba, new byte[12], 12, out1, 1), "i4049: null ad rc=1");
+            checkEq(0, out1[0], "i4049: null ad -> false");
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

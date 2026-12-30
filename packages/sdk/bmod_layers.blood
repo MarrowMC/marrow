@@ -10177,6 +10177,14 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_POI_FIND, req, mut resp[0u64..rcap]) else { return 0u32 }
         decode_poi_find_resp(resp[0u64..n], mut out[0u64..want])
     }
+    fn should_tick_blocks_at(dim: i32, cx: i32, cz: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return false }
+        let req: [u8; 12] = [0u8; 12]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_i32_le(mut req, 4u64, cx)
+        wire.put_i32_le(mut req, 8u64, cz)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_SHOULD_TICK_BLOCKS_AT, req)
+    }
     fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let want: u64 = if out.len() < BREAKING_OVERLAYS_MAX { out.len() } else { BREAKING_OVERLAYS_MAX }

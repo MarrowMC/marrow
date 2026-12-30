@@ -547,6 +547,38 @@ public final class Mc264ServerPolicy {
         return encodePoiHits(hits, maxOut, out, outCap);
     }
 
+    /** Server-only, read-only, zero-load handler for {@link ServerPolicyCodec#SYNC_OP_SHOULD_TICK_BLOCKS_AT}. */
+    static int hcShouldTickBlocksAt(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.SHOULD_TICK_BLOCKS_AT_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        int cx = HostCallCodec.getLe32(in, 4);
+        int cz = HostCallCodec.getLe32(in, 8);
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return 1;
+        }
+        var cs = lvl.getChunkSource();
+        if (cs.getChunkNow(cx, cz) == null) {
+            return 1;
+        }
+        long key = net.minecraft.world.level.ChunkPos.pack(cx, cz);
+        out[0] = (byte) (cs.isPositionTicking(key) ? 1 : 0);
+        return 1;
+    }
+
     private static int writeDropContainerResp(byte[] out, int status, long accepted) {
         HostCallCodec.putLe32(out, 0, status);
         HostCallCodec.putLe64(out, 4, accepted);
@@ -1629,6 +1661,8 @@ public final class Mc264ServerPolicy {
                 hcMapInfo(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_POI_FIND ->
                 hcPoiFind(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SHOULD_TICK_BLOCKS_AT ->
+                hcShouldTickBlocksAt(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE ->
                 hcMapCreateImage(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER ->

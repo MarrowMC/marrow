@@ -392,6 +392,8 @@ pub struct SimBlockPolicyState {
     pub dispense_item_calls: Vec<SimDispenseItemCall>
     /// Optional programmed next remainder for `WorldWrite.dispense_item` (consumed once).
     pub next_dispense_result: Option<StackHandle>
+    /// Simulated block-ticking chunks `(dim, cx, cz)` for `WorldRead.should_tick_blocks_at`.
+    pub ticking_chunks: Vec<(i32, i32, i32)>
     /// Active simulated non-bed sleepers started by `WorldWrite.player_sleep_at` in `SimHost`.
     pub custom_sleepers: Vec<SimCustomSleeper>
     /// Optional programmed next `SLEEP_RESULT_*` for `WorldWrite.player_sleep_at` (consumed once).
@@ -853,6 +855,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         fishing_bobbers: Vec.new<SimFishingBobber>(),
         dispense_item_calls: Vec.new<SimDispenseItemCall>(),
         next_dispense_result: .None,
+        ticking_chunks: Vec.new<(i32, i32, i32)>(),
         custom_sleepers: Vec.new<SimCustomSleeper>(),
         next_player_sleep_result: .None,
         weapon_ammo_rules: Vec.new<SimWeaponAmmoRule>(),
@@ -11414,4 +11417,53 @@ pub fn sim_world_backup_start_locked(mut st: SimState, label_bytes: [u8], keep: 
         zip_bytes: 0u64,
     }
     true
+}
+
+// ---------------------------------------------------------------------------
+// WorldRead.should_tick_blocks_at (#4049)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian request size of `OP_WR_SHOULD_TICK_BLOCKS_AT` (`12` bytes: `dim, cx, cz: i32`).
+pub const SHOULD_TICK_BLOCKS_AT_REQ_WIRE_BYTES: u64 = 12u64
+
+/// Sets whether chunk `(dim, cx, cz)` is block-ticking in `SimHost` (separate from `WorldRead.is_loaded`).
+pub fn sim_set_chunk_block_ticking(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, cx: i32, cz: i32, ticking: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.block_policy.ticking_chunks.len() {
+            let (d, x, z): (i32, i32, i32) = st.block_policy.ticking_chunks[i]
+            if d == dim && x == cx && z == cz {
+                if !ticking {
+                    try { let _ = st.block_policy.ticking_chunks.remove(i)? } catch { std.NotFound { .. } => {} }
+                }
+                return
+            }
+            i += 1u64
+        }
+        if ticking {
+            st.block_policy.ticking_chunks.push((dim, cx, cz))
+        }
+    })
+}
+
+/// Clears all simulated block-ticking chunk entries in `SimHost`.
+pub fn sim_clear_chunk_block_ticking(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.ticking_chunks.clear()
+    })
+}
+
+/// Evaluates `WorldRead.should_tick_blocks_at` against an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_should_tick_blocks_at_locked(st: SimState, dim: i32, cx: i32, cz: i32) -> bool {
+    if (sim_dimension_flags_locked(st, dim) & DIM_FLAG_LOADED) == 0u32 { return false }
+    let i: u64 = 0u64
+    while i < st.block_policy.ticking_chunks.len() {
+        let (d, x, z): (i32, i32, i32) = st.block_policy.ticking_chunks[i]
+        if d == dim && x == cx && z == cz {
+            return true
+        }
+        i += 1u64
+    }
+    false
 }

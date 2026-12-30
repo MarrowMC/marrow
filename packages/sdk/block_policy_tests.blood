@@ -4426,3 +4426,36 @@ test "issue_4032_world_backup_codec_and_sim" {
     assert sim_world_backup_start_count(s) == 2u64
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4049_world_read_should_tick_blocks_at_sim" {
+    assert OP_WR_SHOULD_TICK_BLOCKS_AT == 0x010702u32
+    assert op_service_id(OP_WR_SHOULD_TICK_BLOCKS_AT) == abi_vtable.SVC_WORLD_READ
+    assert op_local_index(OP_WR_SHOULD_TICK_BLOCKS_AT) == 258u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        // Loaded block/chunk alone is not block-ticking (models FULL chunk outside simulation distance).
+        WorldWrite.set_block(0i32, 2i32, 64i32, 2i32, 1u32)
+        assert !WorldRead.should_tick_blocks_at(0i32, 0i32, 0i32)
+        assert !WorldRead.should_tick_blocks_at(0i32, 5i32, -3i32)
+
+        sim_set_chunk_block_ticking(s, 0i32, 0i32, 0i32, true)
+        sim_set_chunk_block_ticking(s, 99i32, 0i32, 0i32, true)
+        assert WorldRead.should_tick_blocks_at(0i32, 0i32, 0i32)
+        assert !WorldRead.should_tick_blocks_at(0i32, 1i32, 0i32)
+        // Unloaded dimension fails closed.
+        assert !WorldRead.should_tick_blocks_at(99i32, 0i32, 0i32)
+
+        // Client domain fails closed.
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !WorldRead.should_tick_blocks_at(0i32, 0i32, 0i32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+
+        // Moving simulation boundary toggles back to false.
+        sim_set_chunk_block_ticking(s, 0i32, 0i32, 0i32, false)
+        assert !WorldRead.should_tick_blocks_at(0i32, 0i32, 0i32)
+    }
+    sim_clear_chunk_block_ticking(s)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}
