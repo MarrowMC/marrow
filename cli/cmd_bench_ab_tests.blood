@@ -3172,7 +3172,7 @@ priv fn bab_test_flag_in_list(needle: str, list: [str]) -> bool {
 }
 
 test "bench_ab_help_documents_all_supported_flags" {
-    let all_flags: [str; 54] = [
+    let all_flags: [str; 55] = [
         "-h",
         "--help",
         "--list-arms",
@@ -3192,6 +3192,7 @@ test "bench_ab_help_documents_all_supported_flags" {
         "--rd",
         "--warmup",
         "--frames",
+        "--duration-ms",
         "--runs",
         "--heap-mb",
         "--fullscreen",
@@ -4529,7 +4530,7 @@ test "bench_ab_dry_run_effective_cooldown_and_protocol_overrides" {
             let air_def_txt: str = bab_test_take(out_cap)
             let _e1: str = bab_test_take(err_cap)
             assert air_def_txt.contains("Cooldown:       180s")
-            assert air_def_txt.contains("Protocol:       rd=12, sd=12, warmup=120, frames=300, runs=3 (interleaved)")
+            assert air_def_txt.contains("Protocol:       rd=12, sd=12, warmup=120, frames=300, duration_ms=10000, runs=3 (interleaved)")
 
             // Explicit --cooldown-sec 30 on air overrides 180 in both JSON and text output.
             assert cmd_bench_ab(["--dry-run", "--arm", "A", "--machine", "air", "--cooldown-sec", "30", "--json"]) == 0i32
@@ -4562,7 +4563,7 @@ test "bench_ab_dry_run_effective_cooldown_and_protocol_overrides" {
             let _e5: str = bab_test_take(err_cap)
             assert air_ov_txt.contains("Cooldown:       0s")
             assert !air_ov_txt.contains("Cooldown:       180s")
-            assert air_ov_txt.contains("Protocol:       rd=12, sd=12, warmup=20, frames=45, runs=5 (interleaved)")
+            assert air_ov_txt.contains("Protocol:       rd=12, sd=12, warmup=20, frames=45, duration_ms=10000, runs=5 (interleaved)")
             assert !air_ov_txt.contains("runs=3 (interleaved)")
 
             // Explicit --cooldown-sec 30 also overrides 0 upward on non-fanless hosts.
@@ -4585,7 +4586,7 @@ test "bench_ab_dry_run_effective_cooldown_and_protocol_overrides" {
             let _e8: str = bab_test_take(err_cap)
             assert multi_txt.contains("Cooldown:       30s")
             assert !multi_txt.contains("Cooldown:       180s")
-            assert multi_txt.contains("Protocol:       rd=12, sd=12, warmup=0, frames=15, runs=2 (interleaved)")
+            assert multi_txt.contains("Protocol:       rd=12, sd=12, warmup=0, frames=15, duration_ms=10000, runs=2 (interleaved)")
         }
     }
 }
