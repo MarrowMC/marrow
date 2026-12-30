@@ -370,7 +370,10 @@ priv fn cb_check_bev_open_changed_zero_alloc() -> bool {
     buf[0u64] = BEV_SCHEDULED_TICK
     let .Some(st_ev) = decode_block_hook_event(buf) else { return false }
     if st_ev.kind != BEV_SCHEDULED_TICK || BEV_SCHEDULED_TICK != 16u8 { return false }
-    buf[0u64] = BEV_SCHEDULED_TICK + 1u8
+    buf[0u64] = BEV_PLACE_COMMITTED
+    let .Some(pc_ev) = decode_block_hook_event(buf) else { return false }
+    if pc_ev.kind != BEV_PLACE_COMMITTED || BEV_PLACE_COMMITTED != 17u8 { return false }
+    buf[0u64] = BEV_PLACE_COMMITTED + 1u8
     decode_block_hook_event(buf).is_none()
 }
 
@@ -408,4 +411,32 @@ test "BEV_OPEN_CHANGED wire codec, helpers, and SimHost parity" {
     provide { SimHost(s) } {
         assert WorldWrite.block_event().is_none()
     }
+}
+
+test "issue_4052_bev_place_committed_codec_and_helper" {
+    assert BEV_PLACE_COMMITTED == 17u8
+    let item_h: u64 = std.hash.xxh64("demo:machine", 0u64)
+    let ev: BlockHookEvent = BlockHookEvent {
+        kind: BEV_PLACE_COMMITTED,
+        face: 1u8,
+        slot: 0u8,
+        aux: 1u8, // offhand
+        flags: BEV_FLAG_LIVING | BEV_FLAG_PLAYER,
+        dim: 0i32,
+        x: 10i32, y: 64i32, z: -5i32,
+        src_x: 10i32, src_y: 64i32, src_z: -5i32,
+        def_id: 3u32,
+        state: 4200u32,
+        block_hash: item_h,
+        entity_id: 0x1_0000_0007u64,
+        item: StackHandle { key: resource.key_from_bits(item_h), amount: 1i64, aux_val: 99u64 },
+    }
+    let buf: [u8; 96] = [0u8; 96]
+    assert encode_block_hook_event(mut buf, ev)
+    let .Some(dec) = decode_block_hook_event(buf) else { assert false; return }
+    assert dec == ev
+    assert block_event_place_hand(dec) == 1u8
+    let other: BlockHookEvent = ev
+    other.kind = BEV_SCHEDULED_TICK
+    assert block_event_place_hand(other) == 0u8
 }

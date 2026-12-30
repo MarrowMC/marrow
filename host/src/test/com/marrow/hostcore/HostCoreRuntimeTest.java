@@ -6860,6 +6860,15 @@ public final class HostCoreRuntimeTest {
                 checkEq(14, HostCallCodec.BEV_OPEN_CHANGED, "BEV_OPEN_CHANGED == 14");
                 checkEq(15, HostCallCodec.BEV_MOB_DOOR, "BEV_MOB_DOOR == 15");
                 checkEq(16, HostCallCodec.BEV_SCHEDULED_TICK, "BEV_SCHEDULED_TICK == 16");
+                checkEq(17, HostCallCodec.BEV_PLACE_COMMITTED, "BEV_PLACE_COMMITTED == 17");
+                HostCallCodec.writeBlockEventRequest(bev, HostCallCodec.BEV_PLACE_COMMITTED, 1, 0, 1,
+                    HostCallCodec.BEV_FLAG_LIVING | HostCallCodec.BEV_FLAG_PLAYER, 0, 10, 64, -5, 10, 64, -5,
+                    3, 4200, 0xCAFEBABEL, 0x100000007L, 0xCAFEBABEL, 1, 99);
+                checkEq(HostCallCodec.BEV_PLACE_COMMITTED, bev.getByte(8L) & 0xFF, "i4052: kind byte");
+                checkEq(1, bev.getByte(11L) & 0xFF, "i4052: offhand aux byte");
+                checkEq(0xCAFEBABEL, bev.getLongLE(72L), "i4052: item hash");
+                checkEq(1, bev.getIntLE(80L), "i4052: item count");
+                checkEq(99, bev.getIntLE(84L), "i4052: item meta_id");
                 checkEq(0, HostCallCodec.OPEN_CAUSE_REDSTONE, "OPEN_CAUSE_REDSTONE == 0");
                 checkEq(1, HostCallCodec.OPEN_CAUSE_ENTITY, "OPEN_CAUSE_ENTITY == 1");
                 checkEq(2, HostCallCodec.OPEN_CAUSE_EXPLOSION, "OPEN_CAUSE_EXPLOSION == 2");

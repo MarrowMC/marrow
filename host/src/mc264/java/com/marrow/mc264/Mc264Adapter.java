@@ -19526,18 +19526,27 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264BlockOpsClient.onClientBlockPlaced(level, pos, placer);
             return;
         }
+        Mc264Adapter ad = active;
+        boolean wantCommitted = ad != null && ad.runtime != null && ad.runtime.hasActiveBlockEvent()
+            && level instanceof ServerLevel && pos != null;
+        ItemStack itemSnap = (wantCommitted && stack != null && !stack.isEmpty()) ? stack.copy() : ItemStack.EMPTY;
         if (block instanceof MarrowBlockBases.MarrowBlockRef) {
             block.setPlacedBy(level, pos, state, placer, stack);
             if (level instanceof ServerLevel sl && pos != null) {
                 rollbackIfCurrentBlockItemPlaceCancelled(sl, pos, placer, ctx);
+                if (wantCommitted && !isCurrentBlockItemPlaceCancelled()) {
+                    emitBlockPlaceCommitted(ad, sl, pos, block, placer, itemSnap, ctx);
+                }
             }
             return;
         }
-        Mc264Adapter ad = active;
         if (!(level instanceof ServerLevel sl) || pos == null || state == null || state.isAir()
             || ad == null || (ad.runtime.activeHooksMask() & HostAbi.HOOK_BLOCK_PLACE) == 0L
             || !isOnServerThread(sl)) {
             block.setPlacedBy(level, pos, state, placer, stack);
+            if (wantCommitted && level instanceof ServerLevel sl2 && !isCurrentBlockItemPlaceCancelled()) {
+                emitBlockPlaceCommitted(ad, sl2, pos, block, placer, itemSnap, ctx);
+            }
             return;
         }
         boolean defer = shouldDeferVanillaSetPlacedBy(block);
@@ -19580,6 +19589,75 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (defer && sl.getBlockState(pos).is(block)) {
             block.setPlacedBy(level, pos, state, placer, stack);
         }
+        if (wantCommitted && !isCurrentBlockItemPlaceCancelled()) {
+            emitBlockPlaceCommitted(ad, sl, pos, block, placer, itemSnap, ctx);
+        }
+    }
+
+    /**
+     * Emits non-cancellable {@link HostCallCodec#BEV_PLACE_COMMITTED} ({@code 17}) on
+     * {@code .BlockEvent} after a {@code BlockItem.place} survived all {@code HOOK_BLOCK_PLACE}
+     * handlers and rollback checks. Uses the pre-{@code setPlacedBy}, pre-consume {@code itemSnap}
+     * so 1-count and offhand stacks preserve their original item identity and interned
+     * {@code meta_id}. Defers via {@link HostCoreRuntime#deferPostDispatch} when invoked inside a
+     * host call or active native dispatch.
+     */
+    private static void emitBlockPlaceCommitted(
+        Mc264Adapter ad,
+        ServerLevel sl,
+        BlockPos pos,
+        Block block,
+        LivingEntity placer,
+        ItemStack itemSnap,
+        BlockPlaceContext ctx
+    ) {
+        if (ad == null || sl == null || pos == null || block == null) return;
+        HostCoreRuntime rt = ad.runtime;
+        if (rt == null || !rt.hasActiveBlockEvent() || !isOnServerThread(sl)) return;
+        if (isCurrentBlockItemPlaceCancelled()) return;
+        BlockState cur = sl.getBlockState(pos);
+        if (cur == null || cur.isAir() || !cur.is(block)) return;
+        Identifier blockId = BuiltInRegistries.BLOCK.getKey(block);
+        long blockHash = blockId != null ? Xxh64.hash(blockId.toString()) : 0L;
+        int defId = (block instanceof MarrowBlockBases.MarrowBlockRef mbr) ? mbr.defId() : 0;
+        int stateId = Block.getId(cur);
+        int face = (ctx != null && ctx.getClickedFace() != null)
+            ? ctx.getClickedFace().get3DDataValue()
+            : MarrowBlock.resolveStateFacing(cur);
+        int hand = (ctx != null && ctx.getHand() != null) ? (ctx.getHand().ordinal() & 1) : 0;
+        int flags = Mc264CraftBlockOps.entityFlags(placer);
+        long entityId = placer != null ? liveEntityId(placer.getId()) : 0L;
+        long ih = 0L;
+        int ic = 0;
+        int im = ComponentInternBridge.META_ID_EMPTY;
+        if (itemSnap != null && !itemSnap.isEmpty()) {
+            ih = Mc264PortBeOps.itemHashOf(itemSnap.getItem());
+            ic = itemSnap.getCount();
+            im = itemSnap.getComponentsPatch().isEmpty()
+                ? ComponentInternBridge.META_ID_EMPTY
+                : ad.internItemStackMeta(itemSnap);
+            if (im == ComponentInternBridge.META_ID_INVALID) {
+                im = ComponentInternBridge.META_ID_EMPTY;
+            }
+        }
+        int dim = dimensionId(sl);
+        int px = pos.getX();
+        int py = pos.getY();
+        int pz = pos.getZ();
+        final long fIh = ih;
+        final int fIc = ic;
+        final int fIm = im;
+        if (rt.isInHostCall() || rt.isInNativeDispatch()) {
+            rt.deferPostDispatch(() -> rt.invokeBlockEvent(
+                com.marrow.hostcore.HostCallCodec.BEV_PLACE_COMMITTED, face, 0, hand, flags,
+                dim, px, py, pz, px, py, pz,
+                defId, stateId, blockHash, entityId, fIh, fIc, fIm));
+            return;
+        }
+        rt.invokeBlockEvent(
+            com.marrow.hostcore.HostCallCodec.BEV_PLACE_COMMITTED, face, 0, hand, flags,
+            dim, px, py, pz, px, py, pz,
+            defId, stateId, blockHash, entityId, fIh, fIc, fIm);
     }
 
     /**
