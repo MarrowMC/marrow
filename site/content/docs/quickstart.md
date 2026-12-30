@@ -3,7 +3,7 @@ title: Quickstart
 description: Install the Marrow CLI onto PATH, verify your setup, attach to vanilla Minecraft, and scaffold a tested mod in a minute.
 ---
 
-Marrow targets the latest stable Minecraft Java Edition release: unmodified vanilla **Minecraft `26.4.1`** (JDK 25, FFM only), with no other mod loader, Gradle wrapper, or mapping cache. Players only need **JDK 25** (and PrismLauncher); mod authors building from source also need Blood `0.0.27` and Git. Marrow follows a two-track policy (`latest` plus one `lts` drop for fixes starting at `27.1`; see [VERSIONING.md](https://github.com/MarrowMC/marrow/blob/main/site/docs/specs/VERSIONING.md)). Earlier multi-version support for `1.7.10`, `1.21.1`, and `26.1.2` (Java 8, JNI, and `MVMAP`) is no longer supported and is archived on [`archive/legacy-multi-version`](https://github.com/MarrowMC/marrow/tree/archive/legacy-multi-version).
+Marrow targets the latest stable Minecraft Java Edition release: unmodified vanilla **Minecraft `26.4.1`** (JDK 25, FFM only), with no other mod loader, Gradle wrapper, or mapping cache. Players only need **JDK 25** (and PrismLauncher); mod authors building from source also need Blood `0.0.28` and Git. Marrow follows a two-track policy (`latest` plus one `lts` drop for fixes starting at `27.1`; see [VERSIONING.md](https://github.com/MarrowMC/marrow/blob/main/site/docs/specs/VERSIONING.md)). Earlier multi-version support for `1.7.10`, `1.21.1`, and `26.1.2` (Java 8, JNI, and `MVMAP`) is no longer supported and is archived on [`archive/legacy-multi-version`](https://github.com/MarrowMC/marrow/tree/archive/legacy-multi-version).
 
 ## 1. Install the CLI {#install-cli}
 
@@ -29,7 +29,7 @@ blood build cli.main -o ~/.local/bin/marrow --opt=2
 
 ### CPU requirements {#cpu-requirements}
 
-- **Windows and Linux (`x86_64`):** Prebuilt Marrow binaries (`marrow`, `marrow.dll`, `libmarrow.so`) and default `marrow fuse --compile` `.clot` packs inherit Blood `0.0.27`'s `x86-64-v3` default (AVX, AVX2, BMI1, BMI2, F16C, FMA, MOVBE, XSAVE, and ABM/LZCNT: Intel Haswell, AMD Excavator, AMD Zen, or newer).
+- **Windows and Linux (`x86_64`):** Prebuilt Marrow binaries (`marrow`, `marrow.dll`, `libmarrow.so`) and default `marrow fuse --compile` `.clot` packs inherit Blood `0.0.28`'s `x86-64-v3` default (AVX, AVX2, BMI1, BMI2, F16C, FMA, MOVBE, XSAVE, and ABM/LZCNT: Intel Haswell, AMD Excavator, AMD Zen, or newer).
 - **macOS (`arm64`):** Prebuilt binaries target Apple Silicon (`apple-m1` baseline).
 - **Older `x86-64-v2` CPUs (`CPU_ISA_UNSUPPORTED` / `SIGILL`):** On pre-Haswell `x86_64` CPUs (such as Intel Ivy Bridge), the Java host checks CPU features before loading the native runtime and stops with `CPU_ISA_UNSUPPORTED` (listing the missing features) instead of crashing with a raw `SIGILL`. To target an older CPU, build Marrow and your `.clot` packs from source with `BLOOD_CPU=x86-64-v2` (or `BLOOD_CPU=generic`; prebuilt `blood` itself targets `x86-64-v3`, so compile on an `x86-64-v3` host or with a `v2`-built Blood toolchain). Pass `-Dmarrow.isa.allow_legacy=true` to the JVM when loading a custom legacy binary that does not carry an ELF `GNU_PROPERTY_X86_ISA_1_NEEDED` note below `x86-64-v3`.
 
