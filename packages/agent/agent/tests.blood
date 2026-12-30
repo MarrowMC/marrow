@@ -538,6 +538,16 @@ test "note_loader_trap logs every trap and recompute_quarantined_count stays exa
     assert srv.logs[2u64].msg == "mod quarantined after 3 traps in 60s"
     assert srv.logs[2u64].trap_msg == "boom 3" && srv.logs[2u64].quarantined
 
+    // Custom quarantine summary (e.g. immediate quarantine after losing held state).
+    srv.mod_enabled[6u64] = true
+    note_loader_trap_with_msg(mut srv, 6u32, "quiet", "utf8_boundary", true, "mod quarantined after trapping while holding shared state (state lost)")
+    assert srv.traps.quarantined[6u64] && !srv.mod_enabled[6u64]
+    assert srv.traps.quarantined_count == 2u32
+    assert srv.logs[3u64].msg == "mod quarantined after trapping while holding shared state (state lost)"
+    assert srv.logs[3u64].quarantined
+    clear_mod_quarantine(mut srv, 6u32)
+    srv.traps.total_traps = 3u32
+
     // Out-of-range slot is ignored cleanly.
     note_loader_trap(mut srv, 1024u32, "oob", "ignored", true)
     assert srv.traps.total_traps == 3u32 && srv.traps.quarantined_count == 1u32

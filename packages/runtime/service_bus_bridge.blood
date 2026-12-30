@@ -60,6 +60,8 @@ pub struct ServicePendingTrap {
     pub mod_slot: u32
     /// Trap message copied from `dynload.c`.
     pub msg: str
+    /// State domain (`"shared"`, `"client"`, `"server"`) left claimed by the trap, or `""`.
+    pub lost_domain: str
 }
 
 /// Lazily boxed runtime state for the cross-mod service/IPC and topic bus.
@@ -311,21 +313,9 @@ priv fn rt_sb_apply_pending_traps(
         let slot_u: u32 = traps[i].mod_slot
         let li: u64 = slot_u.to_u64()
         if li < core.loader.slots.len() && core.loader.slots[li].active {
-            let mid: str = resolve_dynamic_mod_label(core, slot_u)
             let msg: str = traps[i].msg.clone()
-            core.last_error = msg.clone()
-            let was_q: bool = core.loader.slots[li].quarantined
-            let newly_q: bool = !was_q && record_slot_trap_raw(mut core.loader, slot_u, now_ns, msg.clone())
-            agent.note_loader_trap(mut core.agent, slot_u, mid, msg, newly_q)
-            if newly_q {
-                let _d: bool = rt_emit_diag(
-                    core,
-                    DIAG_SEV_ERROR,
-                    slot_u.to_i16(),
-                    "MOD_QUARANTINED",
-                    "${mid} quarantined after 3 traps in 60s (service IPC): ${msg}",
-                )
-            }
+            let lost_dom: str = traps[i].lost_domain.clone()
+            let _nq: bool = rt_record_dyn_trap(mut core, slot_u, "service IPC", now_ns, msg, lost_dom)
         }
         i += 1u64
     }
@@ -553,11 +543,19 @@ priv fn sb_invoke_one(
             RtC.mrt_slot_caps_set(target.mod_slot, prev_caps, cur_fl)
         }
     }
+    let trapped: bool = trap_buf[0u64] != 0u8
+    let lost_dom: str = if trapped && target.mod_slot != caller_slot {
+        if locked_here && dom < 2u32 {
+            rt_probe_slot_lost_state_unlocking(target.dyn_slot, target.mod_slot, dom.to_u8())
+        } else {
+            rt_probe_slot_lost_state_locked(target.dyn_slot, target.mod_slot)
+        }
+    } else {
+        ""
+    }
     if got_slot_lock {
         RtC.mrt_slot_unlock_ipc(target.mod_slot)
     }
-
-    let trapped: bool = trap_buf[0u64] != 0u8
     {
         let b_bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
         let b_sl2: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx2)
@@ -571,6 +569,7 @@ priv fn sb_invoke_one(
                 ssl[0u64].pending_traps.push(ServicePendingTrap {
                     mod_slot: target.mod_slot
                     msg: move msg
+                    lost_domain: lost_dom.clone()
                 })
             }
             b_sl2[0u64].service_bus = .Some(move sbx)

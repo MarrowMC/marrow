@@ -2124,6 +2124,12 @@ pub const BMOD_SLOT_FEAT_HAS_SERVICES: u64 = 64u64
 /// and `bmod_entry(BMOD_OP_ABI_VER, 7, (idx << 24) | (half << 16) | slot_off)` (32-bit hash half).
 pub const BMOD_SERVICE_LIST_TAG: u64 = 0x424D_5331_0000_0000u64
 
+/// Upper-32-bit magic tag (`"BMP1"`) returned by `bmod_entry(BMOD_OP_ABI_VER, 8, handle)`.
+/// Bit `0` is `1` when `handle` is a currently-claimed `marrow.state_claim` box (for example
+/// stranded after a hook trapped past `defer state_release`), and `0` otherwise. Kept outside
+/// `AbiSchema` so `ABI_SCHEMA_HASH` stays unchanged; older `.bmod`s return `BMOD_ABI_VERSION`.
+pub const BMOD_STATE_PROBE_TAG: u64 = 0x424D_5031_0000_0000u64
+
 /// Maximum manifest `provides` service hashes advertised per slot via `BMOD_SERVICE_LIST_TAG`.
 pub const BMOD_MAX_SERVICES_PER_SLOT: u32 = 64u32
 

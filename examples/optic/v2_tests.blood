@@ -178,14 +178,13 @@ test "optic_v2_state_handle_lifecycle_and_safety" {
         let _: u32 = on_frame_begin()
         let h1: u64 = marrow.Core.state_handle_get()
         assert h1 != 0u64 && h1 != h0
-        match std.hot.try_box_claim<OpticLiveBox>(h1) {
-            .Claimed { value } => {
-                let held: OpticLiveBox = move value
+        match marrow.state_try_claim<OpticLiveBox>() {
+            .Ready { lease } => {
                 assert on_frame_begin() == 0u32
                 on_shutdown()
                 assert marrow.Core.state_handle_get() == h1
                 assert !optic_v2_snapshot().present
-                let _: Option<OpticLiveBox> = std.hot.try_box_put<OpticLiveBox>(h1, move held)
+                marrow.state_release<OpticLiveBox>(move lease)
             }
             _ => assert false,
         }

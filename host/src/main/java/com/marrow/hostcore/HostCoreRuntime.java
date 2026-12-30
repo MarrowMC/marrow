@@ -15999,6 +15999,18 @@ public final class HostCoreRuntime {
 
     /** Native diagnostic code carrying a forwarded {@code Core.log} line ({@code <mod_id>\t<msg>}). */
     static final String DIAG_MOD_LOG = "MOD_LOG";
+    /** Native diagnostic code emitted when a mod hook traps without yet quarantining the slot. */
+    static final String DIAG_MOD_TRAP = "MOD_TRAP";
+    /** Native diagnostic code emitted when a mod slot is quarantined after trapping. */
+    static final String DIAG_MOD_QUARANTINED = "MOD_QUARANTINED";
+    /** Maximum {@link #DIAG_MOD_TRAP} lines echoed to stderr within one {@link #MOD_TRAP_ECHO_WINDOW_NS} window. */
+    static final int MOD_TRAP_ECHO_MAX_PER_WINDOW = 10;
+    /** Rate-limit window for echoing distinct {@link #DIAG_MOD_TRAP} lines to stderr (10 seconds). */
+    static final long MOD_TRAP_ECHO_WINDOW_NS = 10_000_000_000L;
+    private final Object modTrapEchoLock = new Object();
+    private long modTrapEchoWindowStartNs;
+    private int modTrapEchoEmitted;
+    private long modTrapEchoSuppressed;
     static final int MAX_MOD_LOG_ID_CHARS = 64;
     static final int MAX_MOD_LOG_CHARS = 1024;
 
@@ -16082,6 +16094,56 @@ public final class HostCoreRuntime {
         boolean inserted = diagRing.record(HostDiagRing.Severity.ERROR, code, modSlot, message, true);
         if (inserted && !dedicatedServer) {
             enqueueLoadFailureNotice(message);
+        }
+    }
+
+    /**
+     * Records a {@link #DIAG_MOD_TRAP} or {@link #DIAG_MOD_QUARANTINED} diagnostic and echoes it to
+     * {@code System.err} (buffered until {@code Bootstrap.wrapStreams()} when needed) so players
+     * see every mod's traps and quarantines in {@code logs/latest.log}. Identical messages within
+     * {@link HostDiagRing}'s dedupe window are collapsed, and distinct {@code MOD_TRAP} lines are
+     * additionally capped at {@link #MOD_TRAP_ECHO_MAX_PER_WINDOW} per 10 seconds.
+     */
+    void recordModTrapDiagnostic(String code, int modSlot, String message, long nowNs) {
+        boolean quarantined = DIAG_MOD_QUARANTINED.equals(code);
+        String clean = HostDiagRing.sanitizeLogLine(
+            message, MAX_MOD_LOG_CHARS, quarantined ? "mod quarantined" : "mod trapped");
+        boolean inserted = diagRing.recordWithoutEcho(HostDiagRing.Severity.ERROR, code, modSlot, clean);
+        if (!inserted) {
+            return;
+        }
+        if (quarantined) {
+            diagRing.emitLogLine(true, "[Marrow ERROR] " + DIAG_MOD_QUARANTINED + ": " + clean);
+            return;
+        }
+        boolean echo;
+        long suppressed = 0L;
+        synchronized (modTrapEchoLock) {
+            if (modTrapEchoEmitted == 0 && modTrapEchoSuppressed == 0L) {
+                modTrapEchoWindowStartNs = nowNs;
+                modTrapEchoEmitted = 1;
+                echo = true;
+            } else if ((nowNs - modTrapEchoWindowStartNs) >= MOD_TRAP_ECHO_WINDOW_NS) {
+                suppressed = modTrapEchoSuppressed;
+                modTrapEchoWindowStartNs = nowNs;
+                modTrapEchoEmitted = 1;
+                modTrapEchoSuppressed = 0L;
+                echo = true;
+            } else if (modTrapEchoEmitted < MOD_TRAP_ECHO_MAX_PER_WINDOW) {
+                modTrapEchoEmitted++;
+                echo = true;
+            } else {
+                modTrapEchoSuppressed++;
+                echo = false;
+            }
+        }
+        if (echo) {
+            if (suppressed > 0L) {
+                String noun = suppressed == 1L ? " trap line" : " trap lines";
+                diagRing.emitLogLine(true, "[Marrow ERROR] " + DIAG_MOD_TRAP
+                    + ": (suppressed " + suppressed + noun + " in the last 10s)");
+            }
+            diagRing.emitLogLine(true, "[Marrow ERROR] " + DIAG_MOD_TRAP + ": " + clean);
         }
     }
 
@@ -16185,6 +16247,9 @@ public final class HostCoreRuntime {
                         String msg = new String(buf, NATIVE_DIAG_HEADER_BYTES + codeLen, msgLen, StandardCharsets.UTF_8);
                         if (DIAG_MOD_LOG.equals(code)) {
                             emitModLog(sev, msg);
+                        } else if (sev == HostDiagRing.Severity.ERROR
+                            && (DIAG_MOD_TRAP.equals(code) || DIAG_MOD_QUARANTINED.equals(code))) {
+                            recordModTrapDiagnostic(code, modSlot, msg, System.nanoTime());
                         } else if (sev == HostDiagRing.Severity.ERROR && isModLoadFailureCode(code)) {
                             recordLoadFailure(code, modSlot, msg);
                         } else if (sev == HostDiagRing.Severity.ERROR && DIAG_SHADER_ZIP_ERROR.equals(code)) {

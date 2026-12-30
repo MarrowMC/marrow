@@ -298,21 +298,9 @@ priv fn rt_rwe_dispatch_owner_slot(
     let failed: bool = false
     if trapped {
         failed = true
-        let mid: str = resolve_dynamic_mod_label(core, owner)
         let msg: str = rt_attach_last_svc_error(owner, cbuf_to_str(trap_buf))
-        core.last_error = msg.clone()
-        let was_q: bool = core.loader.slots[li].quarantined
-        let newly_q: bool = !was_q && record_slot_trap_raw(mut core.loader, owner, t1, msg.clone())
-        agent.note_loader_trap(mut core.agent, owner, mid, msg, newly_q)
-        if newly_q {
-            let _d: bool = rt_emit_diag(
-                core,
-                DIAG_SEV_ERROR,
-                owner.to_i16(),
-                "MOD_QUARANTINED",
-                "${mid} quarantined after 3 traps in 60s: ${msg}",
-            )
-        }
+        let lost_dom: str = rt_probe_slot_lost_state_locked(dslot, owner)
+        let _nq: bool = rt_record_dyn_trap(mut core, owner, "RedstoneWire", t1, msg, lost_dom)
     } else if rc < 0i64 {
         failed = true
     } else if rc > 0i64 {

@@ -216,7 +216,7 @@ You do not need bytecode mixins to inject custom blocks, items, or assets into v
 
 ## 6. Per-mod trap isolation {#trap-isolation}
 
-When a Mixin throws inside a tick or render loop, the whole JVM crashes and stack traces tangle multiple mods together. Every Marrow mod call runs behind Blood's automatic trap boundary. One or two traps log a structured report to `GET /logs` and finish the frame. **Three traps inside 60 seconds** quarantine just that mod slot so the rest of the pack keeps running smoothly. Fix the bug, save, and `marrow dev` brings the slot right back online.
+When a Mixin throws inside a tick or render loop, the whole JVM crashes and stack traces tangle multiple mods together. Every Marrow mod call runs behind Blood's automatic trap boundary. One or two traps write a `[Marrow ERROR] MOD_TRAP` line to the game log (`latest.log`, deduplicated and rate-limited), record a structured report in `GET /logs`, and finish the frame. **Three traps inside 60 seconds** quarantine just that mod slot (`MOD_QUARANTINED`) so the rest of the pack keeps running smoothly. If a hook traps while holding a `marrow.state_claim` lease (`shared`, `client`, or `server`), Blood's `--cdylib` trap boundary skips `defer state_release` and the in-memory state value is lost, so Marrow quarantines that slot immediately on the first trap instead of re-running `init` with empty state that could overwrite a good save. Fix the bug, save, and `marrow dev` (or a restart) brings the slot right back online.
 
 ## 7. What if the hook you need does not exist yet? {#missing-hook}
 

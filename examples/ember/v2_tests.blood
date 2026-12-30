@@ -2361,12 +2361,11 @@ test "ember_v2_failed_open_screen_leaves_progress_and_ingots_untouched" {
             && snap.forge_total_ticks == FORGE_SMELT_TICKS
             && snap.forge_output_count == 2i64
             && snap.interactions == 1u64
-        let h: u64 = marrow.Core.state_handle_get()
-        match std.hot.try_box_claim<EmberLiveBox>(h) {
-            .Claimed { value } => {
-                let out_slot: storage.SlotStack = storage.ContainerSession.get_slot(value.state.screen.session, FORGE_GUI_SLOT_OUTPUT)
+        match marrow.state_try_claim<EmberLiveBox>() {
+            .Ready { lease } => {
+                let out_slot: storage.SlotStack = storage.ContainerSession.get_slot(lease.value.state.screen.session, FORGE_GUI_SLOT_OUTPUT)
                 assert out_slot.item_hash == ingot_key().bits && out_slot.count == 2i32
-                let _: Option<EmberLiveBox> = std.hot.try_box_put<EmberLiveBox>(h, move value)
+                marrow.state_release<EmberLiveBox>(move lease)
             }
             _ => assert false,
         }

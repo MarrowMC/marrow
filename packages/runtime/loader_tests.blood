@@ -12116,13 +12116,18 @@ test "per_slot_fused_pack_isolates_trapping_child_and_reports_quarantine" {
             assert logs_resp.contains("\"mod_id\":\"trapper\",\"msg\":\"mod trapped\",\"trap_msg\":\"boom #2\",\"quarantined\":false}")
             assert logs_resp.contains("\"mod_id\":\"trapper\",\"msg\":\"mod quarantined after 3 traps in 60s\",\"trap_msg\":\"boom #3\",\"quarantined\":true}")
 
-            // MOD_QUARANTINED diagnostic was emitted to HF_DIAG_RING_ADDR for slot 9.
-            let dbuf: [u8; 256] = [0u8; 256]
-            let dn: i64 = dual_ring_pop(dg, mut dbuf)
-            assert dn >= 8i64 && dbuf[0u64] == DIAG_SEV_ERROR
-            assert wire.get_u16_le(dbuf, 2u64) == 9u16
-            let clen: u64 = wire.get_u16_le(dbuf, 4u64).to_u64()
-            assert bytes_to_str(dbuf[8u64..8u64 + clen]) == "MOD_QUARANTINED"
+            // MOD_TRAP (traps #1 and #2) and MOD_QUARANTINED (trap #3) were emitted to HF_DIAG_RING_ADDR for slot 9.
+            let dbuf: [u8; 512] = [0u8; 512]
+            let expected_codes: [str; 3] = ["MOD_TRAP", "MOD_TRAP", "MOD_QUARANTINED"]
+            let ei: u64 = 0u64
+            while ei < 3u64 {
+                let dn: i64 = dual_ring_pop(dg, mut dbuf)
+                assert dn >= 8i64 && dbuf[0u64] == DIAG_SEV_ERROR
+                assert wire.get_u16_le(dbuf, 2u64) == 9u16
+                let clen: u64 = wire.get_u16_le(dbuf, 4u64).to_u64()
+                assert bytes_to_str(dbuf[8u64..8u64 + clen]) == expected_codes[ei]
+                ei += 1u64
+            }
 
             // Failed rehearsal leaves healthy siblings active and slot 9 quarantined.
             match reload_slot_with_dyn(mut core, 9u32, "bad.so") {

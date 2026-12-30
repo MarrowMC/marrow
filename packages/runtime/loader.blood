@@ -1831,6 +1831,173 @@ priv fn record_slot_trap_raw(mut ldr: BmodLoader, slot: u32, now_ns: u64, reason
     false
 }
 
+// Human-readable hook label for `MOD_TRAP` / `MOD_QUARANTINED` diagnostics.
+priv fn rt_hook_trap_label(hook_bit: u64) -> str {
+    if hook_bit == 0u64 {
+        return "hook"
+    }
+    if wire.is_ext_hook_dispatch(hook_bit) {
+        return rt_ext_hook_trap_label((hook_bit & wire.EXT_HOOK_ID_MASK).to_u32())
+    }
+    let bit: u32 = std.u64.trailing_zeros(hook_bit).to_u32()
+    let name: str = manifest.hook_name(bit)
+    if name.len() > 0u64 { name } else { "hook" }
+}
+
+priv fn rt_ext_hook_trap_label(ext_id: u32) -> str {
+    if ext_id == 0u32 {
+        return "ext_hook"
+    }
+    let name: str = manifest.ext_hook_name(ext_id - 1u32)
+    if name.len() > 0u64 { name } else { "ext_hook" }
+}
+
+// Reads `(shared, client, server)` state handles for `slot_u` from `HostBridge`.
+// Caller must hold `g_mrt_lock` (or run under an exclusive dispatch).
+priv fn rt_read_slot_state_handles(slot_u: u32) -> (u64, u64, u64) needs { RtC } {
+    if slot_u >= MAX_MOD_SLOTS {
+        return (0u64, 0u64, 0u64)
+    }
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return (0u64, 0u64, 0u64)
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let h0: u64 = rt_state_handle_get_domain(b_sl[0u64], slot_u, marrow.STATE_DOMAIN_SHARED)
+    let h1: u64 = rt_state_handle_get_domain(b_sl[0u64], slot_u, marrow.STATE_DOMAIN_CLIENT)
+    let h2: u64 = rt_state_handle_get_domain(b_sl[0u64], slot_u, marrow.STATE_DOMAIN_SERVER)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    (h0, h1, h2)
+}
+
+// Queries `bmod_entry(BMOD_OP_ABI_VER, 8, handle)` (`BMP1`) for one non-zero handle.
+// Returns `1` if claimed, `0` if idle/invalid, or `-1` if the `.bmod` predates `BMP1` or trapped.
+priv fn rt_probe_one_state_handle(dslot: u32, handle: u64) -> i32 needs { LoaderDyn } {
+    if handle == 0u64 {
+        return 0i32
+    }
+    let pbuf: [u8; 64] = [0u8; 64]
+    let rc: i64 = LoaderDyn.call(dslot, wire.BMOD_OP_ABI_VER, 8u64, handle, mut pbuf)
+    if pbuf[0u64] != 0u8 || rc <= 0i64 {
+        return -1i32
+    }
+    let u: u64 = rc.to_u64()
+    if (u & 0xFFFF_FFFF_0000_0000u64) != wire.BMOD_STATE_PROBE_TAG {
+        return -1i32
+    }
+    if (u & 1u64) != 0u64 { 1i32 } else { 0i32 }
+}
+
+// Returns the first state domain (`"shared"`, `"client"`, or `"server"`) whose `marrow.state_claim`
+// lease is still checked out after a trap, or `""` when none is stranded (or the `.bmod` predates
+// `BMP1`). Caller must ensure no other hook of `slot_u` is concurrently executing (for example by
+// holding `g_mrt_slot_locks[slot_u]` for multi-domain slots).
+priv fn rt_probe_state_handles_lost(dslot: u32, h_shared: u64, h_client: u64, h_server: u64) -> str needs { LoaderDyn } {
+    if dslot == NO_DYN_SLOT || (h_shared == 0u64 && h_client == 0u64 && h_server == 0u64) {
+        return ""
+    }
+    let r0: i32 = rt_probe_one_state_handle(dslot, h_shared)
+    if r0 > 0i32 { return "shared" }
+    if r0 < 0i32 { return "" }
+    let r1: i32 = rt_probe_one_state_handle(dslot, h_client)
+    if r1 > 0i32 { return "client" }
+    if r1 < 0i32 { return "" }
+    let r2: i32 = rt_probe_one_state_handle(dslot, h_server)
+    if r2 > 0i32 { return "server" }
+    ""
+}
+
+priv fn rt_probe_slot_lost_state_locked(dslot: u32, slot_u: u32) -> str needs { RtC, LoaderDyn } {
+    if dslot == NO_DYN_SLOT || slot_u >= MAX_MOD_SLOTS {
+        return ""
+    }
+    let (h0, h1, h2): (u64, u64, u64) = rt_read_slot_state_handles(slot_u)
+    rt_probe_state_handles_lost(dslot, h0, h1, h2)
+}
+
+// Reads `slot_u`'s state handles under `g_mrt_lock`, drops `g_mrt_lock` while calling `bmod_entry`
+// (preserving the `domain -> slot_lock -> g_mrt_lock` order), and re-acquires `g_mrt_lock` plus
+// re-mounts `dom_u8` before returning.
+priv fn rt_probe_slot_lost_state_unlocking(dslot: u32, slot_u: u32, dom_u8: u8) -> str needs { RtC, LoaderDyn } {
+    if dslot == NO_DYN_SLOT || slot_u >= MAX_MOD_SLOTS {
+        return ""
+    }
+    let (h0, h1, h2): (u64, u64, u64) = rt_read_slot_state_handles(slot_u)
+    if h0 == 0u64 && h1 == 0u64 && h2 == 0u64 {
+        return ""
+    }
+    RtC.mrt_state_unlock()
+    let lost: str = rt_probe_state_handles_lost(dslot, h0, h1, h2)
+    RtC.mrt_state_lock()
+    rt_bridge_mount_domain_boxed(bridge_handle(), dom_u8)
+    lost
+}
+
+// Canonical trap recorder for dynamic mod hooks and callbacks.
+// Emits `MOD_TRAP` (or `MOD_QUARANTINED`) to `HF_DIAG_RING_ADDR` so `latest.log` always surfaces
+// traps, and quarantines immediately when `lost_domain` is non-empty (the hook trapped while
+// holding a `marrow.state_claim` lease, so its state was lost and must not be re-initialized empty
+// over a good save). Returns `true` when `slot_u` was newly quarantined by this call.
+priv fn rt_record_dyn_trap(
+    mut core: RuntimeCore,
+    slot_u: u32,
+    hook_label: str,
+    now_ns: u64,
+    msg: str,
+    lost_domain: str,
+) -> bool needs { sys.SysC, RtC } {
+    let li: u64 = slot_u.to_u64()
+    if li >= core.loader.slots.len() {
+        return false
+    }
+    let mid: str = resolve_dynamic_mod_label(core, slot_u)
+    core.last_error = msg.clone()
+    let was_q: bool = core.loader.slots[li].quarantined
+    let clean_msg: str = rt_sanitize_bs_zip_line(msg, MOD_LOG_MAX_MSG_BYTES)
+    let eff_msg: str = if clean_msg.is_empty() { "trap" } else { clean_msg }
+    if !was_q && lost_domain.len() > 0u64 {
+        let _w: bool = record_slot_trap_raw(mut core.loader, slot_u, now_ns, msg.clone())
+        if !core.loader.slots[li].quarantined {
+            quarantine_slot(
+                mut core.loader,
+                slot_u,
+                "slot ${slot_u} quarantined after trapping while holding ${lost_domain} state (state lost): ${msg}",
+            )
+        }
+        let q_log: str = "mod quarantined after trapping while holding ${lost_domain} state (state lost)"
+        agent.note_loader_trap_with_msg(mut core.agent, slot_u, mid, msg, true, q_log)
+        let _d: bool = rt_emit_diag(
+            core,
+            DIAG_SEV_ERROR,
+            slot_u.to_i16(),
+            "MOD_QUARANTINED",
+            "${mid} quarantined after trapping while holding ${lost_domain} state (slot ${slot_u}, ${hook_label}); state was lost and cannot be restored safely, so the mod was stopped to protect saved data (reload or restart to recover): ${eff_msg}",
+        )
+        return true
+    }
+    let newly_q: bool = !was_q && record_slot_trap_raw(mut core.loader, slot_u, now_ns, msg.clone())
+    agent.note_loader_trap(mut core.agent, slot_u, mid, msg, newly_q)
+    if newly_q {
+        let _d: bool = rt_emit_diag(
+            core,
+            DIAG_SEV_ERROR,
+            slot_u.to_i16(),
+            "MOD_QUARANTINED",
+            "${mid} quarantined after 3 traps in 60s (slot ${slot_u}, ${hook_label}): ${eff_msg}",
+        )
+    } else if !was_q {
+        let _d: bool = rt_emit_diag(
+            core,
+            DIAG_SEV_ERROR,
+            slot_u.to_i16(),
+            "MOD_TRAP",
+            "${mid} (slot ${slot_u}) trapped in ${hook_label}: ${eff_msg}",
+        )
+    }
+    newly_q
+}
+
 priv service LoaderDyn {
     fn load_slot(slot: u32, path_bytes: [u8], shadow_bytes: [u8]) -> i32
     fn call(slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64

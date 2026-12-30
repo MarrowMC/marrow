@@ -964,6 +964,8 @@ priv fn push_bmod_shim_prelude(
     b.push_str("pub const BMOD_EXT_HOOKS_TAG: u64 = 0x424D_4831_0000_0000u64\n")
     b.push_str("/// Upper-32-bit magic tag (`\"BMS1\"`) for `bmod_entry(0, 6/7, arg)` service list queries.\n")
     b.push_str("pub const BMOD_SERVICE_LIST_TAG: u64 = 0x424D_5331_0000_0000u64\n")
+    b.push_str("/// Upper-32-bit magic tag (`\"BMP1\"`) for `bmod_entry(0, 8, handle)` state-lease probes.\n")
+    b.push_str("pub const BMOD_STATE_PROBE_TAG: u64 = 0x424D_5031_0000_0000u64\n")
     b.push_str("/// Status code: call succeeded (`abi_vtable.SVC_ERR_OK`).\n")
     b.push_str("pub const BMOD_ERR_OK: i32 = 0i32\n")
     b.push_str("/// Status code: unknown opcode (`abi_vtable.SVC_ERR_UNKNOWN_OP`).\n")
@@ -2492,6 +2494,7 @@ priv fn push_bmod_entry_fn(
     if has_services {
         b.push_str(" else if a0 == 6u64 { (BMOD_SERVICE_LIST_TAG | bmod_slot_service_count(a1)).to_i64() } else if a0 == 7u64 { (BMOD_SERVICE_LIST_TAG | bmod_slot_service_word(a1)).to_i64() }")
     }
+    b.push_str(" else if a0 == 8u64 { (BMOD_STATE_PROBE_TAG | (if marrow.state_handle_is_claimed(a1) { 1u64 } else { 0u64 })).to_i64() }")
     b.push_str(" else { BMOD_ABI_VERSION.to_i64() },\n")
     b.push_str("        1u64 => {\n")
     b.push_str("            provide { BmodC } {\n")

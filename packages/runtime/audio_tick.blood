@@ -245,6 +245,7 @@ priv fn rt_audio_tick_finish_slot_locked(
     slot_u: u32,
     t1: u64,
     trap_buf: [u8; 256],
+    lost_dom: str,
 ) needs { sys.SysC, RtC } {
     let bh: u64 = bridge_handle()
     if bh != 0u64 {
@@ -267,21 +268,8 @@ priv fn rt_audio_tick_finish_slot_locked(
     if li >= core_sl[0u64].loader.slots.len() {
         return
     }
-    let mid: str = resolve_dynamic_mod_label(core_sl[0u64], slot_u)
     let msg: str = rt_attach_last_svc_error(slot_u, cbuf_to_str(trap_buf))
-    core_sl[0u64].last_error = msg.clone()
-    let was_q: bool = core_sl[0u64].loader.slots[li].quarantined
-    let newly_q: bool = !was_q && record_slot_trap_raw(mut core_sl[0u64].loader, slot_u, t1, msg.clone())
-    agent.note_loader_trap(mut core_sl[0u64].agent, slot_u, mid, msg, newly_q)
-    if newly_q {
-        let _d: bool = rt_emit_diag(
-            core_sl[0u64],
-            DIAG_SEV_ERROR,
-            slot_u.to_i16(),
-            "MOD_QUARANTINED",
-            "${mid} quarantined after 3 traps in 60s: ${msg}",
-        )
-    }
+    let _nq: bool = rt_record_dyn_trap(mut core_sl[0u64], slot_u, "AudioTick", t1, msg, lost_dom)
 }
 
 priv fn rt_audio_tick_end_locked(ch: u64, primary_fa: u64, q_before: u32) -> bool needs { sys.SysC, RtC, std.sys.Clock } {
@@ -394,7 +382,12 @@ priv fn rt_audio_tick_step_with(dt_ms: u32) -> i32 needs {
         RtC.mrt_state_lock()
         rt_bridge_mount_domain_boxed(bridge_handle(), dom_u8)
 
-        rt_audio_tick_finish_slot_locked(ch, slot_u, t1, trap_buf)
+        let lost_dom: str = if trap_buf[0u64] != 0u8 {
+            rt_probe_slot_lost_state_unlocking(dslot, slot_u, dom_u8)
+        } else {
+            ""
+        }
+        rt_audio_tick_finish_slot_locked(ch, slot_u, t1, trap_buf, lost_dom)
         if slot_locked {
             RtC.mrt_slot_unlock(slot_u)
         }

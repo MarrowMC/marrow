@@ -3951,6 +3951,27 @@ pub fn note_loader_trap(
     trap_msg: str,
     newly_quarantined: bool,
 ) {
+    note_loader_trap_with_msg(
+        mut srv,
+        slot,
+        mod_id,
+        trap_msg,
+        newly_quarantined,
+        "mod quarantined after 3 traps in 60s",
+    )
+}
+
+/// Like `note_loader_trap`, using `quarantine_msg` as the `GET /logs` summary when
+/// `newly_quarantined` is `true` (for example, immediate quarantine after trapping while
+/// holding a `marrow.state_claim` lease).
+pub fn note_loader_trap_with_msg(
+    mut srv: AgentServer,
+    slot: u32,
+    mod_id: str,
+    trap_msg: str,
+    newly_quarantined: bool,
+    quarantine_msg: str,
+) {
     let s: u64 = slot.to_u64()
     if s >= MAX_SLOTS {
         return
@@ -3965,7 +3986,8 @@ pub fn note_loader_trap(
     if newly_quarantined {
         srv.traps.quarantined[s] = true
         srv.mod_enabled[s] = false
-        push_log_entry(mut srv, 2u8, mod_id, "mod quarantined after 3 traps in 60s", eff_trap, true)
+        let eff_q: str = if quarantine_msg.len() > 0u64 { quarantine_msg.clone() } else { "mod quarantined" }
+        push_log_entry(mut srv, 2u8, mod_id, eff_q, eff_trap, true)
     } else {
         push_log_entry(mut srv, 2u8, mod_id, "mod trapped", eff_trap, false)
     }

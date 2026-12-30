@@ -515,15 +515,14 @@ test "vitals_v2_shutdown_cleanup_and_foreign_handle_safety" {
         assert vitals_v2_snapshot().hud_frames == 1u64
 
         // Busy handle skips safely without trapping or clearing the slot.
-        match std.hot.try_box_claim<VitalsLiveBox>(h1) {
-            .Claimed { value } => {
-                let held: VitalsLiveBox = move value
+        match marrow.state_try_claim<VitalsLiveBox>() {
+            .Ready { lease } => {
                 on_hud_2d()
                 let _: u64 = on_client_tick()
                 on_shutdown()
                 assert marrow.Core.state_handle_get() == h1
                 assert !vitals_v2_snapshot().present
-                let _: Option<VitalsLiveBox> = std.hot.try_box_put<VitalsLiveBox>(h1, move held)
+                marrow.state_release<VitalsLiveBox>(move lease)
             }
             _ => assert false,
         }

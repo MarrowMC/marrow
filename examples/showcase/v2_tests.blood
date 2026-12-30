@@ -178,14 +178,13 @@ test "showcase_v2_sparkline_persistence_and_lifecycle" {
         assert snap.sample_head == (25u32 % SPARK_CAPACITY)
 
         // Busy handle skips safely without trapping or clearing the slot.
-        match std.hot.try_box_claim<ShowcaseLiveBox>(h0) {
-            .Claimed { value } => {
-                let held: ShowcaseLiveBox = move value
+        match marrow.state_try_claim<ShowcaseLiveBox>() {
+            .Ready { lease } => {
                 on_hud_2d()
                 on_shutdown()
                 assert marrow.Core.state_handle_get() == h0
                 assert !showcase_v2_snapshot().present
-                let _: Option<ShowcaseLiveBox> = std.hot.try_box_put<ShowcaseLiveBox>(h0, move held)
+                marrow.state_release<ShowcaseLiveBox>(move lease)
             }
             _ => assert false,
         }

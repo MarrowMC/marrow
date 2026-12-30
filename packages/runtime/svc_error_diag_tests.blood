@@ -532,3 +532,202 @@ test "issue_765_audio_domain_reject_and_parked_hook_id_isolation" {
         rt_slot_put<HostBridge>(bh, move b_chk)
     }
 }
+
+@derive(Copy, Eq)
+priv struct Trap4087Cfg {
+    pub mode: u32 // 0 = BMP1 probe returns claimed for `claimed_h`, 1 = legacy bmod (returns ABI ver 4)
+    pub claimed_h: u64
+    pub probes: u32
+}
+
+priv layer Trap4087Dyn(cfg_h: u64): LoaderDyn {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { 0i32 }
+    fn call(_slot: u32, op: u64, a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        if op == wire.BMOD_OP_ABI_VER && a0 == 8u64 {
+            let cfg: Trap4087Cfg = std.hot.box_take<Trap4087Cfg>(cfg_h)
+            cfg.probes += 1u32
+            let mode: u32 = cfg.mode
+            let ch: u64 = cfg.claimed_h
+            std.hot.box_put<Trap4087Cfg>(cfg_h, cfg)
+            if mode == 1u32 {
+                return abi_vtable.ABI_VTABLE_VERSION.to_i64()
+            }
+            let bit: u64 = if ch != 0u64 && a1 == ch { 1u64 } else { 0u64 }
+            return (wire.BMOD_STATE_PROBE_TAG | bit).to_i64()
+        }
+        if op == wire.BMOD_OP_DISPATCH {
+            let mb: [u8] = b"trap: utf8_boundary in quiet.on_server_tick"
+            let i: u64 = 0u64
+            while i < mb.len() && i + 1u64 < trap_out.len() {
+                trap_out[i] = mb[i]
+                i += 1u64
+            }
+            trap_out[i] = 0u8
+            return 0i64
+        }
+        abi_vtable.ABI_VTABLE_VERSION.to_i64()
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+priv fn t4087_pop_diag(dg_addr: u64) -> Option<(u8, u16, str, str)> needs { sys.SysC } {
+    let dbuf: [u8; 1024] = [0u8; 1024]
+    let dn: i64 = dual_ring_pop(dg_addr, mut dbuf)
+    if dn < 8i64 {
+        return .None
+    }
+    let sev: u8 = dbuf[0u64]
+    let slot: u16 = wire.get_u16_le(dbuf, 2u64)
+    let clen: u64 = wire.get_u16_le(dbuf, 4u64).to_u64()
+    let mlen: u64 = wire.get_u16_le(dbuf, 6u64).to_u64()
+    .Some((sev, slot, bytes_to_str(dbuf[8u64..8u64 + clen]), bytes_to_str(dbuf[8u64 + clen..8u64 + clen + mlen])))
+}
+
+test "issue_4087_trap_logs_mod_trap_and_quarantines_stranded_state_immediately" {
+    provide { sys.SysC, RtC, std.sys.Clock.Live } {
+        assert RtC.mrt_try_enter() == 1i32
+        defer RtC.mrt_leave()
+        ensure_slots()
+        RtC.mrt_slot_caps_reset_all()
+        defer RtC.mrt_slot_caps_reset_all()
+
+        let dg_cap: u64 = 16384u64
+        let dg_addr: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(dg_cap))
+        assert dg_addr != 0u64
+        defer RtC.mrt_free(dg_addr)
+        assert dual_ring_init(dg_addr, dg_cap)
+
+        let bh: u64 = bridge_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let fresh: HostBridge = HostBridge.new()
+        let s_stateless: u32 = 20u32
+        let s_idle: u32 = 21u32
+        let s_legacy: u32 = 22u32
+        let s_shared: u32 = 23u32
+        let s_server: u32 = 24u32
+        rt_slot_mod_id_set(mut fresh, s_stateless, "quiet2")
+        rt_slot_mod_id_set(mut fresh, s_idle, "idlemod")
+        rt_slot_mod_id_set(mut fresh, s_legacy, "oldmod")
+        rt_slot_mod_id_set(mut fresh, s_shared, "quiet")
+        rt_slot_mod_id_set(mut fresh, s_server, "srvmod")
+        assert rt_state_handle_set_domain(mut fresh, s_idle, marrow.STATE_DOMAIN_SHARED, 0x100u64)
+        assert rt_state_handle_set_domain(mut fresh, s_legacy, marrow.STATE_DOMAIN_SHARED, 0x200u64)
+        assert rt_state_handle_set_domain(mut fresh, s_shared, marrow.STATE_DOMAIN_SHARED, 0x300u64)
+        assert rt_state_handle_set_domain(mut fresh, s_server, marrow.STATE_DOMAIN_CLIENT, 0x400u64)
+        assert rt_state_handle_set_domain(mut fresh, s_server, marrow.STATE_DOMAIN_SERVER, 0x401u64)
+        fresh.diag_ring_addr = dg_addr
+        rt_slot_put<HostBridge>(bh, move fresh)
+        defer {
+            let _mine: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+        }
+
+        let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
+        core.diag_ring_addr = dg_addr
+        while core.agent.mod_ids.len() <= s_server.to_u64() {
+            core.agent.mod_ids.push("")
+        }
+        core.agent.mod_ids[s_stateless.to_u64()] = "quiet2"
+        core.agent.mod_ids[s_idle.to_u64()] = "idlemod"
+        core.agent.mod_ids[s_legacy.to_u64()] = "oldmod"
+        core.agent.mod_ids[s_shared.to_u64()] = "quiet"
+        core.agent.mod_ids[s_server.to_u64()] = "srvmod"
+        for su in [s_stateless, s_idle, s_legacy, s_shared, s_server] {
+            let i: u64 = su.to_u64()
+            core.loader.slots[i].active = true
+            core.loader.slots[i].enabled = true
+            core.loader.slots[i].dyn_slot = su
+            core.loader.slots[i].hooks_mask = wire.HOOK_SERVER_TICK
+            core.loader.slots[i].granted_caps = abi_vtable.SVC_BIT_CORE
+            core.agent.mod_enabled[i] = true
+            RtC.mrt_slot_caps_set(su, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        }
+        loader_refresh_hooks(mut core.loader)
+
+        let cfg_h: u64 = std.hot.box_new<Trap4087Cfg>(Trap4087Cfg { mode: 0u32, claimed_h: 0u64, probes: 0u32 })
+        defer { let _d: Trap4087Cfg = std.hot.box_take<Trap4087Cfg>(cfg_h) }
+
+        // 1. Stateless mod traps once: zero BMP1 calls, emits MOD_TRAP (not quarantined).
+        provide { Trap4087Dyn(cfg_h) } {
+            let lost: str = rt_probe_slot_lost_state_locked(s_stateless, s_stateless)
+            assert lost == ""
+            assert !rt_record_dyn_trap(mut core, s_stateless, rt_hook_trap_label(wire.HOOK_SERVER_TICK), 1_000u64, "trap: utf8_boundary", lost)
+        }
+        let c0: Trap4087Cfg = std.hot.box_take<Trap4087Cfg>(cfg_h)
+        assert c0.probes == 0u32
+        std.hot.box_put<Trap4087Cfg>(cfg_h, c0)
+        assert !core.loader.slots[s_stateless.to_u64()].quarantined
+        let .Some((sv0, sl0, cd0, m0)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert sv0 == DIAG_SEV_ERROR && sl0 == s_stateless.to_u16() && cd0 == "MOD_TRAP"
+        assert m0.contains("quiet2 (slot 20) trapped in ServerTick: trap: utf8_boundary")
+
+        // 2. Mod with idle (released) state traps once: probed, NOT quarantined, emits MOD_TRAP.
+        provide { Trap4087Dyn(cfg_h) } {
+            let lost: str = rt_probe_slot_lost_state_locked(s_idle, s_idle)
+            assert lost == ""
+            assert !rt_record_dyn_trap(mut core, s_idle, "ServerTick", 2_000u64, "boom", lost)
+        }
+        assert !core.loader.slots[s_idle.to_u64()].quarantined
+        let .Some((_sv1, _sl1, cd1, _m1)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert cd1 == "MOD_TRAP"
+
+        // 3. Legacy pre-BMP1 .bmod returning ABI version 4 is NOT falsely quarantined.
+        let c1: Trap4087Cfg = std.hot.box_take<Trap4087Cfg>(cfg_h)
+        c1.mode = 1u32
+        c1.claimed_h = 0x200u64
+        std.hot.box_put<Trap4087Cfg>(cfg_h, c1)
+        provide { Trap4087Dyn(cfg_h) } {
+            let lost: str = rt_probe_slot_lost_state_locked(s_legacy, s_legacy)
+            assert lost == ""
+            assert !rt_record_dyn_trap(mut core, s_legacy, "ServerTick", 3_000u64, "old boom", lost)
+        }
+        assert !core.loader.slots[s_legacy.to_u64()].quarantined
+        let .Some((_sv2, _sl2, cd2, _m2)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert cd2 == "MOD_TRAP"
+
+        // 4. Mod traps ONCE while holding shared state (via real dispatch_dynamic_mods_with):
+        //    immediately quarantined on trap #1, MOD_QUARANTINED emitted, GET /logs explains state loss.
+        let c2: Trap4087Cfg = std.hot.box_take<Trap4087Cfg>(cfg_h)
+        c2.mode = 0u32
+        c2.claimed_h = 0x300u64
+        std.hot.box_put<Trap4087Cfg>(cfg_h, c2)
+        for su in [s_stateless, s_idle, s_legacy, s_server] {
+            core.loader.slots[su.to_u64()].enabled = false
+        }
+        loader_refresh_hooks(mut core.loader)
+        rt_rebuild_active_dyn_slots(mut core)
+        provide { Trap4087Dyn(cfg_h) } {
+            let _f: u32 = dispatch_dynamic_mods_with(mut core, 0u64, wire.HOOK_SERVER_TICK)
+        }
+        assert core.loader.slots[s_shared.to_u64()].quarantined
+        assert core.loader.slots[s_shared.to_u64()].trap_count == 1u32
+        assert core.agent.traps.quarantined[s_shared.to_u64()]
+        assert !core.agent.mod_enabled[s_shared.to_u64()]
+        let .Some((sv3, sl3, cd3, m3)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert sv3 == DIAG_SEV_ERROR && sl3 == s_shared.to_u16() && cd3 == "MOD_QUARANTINED"
+        assert m3.contains("quiet quarantined after trapping while holding shared state (slot 23, ServerTick)")
+        assert m3.contains("trap: utf8_boundary in quiet.on_server_tick")
+        let last_log: u64 = core.agent.logs.len() - 1u64
+        assert core.agent.logs[last_log].quarantined
+        assert core.agent.logs[last_log].msg == "mod quarantined after trapping while holding shared state (state lost)"
+
+        // Duplicate deferred trap on an already-quarantined slot emits no extra diag record.
+        assert !rt_record_dyn_trap(mut core, s_shared, "ServerTick", 4_000u64, "dup", "shared")
+        assert t4087_pop_diag(dg_addr) is .None
+
+        // 5. Server-domain stranded state is detected when client domain is idle.
+        let c3: Trap4087Cfg = std.hot.box_take<Trap4087Cfg>(cfg_h)
+        c3.claimed_h = 0x401u64
+        std.hot.box_put<Trap4087Cfg>(cfg_h, c3)
+        core.loader.slots[s_server.to_u64()].enabled = true
+        provide { Trap4087Dyn(cfg_h) } {
+            let lost: str = rt_probe_slot_lost_state_locked(s_server, s_server)
+            assert lost == "server"
+            assert rt_record_dyn_trap(mut core, s_server, "ServerTick", 5_000u64, "srv boom", lost)
+        }
+        assert core.loader.slots[s_server.to_u64()].quarantined
+        let .Some((_sv4, _sl4, cd4, m4)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert cd4 == "MOD_QUARANTINED" && m4.contains("holding server state")
+    }
+}

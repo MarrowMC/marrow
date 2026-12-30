@@ -602,11 +602,9 @@ priv fn rt_handle_host_port_io(
 
     if trap_msg.len() > 0u64 && trap_owner < MAX_MOD_SLOTS && trap_owner.to_u64() < core.loader.slots.len() {
         let now_ns: u64 = std.sys.Clock.now()
-        let mid: str = resolve_dynamic_mod_label(core, trap_owner)
-        core.last_error = trap_msg.clone()
-        let was_q: bool = core.loader.slots[trap_owner.to_u64()].quarantined
-        let newly_q: bool = !was_q && record_slot_trap_raw(mut core.loader, trap_owner, now_ns, trap_msg.clone())
-        agent.note_loader_trap(mut core.agent, trap_owner, mid, trap_msg, newly_q)
+        let (pio_dslot, _pio_a1): (u32, u64) = loader_ext_dispatch_target(core.loader, trap_owner, wire.EXT_HOOK_ID_PORT_IO)
+        let lost_dom: str = rt_probe_slot_lost_state_locked(pio_dslot, trap_owner)
+        let newly_q: bool = rt_record_dyn_trap(mut core, trap_owner, "PortIo", now_ns, trap_msg, lost_dom)
         if newly_q {
             rt_sync_after_dyn_quarantine(mut core, frame_addr)
         }

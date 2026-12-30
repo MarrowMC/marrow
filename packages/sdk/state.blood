@@ -65,6 +65,141 @@ priv fn state_mismatch_warn_msg(domain: u32) -> str {
     }
 }
 
+/// Type-erased `std.hot` wrapper anchored in `Core.state_handle_*` by `state_claim` / `state_init`.
+///
+/// Storing a concrete `StateGuard` lets the generated `.bmod` shim answer
+/// `bmod_entry(BMOD_OP_ABI_VER, 8, handle)` (`state_handle_is_claimed`) without knowing `T`,
+/// so the runtime can detect a `StateLease<T>` stranded when a hook traps past `defer state_release`
+/// and quarantine the mod immediately instead of leaving it silently stuck on `.Busy`.
+@derive(Copy, Eq)
+priv struct StateGuard {
+    pub inner: u64
+    pub claimed: bool
+}
+
+/// Returns `true` when `handle` is an active `marrow.state_claim` / `state_init` handle whose
+/// exclusive lease is currently checked out (including after a trap skipped `state_release`).
+///
+/// Returns `false` for `0`, idle handles, dropped/stale handles, and raw foreign `std.hot` handles
+/// installed directly via `Core.state_handle_set`.
+@budget(max_heap_allocs: 0)
+pub fn state_handle_is_claimed(handle: u64) -> bool {
+    if handle == 0u64 {
+        return false
+    }
+    match std.hot.try_box_claim<StateGuard>(handle) {
+        .Claimed { value: g } => {
+            let claimed: bool = g.claimed
+            let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(handle, g)
+            claimed
+        },
+        .Busy => true,
+        .Invalid => false,
+    }
+}
+
+priv fn state_guard_new<T: std.Storable>(move initial: T) -> Result<u64, T> {
+    let inner_h: u64 = match std.hot.try_box_new_shared<T>(move initial) {
+        .Ok(val) => val,
+        .Err(unboxed) => return .Err(move unboxed),
+    }
+    match std.hot.try_box_new_shared<StateGuard>(StateGuard { inner: inner_h, claimed: false }) {
+        .Ok(guard_h) => .Ok(guard_h),
+        .Err(_g) => {
+            match std.hot.try_box_into_inner<T>(inner_h) {
+                .Some(unboxed) => .Err(move unboxed),
+                .None => .Ok(0u64),
+            }
+        },
+    }
+}
+
+priv fn state_guard_into_inner<T: std.Storable>(guard_h: u64) -> Option<T> {
+    let .Some(g) = std.hot.try_box_into_inner<StateGuard>(guard_h) else {
+        return .None
+    }
+    std.hot.try_box_into_inner<T>(g.inner)
+}
+
+priv fn state_guard_claim<T: std.Storable>(guard_h: u64) -> std.hot.BoxClaim<T> {
+    match std.hot.try_box_claim<StateGuard>(guard_h) {
+        .Claimed { value: g } => {
+            if g.claimed {
+                let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(guard_h, g)
+                return .Busy
+            }
+            match std.hot.try_box_claim<T>(g.inner) {
+                .Claimed { value } => {
+                    let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(
+                        guard_h,
+                        StateGuard { inner: g.inner, claimed: true },
+                    )
+                    .Claimed { value: move value }
+                },
+                .Busy => {
+                    let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(guard_h, g)
+                    .Busy
+                },
+                .Invalid => {
+                    // Never drop a foreign-type inner box; only drop our own StateGuard wrapper.
+                    let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(guard_h, g)
+                    let _: bool = std.hot.try_box_drop<StateGuard>(guard_h)
+                    .Invalid
+                },
+            }
+        },
+        .Busy => .Busy,
+        .Invalid => .Invalid,
+    }
+}
+
+priv fn state_guard_release<T: std.Storable>(guard_h: u64, move value: T) {
+    match std.hot.try_box_claim<StateGuard>(guard_h) {
+        .Claimed { value: g } => {
+            let put_back: Option<T> = std.hot.try_box_put<T>(g.inner, move value)
+            let next_claimed: bool = if put_back.is_none() { false } else { g.claimed }
+            let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(
+                guard_h,
+                StateGuard { inner: g.inner, claimed: next_claimed },
+            )
+        },
+        .Busy => {},
+        .Invalid => {},
+    }
+}
+
+// Returns true when the caller should clear the slot handle to 0 (dropped or foreign/stale).
+priv fn state_guard_drop<T: std.Storable>(guard_h: u64) -> bool {
+    match std.hot.try_box_claim<StateGuard>(guard_h) {
+        .Claimed { value: g } => {
+            if g.claimed {
+                let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(guard_h, g)
+                return false
+            }
+            match std.hot.try_box_claim<T>(g.inner) {
+                .Claimed { value } => {
+                    let _: Option<T> = std.hot.try_box_put<T>(g.inner, move value)
+                    let _: bool = std.hot.try_box_drop<T>(g.inner)
+                    let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(guard_h, g)
+                    let _: bool = std.hot.try_box_drop<StateGuard>(guard_h)
+                    true
+                },
+                .Busy => {
+                    let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(guard_h, g)
+                    false
+                },
+                .Invalid => {
+                    let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(guard_h, g)
+                    let _: bool = std.hot.try_box_drop<StateGuard>(guard_h)
+                    true
+                },
+            }
+        },
+        .Busy => false,
+        .Invalid => true,
+    }
+}
+
 /// Attempts to claim the calling mod's existing `T` state box without allocating on the normal
 /// path.
 ///
@@ -79,7 +214,7 @@ pub fn state_try_claim<T: std.Storable>() -> StateClaim<T> needs { Core } {
     if h == 0u64 {
         return .Missing
     }
-    match std.hot.try_box_claim<T>(h) {
+    match state_guard_claim<T>(h) {
         .Claimed { value } => .Ready { lease: StateLease { handle: h, value: move value } },
         .Busy => .Busy,
         .Invalid => {
@@ -95,16 +230,19 @@ pub fn state_try_claim<T: std.Storable>() -> StateClaim<T> needs { Core } {
 ///
 /// Returns `.None` only if the newly installed box is concurrently claimed as busy.
 pub fn state_init<T: std.Storable>(move initial: T) -> Option<StateLease<T>> needs { Core } {
-    let new_h: u64 = match std.hot.try_box_new_shared<T>(move initial) {
+    let new_h: u64 = match state_guard_new<T>(move initial) {
         .Ok(val) => val,
         .Err(unboxed) => return .Some(StateLease { handle: 0u64, value: move unboxed }),
     }
+    if new_h == 0u64 {
+        return .None
+    }
     Core.state_handle_set(new_h)
     if Core.state_handle_get() != new_h {
-        let .Some(inner) = std.hot.try_box_into_inner<T>(new_h) else { return .None }
+        let .Some(inner) = state_guard_into_inner<T>(new_h) else { return .None }
         return .Some(StateLease { handle: 0u64, value: move inner })
     }
-    match std.hot.try_box_claim<T>(new_h) {
+    match state_guard_claim<T>(new_h) {
         .Claimed { value } => .Some(StateLease { handle: new_h, value: move value }),
         .Busy => .None,
         .Invalid => {
@@ -121,6 +259,10 @@ pub fn state_init<T: std.Storable>(move initial: T) -> Option<StateLease<T>> nee
 /// slot is cleared without dropping the old box, a warning is logged once per mod slot, and `init`
 /// runs again to install a fresh `T`. Use `state_claim_client` and `state_claim_server` for
 /// separate client and server state. Returns `.None` when the box is currently busy (re-entrant call).
+///
+/// If a hook traps while holding the returned `StateLease<T>`, Blood's `--cdylib` trap boundary
+/// skips `defer state_release`, so the state value is lost. The runtime detects the still-claimed
+/// handle and quarantines the mod slot immediately instead of re-running `init` over a good save.
 pub fn state_claim<T: std.Storable>(init: () -> T) -> Option<StateLease<T>> needs { Core } {
     match state_try_claim<T>() {
         .Ready { lease } => .Some(move lease),
@@ -133,7 +275,7 @@ pub fn state_claim<T: std.Storable>(init: () -> T) -> Option<StateLease<T>> need
 pub fn state_release<T: std.Storable>(move lease: StateLease<T>) {
     let StateLease { handle, value } = move lease
     if handle != 0u64 {
-        let _: Option<T> = std.hot.try_box_put<T>(handle, move value)
+        state_guard_release<T>(handle, move value)
     }
 }
 
@@ -145,16 +287,8 @@ pub fn state_drop<T: std.Storable>() needs { Core } {
     if h == 0u64 {
         return
     }
-    match std.hot.try_box_claim<T>(h) {
-        .Claimed { value } => {
-            let _: Option<T> = std.hot.try_box_put<T>(h, move value)
-            let _: bool = std.hot.try_box_drop<T>(h)
-            Core.state_handle_set(0u64)
-        },
-        .Busy => {},
-        .Invalid => {
-            Core.state_handle_set(0u64)
-        },
+    if state_guard_drop<T>(h) {
+        Core.state_handle_set(0u64)
     }
 }
 
@@ -192,7 +326,7 @@ pub fn state_try_claim_domain<T: std.Storable>(domain: u32) -> StateClaim<T> nee
     if h == 0u64 {
         return .Missing
     }
-    match std.hot.try_box_claim<T>(h) {
+    match state_guard_claim<T>(h) {
         .Claimed { value } => .Ready { lease: StateLease { handle: h, value: move value } },
         .Busy => .Busy,
         .Invalid => {
@@ -216,36 +350,65 @@ pub fn state_init_domain<T: std.Storable>(domain: u32, move initial: T) -> Optio
     }
     let old_h: u64 = Core.state_handle_get_domain(domain)
     let old_claimed: Option<T> = .None
+    let old_foreign_guard: bool = false
     if old_h != 0u64 {
-        match std.hot.try_box_claim<T>(old_h) {
-            .Claimed { value } => {
-                old_claimed = .Some(move value)
+        match std.hot.try_box_claim<StateGuard>(old_h) {
+            .Claimed { value: g } => {
+                if g.claimed {
+                    let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(old_h, g)
+                    return .None
+                }
+                match std.hot.try_box_claim<T>(g.inner) {
+                    .Claimed { value } => {
+                        let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(
+                            old_h,
+                            StateGuard { inner: g.inner, claimed: true },
+                        )
+                        old_claimed = .Some(move value)
+                    },
+                    .Busy => {
+                        let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(old_h, g)
+                        return .None
+                    },
+                    .Invalid => {
+                        let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(old_h, g)
+                        old_foreign_guard = true
+                    },
+                }
             },
             .Busy => return .None,
             .Invalid => {},
         }
     }
-    let new_h: u64 = match std.hot.try_box_new_shared<T>(move initial) {
+    let new_h: u64 = match state_guard_new<T>(move initial) {
         .Ok(val) => val,
         .Err(_unboxed) => {
             if move old_claimed is .Some(prev) {
-                let _: Option<T> = std.hot.try_box_put<T>(old_h, move prev)
+                state_guard_release<T>(old_h, move prev)
             }
             return .None
         },
     }
-    if !Core.state_handle_set_domain(domain, new_h) || Core.state_handle_get_domain(domain) != new_h {
-        let _: Option<T> = std.hot.try_box_into_inner<T>(new_h)
+    if new_h == 0u64 {
         if move old_claimed is .Some(prev) {
-            let _: Option<T> = std.hot.try_box_put<T>(old_h, move prev)
+            state_guard_release<T>(old_h, move prev)
+        }
+        return .None
+    }
+    if !Core.state_handle_set_domain(domain, new_h) || Core.state_handle_get_domain(domain) != new_h {
+        let _: Option<T> = state_guard_into_inner<T>(new_h)
+        if move old_claimed is .Some(prev) {
+            state_guard_release<T>(old_h, move prev)
         }
         return .None
     }
     if move old_claimed is .Some(prev) {
-        let _: Option<T> = std.hot.try_box_put<T>(old_h, move prev)
-        let _: bool = std.hot.try_box_drop<T>(old_h)
+        state_guard_release<T>(old_h, move prev)
+        let _: bool = state_guard_drop<T>(old_h)
+    } else if old_foreign_guard {
+        let _: bool = std.hot.try_box_drop<StateGuard>(old_h)
     }
-    match std.hot.try_box_claim<T>(new_h) {
+    match state_guard_claim<T>(new_h) {
         .Claimed { value } => .Some(StateLease { handle: new_h, value: move value }),
         .Busy => .None,
         .Invalid => {
@@ -283,16 +446,8 @@ pub fn state_drop_domain<T: std.Storable>(domain: u32) needs { Core } {
     if h == 0u64 {
         return
     }
-    match std.hot.try_box_claim<T>(h) {
-        .Claimed { value } => {
-            let _: Option<T> = std.hot.try_box_put<T>(h, move value)
-            let _: bool = std.hot.try_box_drop<T>(h)
-            let _ = Core.state_handle_set_domain(domain, 0u64)
-        },
-        .Busy => {},
-        .Invalid => {
-            let _ = Core.state_handle_set_domain(domain, 0u64)
-        },
+    if state_guard_drop<T>(h) {
+        let _ = Core.state_handle_set_domain(domain, 0u64)
     }
 }
 
@@ -956,6 +1111,72 @@ test "job_state_world_change_retires_idle_handles_for_typed_drop" {
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn state_probe_zero_alloc(h: u64) -> bool {
+    state_handle_is_claimed(h)
+}
+
+test "issue_4087_state_handle_is_claimed_tracks_leases_and_ignores_foreign" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        assert !state_probe_zero_alloc(0u64)
+        assert !state_probe_zero_alloc(0xDEAD_BEEF_0000_1234u64)
+
+        // Shared domain: claimed while held, false once released, false once dropped.
+        let .Some(l1) = state_claim<StateTestBox>(|| StateTestBox { count: 1u32, label_id: 2u64 }) else {
+            assert false
+            return
+        }
+        let h_shared: u64 = l1.handle
+        assert h_shared == Core.state_handle_get()
+        assert state_probe_zero_alloc(h_shared)
+        assert state_try_claim<StateTestBox>() is .Busy
+        state_release<StateTestBox>(move l1)
+        assert !state_probe_zero_alloc(h_shared)
+
+        // Re-claiming flips it back to true; wrong-type release cannot clear claimed.
+        let .Some(l2) = state_claim<StateTestBox>(|| StateTestBox { count: 9u32, label_id: 9u64 }) else {
+            assert false
+            return
+        }
+        assert state_probe_zero_alloc(h_shared)
+        state_release<StateTestOther>(StateLease { handle: h_shared, value: StateTestOther { flag: false } })
+        assert state_probe_zero_alloc(h_shared)
+        state_release<StateTestBox>(move l2)
+        assert !state_probe_zero_alloc(h_shared)
+        state_drop<StateTestBox>()
+        assert !state_probe_zero_alloc(h_shared)
+
+        // Client and server domains track independently.
+        let .Some(cl) = state_claim_client<u64>(|| 11u64) else { assert false; return }
+        let .Some(sv) = state_claim_server<u64>(|| 22u64) else { assert false; return }
+        let hc: u64 = cl.handle
+        let hs: u64 = sv.handle
+        assert state_probe_zero_alloc(hc) && state_probe_zero_alloc(hs)
+        state_release<u64>(move cl)
+        assert !state_probe_zero_alloc(hc) && state_probe_zero_alloc(hs)
+        state_release<u64>(move sv)
+        assert !state_probe_zero_alloc(hc) && !state_probe_zero_alloc(hs)
+        state_drop_client<u64>()
+        state_drop_server<u64>()
+
+        // Raw foreign std.hot handle installed via Core.state_handle_set is never reported claimed.
+        let .Ok(raw_h) = std.hot.try_box_new_shared<StateTestOther>(StateTestOther { flag: true }) else {
+            assert false
+            return
+        }
+        assert !state_probe_zero_alloc(raw_h)
+        let .Claimed { value: raw_v } = std.hot.try_box_claim<StateTestOther>(raw_h) else {
+            assert false
+            return
+        }
+        assert !state_probe_zero_alloc(raw_h)
+        let _: Option<StateTestOther> = std.hot.try_box_put<StateTestOther>(raw_h, raw_v)
+        assert std.hot.try_box_drop<StateTestOther>(raw_h)
+    }
+}
+
 /// Typed block-interaction, placement, break, or neighbor-change event snapshot.
 @derive(Copy, Eq)
 pub struct BlockEvent {
@@ -1156,6 +1377,12 @@ test "issue_1478_state_claim_type_mismatch_warns_once_per_slot_and_domain" {
         }
         let ah1: u64 = a1.handle
         state_release<StateTestBox>(move a1)
+        let .Claimed { value: ag1 } = std.hot.try_box_claim<StateGuard>(ah1) else {
+            assert false
+            return
+        }
+        let ah1_inner: u64 = ag1.inner
+        let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(ah1, ag1)
 
         let .Some(b1) = state_claim<StateTestOther>(|| StateTestOther { flag: true }) else {
             assert false
@@ -1163,8 +1390,15 @@ test "issue_1478_state_claim_type_mismatch_warns_once_per_slot_and_domain" {
         }
         let bh1: u64 = b1.handle
         state_release<StateTestOther>(move b1)
-        // Old box of StateTestBox was NOT dropped when cleared.
-        assert std.hot.try_box_drop<StateTestBox>(ah1)
+        let .Claimed { value: bg1 } = std.hot.try_box_claim<StateGuard>(bh1) else {
+            assert false
+            return
+        }
+        let bh1_inner: u64 = bg1.inner
+        let _: Option<StateGuard> = std.hot.try_box_put<StateGuard>(bh1, bg1)
+        // Old inner box of StateTestBox was NOT dropped when cleared (only its StateGuard wrapper was).
+        assert std.hot.try_box_claim<StateGuard>(ah1) is .Invalid
+        assert std.hot.try_box_drop<StateTestBox>(ah1_inner)
 
         // Second mismatch on the same slot + shared domain is deduplicated.
         let .Some(a2) = state_claim<StateTestBox>(|| StateTestBox { count: 2u32, label_id: 2u64 }) else {
@@ -1172,7 +1406,8 @@ test "issue_1478_state_claim_type_mismatch_warns_once_per_slot_and_domain" {
             return
         }
         state_release<StateTestBox>(move a2)
-        assert std.hot.try_box_drop<StateTestOther>(bh1)
+        assert std.hot.try_box_claim<StateGuard>(bh1) is .Invalid
+        assert std.hot.try_box_drop<StateTestOther>(bh1_inner)
         state_drop<StateTestBox>()
 
         // Client and server domains each warn once on mismatch.

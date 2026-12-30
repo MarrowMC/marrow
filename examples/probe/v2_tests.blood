@@ -199,15 +199,14 @@ test "probe_v2_resident_toggle_persistence_and_lifecycle" {
         assert closed_surfaces == 0u64
 
         // Busy handle skips safely without trapping or clearing the slot.
-        match std.hot.try_box_claim<ProbeLiveBox>(h0) {
-            .Claimed { value } => {
-                let held: ProbeLiveBox = move value
+        match marrow.state_try_claim<ProbeLiveBox>() {
+            .Ready { lease } => {
                 let _: u64 = on_client_tick()
                 on_hud_2d()
                 on_shutdown()
                 assert marrow.Core.state_handle_get() == h0
                 assert !probe_v2_snapshot().present
-                let _: Option<ProbeLiveBox> = std.hot.try_box_put<ProbeLiveBox>(h0, move held)
+                marrow.state_release<ProbeLiveBox>(move lease)
             }
             _ => assert false,
         }

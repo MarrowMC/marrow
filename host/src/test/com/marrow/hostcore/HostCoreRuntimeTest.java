@@ -103,6 +103,7 @@ public final class HostCoreRuntimeTest {
             testIssue195ImmediateC2sDrain(tmp);
             testIssue254LoadFailureDiagnosticsAndNotices(tmp);
             testIssue342ShaderZipErrorDiagnostics(tmp);
+            testIssue4087ModTrapAndQuarantineLogging(tmp);
             testIssue354ModLogsAndHostWarnOutput(tmp);
             testIssue470ChunkMirrorMaxSectionsAndOverflow(tmp);
             testChunkGenEntityTickAndWorldSeed(tmp);
@@ -8847,6 +8848,78 @@ public final class HostCoreRuntimeTest {
         }
     }
 
+    private static void testIssue4087ModTrapAndQuarantineLogging(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("i4087"));
+        java.io.PrintStream prevErr = System.err;
+        MockBackend be = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(be, dir, HostAbi.MC_26_4_1, true, false, false);
+        try {
+            check(rt.init(0L), "i4087: init succeeds");
+            ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+            System.setErr(new java.io.PrintStream(errBuf, true, StandardCharsets.UTF_8));
+            try {
+                // 1. Multiple distinct mods' MOD_TRAP and MOD_QUARANTINED records all echo to stderr
+                //    (previously HostDiagRing only echoed the first ERROR per code).
+                String t1 = "quiet (slot 0) trapped in ServerTick: trap: utf8_boundary";
+                String t2 = "quiet2 (slot 1) trapped in ServerTick: trap: bounds_check\r\nforged";
+                String q1 = "quiet quarantined after trapping while holding shared state (slot 0, ServerTick): boom";
+                String q2 = "other quarantined after 3 traps in 60s (slot 2, ClientTick): boom";
+                check(rt.rings().diag.tryPush(HostCoreRuntime.encodeNativeDiagRecord(
+                    HostDiagRing.Severity.ERROR, 0, HostCoreRuntime.DIAG_MOD_TRAP, t1)), "i4087: push t1");
+                // Identical duplicate inside HostDiagRing's 5s dedupe window is collapsed.
+                check(rt.rings().diag.tryPush(HostCoreRuntime.encodeNativeDiagRecord(
+                    HostDiagRing.Severity.ERROR, 0, HostCoreRuntime.DIAG_MOD_TRAP, t1)), "i4087: push t1 dup");
+                check(rt.rings().diag.tryPush(HostCoreRuntime.encodeNativeDiagRecord(
+                    HostDiagRing.Severity.ERROR, 1, HostCoreRuntime.DIAG_MOD_TRAP, t2)), "i4087: push t2");
+                check(rt.rings().diag.tryPush(HostCoreRuntime.encodeNativeDiagRecord(
+                    HostDiagRing.Severity.ERROR, 0, HostCoreRuntime.DIAG_MOD_QUARANTINED, q1)), "i4087: push q1");
+                check(rt.rings().diag.tryPush(HostCoreRuntime.encodeNativeDiagRecord(
+                    HostDiagRing.Severity.ERROR, 2, HostCoreRuntime.DIAG_MOD_QUARANTINED, q2)), "i4087: push q2");
+                rt.drainNativeDiag();
+            } finally {
+                System.setErr(prevErr);
+            }
+            String errText = errBuf.toString(StandardCharsets.UTF_8);
+            checkEq(1, countOccurrences(errText, "[Marrow ERROR] MOD_TRAP: quiet (slot 0) trapped in ServerTick: trap: utf8_boundary"),
+                "i4087: t1 echoed once (deduped): " + errText);
+            check(errText.contains("[Marrow ERROR] MOD_TRAP: quiet2 (slot 1) trapped in ServerTick: trap: bounds_check"),
+                "i4087: second mod MOD_TRAP echoed: " + errText);
+            check(!errText.contains("\nforged"), "i4087: control chars sanitized: " + errText);
+            checkEq(1, countOccurrences(errText, "[Marrow ERROR] MOD_QUARANTINED: quiet quarantined after trapping while holding shared state"),
+                "i4087: q1 echoed: " + errText);
+            checkEq(1, countOccurrences(errText, "[Marrow ERROR] MOD_QUARANTINED: other quarantined after 3 traps in 60s"),
+                "i4087: q2 echoed: " + errText);
+
+            // 2. Distinct MOD_TRAP flood is capped at MOD_TRAP_ECHO_MAX_PER_WINDOW per 10s,
+            //    MOD_QUARANTINED still echoes during the cap, and the next window prints a summary.
+            ByteArrayOutputStream floodBuf = new ByteArrayOutputStream();
+            System.setErr(new java.io.PrintStream(floodBuf, true, StandardCharsets.UTF_8));
+            try {
+                long baseNs = System.nanoTime() + HostCoreRuntime.MOD_TRAP_ECHO_WINDOW_NS + 1_000_000L;
+                for (int i = 0; i < HostCoreRuntime.MOD_TRAP_ECHO_MAX_PER_WINDOW + 3; i++) {
+                    rt.recordModTrapDiagnostic(HostCoreRuntime.DIAG_MOD_TRAP, 3, "spin trap #" + i, baseNs + i);
+                }
+                rt.recordModTrapDiagnostic(HostCoreRuntime.DIAG_MOD_QUARANTINED, 3, "spin quarantined", baseNs + 50L);
+                long nextNs = baseNs + HostCoreRuntime.MOD_TRAP_ECHO_WINDOW_NS + 1L;
+                rt.recordModTrapDiagnostic(HostCoreRuntime.DIAG_MOD_TRAP, 3, "spin trap after window", nextNs);
+            } finally {
+                System.setErr(prevErr);
+            }
+            String floodText = floodBuf.toString(StandardCharsets.UTF_8);
+            checkEq(HostCoreRuntime.MOD_TRAP_ECHO_MAX_PER_WINDOW,
+                countOccurrences(floodText, "[Marrow ERROR] MOD_TRAP: spin trap #"),
+                "i4087: flood capped at max per window: " + floodText);
+            check(floodText.contains("[Marrow ERROR] MOD_QUARANTINED: spin quarantined"),
+                "i4087: quarantine not suppressed by trap cap: " + floodText);
+            check(floodText.contains("[Marrow ERROR] MOD_TRAP: (suppressed 3 trap lines in the last 10s)"),
+                "i4087: suppressed summary emitted on next window: " + floodText);
+            check(floodText.contains("[Marrow ERROR] MOD_TRAP: spin trap after window"),
+                "i4087: next window trap echoed: " + floodText);
+        } finally {
+            System.setErr(prevErr);
+            rt.shutdown();
+        }
+    }
     private static void testIssue342ShaderZipErrorDiagnostics(Path tmp) throws Exception {
         Path dir = Files.createDirectories(tmp.resolve("i342"));
         String lowerMsg = "photon-v1-4: core pass 'deferred' failed to lower: "
