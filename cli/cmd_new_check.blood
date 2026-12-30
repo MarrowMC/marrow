@@ -4167,7 +4167,7 @@ pub fn skill_markdown() -> str {
     b.push_str("}\n")
     b.push_str("```\n")
     b.push_str("\n")
-    b.push_str("## 3. Blood Idioms (`0.0.26`)\n")
+    b.push_str("## 3. Blood Idioms (`0.0.27`)\n")
     b.push_str("\n")
     b.push_str("- `let x: u64 = 0` (mutable by default; **no** `let mut`); pass `mut x` at call sites. Line comments `//` and attached `///` only (**no** block comments).\n")
     b.push_str("- Conversions: `x.to_u64()` (**no** `as`); length is `.len()`; never name a param `self`. Explicit `pub`/`priv` on all top-level items and struct fields; suffix untyped literals (`0u64`, `1.0f32`).\n")
