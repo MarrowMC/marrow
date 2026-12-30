@@ -82,10 +82,11 @@ public final class Mc264ItemMarks {
         long packEpoch,
         int itemRegSize,
         int compRegSize,
+        long compGen,
         CompiledMark[] marks
     ) {
         static final CompiledMark[] NO_MARKS = new CompiledMark[0];
-        static final CompiledSnapshot EMPTY = new CompiledSnapshot(-1L, -1L, -1L, -1L, -1, -1, NO_MARKS);
+        static final CompiledSnapshot EMPTY = new CompiledSnapshot(-1L, -1L, -1L, -1L, -1, -1, -1L, NO_MARKS);
     }
 
     /** Zero-allocation blit sink so matching and re-entrancy are testable without a GPU context. */
@@ -433,13 +434,15 @@ public final class Mc264ItemMarks {
         long packEpoch = rt.packEpoch();
         int itemRegSize = BuiltInRegistries.ITEM.size();
         int compRegSize = BuiltInRegistries.DATA_COMPONENT_TYPE.size();
+        long compGen = Mc264CustomComponents.generation();
         CompiledSnapshot snap = compiled;
         if (!snapshotDirty
             && snap.tagGen() == tagGen
             && snap.spriteGen() == spriteGen
             && snap.packEpoch() == packEpoch
             && snap.itemRegSize() == itemRegSize
-            && snap.compRegSize() == compRegSize) {
+            && snap.compRegSize() == compRegSize
+            && snap.compGen() == compGen) {
             return snap;
         }
         if (mc.getResourceManager() == null) {
@@ -465,7 +468,7 @@ public final class Mc264ItemMarks {
             h -> Mc264HudPhases.resolveSprite(rt, mc, h)
         );
         CompiledSnapshot next = new CompiledSnapshot(
-            rGen, tagGen, spriteGen, packEpoch, itemRegSize, compRegSize, built
+            rGen, tagGen, spriteGen, packEpoch, itemRegSize, compRegSize, compGen, built
         );
         synchronized (LOCK) {
             if (visibleRuleCount == 0) {

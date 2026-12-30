@@ -835,6 +835,30 @@ pub const PLANT_SUPPORT_FLAG_PLANT_TAG: u8 = 1u8
 pub const PLANT_SUPPORT_FLAG_SOIL_TAG: u8 = 2u8
 /// Bitmask of all valid `PlantSupportDef.flags` bits.
 pub const PLANT_SUPPORT_FLAGS_MASK: u8 = 3u8
+
+/// Little-endian 4-byte magic word (`"MDCI"`, `0x4943444D`) for declarative `i32` `DataComponentType` definitions.
+pub const INT_COMPONENT_MAGIC: u32 = 0x4943_444Du32
+/// Binary format version of the `MDCI` sub-table (`1`).
+pub const INT_COMPONENT_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MDCI` record (`32` bytes).
+pub const STRIDE_INT_COMPONENT: u32 = 32u32
+/// Maximum distinct `MDCI` components declared by one mod (`256`).
+pub const INT_COMPONENT_MAX_PER_MOD: u64 = 256u64
+/// Maximum total distinct `MDCI` components in one merged sub-table (`4096`).
+pub const INT_COMPONENT_MAX_COUNT: u64 = 4_096u64
+/// Maximum UTF-8 byte length of one `MDCI` `"ns:path"` identifier (`256`).
+pub const INT_COMPONENT_MAX_ID_BYTES: u64 = 256u64
+
+/// Little-endian 4-byte magic word (`"MIDC"`, `0x4344494D`) for per-item default `i32` component bindings.
+pub const ITEM_INT_COMP_DEFAULT_MAGIC: u32 = 0x4344_494Du32
+/// Binary format version of the `MIDC` sub-table (`1`).
+pub const ITEM_INT_COMP_DEFAULT_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MIDC` record (`24` bytes).
+pub const STRIDE_ITEM_INT_COMP_DEFAULT: u32 = 24u32
+/// Maximum distinct `MIDC` defaults declared by one mod (`256`).
+pub const ITEM_INT_COMP_DEFAULT_MAX_PER_MOD: u64 = 256u64
+/// Maximum total distinct `MIDC` defaults in one merged sub-table (`4096`).
+pub const ITEM_INT_COMP_DEFAULT_MAX_COUNT: u64 = 4_096u64
 /// Maximum UTF-8 byte length of a trim material `"ns:path"` ID in an `MTMI` record (`256`).
 pub const TRIM_MATERIAL_ICONS_MAX_ID_BYTES: u64 = 256u64
 /// Maximum UTF-8 byte length of a palette permutation suffix in an `MTMI` record (`64`).

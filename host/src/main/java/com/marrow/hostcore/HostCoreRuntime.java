@@ -2658,6 +2658,8 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.EntityAddDef[] entityAddDefs = new McntExtDir.EntityAddDef[0];
     private volatile McntExtDir.TrimMaterialIconDef[] trimMaterialIconDefs = new McntExtDir.TrimMaterialIconDef[0];
     private volatile McntExtDir.PlantSupportDef[] plantSupportDefs = new McntExtDir.PlantSupportDef[0];
+    private volatile McntExtDir.IntComponentDef[] intComponentDefs = new McntExtDir.IntComponentDef[0];
+    private volatile Map<Long, List<McntExtDir.ItemIntCompDefaultDef>> itemIntCompDefaultsByItemHash = Collections.emptyMap();
     private volatile boolean hasTrimMaterialIcons;
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
@@ -7076,6 +7078,8 @@ public final class HostCoreRuntime {
         this.entityAddDefs = new McntExtDir.EntityAddDef[0];
         this.trimMaterialIconDefs = new McntExtDir.TrimMaterialIconDef[0];
         this.plantSupportDefs = new McntExtDir.PlantSupportDef[0];
+        this.intComponentDefs = new McntExtDir.IntComponentDef[0];
+        this.itemIntCompDefaultsByItemHash = Collections.emptyMap();
         this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
@@ -7399,6 +7403,8 @@ public final class HostCoreRuntime {
         this.entityAddDefs = new McntExtDir.EntityAddDef[0];
         this.trimMaterialIconDefs = new McntExtDir.TrimMaterialIconDef[0];
         this.plantSupportDefs = new McntExtDir.PlantSupportDef[0];
+        this.intComponentDefs = new McntExtDir.IntComponentDef[0];
+        this.itemIntCompDefaultsByItemHash = Collections.emptyMap();
         this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
@@ -20266,6 +20272,7 @@ public final class HostCoreRuntime {
             || itemBreakDefs.length > 0
             || entityAddDefs.length > 0
             || plantSupportDefs.length > 0
+            || intComponentDefs.length > 0
             || toolChangeDefs.length > 0
             || particleDefs.length > 0
             || customStatDefs.length > 0
@@ -20358,6 +20365,13 @@ public final class HostCoreRuntime {
     public McntExtDir.TrimMaterialIconDef[] trimMaterialIconDefs() { return trimMaterialIconDefs.clone(); }
     /** Returns the merged {@code MEXT}/{@code MPLS} additive plant-support rules (sorted by unsigned {@code (plantHash, soilHash)}). */
     public McntExtDir.PlantSupportDef[] plantSupportDefs() { return plantSupportDefs.clone(); }
+    /** Returns the merged {@code MEXT}/{@code MDCI} declarative {@code i32} data component definitions (sorted by unsigned {@code idHash}). */
+    public McntExtDir.IntComponentDef[] intComponentDefs() { return intComponentDefs.clone(); }
+    /** Returns the merged {@code MEXT}/{@code MIDC} default {@code i32} component bindings for {@code itemHash}, or an empty list. */
+    public List<McntExtDir.ItemIntCompDefaultDef> itemIntCompDefaults(long itemHash) {
+        List<McntExtDir.ItemIntCompDefaultDef> l = itemIntCompDefaultsByItemHash.get(Long.valueOf(itemHash));
+        return l != null ? l : List.of();
+    }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the {@code MEXT}/{@code MIMD} declarative item-model template for {@code itemHash}, or {@code null}. */
@@ -21138,6 +21152,74 @@ public final class HostCoreRuntime {
                 merged.add(d);
             }
             this.plantSupportDefs = merged.toArray(new McntExtDir.PlantSupportDef[0]);
+        }
+        McntExtDir.IntComponentDef[] addMdci = ext.intComponents();
+        if (addMdci != null && addMdci.length > 0) {
+            java.util.TreeMap<Long, McntExtDir.IntComponentDef> byHash = new java.util.TreeMap<>(Long::compareUnsigned);
+            for (McntExtDir.IntComponentDef cur : this.intComponentDefs) {
+                if (cur != null) byHash.put(Long.valueOf(cur.idHash()), cur);
+            }
+            for (McntExtDir.IntComponentDef d : addMdci) {
+                if (d == null || d.idHash() == 0L || d.minVal() > d.maxVal()
+                    || !McntExtDir.isValidIntComponentId(d.id())) {
+                    continue;
+                }
+                Long k = Long.valueOf(d.idHash());
+                if (byHash.containsKey(k)) {
+                    diagRing.warn("MDCI_DUP", "Ignoring duplicate int component definition: " + d.id());
+                    continue;
+                }
+                if (byHash.size() >= McntExtDir.INT_COMPONENT_MAX_COUNT) {
+                    diagRing.warn("MDCI_LIMIT", "Ignoring int component " + d.id()
+                        + ": exceeds cap of " + McntExtDir.INT_COMPONENT_MAX_COUNT);
+                    continue;
+                }
+                byHash.put(k, d);
+            }
+            this.intComponentDefs = byHash.values().toArray(new McntExtDir.IntComponentDef[0]);
+        }
+        McntExtDir.ItemIntCompDefaultDef[] addMidc = ext.itemIntCompDefaults();
+        if (addMidc != null && addMidc.length > 0) {
+            HashMap<Long, McntExtDir.IntComponentDef> knownComps = new HashMap<>(this.intComponentDefs.length * 2 + 1);
+            for (McntExtDir.IntComponentDef cd : this.intComponentDefs) {
+                knownComps.put(Long.valueOf(cd.idHash()), cd);
+            }
+            HashMap<Long, List<McntExtDir.ItemIntCompDefaultDef>> m = new HashMap<>(this.itemIntCompDefaultsByItemHash);
+            int total = 0;
+            for (List<McntExtDir.ItemIntCompDefaultDef> l : m.values()) {
+                total += l.size();
+            }
+            for (McntExtDir.ItemIntCompDefaultDef d : addMidc) {
+                if (d == null || d.itemHash() == 0L || d.compHash() == 0L) continue;
+                McntExtDir.IntComponentDef cd = knownComps.get(Long.valueOf(d.compHash()));
+                if (cd == null || d.defaultVal() < cd.minVal() || d.defaultVal() > cd.maxVal()) {
+                    diagRing.warn("MIDC_INVALID", "Ignoring invalid or undeclared item int component default");
+                    continue;
+                }
+                Long ik = Long.valueOf(d.itemHash());
+                List<McntExtDir.ItemIntCompDefaultDef> cur = m.get(ik);
+                boolean dup = false;
+                if (cur != null) {
+                    for (McntExtDir.ItemIntCompDefaultDef ex : cur) {
+                        if (ex.compHash() == d.compHash()) { dup = true; break; }
+                    }
+                }
+                if (dup) {
+                    diagRing.warn("MIDC_DUP", "Ignoring duplicate item int component default for " + cd.id());
+                    continue;
+                }
+                if (total >= McntExtDir.ITEM_INT_COMP_DEFAULT_MAX_COUNT) {
+                    diagRing.warn("MIDC_LIMIT", "Ignoring item int component default: exceeds cap of "
+                        + McntExtDir.ITEM_INT_COMP_DEFAULT_MAX_COUNT);
+                    continue;
+                }
+                ArrayList<McntExtDir.ItemIntCompDefaultDef> next = cur != null ? new ArrayList<>(cur) : new ArrayList<>(2);
+                next.add(d);
+                next.sort((a, b) -> Long.compareUnsigned(a.compHash(), b.compHash()));
+                m.put(ik, Collections.unmodifiableList(next));
+                total++;
+            }
+            this.itemIntCompDefaultsByItemHash = Collections.unmodifiableMap(m);
         }
         McntExtDir.BlockModelDef[] addMbmd = ext.blockModels();
         if (addMbmd.length > 0) {

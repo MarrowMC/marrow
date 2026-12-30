@@ -213,6 +213,8 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == TOOL_CHANGES_MAGIC
         || tag == RAIDERS_MAGIC
         || tag == VILLAGER_THREATS_MAGIC
+        || tag == INT_COMPONENT_MAGIC
+        || tag == ITEM_INT_COMP_DEFAULT_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -3179,6 +3181,66 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += plsc.to_u64()
+
+    // MDCI (declarative namespaced i32 DataComponentType definitions; mod-owned).
+    let mdcic: u32 = view.int_component_count()
+    if mdcic.to_u64() > INT_COMPONENT_MAX_COUNT {
+        return .Err("MDCI record count ${mdcic} exceeds limit of ${INT_COMPONENT_MAX_COUNT}")
+    }
+    if check_ownership && mdcic.to_u64() > INT_COMPONENT_MAX_PER_MOD {
+        return .Err("MDCI record count ${mdcic} exceeds per-mod limit of ${INT_COMPONENT_MAX_PER_MOD}")
+    }
+    let prev_mdci: u64 = 0u64
+    i = 0u32
+    while i < mdcic {
+        let .Some(d) = view.int_component_at(raw, i) else { return .Err("MDCI[${i}]: unreadable") }
+        if d.id_hash == 0u64 || (i > 0u32 && d.id_hash <= prev_mdci) {
+            return .Err("MDCI[${i}]: duplicate, zero, or unsorted id_hash")
+        }
+        if d.min_val > d.max_val || d.flags != 0u32 || d.reserved != 0u32 {
+            return .Err("MDCI[${i}]: invalid bounds or non-zero reserved field")
+        }
+        match vd_check_defined_id(raw, view, d.id_hash, d.name_off, d.name_len, owned, check_ownership, false, mut expanded, "MDCI[${i}]") {
+            .Ok { .. } => (), .Err { error } => return .Err(move error),
+        }
+        prev_mdci = d.id_hash
+        i += 1u32
+    }
+    total_recs += mdcic.to_u64()
+
+    // MIDC (item-owned default i32 values for declared MDCI components).
+    let midcc: u32 = view.item_int_comp_default_count()
+    if midcc.to_u64() > ITEM_INT_COMP_DEFAULT_MAX_COUNT {
+        return .Err("MIDC record count ${midcc} exceeds limit of ${ITEM_INT_COMP_DEFAULT_MAX_COUNT}")
+    }
+    if check_ownership && midcc.to_u64() > ITEM_INT_COMP_DEFAULT_MAX_PER_MOD {
+        return .Err("MIDC record count ${midcc} exceeds per-mod limit of ${ITEM_INT_COMP_DEFAULT_MAX_PER_MOD}")
+    }
+    let prev_midc_i: u64 = 0u64
+    let prev_midc_c: u64 = 0u64
+    i = 0u32
+    while i < midcc {
+        let .Some(d) = view.item_int_comp_default_at(raw, i) else { return .Err("MIDC[${i}]: unreadable") }
+        if i > 0u32 && !(midc_key_cmp(prev_midc_i, prev_midc_c, d.item_hash, d.comp_hash) is .Less) {
+            return .Err("MIDC[${i}]: duplicate or unsorted (item_hash, comp_hash)")
+        }
+        if d.flags != 0u32 {
+            return .Err("MIDC[${i}]: non-zero reserved flags")
+        }
+        if !vd_table_has_hash(raw, view, TBL_ITEM, d.item_hash) {
+            return .Err("MIDC[${i}]: item_hash must reference an item defined in this content.mcnt")
+        }
+        let .Some(cd) = view.find_int_component(raw, d.comp_hash) else {
+            return .Err("MIDC[${i}]: comp_hash references an undeclared MDCI component")
+        }
+        if d.default_val < cd.min_val || d.default_val > cd.max_val {
+            return .Err("MIDC[${i}]: default_val ${d.default_val} outside [${cd.min_val}, ${cd.max_val}]")
+        }
+        prev_midc_i = d.item_hash
+        prev_midc_c = d.comp_hash
+        i += 1u32
+    }
+    total_recs += midcc.to_u64()
     .Ok(())
 }
 

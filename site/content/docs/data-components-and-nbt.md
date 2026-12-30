@@ -70,7 +70,8 @@ pub fn make_blade_patch() -> component.ComponentPatch {
 | `minecraft:custom_data` | **Named-root** `TAG_Compound`; top-level key `marrow:mcp1` is reserved and rejected |
 | `minecraft:block_entity_data` | **Named-root** `TAG_Compound` (depth `> 64` is rejected); non-NBT bytes are wrapped as an unwrapped mod entry |
 | Any other `minecraft:*` (for example `minecraft:tool`) | If byte 0 is `0x0A`: **named-root** `TAG_Compound` (`NbtIo.read`). Otherwise: **unnamed** NBT tag (`NbtIo.readAnyTag`, tag `1..=12`; empty and `TAG_End` are rejected) |
-| Any non-`minecraft:*` key (for example `marrow:*`, `mymod:*`) | Arbitrary bytes, stored as an unwrapped mod entry; cannot be combined with a `!minecraft:custom_data` removal tombstone |
+| Declared `MEXT`/`MDCI` `i32` component (`mymod:*`) | 4-byte little-endian signed `i32` (`encode_i32_payload` / `decode_i32_payload`), registered directly in `BuiltInRegistries.DATA_COMPONENT_TYPE` with optional `MIDC` item defaults; supports `!mymod:*` removal and `ComponentPatch.effective_i32` (read the full patch via `component_read(meta_id, 0, out)` or `component_export` to distinguish `!removed` from absent) |
+| Any other non-`minecraft:*` key (for example `marrow:*`, `mymod:*`) | Arbitrary bytes, stored as an unwrapped mod entry; cannot be combined with a `!minecraft:custom_data` removal tombstone |
 
 Removal tombstones (`ENTRY_FLAG_REMOVED = 1`) must always have an empty payload. `SimHost` validates these wire formats and depth `<= 64` without allocating; registry-backed `DataComponentPatch.CODEC` schemas and JVM `NbtAccounter` heap-byte quotas run on the live host.
 

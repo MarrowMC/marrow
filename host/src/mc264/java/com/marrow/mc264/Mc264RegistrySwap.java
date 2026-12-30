@@ -137,6 +137,7 @@ public final class Mc264RegistrySwap {
         RegistrySnapshot soundEvent,
         RegistrySnapshot particleType,
         RegistrySnapshot creativeModeTab,
+        RegistrySnapshot dataComponentType,
         int blockStateCount,
         int dataComponentInitializerCount,
         Set<Block> byBlockKeys
@@ -147,6 +148,7 @@ public final class Mc264RegistrySwap {
             Objects.requireNonNull(entityType, "entityType");
             Objects.requireNonNull(mobEffect, "mobEffect");
             Objects.requireNonNull(potion, "potion");
+            Objects.requireNonNull(dataComponentType, "dataComponentType");
             Objects.requireNonNull(soundEvent, "soundEvent");
             Objects.requireNonNull(particleType, "particleType");
             Objects.requireNonNull(creativeModeTab, "creativeModeTab");
@@ -404,12 +406,13 @@ public final class Mc264RegistrySwap {
             RegistrySnapshot soundEvent = snapshotRegistry(BuiltInRegistries.SOUND_EVENT);
             RegistrySnapshot particleType = snapshotRegistry(BuiltInRegistries.PARTICLE_TYPE);
             RegistrySnapshot creativeTab = snapshotRegistry(BuiltInRegistries.CREATIVE_MODE_TAB);
+            RegistrySnapshot dataComponentType = snapshotRegistry(BuiltInRegistries.DATA_COMPONENT_TYPE);
             int stateCount = requireIdMapperReset(Block.BLOCK_STATE_REGISTRY).marrow$backingSize();
             int dciCount = requireListReset(BuiltInRegistries.DATA_COMPONENT_INITIALIZERS).marrow$size();
             Set<Block> byBlock = Collections.newSetFromMap(new IdentityHashMap<>(Item.BY_BLOCK.size() * 2));
             byBlock.addAll(Item.BY_BLOCK.keySet());
             VanillaSnapshot snap = new VanillaSnapshot(
-                block, item, entityType, mobEffect, potion, soundEvent, particleType, creativeTab,
+                block, item, entityType, mobEffect, potion, soundEvent, particleType, creativeTab, dataComponentType,
                 stateCount, dciCount, Collections.unmodifiableSet(byBlock)
             );
             registerVanillaFloor(block);
@@ -420,6 +423,7 @@ public final class Mc264RegistrySwap {
             registerVanillaFloor(soundEvent);
             registerVanillaFloor(particleType);
             registerVanillaFloor(creativeTab);
+            registerVanillaFloor(dataComponentType);
             vanillaSnapshot = snap;
             return snap;
         }
@@ -650,6 +654,8 @@ public final class Mc264RegistrySwap {
         rollbackRegistryToVanilla(primary, BuiltInRegistries.SOUND_EVENT, snap.soundEvent());
         rollbackRegistryToVanilla(primary, BuiltInRegistries.PARTICLE_TYPE, snap.particleType());
         rollbackRegistryToVanilla(primary, BuiltInRegistries.CREATIVE_MODE_TAB, snap.creativeModeTab());
+        runRollbackStep(primary, Mc264CustomComponents::revertToVanilla);
+        rollbackRegistryToVanilla(primary, BuiltInRegistries.DATA_COMPONENT_TYPE, snap.dataComponentType());
     }
 
     private static void rollbackRegistryToVanilla(Throwable primary, Registry<?> registry, RegistrySnapshot snap) {
@@ -715,6 +721,8 @@ public final class Mc264RegistrySwap {
         revertAndUnfreeze(BuiltInRegistries.SOUND_EVENT, snap.soundEvent());
         revertAndUnfreeze(BuiltInRegistries.PARTICLE_TYPE, snap.particleType());
         revertAndUnfreeze(BuiltInRegistries.CREATIVE_MODE_TAB, snap.creativeModeTab());
+        Mc264CustomComponents.revertToVanilla();
+        revertAndUnfreeze(BuiltInRegistries.DATA_COMPONENT_TYPE, snap.dataComponentType());
         requireIdMapperReset(Block.BLOCK_STATE_REGISTRY).marrow$truncate(snap.blockStateCount());
         requireListReset(BuiltInRegistries.DATA_COMPONENT_INITIALIZERS)
             .marrow$truncate(snap.dataComponentInitializerCount());
@@ -729,6 +737,7 @@ public final class Mc264RegistrySwap {
         freezeWithEmptyTags(BuiltInRegistries.SOUND_EVENT);
         freezeWithEmptyTags(BuiltInRegistries.PARTICLE_TYPE);
         freezeWithEmptyTags(BuiltInRegistries.CREATIVE_MODE_TAB);
+        freezeWithEmptyTags(BuiltInRegistries.DATA_COMPONENT_TYPE);
     }
 
     // -----------------------------------------------------------------------
@@ -2351,6 +2360,7 @@ public final class Mc264RegistrySwap {
         int mobEffectSize = BuiltInRegistries.MOB_EFFECT.size();
         int potionSize = BuiltInRegistries.POTION.size();
         int particleSize = BuiltInRegistries.PARTICLE_TYPE.size();
+        int dctSize = BuiltInRegistries.DATA_COMPONENT_TYPE.size();
         if (blockSize == snap.block().count()
             && itemSize == snap.item().count()
             && entitySize == snap.entityType().count()
@@ -2358,7 +2368,8 @@ public final class Mc264RegistrySwap {
             && stateSize == snap.blockStateCount()
             && mobEffectSize == snap.mobEffect().count()
             && potionSize == snap.potion().count()
-            && particleSize == snap.particleType().count()) {
+            && particleSize == snap.particleType().count()
+            && dctSize == snap.dataComponentType().count()) {
             return 0L;
         }
         ByteArrayOutputStream out = new ByteArrayOutputStream(256);
@@ -2407,6 +2418,9 @@ public final class Mc264RegistrySwap {
         }
         if (potionSize != snap.potion().count()) {
             appendRegistryDigest(out, "minecraft:potion", BuiltInRegistries.POTION, snap.potion().count());
+        }
+        if (dctSize != snap.dataComponentType().count()) {
+            appendRegistryDigest(out, "minecraft:data_component_type", BuiltInRegistries.DATA_COMPONENT_TYPE, snap.dataComponentType().count());
         }
         byte[] bytes = out.toByteArray();
         long h = Xxh64.hash(bytes, 0, bytes.length, 0L);

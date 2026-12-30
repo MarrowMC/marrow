@@ -751,6 +751,25 @@ pub fn ComponentPatch.has_key(p: ComponentPatch, key_id: str) -> bool {
     ComponentPatch.find_key(p, key_id).is_some()
 }
 
+/// Resolves the effective `i32` value for `key_id` in `p` against `default_val`.
+///
+/// Returns `.None` when `key_id` is explicitly removed (`!ns:path`) or carries a non-4-byte
+/// payload, `.Some(v)` when present as a 4-byte little-endian `i32` (including `0`), and
+/// `default_val` when `key_id` is absent from `p`.
+@budget(max_heap_allocs: 0)
+pub fn ComponentPatch.effective_i32(p: ComponentPatch, key_id: str, default_val: Option<i32>) -> Option<i32> {
+    match ComponentPatch.find_key(p, key_id) {
+        .Some(idx) => {
+            if p.entries[idx].removed {
+                .None
+            } else {
+                decode_i32_payload(p.entries[idx].payload.view_of())
+            }
+        },
+        .None => default_val,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Binary codec ("MCP1", version 1, little-endian via `wire`)
 // ---------------------------------------------------------------------------

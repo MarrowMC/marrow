@@ -84,7 +84,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
     private static volatile Mc264TooltipBridge activeInstance;
     private static volatile ComponentTypeIndex componentTypeIndex;
 
-    private record ComponentTypeIndex(int registrySize, Long2ObjectOpenHashMap<DataComponentType<?>> byHash) {}
+    private record ComponentTypeIndex(int registrySize, long compGen, Long2ObjectOpenHashMap<DataComponentType<?>> byHash) {}
 
     private final ToIntFunction<ItemStack> metaInterner;
     private final HostCoreRuntime runtime;
@@ -1133,8 +1133,9 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             return null;
         }
         int regSize = BuiltInRegistries.DATA_COMPONENT_TYPE.size();
+        long compGen = Mc264CustomComponents.generation();
         ComponentTypeIndex idx = componentTypeIndex;
-        if (idx == null || idx.registrySize() != regSize) {
+        if (idx == null || idx.registrySize() != regSize || idx.compGen() != compGen) {
             Long2ObjectOpenHashMap<DataComponentType<?>> map =
                 new Long2ObjectOpenHashMap<>(Math.max(16, regSize * 2));
             for (Identifier id : BuiltInRegistries.DATA_COMPONENT_TYPE.keySet()) {
@@ -1150,7 +1151,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
                     map.put(h, type);
                 }
             }
-            idx = new ComponentTypeIndex(regSize, map);
+            idx = new ComponentTypeIndex(regSize, compGen, map);
             componentTypeIndex = idx;
         }
         return idx.byHash().get(componentHash);

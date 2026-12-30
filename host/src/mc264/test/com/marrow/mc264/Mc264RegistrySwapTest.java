@@ -283,6 +283,96 @@ public final class Mc264RegistrySwapTest {
             check(!snap.soundEvent().intrusive(), "SOUND_EVENT snapshot is non-intrusive");
             check(!snap.particleType().intrusive(), "PARTICLE_TYPE snapshot is non-intrusive");
             check(!snap.creativeModeTab().intrusive(), "CREATIVE_MODE_TAB snapshot is non-intrusive");
+            check(!snap.dataComponentType().intrusive(), "DATA_COMPONENT_TYPE snapshot is non-intrusive");
+            // #4058: MDCI registration, bounded Codec + VAR_INT StreamCodec, MCP1 round-trip
+            // (override 8, explicit 0, !removed, out-of-range, smuggling), 1-for-1 swap cache invalidation, and revert.
+            {
+                long g0 = Mc264CustomComponents.generation();
+                long hTier = Xxh64.hash("dyson:tier");
+                long hOther = Xxh64.hash("dyson:other");
+                Mc264RegistrySwap.revertAndUnfreeze(BuiltInRegistries.DATA_COMPONENT_TYPE, snap.dataComponentType());
+                int reg1 = Mc264CustomComponents.registerAll(new com.marrow.hostcore.McntExtDir.IntComponentDef[] {
+                    new com.marrow.hostcore.McntExtDir.IntComponentDef("dyson:tier", hTier, 0, 64),
+                    new com.marrow.hostcore.McntExtDir.IntComponentDef("minecraft:bad", Xxh64.hash("minecraft:bad"), 0, 1),
+                    new com.marrow.hostcore.McntExtDir.IntComponentDef("dyson:tier", hTier, 0, 10),
+                }, null);
+                BuiltInRegistries.DATA_COMPONENT_TYPE.freeze();
+                check(reg1 == 1, "i4058: registered 1 valid MDCI (rejected reserved & dup)");
+                check(Mc264CustomComponents.generation() > g0, "i4058: generation bumped on register");
+                var tierType = Mc264CustomComponents.getByHash(hTier);
+                check(tierType != null && !tierType.isTransient(), "i4058: tierType persistent");
+                check(Mc264TooltipBridge.resolveComponentType(hTier) == tierType, "i4058: tooltip resolves tier");
+                int sizeWithOne = BuiltInRegistries.DATA_COMPONENT_TYPE.size();
+                check(sizeWithOne == snap.dataComponentType().count() + 1, "i4058: DCT size +1");
+
+                // Bounded VAR_INT StreamCodec check (0, 8, 64 ok; -1 and 65 rejected).
+                @SuppressWarnings("unchecked")
+                var sc = (net.minecraft.network.codec.StreamCodec<io.netty.buffer.ByteBuf, Integer>) tierType.streamCodec();
+                io.netty.buffer.ByteBuf bb = io.netty.buffer.Unpooled.buffer();
+                try {
+                    sc.encode(bb, Integer.valueOf(0));
+                    check(sc.decode(bb).intValue() == 0, "i4058: VAR_INT 0");
+                    sc.encode(bb, Integer.valueOf(8));
+                    check(sc.decode(bb).intValue() == 8, "i4058: VAR_INT 8");
+                    net.minecraft.network.codec.ByteBufCodecs.VAR_INT.encode(bb, Integer.valueOf(65));
+                    boolean threw = false;
+                    try { sc.decode(bb); } catch (IllegalArgumentException expected) { threw = true; }
+                    check(threw, "i4058: VAR_INT 65 rejected");
+                } finally {
+                    bb.release();
+                }
+
+                // Mc264StackSerializer MCP1 round-trip: override 8, explicit 0, !removed, out-of-range 65, smuggling.
+                Mc264StackSerializer ser = new Mc264StackSerializer(
+                    () -> net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY),
+                    h -> null, null);
+                var p8 = net.minecraft.core.component.DataComponentPatch.builder().set(tierType, Integer.valueOf(8)).build();
+                byte[] m8 = ser.encodePatch(p8);
+                var d8 = ser.decodePatch(m8);
+                check(d8 != null && Integer.valueOf(8).equals(d8.split().added().get(tierType)), "i4058: MCP1 override 8");
+                var p0 = net.minecraft.core.component.DataComponentPatch.builder().set(tierType, Integer.valueOf(0)).build();
+                var d0 = ser.decodePatch(ser.encodePatch(p0));
+                check(d0 != null && Integer.valueOf(0).equals(d0.split().added().get(tierType)), "i4058: MCP1 explicit 0");
+                var pRem = net.minecraft.core.component.DataComponentPatch.builder().remove(tierType).build();
+                byte[] mRem = ser.encodePatch(pRem);
+                var dRem = ser.decodePatch(mRem);
+                check(dRem != null && dRem.split().removed().contains(tierType), "i4058: MCP1 !removed");
+                byte[] mOor = com.marrow.hostcore.ComponentInternBridge.encodePatchChecked(List.of(
+                    com.marrow.hostcore.ComponentInternBridge.ComponentEntry.present(
+                        "dyson:tier", com.marrow.hostcore.ComponentInternBridge.encodeI32Payload(65))));
+                check(ser.decodePatch(mOor) == null, "i4058: MCP1 out-of-range 65 rejected");
+                // Smuggling registered MDCI key inside minecraft:custom_data marrow:mcp1 is rejected.
+                net.minecraft.nbt.CompoundTag smuggleCd = new net.minecraft.nbt.CompoundTag();
+                smuggleCd.putByteArray("marrow:mcp1", m8);
+                var pSmuggle = net.minecraft.core.component.DataComponentPatch.builder()
+                    .set(net.minecraft.core.component.DataComponents.CUSTOM_DATA,
+                        net.minecraft.world.item.component.CustomData.of(smuggleCd)).build();
+                boolean smuggleThrew = false;
+                try { ser.encodePatch(pSmuggle); } catch (IllegalArgumentException expected) { smuggleThrew = true; }
+                check(smuggleThrew, "i4058: custom_data smuggling rejected");
+
+                // 1-for-1 swap (same registry size!) must invalidate Mc264TooltipBridge cache.
+                long g1 = Mc264CustomComponents.generation();
+                Mc264CustomComponents.revertToVanilla();
+                Mc264RegistrySwap.revertAndUnfreeze(BuiltInRegistries.DATA_COMPONENT_TYPE, snap.dataComponentType());
+                int reg2 = Mc264CustomComponents.registerAll(new com.marrow.hostcore.McntExtDir.IntComponentDef[] {
+                    new com.marrow.hostcore.McntExtDir.IntComponentDef("dyson:other", hOther, Integer.MIN_VALUE, Integer.MAX_VALUE),
+                }, null);
+                BuiltInRegistries.DATA_COMPONENT_TYPE.freeze();
+                check(reg2 == 1 && BuiltInRegistries.DATA_COMPONENT_TYPE.size() == sizeWithOne, "i4058: 1-for-1 same size");
+                check(Mc264CustomComponents.generation() > g1, "i4058: generation bumped on 1-for-1 swap");
+                check(Mc264TooltipBridge.resolveComponentType(hTier) == null, "i4058: stale tier evicted on 1-for-1 swap");
+                check(Mc264TooltipBridge.resolveComponentType(hOther) == Mc264CustomComponents.getByHash(hOther),
+                    "i4058: new other resolved on 1-for-1 swap");
+
+                // Restore pristine vanilla DATA_COMPONENT_TYPE for remaining tests.
+                Mc264CustomComponents.revertToVanilla();
+                Mc264RegistrySwap.revertAndUnfreeze(BuiltInRegistries.DATA_COMPONENT_TYPE, snap.dataComponentType());
+                BuiltInRegistries.DATA_COMPONENT_TYPE.freeze();
+                check(BuiltInRegistries.DATA_COMPONENT_TYPE.size() == snap.dataComponentType().count(),
+                    "i4058: reverted to vanilla DCT count");
+                check(!Mc264CustomComponents.isRegisteredIntComponent("dyson:other"), "i4058: lookup cleared");
+            }
             check(Mc264RegistrySwap.captureVanillaSnapshotOnce() == snap,
                 "captureVanillaSnapshotOnce is idempotent");
 

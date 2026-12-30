@@ -268,7 +268,7 @@ public final class Mc264StackSerializer implements ComponentInternBridge.StackSe
         for (int i = 0; i < entries.size(); i++) {
             ComponentEntry e = entries.get(i);
             String keyId = e.keyId();
-            if (!keyId.startsWith(MINECRAFT_PREFIX)) {
+            if (!keyId.startsWith(MINECRAFT_PREFIX) && !Mc264CustomComponents.isRegisteredIntComponent(keyId)) {
                 if (rawModEntries == null) {
                     rawModEntries = new ArrayList<>();
                 }
@@ -452,7 +452,7 @@ public final class Mc264StackSerializer implements ComponentInternBridge.StackSe
     private static boolean isRawWrappedEntry(ComponentEntry entry, byte[] payload) {
         String keyId = entry.keyId();
         if (!keyId.startsWith(MINECRAFT_PREFIX)) {
-            return true;
+            return !Mc264CustomComponents.isRegisteredIntComponent(keyId);
         }
         if (entry.isRemoved() || !ComponentInternBridge.KEY_BLOCK_ENTITY_DATA.equals(keyId)) {
             return false;
@@ -471,7 +471,8 @@ public final class Mc264StackSerializer implements ComponentInternBridge.StackSe
         }
         if (ComponentInternBridge.KEY_DAMAGE.equals(keyId)
             || ComponentInternBridge.KEY_MAX_DAMAGE.equals(keyId)
-            || ComponentInternBridge.KEY_DYED_COLOR.equals(keyId)) {
+            || ComponentInternBridge.KEY_DYED_COLOR.equals(keyId)
+            || Mc264CustomComponents.isRegisteredIntComponent(keyId)) {
             if (value instanceof IntTag it) {
                 return requireFits(ComponentInternBridge.encodeI32Payload(it.value()), maxBytes);
             }
@@ -560,7 +561,8 @@ public final class Mc264StackSerializer implements ComponentInternBridge.StackSe
         }
         if (ComponentInternBridge.KEY_DAMAGE.equals(keyId)
             || ComponentInternBridge.KEY_MAX_DAMAGE.equals(keyId)
-            || ComponentInternBridge.KEY_DYED_COLOR.equals(keyId)) {
+            || ComponentInternBridge.KEY_DYED_COLOR.equals(keyId)
+            || Mc264CustomComponents.isRegisteredIntComponent(keyId)) {
             Integer v = ComponentInternBridge.decodeI32Payload(payload);
             return v != null ? IntTag.valueOf(v.intValue()) : null;
         }

@@ -1967,3 +1967,24 @@ test "bar_payload_find_entry_span_and_merge_canonical_patches" {
     assert find_canonical_entry_span(merged.view_of(), std.hash.xxh64(KEY_BAR, 0u64)).is_some()
     assert merge_canonical_patches([1u8, 2u8], r2.view_of()) is .None
 }
+
+test "issue_4058_component_patch_effective_i32" {
+    let key: str = "dyson:tier"
+    let p: ComponentPatch = ComponentPatch.new()
+    // Absent inherits default (or .None when no default).
+    assert ComponentPatch.effective_i32(p, key, .Some(1i32)) == .Some(1i32)
+    assert ComponentPatch.effective_i32(p, key, .None) is .None
+    // Override with 8.
+    ComponentPatch.set_key(mut p, key, encode_i32_payload(8i32).view_of())
+    assert ComponentPatch.effective_i32(p, key, .Some(1i32)) == .Some(8i32)
+    // Explicit 0 is distinct from absent and removed.
+    ComponentPatch.set_key(mut p, key, encode_i32_payload(0i32).view_of())
+    assert ComponentPatch.effective_i32(p, key, .Some(1i32)) == .Some(0i32)
+    // Explicit !removal suppresses default.
+    ComponentPatch.remove_key(mut p, key)
+    assert ComponentPatch.is_removed(p, key)
+    assert ComponentPatch.effective_i32(p, key, .Some(1i32)) is .None
+    // Malformed non-4-byte payload returns .None.
+    ComponentPatch.set_key(mut p, key, [1u8, 2u8])
+    assert ComponentPatch.effective_i32(p, key, .Some(1i32)) is .None
+}

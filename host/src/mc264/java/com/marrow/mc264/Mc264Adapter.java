@@ -8509,6 +8509,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (sounds.length > 0) {
             registered += registerLoadedSounds(sounds);
         }
+        // Register MDCI custom i32 DataComponentTypes before blocks and items so MIDC defaults bind cleanly.
+        var intComps = runtime.intComponentDefs();
+        if (nonEmpty(intComps)) {
+            registered += Mc264CustomComponents.registerAll(intComps, runtime.diagnostics());
+        }
         // Register non-dependent blocks (including mutually-linked growing plants, which resolve
         // lazily) first so Stairs.of / WallSign.of / FlowerPot.of resolve in any declaration order.
         if (blocks.length > 0) {

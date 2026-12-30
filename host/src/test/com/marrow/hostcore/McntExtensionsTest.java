@@ -85,6 +85,7 @@ public final class McntExtensionsTest {
         testMeadEntityAdds();
         testMtmiTrimMaterialIcons();
         testMplsPlantSupports();
+        testMdciMidcIntComponents();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3600,6 +3601,130 @@ public final class McntExtensionsTest {
         return raw;
     }
 
+
+    private static byte[] buildMdciMidcMcnt(
+        String[] ids, int[] mins, int[] maxs,
+        long[] defItems, long[] defComps, int[] defVals
+    ) {
+        int nc = ids.length;
+        byte[][] ib = new byte[nc][];
+        int poolLen = 0;
+        for (int i = 0; i < nc; i++) {
+            ib[i] = ids[i].getBytes(StandardCharsets.UTF_8);
+            poolLen += ib[i].length;
+        }
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int midcOff = align8(poolOff + poolLen);
+        int nd = defItems.length;
+        int midcLen = nd > 0 ? 16 + nd * McntExtDir.STRIDE_ITEM_INT_COMP_DEFAULT : 0;
+        int mdciOff = align8(midcOff + midcLen);
+        int mdciLen = nc > 0 ? 16 + nc * McntExtDir.STRIDE_INT_COMPONENT : 0;
+        int mextOff = align8(mdciOff + mdciLen);
+        int nEntries = (nd > 0 ? 1 : 0) + (nc > 0 ? 1 : 0);
+        int total = mextOff + 16 + nEntries * 16;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC); bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR); bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total); bb.putInt(24, poolOff); bb.putInt(28, poolLen);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        if (nd > 0) {
+            bb.putInt(midcOff, McntExtDir.MIDC_MAGIC); bb.putInt(midcOff + 4, nd);
+            bb.putInt(midcOff + 8, McntExtDir.STRIDE_ITEM_INT_COMP_DEFAULT); bb.putInt(midcOff + 12, McntExtDir.MIDC_VERSION);
+            for (int i = 0; i < nd; i++) {
+                int r = midcOff + 16 + i * McntExtDir.STRIDE_ITEM_INT_COMP_DEFAULT;
+                bb.putLong(r, defItems[i]);
+                bb.putLong(r + 8, defComps[i]);
+                bb.putInt(r + 16, defVals[i]);
+            }
+        }
+        int cur = 0;
+        if (nc > 0) {
+            bb.putInt(mdciOff, McntExtDir.MDCI_MAGIC); bb.putInt(mdciOff + 4, nc);
+            bb.putInt(mdciOff + 8, McntExtDir.STRIDE_INT_COMPONENT); bb.putInt(mdciOff + 12, McntExtDir.MDCI_VERSION);
+            for (int i = 0; i < nc; i++) {
+                int pOff = cur;
+                System.arraycopy(ib[i], 0, raw, poolOff + cur, ib[i].length);
+                cur += ib[i].length;
+                int r = mdciOff + 16 + i * McntExtDir.STRIDE_INT_COMPONENT;
+                bb.putLong(r, Xxh64.hash(ids[i]));
+                bb.putInt(r + 8, pOff);
+                bb.putInt(r + 12, ib[i].length);
+                bb.putInt(r + 16, mins[i]);
+                bb.putInt(r + 20, maxs[i]);
+            }
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC); bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) nEntries);
+        // MIDC (0x4344494D) < MDCI (0x4943444D) strictly ascending by tag_magic.
+        int eo = mextOff + 16;
+        if (nd > 0) {
+            bb.putInt(eo, McntExtDir.MIDC_MAGIC); bb.putInt(eo + 4, midcOff);
+            bb.putInt(eo + 8, midcLen); bb.putShort(eo + 12, (short) 1);
+            eo += 16;
+        }
+        if (nc > 0) {
+            bb.putInt(eo, McntExtDir.MDCI_MAGIC); bb.putInt(eo + 4, mdciOff);
+            bb.putInt(eo + 8, mdciLen); bb.putShort(eo + 12, (short) 1);
+        }
+        return raw;
+    }
+
+    private static void testMdciMidcIntComponents() {
+        check(McntExtDir.MDCI_MAGIC == 0x4943_444D && McntExtDir.STRIDE_INT_COMPONENT == 32
+            && McntExtDir.MIDC_MAGIC == 0x4344_494D && McntExtDir.STRIDE_ITEM_INT_COMP_DEFAULT == 24
+            && McntExtDir.INT_COMPONENT_MAX_PER_MOD == 256 && McntExtDir.INT_COMPONENT_MAX_COUNT == 4096,
+            "MDCI/MIDC constants");
+        check(McntExtDir.isValidIntComponentId("dyson:tier")
+            && McntExtDir.isValidIntComponentId("dyson:sub/tier_1")
+            && !McntExtDir.isValidIntComponentId("minecraft:tier")
+            && !McntExtDir.isValidIntComponentId("marrow:tier")
+            && !McntExtDir.isValidIntComponentId("c:tier")
+            && !McntExtDir.isValidIntComponentId("Dyson:tier")
+            && !McntExtDir.isValidIntComponentId("dyson:../tier")
+            && !McntExtDir.isValidIntComponentId("dyson:a//b"), "MDCI id validation");
+
+        String a = "dyson:tier";
+        String b = "dyson:charge";
+        boolean aFirst = Long.compareUnsigned(Xxh64.hash(a), Xxh64.hash(b)) < 0;
+        String[] ids = aFirst ? new String[] { a, b } : new String[] { b, a };
+        int[] mins = aFirst ? new int[] { 0, Integer.MIN_VALUE } : new int[] { Integer.MIN_VALUE, 0 };
+        int[] maxs = aFirst ? new int[] { 64, Integer.MAX_VALUE } : new int[] { Integer.MAX_VALUE, 64 };
+        long hItem = Xxh64.hash("dyson:sail");
+        long hTier = Xxh64.hash(a);
+        byte[] ok = buildMdciMidcMcnt(ids, mins, maxs, new long[] { hItem }, new long[] { hTier }, new int[] { 1 });
+        McntExtDir.Parsed p = McntExtDir.parse(ok);
+        check(p.intComponents().length == 2 && p.itemIntCompDefaults().length == 1
+            && p.itemIntCompDefaults()[0].defaultVal() == 1, "MDCI/MIDC roundtrip");
+
+        // Reject unsorted, duplicate, reserved namespace, inverted bounds, undeclared comp, out-of-range default, non-zero flags.
+        checkThrows(() -> McntExtDir.parse(buildMdciMidcMcnt(
+            new String[] { ids[1], ids[0] }, new int[] { 0, 0 }, new int[] { 10, 10 },
+            new long[0], new long[0], new int[0])), "MDCI unsorted");
+        checkThrows(() -> McntExtDir.parse(buildMdciMidcMcnt(
+            new String[] { a, a }, new int[] { 0, 0 }, new int[] { 10, 10 },
+            new long[0], new long[0], new int[0])), "MDCI duplicate");
+        checkThrows(() -> McntExtDir.parse(buildMdciMidcMcnt(
+            new String[] { "minecraft:foo" }, new int[] { 0 }, new int[] { 10 },
+            new long[0], new long[0], new int[0])), "MDCI reserved ns");
+        checkThrows(() -> McntExtDir.parse(buildMdciMidcMcnt(
+            new String[] { a }, new int[] { 10 }, new int[] { 5 },
+            new long[0], new long[0], new int[0])), "MDCI min > max");
+        checkThrows(() -> McntExtDir.parse(buildMdciMidcMcnt(
+            ids, mins, maxs, new long[] { hItem }, new long[] { Xxh64.hash("dyson:missing") }, new int[] { 1 })),
+            "MIDC undeclared comp");
+        checkThrows(() -> McntExtDir.parse(buildMdciMidcMcnt(
+            ids, mins, maxs, new long[] { hItem }, new long[] { hTier }, new int[] { 65 })),
+            "MIDC default out of range");
+        checkThrows(() -> McntExtDir.parse(buildMdciMidcMcnt(
+            ids, mins, maxs, new long[] { hItem, hItem }, new long[] { hTier, hTier }, new int[] { 1, 2 })),
+            "MIDC duplicate key");
+        int mdciRec0 = p.entries().get(Integer.valueOf(McntExtDir.MDCI_MAGIC)).offset() + 16;
+        byte[] badFl = ok.clone(); badFl[mdciRec0 + 24] = 1;
+        checkThrows(() -> McntExtDir.parse(badFl), "MDCI non-zero flags");
+        byte[] badRsv = ok.clone(); badRsv[mdciRec0 + 28] = 1;
+        checkThrows(() -> McntExtDir.parse(badRsv), "MDCI non-zero reserved");
+    }
     private static void testMplsPlantSupports() {
         check(McntExtDir.MPLS_MAGIC == 0x534C_504D && McntExtDir.MPLS_VERSION == 1
             && McntExtDir.STRIDE_PLANT_SUPPORT == 32

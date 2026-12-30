@@ -3021,3 +3021,62 @@ test "opening a pack with an MEXT block allocates nothing and still rejects over
     wire.put_u32_le(mut c, next + EXT_DIR_HEADER_BYTES + 4u64, next.to_u32())
     assert ContentPackView.open_fast(c) is .Err { error: .MalformedPacket }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn open_mdci_zero_alloc(raw: [u8], h: u64) -> Option<IntComponentDef> {
+    let .Ok(v) = ContentPackView.open_fast(raw) else { return .None }
+    v.find_int_component(raw, h)
+}
+
+test "issue_4058_mdci_midc_roundtrip_validation_merge_and_zero_alloc" {
+    assert INT_COMPONENT_MAGIC == 0x4943_444Du32
+    assert ITEM_INT_COMP_DEFAULT_MAGIC == 0x4344_494Du32
+    assert STRIDE_INT_COMPONENT == 32u32
+    assert STRIDE_ITEM_INT_COMP_DEFAULT == 24u32
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    assert !b1.add_int_component("minecraft", "bad", 0i32, 10i32)
+    assert !b1.add_int_component("marrow", "bad", 0i32, 10i32)
+    assert !b1.add_int_component("c", "bad", 0i32, 10i32)
+    assert !b1.add_int_component("Dyson", "bad", 0i32, 10i32)
+    assert !b1.add_int_component("dyson", "../bad", 0i32, 10i32)
+    assert !b1.add_int_component("dyson", "tier", 10i32, 5i32)
+    assert b1.add_int_component("dyson", "tier", 0i32, 64i32)
+    assert !b1.add_int_component("dyson", "tier", 0i32, 64i32)
+    assert b1.add_int_component_unbounded("dyson", "charge")
+
+    // Item defaults: reject undeclared, foreign namespace, out-of-range, and duplicate.
+    assert !b1.add_item_int_component_default("dyson:sail", "dyson:missing", 1i32)
+    assert !b1.add_item_int_component_default("other:sail", "dyson:tier", 1i32)
+    assert !b1.add_item_int_component_default("minecraft:stick", "dyson:tier", 1i32)
+    assert !b1.add_item_int_component_default("dyson:sail", "dyson:tier", -1i32)
+    assert !b1.add_item_int_component_default("dyson:sail", "dyson:tier", 65i32)
+    assert b1.add_item_int_component_default("dyson:sail", "dyson:tier", 1i32)
+    assert !b1.add_item_int_component_default("dyson:sail", "dyson:tier", 2i32)
+    assert b1.add_item_int_component_default("dyson:sail", "dyson:charge", 0i32)
+
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.int_component_count() == 2u32
+    assert v1.item_int_comp_default_count() == 2u32
+    let h_tier: u64 = id_hash("dyson", "tier")
+    let h_charge: u64 = id_hash("dyson", "charge")
+    let .Some(td) = open_mdci_zero_alloc(raw1.view_of(), h_tier) else { assert false; return }
+    assert td.min_val == 0i32 && td.max_val == 64i32
+    let .Some(cd) = open_mdci_zero_alloc(raw1.view_of(), h_charge) else { assert false; return }
+    assert cd.min_val == -2147483648i32 && cd.max_val == 2147483647i32
+
+    // Multi-mod merge succeeds for distinct namespaces, rejects duplicate in strict mode.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    assert b2.add_int_component("other", "power", 1i32, 100i32)
+    assert b2.add_item_int_component_default("other:cell", "other:power", 8i32)
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let parts: Vec<Vec<u8>> = [raw1.clone(), move raw2]
+    let .Ok(merged) = merge_content_packs_strict(parts.view_of()) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.int_component_count() == 3u32
+    assert vm.item_int_comp_default_count() == 3u32
+
+    let dup_parts: Vec<Vec<u8>> = [raw1.clone(), move raw1]
+    assert merge_content_packs_strict(dup_parts.view_of()) is .Err { .. }
+}

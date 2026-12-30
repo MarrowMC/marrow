@@ -1,0 +1,594 @@
+namespace content
+
+// Optional `MEXT` v1 sub-tables for declarative namespaced `i32` item data components (#4058):
+//   - `MDCI` v1 (`0x4943444D`, 32 B stride): custom `BuiltInRegistries.DATA_COMPONENT_TYPE`
+//     definitions backed by bounded `Codec.intRange(min, max)` (or `Codec.INT`) and `VAR_INT`.
+//   - `MIDC` v1 (`0x4344494D`, 24 B stride): per-item default `i32` values bound at item
+//     registration via `Item.Properties.component(type, default_val)`.
+
+/// Declarative definition for a custom `i32` `DataComponentType` stored in `MEXT`/`MDCI` v1 (`32` bytes).
+@derive(Copy, Eq)
+pub struct IntComponentDef {
+    /// `xxh64("ns:path", 0)` lookup key (strictly ascending unsigned in the encoded table).
+    pub id_hash: u64
+    /// Byte offset of UTF-8 `"ns:path"` inside the `MCNT` string pool.
+    pub name_off: u32
+    /// Byte length of UTF-8 `"ns:path"` inside the `MCNT` string pool (`3..=256`).
+    pub name_len: u32
+    /// Inclusive minimum allowed `i32` value (`min_val <= max_val`).
+    pub min_val: i32
+    /// Inclusive maximum allowed `i32` value (`min_val <= max_val`).
+    pub max_val: i32
+    /// Reserved flags (must be `0`).
+    pub flags: u32
+    /// Reserved padding (must be `0`).
+    pub reserved: u32
+}
+
+/// Declarative per-item default `i32` component binding stored in `MEXT`/`MIDC` v1 (`24` bytes).
+@derive(Copy, Eq)
+pub struct ItemIntCompDefaultDef {
+    /// `xxh64("ns:path", 0)` of the owning item.
+    pub item_hash: u64
+    /// `xxh64("ns:path", 0)` of the declared `MDCI` component type.
+    pub comp_hash: u64
+    /// Default `i32` value (must lie inside the referenced `MDCI` `[min_val, max_val]`).
+    pub default_val: i32
+    /// Reserved flags (must be `0`).
+    pub flags: u32
+}
+
+@derive(Copy)
+priv struct IntComponentEntry {
+    pub seq: u64
+    pub def: IntComponentDef
+}
+
+@derive(Copy)
+priv struct ItemIntCompDefaultEntry {
+    pub seq: u64
+    pub def: ItemIntCompDefaultDef
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mdci_colon_idx(id: [u8]) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < id.len() {
+        if id[i] == ':' {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns `true` when `id` is a strict lowercase `"ns:path"` (`<= 256` bytes) whose namespace is
+/// not reserved (`minecraft`, `marrow`, `c`).
+@budget(max_heap_allocs: 0)
+pub fn is_valid_int_component_id(id: [u8]) -> bool {
+    if id.len() < 3u64 || id.len() > INT_COMPONENT_MAX_ID_BYTES {
+        return false
+    }
+    if !is_strict_resource_id(id) {
+        return false
+    }
+    let .Some(ci) = mdci_colon_idx(id) else { return false }
+    !is_reserved_content_namespace(id[0u64..ci])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn midc_key_cmp(i1: u64, c1: u64, i2: u64, c2: u64) -> Ordering {
+    if i1 < i2 { return .Less }
+    if i1 > i2 { return .Greater }
+    if c1 < c2 { return .Less }
+    if c1 > c2 { return .Greater }
+    .Equal
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_builder_int_comp(b: ContentPackBuilder, comp_hash: u64) -> Option<IntComponentDef> {
+    let i: u64 = 0u64
+    while i < b.int_components.len() {
+        if b.int_components[i].def.id_hash == comp_hash {
+            return .Some(b.int_components[i].def)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn insert_int_component_inner(
+    mut b: ContentPackBuilder,
+    full_id: str,
+    h: u64,
+    min_val: i32,
+    max_val: i32,
+    cap: u64,
+) -> bool {
+    let raw: [u8] = full_id
+    if h == 0u64 || min_val > max_val || !is_valid_int_component_id(raw) {
+        return false
+    }
+    if find_builder_int_comp(b, h).is_some() {
+        return false
+    }
+    if b.int_components.len() >= cap {
+        return false
+    }
+    let sid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, full_id)
+    let d: IntComponentDef = IntComponentDef {
+        id_hash: h
+        name_off: sid
+        name_len: 0u32
+        min_val: min_val
+        max_val: max_val
+        flags: 0u32
+        reserved: 0u32
+    }
+    b.int_components.push(IntComponentEntry { seq: b.int_components.len(), def: d })
+    true
+}
+
+priv fn insert_item_int_comp_default_by_hash(
+    mut b: ContentPackBuilder,
+    item_hash: u64,
+    comp_hash: u64,
+    default_val: i32,
+    cap: u64,
+) -> bool {
+    if item_hash == 0u64 || comp_hash == 0u64 {
+        return false
+    }
+    let .Some(cd) = find_builder_int_comp(b, comp_hash) else { return false }
+    if default_val < cd.min_val || default_val > cd.max_val {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < b.item_int_comp_defaults.len() {
+        let cur: ItemIntCompDefaultDef = b.item_int_comp_defaults[i].def
+        if cur.item_hash == item_hash && cur.comp_hash == comp_hash {
+            return false
+        }
+        i += 1u64
+    }
+    if b.item_int_comp_defaults.len() >= cap {
+        return false
+    }
+    let d: ItemIntCompDefaultDef = ItemIntCompDefaultDef {
+        item_hash: item_hash
+        comp_hash: comp_hash
+        default_val: default_val
+        flags: 0u32
+    }
+    b.item_int_comp_defaults.push(ItemIntCompDefaultEntry { seq: b.item_int_comp_defaults.len(), def: d })
+    true
+}
+
+/// Declares a persistent, network-synced bounded `i32` `DataComponentType` (`ns:path`) in `MEXT`/`MDCI`.
+///
+/// Rejects invalid or reserved namespaces (`minecraft`, `marrow`, `c`), `min_val > max_val`,
+/// duplicate IDs, and counts above `INT_COMPONENT_MAX_PER_MOD` (`256`), returning `false`.
+pub fn ContentPackBuilder.add_int_component(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    min_val: i32,
+    max_val: i32,
+) -> bool {
+    let nsb: [u8] = ns
+    let pb: [u8] = path
+    if !is_strict_resource_namespace(nsb) || is_reserved_content_namespace(nsb) || !is_strict_resource_path(pb) {
+        return false
+    }
+    let full: str = make_full_id(ns, path)
+    let h: u64 = id_hash(ns, path)
+    insert_int_component_inner(mut b, full, h, min_val, max_val, INT_COMPONENT_MAX_PER_MOD)
+}
+
+/// Declares a full-range `i32` (`-2147483648..=2147483647`) `DataComponentType` (`ns:path`) in `MEXT`/`MDCI`.
+pub fn ContentPackBuilder.add_int_component_unbounded(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+) -> bool {
+    ContentPackBuilder.add_int_component(mut b, ns, path, -2147483648i32, 2147483647i32)
+}
+
+/// Binds a default `i32` value for a previously declared `MDCI` component `comp_id` (`"ns:path"`)
+/// onto item `item_id` (`"ns:path"`) in the same non-reserved namespace (`MEXT`/`MIDC`).
+///
+/// Rejects invalid IDs, reserved or mismatched namespaces, undeclared `comp_id`, `default_val`
+/// outside `[min_val, max_val]`, duplicate `(item_id, comp_id)` pairs, and counts above
+/// `ITEM_INT_COMP_DEFAULT_MAX_PER_MOD` (`256`), returning `false`.
+pub fn ContentPackBuilder.add_item_int_component_default(
+    mut b: ContentPackBuilder,
+    item_id: str,
+    comp_id: str,
+    default_val: i32,
+) -> bool {
+    let ib: [u8] = item_id
+    let cb: [u8] = comp_id
+    if !is_valid_int_component_id(ib) || !is_valid_int_component_id(cb) {
+        return false
+    }
+    let .Some(ici) = mdci_colon_idx(ib) else { return false }
+    let .Some(cci) = mdci_colon_idx(cb) else { return false }
+    if !std.bytes.eq(ib[0u64..ici], cb[0u64..cci]) {
+        return false
+    }
+    let ih: u64 = std.hash.xxh64(ib, 0u64)
+    let ch: u64 = std.hash.xxh64(cb, 0u64)
+    insert_item_int_comp_default_by_hash(mut b, ih, ch, default_val, ITEM_INT_COMP_DEFAULT_MAX_PER_MOD)
+}
+
+priv fn append_mdci_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.int_components.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > INT_COMPONENT_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: IntComponentDef = b.int_components[i].def
+        if d.id_hash == 0u64 || d.min_val > d.max_val || d.flags != 0u32 || d.reserved != 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        let sp: StrSpan = resolve_span(spans, d.name_off)
+        let po: u64 = sp.off.to_u64()
+        let pl: u64 = sp.len.to_u64()
+        if po > pool_view.len() || pl > pool_view.len() - po {
+            return .Err(.PoolOutOfBounds)
+        }
+        let nb: [u8] = pool_view[po..po + pl]
+        if !is_valid_int_component_id(nb) || std.hash.xxh64(nb, 0u64) != d.id_hash {
+            return .Err(.MalformedPacket)
+        }
+        b.int_components[i].def.name_off = sp.off
+        b.int_components[i].def.name_len = sp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.int_components.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: IntComponentEntry, c: IntComponentEntry| -> Ordering {
+            if a.def.id_hash < c.def.id_hash { .Less }
+            else if a.def.id_hash > c.def.id_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    i = 1u64
+    while i < n {
+        if b.int_components[i - 1u64].def.id_hash >= b.int_components[i].def.id_hash {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(INT_COMPONENT_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_INT_COMPONENT)
+    out.push_u32_le(INT_COMPONENT_VERSION)
+    i = 0u64
+    while i < n {
+        let d: IntComponentDef = b.int_components[i].def
+        out.push_u64_le(d.id_hash)
+        out.push_u32_le(d.name_off)
+        out.push_u32_le(d.name_len)
+        let mm: [u8; 8] = [0u8; 8]
+        wire.put_i32_le(mut mm, 0u64, d.min_val)
+        wire.put_i32_le(mut mm, 4u64, d.max_val)
+        out.push_bytes(mm)
+        out.push_u32_le(0u32)
+        out.push_u32_le(0u32)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: INT_COMPONENT_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: INT_COMPONENT_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+priv fn append_midc_subtable(
+    mut b: ContentPackBuilder,
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.item_int_comp_defaults.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > ITEM_INT_COMP_DEFAULT_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let d: ItemIntCompDefaultDef = b.item_int_comp_defaults[i].def
+        if d.item_hash == 0u64 || d.comp_hash == 0u64 || d.flags != 0u32 {
+            return .Err(.MalformedPacket)
+        }
+        let .Some(cd) = find_builder_int_comp(b, d.comp_hash) else {
+            return .Err(.MalformedPacket)
+        }
+        if d.default_val < cd.min_val || d.default_val > cd.max_val {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.item_int_comp_defaults.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: ItemIntCompDefaultEntry, c: ItemIntCompDefaultEntry| -> Ordering {
+            let k: Ordering = midc_key_cmp(a.def.item_hash, a.def.comp_hash, c.def.item_hash, c.def.comp_hash)
+            if k is .Equal {
+                if a.seq < c.seq { .Less }
+                else if a.seq > c.seq { .Greater }
+                else { .Equal }
+            } else {
+                k
+            }
+        })
+    }
+    i = 1u64
+    while i < n {
+        let prev: ItemIntCompDefaultDef = b.item_int_comp_defaults[i - 1u64].def
+        let cur: ItemIntCompDefaultDef = b.item_int_comp_defaults[i].def
+        if !(midc_key_cmp(prev.item_hash, prev.comp_hash, cur.item_hash, cur.comp_hash) is .Less) {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(ITEM_INT_COMP_DEFAULT_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_ITEM_INT_COMP_DEFAULT)
+    out.push_u32_le(ITEM_INT_COMP_DEFAULT_VERSION)
+    i = 0u64
+    while i < n {
+        let d: ItemIntCompDefaultDef = b.item_int_comp_defaults[i].def
+        out.push_u64_le(d.item_hash)
+        out.push_u64_le(d.comp_hash)
+        let dv: [u8; 4] = [0u8; 4]
+        wire.put_i32_le(mut dv, 0u64, d.default_val)
+        out.push_bytes(dv)
+        out.push_u32_le(0u32)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: ITEM_INT_COMP_DEFAULT_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: ITEM_INT_COMP_DEFAULT_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mdci_at(raw: [u8], at: u64) -> IntComponentDef {
+    IntComponentDef {
+        id_hash: wire.get_u64_le(raw, at)
+        name_off: wire.get_u32_le(raw, at + 8u64)
+        name_len: wire.get_u32_le(raw, at + 12u64)
+        min_val: wire.get_i32_le(raw, at + 16u64)
+        max_val: wire.get_i32_le(raw, at + 20u64)
+        flags: wire.get_u32_le(raw, at + 24u64)
+        reserved: wire.get_u32_le(raw, at + 28u64)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_midc_at(raw: [u8], at: u64) -> ItemIntCompDefaultDef {
+    ItemIntCompDefaultDef {
+        item_hash: wire.get_u64_le(raw, at)
+        comp_hash: wire.get_u64_le(raw, at + 8u64)
+        default_val: wire.get_i32_le(raw, at + 16u64)
+        flags: wire.get_u32_le(raw, at + 20u64)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_mdci_in_span(raw: [u8], span: TableSpan, target: u64) -> Option<IntComponentDef> {
+    let lo: u64 = 0u64
+    let hi: u64 = span.count
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = span.off + mid * span.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h < target {
+            lo = mid + 1u64
+        } else if h > target {
+            hi = mid
+        } else {
+            return .Some(read_mdci_at(raw, at))
+        }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn validate_mext_int_components_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if spans.has_mdci {
+        let prev_h: u64 = 0u64
+        let i: u64 = 0u64
+        while i < spans.mdci.count {
+            let d: IntComponentDef = read_mdci_at(raw, spans.mdci.off + i * spans.mdci.stride)
+            if d.id_hash == 0u64 || (i > 0u64 && d.id_hash <= prev_h) {
+                return .Err(.TableOutOfBounds)
+            }
+            if d.min_val > d.max_val || d.flags != 0u32 || d.reserved != 0u32 {
+                return .Err(.MalformedPacket)
+            }
+            let no: u64 = d.name_off.to_u64()
+            let nl: u64 = d.name_len.to_u64()
+            if no > pl || nl > pl - no {
+                return .Err(.PoolOutOfBounds)
+            }
+            let nb: [u8] = raw[po + no..po + no + nl]
+            if !is_valid_int_component_id(nb) || std.hash.xxh64(nb, 0u64) != d.id_hash {
+                return .Err(.MalformedPacket)
+            }
+            prev_h = d.id_hash
+            i += 1u64
+        }
+    }
+    if spans.has_midc {
+        let prev_i: u64 = 0u64
+        let prev_c: u64 = 0u64
+        let i: u64 = 0u64
+        while i < spans.midc.count {
+            let d: ItemIntCompDefaultDef = read_midc_at(raw, spans.midc.off + i * spans.midc.stride)
+            if d.item_hash == 0u64 || d.comp_hash == 0u64 {
+                return .Err(.TableOutOfBounds)
+            }
+            if i > 0u64 && !(midc_key_cmp(prev_i, prev_c, d.item_hash, d.comp_hash) is .Less) {
+                return .Err(.TableOutOfBounds)
+            }
+            if d.flags != 0u32 || !spans.has_mdci {
+                return .Err(.MalformedPacket)
+            }
+            let .Some(cd) = find_mdci_in_span(raw, spans.mdci, d.comp_hash) else {
+                return .Err(.MalformedPacket)
+            }
+            if d.default_val < cd.min_val || d.default_val > cd.max_val {
+                return .Err(.MalformedPacket)
+            }
+            prev_i = d.item_hash
+            prev_c = d.comp_hash
+            i += 1u64
+        }
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_int_components_tables(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let nc: u32 = view.int_component_count()
+    let i: u32 = 0u32
+    while i < nc {
+        if view.int_component_at(raw, i) is .Some(d) {
+            let nb: [u8] = view.read_str(raw, d.name_off, d.name_len)
+            let ns_str: str = try { std.text.from_utf8_slice(nb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            if find_builder_int_comp(b, d.id_hash).is_some() {
+                if strict {
+                    return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TABLE_COUNT.to_u32() + 36u32, id_hash: d.id_hash })
+                }
+            } else {
+                if !insert_int_component_inner(mut b, ns_str, d.id_hash, d.min_val, d.max_val, INT_COMPONENT_MAX_COUNT) {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+                }
+                while counted_texts < b.pool_strs.len() {
+                    text_bytes += b.pool_strs[counted_texts].len()
+                    counted_texts += 1u64
+                }
+                if text_bytes > view.str_pool_len.to_u64() {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+                }
+            }
+        }
+        i += 1u32
+    }
+    let nd: u32 = view.item_int_comp_default_count()
+    i = 0u32
+    while i < nd {
+        if view.item_int_comp_default_at(raw, i) is .Some(d) {
+            let dup: bool = false
+            let j: u64 = 0u64
+            while j < b.item_int_comp_defaults.len() {
+                let cur: ItemIntCompDefaultDef = b.item_int_comp_defaults[j].def
+                if cur.item_hash == d.item_hash && cur.comp_hash == d.comp_hash {
+                    dup = true
+                    break
+                }
+                j += 1u64
+            }
+            if dup {
+                if strict {
+                    return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TABLE_COUNT.to_u32() + 37u32, id_hash: d.item_hash })
+                }
+            } else if !insert_item_int_comp_default_by_hash(mut b, d.item_hash, d.comp_hash, d.default_val, ITEM_INT_COMP_DEFAULT_MAX_COUNT) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of `IntComponentDef` records in this view's `MEXT`/`MDCI` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.int_component_count(v: ContentPackView) -> u32 {
+    v.int_components.count.to_u32()
+}
+
+/// Returns the `IntComponentDef` at sorted index `idx` from this view's `MEXT`/`MDCI` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.int_component_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<IntComponentDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.int_components.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mdci_at(raw, v.int_components.off + i * v.int_components.stride))
+}
+
+/// Binary-searches this view's `MEXT`/`MDCI` sub-table for `id_hash`.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.find_int_component(v: ContentPackView, raw: [u8], target_hash: u64) -> Option<IntComponentDef> {
+    if v.int_components.count == 0u64 || raw.len() < v.total_bytes {
+        return .None
+    }
+    find_mdci_in_span(raw, v.int_components, target_hash)
+}
+
+/// Returns the number of `ItemIntCompDefaultDef` records in this view's `MEXT`/`MIDC` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.item_int_comp_default_count(v: ContentPackView) -> u32 {
+    v.item_int_comp_defaults.count.to_u32()
+}
+
+/// Returns the `ItemIntCompDefaultDef` at sorted index `idx` from this view's `MEXT`/`MIDC` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.item_int_comp_default_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<ItemIntCompDefaultDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.item_int_comp_defaults.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_midc_at(raw, v.item_int_comp_defaults.off + i * v.item_int_comp_defaults.stride))
+}

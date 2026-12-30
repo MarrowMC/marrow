@@ -252,6 +252,8 @@ pub struct ContentPackBuilder {
     priv entity_adds: Vec<EntityAddEntry>
     priv trim_material_icons: Vec<TrimMaterialIconEntry>
     priv plant_supports: Vec<PlantSupportEntry>
+    priv int_components: Vec<IntComponentEntry>
+    priv item_int_comp_defaults: Vec<ItemIntCompDefaultEntry>
     priv stack_clicks: Vec<StackClickEntry>
     priv tool_changes: Vec<ToolChangeEntry>
     priv raiders: Vec<RaiderEntry>
@@ -323,6 +325,8 @@ pub struct ContentPackView {
     priv entity_adds: TableSpan
     priv trim_material_icons: TableSpan
     priv plant_supports: TableSpan
+    priv int_components: TableSpan
+    priv item_int_comp_defaults: TableSpan
     priv stack_clicks: TableSpan
     priv tool_changes: TableSpan
     priv raiders: TableSpan
@@ -586,6 +590,8 @@ pub fn ContentPackBuilder.new() -> ContentPackBuilder {
         entity_adds: Vec.new<EntityAddEntry>()
         trim_material_icons: Vec.new<TrimMaterialIconEntry>()
         plant_supports: Vec.new<PlantSupportEntry>()
+        int_components: Vec.new<IntComponentEntry>()
+        item_int_comp_defaults: Vec.new<ItemIntCompDefaultEntry>()
         stack_clicks: Vec.new<StackClickEntry>()
         tool_changes: Vec.new<ToolChangeEntry>()
         raiders: Vec.new<RaiderEntry>()
@@ -5486,6 +5492,8 @@ priv fn populate_view(raw: [u8], trailing: TrailingSpans) -> ContentPackView {
         entity_adds: trailing.mext.mead
         trim_material_icons: trailing.mext.mtmi
         plant_supports: trailing.mext.mpls
+        int_components: trailing.mext.mdci
+        item_int_comp_defaults: trailing.mext.midc
         stack_clicks: trailing.mext.msck
         tool_changes: trailing.mext.mbtc
         raiders: trailing.mext.mrad

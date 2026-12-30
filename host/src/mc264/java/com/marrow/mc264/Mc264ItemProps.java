@@ -813,6 +813,17 @@ public final class Mc264ItemProps {
                     }
                 }
             }
+            List<com.marrow.hostcore.McntExtDir.ItemIntCompDefaultDef> intDefaults = runtime.itemIntCompDefaults(effHash);
+            if (!intDefaults.isEmpty()) {
+                for (com.marrow.hostcore.McntExtDir.ItemIntCompDefaultDef cd : intDefaults) {
+                    net.minecraft.core.component.DataComponentType<Integer> ct = Mc264CustomComponents.getByHash(cd.compHash());
+                    if (ct != null) {
+                        props.component(ct, Integer.valueOf(cd.defaultVal()));
+                    } else if (diag != null) {
+                        diag.warn("MIDC_MISSING", "Item " + it.id + " references unregistered MDCI component hash " + Long.toUnsignedString(cd.compHash()));
+                    }
+                }
+            }
             List<com.marrow.hostcore.McntExtDir.ItemAttrModDef> extraMods = runtime.itemAttrMods(effHash);
             if (!extraMods.isEmpty()) {
                 EquipmentSlotGroup[] groups = EquipmentSlotGroup.values();

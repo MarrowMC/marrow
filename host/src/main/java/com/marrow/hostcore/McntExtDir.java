@@ -305,6 +305,21 @@ public final class McntExtDir {
     public static final int PLANT_SUPPORT_FLAG_PLANT_TAG = 1;
     public static final int PLANT_SUPPORT_FLAG_SOIL_TAG = 2;
     public static final int PLANT_SUPPORT_FLAGS_MASK = 3;
+
+    /** Little-endian {@code "MDCI"} magic word ({@code 0x4943444D}) for declarative {@code i32} data components. */
+    public static final int MDCI_MAGIC = 0x4943_444D;
+    public static final int MDCI_VERSION = 1;
+    public static final int STRIDE_INT_COMPONENT = 32;
+    public static final int INT_COMPONENT_MAX_PER_MOD = 256;
+    public static final int INT_COMPONENT_MAX_COUNT = 4_096;
+    public static final int INT_COMPONENT_MAX_ID_BYTES = 256;
+
+    /** Little-endian {@code "MIDC"} magic word ({@code 0x4344494D}) for per-item default {@code i32} component values. */
+    public static final int MIDC_MAGIC = 0x4344_494D;
+    public static final int MIDC_VERSION = 1;
+    public static final int STRIDE_ITEM_INT_COMP_DEFAULT = 24;
+    public static final int ITEM_INT_COMP_DEFAULT_MAX_PER_MOD = 256;
+    public static final int ITEM_INT_COMP_DEFAULT_MAX_COUNT = 4_096;
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
@@ -926,6 +941,12 @@ public final class McntExtDir {
         }
     }
 
+    /** Decoded {@code MEXT}/{@code MDCI} v1 declarative {@code i32} {@code DataComponentType} definition. */
+    public record IntComponentDef(String id, long idHash, int minVal, int maxVal) {}
+
+    /** Decoded {@code MEXT}/{@code MIDC} v1 per-item default {@code i32} component binding. */
+    public record ItemIntCompDefaultDef(long itemHash, long compHash, int defaultVal) {}
+
     /** Parsed {@code MEXT} payload bundle (empty when {@link #MCNT_FLAG_EXT_DIR} is clear). */
     public record Parsed(
         Map<Integer, DirEntry> entries,
@@ -963,7 +984,9 @@ public final class McntExtDir {
         EntityAddDef[] entityAdds,
         TrimMaterialIconDef[] trimMaterialIcons,
         BlockSignalPropDef[] blockSignalProps,
-        PlantSupportDef[] plantSupports
+        PlantSupportDef[] plantSupports,
+        IntComponentDef[] intComponents,
+        ItemIntCompDefaultDef[] itemIntCompDefaults
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -973,7 +996,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0], new BlockSignalPropDef[0], new PlantSupportDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0], new BlockSignalPropDef[0], new PlantSupportDef[0], new IntComponentDef[0], new ItemIntCompDefaultDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1229,10 +1252,18 @@ public final class McntExtDir {
         PlantSupportDef[] plantSupports = mpls != null
             ? parsePlantSupports(mcnt, mpls, (int) poolOff, (int) poolLen)
             : new PlantSupportDef[0];
+        DirEntry mdci = entries.get(Integer.valueOf(MDCI_MAGIC));
+        IntComponentDef[] intComponents = mdci != null
+            ? parseIntComponents(mcnt, mdci, (int) poolOff, (int) poolLen)
+            : new IntComponentDef[0];
+        DirEntry midc = entries.get(Integer.valueOf(MIDC_MAGIC));
+        ItemIntCompDefaultDef[] itemIntCompDefaults = midc != null
+            ? parseItemIntCompDefaults(mcnt, midc, intComponents)
+            : new ItemIntCompDefaultDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons, blockSignalProps, plantSupports);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons, blockSignalProps, plantSupports, intComponents, itemIntCompDefaults);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1241,9 +1272,142 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC || tag == MBSP_MAGIC || tag == MPLS_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC || tag == MBSP_MAGIC || tag == MPLS_MAGIC || tag == MDCI_MAGIC || tag == MIDC_MAGIC;
     }
 
+    /**
+     * Returns {@code true} when {@code id} is a strict lowercase {@code "ns:path"} ({@code 3..=256}
+     * ASCII bytes) whose namespace is not reserved ({@code minecraft}, {@code marrow}, {@code c}).
+     */
+    public static boolean isValidIntComponentId(String id) {
+        if (id == null || id.length() < 3 || id.length() > INT_COMPONENT_MAX_ID_BYTES) {
+            return false;
+        }
+        int colon = id.indexOf(':');
+        if (colon <= 0 || colon >= id.length() - 1 || id.indexOf(':', colon + 1) >= 0) {
+            return false;
+        }
+        String ns = id.substring(0, colon);
+        if (ns.length() > 64 || "minecraft".equals(ns) || "marrow".equals(ns) || "c".equals(ns)) {
+            return false;
+        }
+        if (ns.charAt(0) == '.' || ns.charAt(ns.length() - 1) == '.' || ns.contains("..")) {
+            return false;
+        }
+        for (int i = 0; i < ns.length(); i++) {
+            char c = ns.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) {
+                return false;
+            }
+        }
+        String path = id.substring(colon + 1);
+        if (path.charAt(0) == '/' || path.charAt(path.length() - 1) == '/' || path.contains("//")) {
+            return false;
+        }
+        int segStart = 0;
+        for (int i = 0; i <= path.length(); i++) {
+            if (i == path.length() || path.charAt(i) == '/') {
+                int segLen = i - segStart;
+                if (segLen == 0) return false;
+                if (segLen == 1 && path.charAt(segStart) == '.') return false;
+                if (segLen == 2 && path.charAt(segStart) == '.' && path.charAt(segStart + 1) == '.') return false;
+                segStart = i + 1;
+            } else {
+                char c = path.charAt(i);
+                if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Unsigned lexicographic comparison of {@code (itemHash, compHash)} keys for {@code MIDC}. */
+    public static int compareItemIntCompKey(long i1, long c1, long i2, long c2) {
+        int ci = Long.compareUnsigned(i1, i2);
+        return ci != 0 ? ci : Long.compareUnsigned(c1, c2);
+    }
+
+    private static IntComponentDef findIntComponent(IntComponentDef[] sorted, long targetHash) {
+        int lo = 0;
+        int hi = sorted.length;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            int cmp = Long.compareUnsigned(sorted[mid].idHash(), targetHash);
+            if (cmp < 0) lo = mid + 1;
+            else if (cmp > 0) hi = mid;
+            else return sorted[mid];
+        }
+        return null;
+    }
+
+    private static IntComponentDef[] parseIntComponents(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MDCI_VERSION) {
+            throw new IllegalArgumentException("unsupported MDCI version: " + e.version());
+        }
+        int cnt = validateFixedHeader(mcnt, e, MDCI_MAGIC, STRIDE_INT_COMPONENT, MDCI_VERSION, INT_COMPONENT_MAX_COUNT, "MDCI");
+        IntComponentDef[] out = new IntComponentDef[cnt];
+        long prevHash = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_INT_COMPONENT;
+            long h = le64(mcnt, at);
+            if (h == 0L || (i > 0 && Long.compareUnsigned(h, prevHash) <= 0)) {
+                throw new IllegalArgumentException("MDCI id_hash zero, unsorted, or duplicate at " + i);
+            }
+            int nOff = Xxh64.le32(mcnt, at + 8);
+            int nLen = Xxh64.le32(mcnt, at + 12);
+            int minVal = Xxh64.le32(mcnt, at + 16);
+            int maxVal = Xxh64.le32(mcnt, at + 20);
+            int flags = Xxh64.le32(mcnt, at + 24);
+            int rsv = Xxh64.le32(mcnt, at + 28);
+            if (nLen < 3 || nLen > INT_COMPONENT_MAX_ID_BYTES || minVal > maxVal || flags != 0 || rsv != 0) {
+                throw new IllegalArgumentException("MDCI invalid record at " + i);
+            }
+            String id = readUtf8(mcnt, poolOff, poolLen, nOff, nLen);
+            if (!isValidIntComponentId(id) || Xxh64.hash(id) != h) {
+                throw new IllegalArgumentException("MDCI invalid id or hash mismatch at " + i + ": " + id);
+            }
+            out[i] = new IntComponentDef(id, h, minVal, maxVal);
+            prevHash = h;
+        }
+        return out;
+    }
+
+    private static ItemIntCompDefaultDef[] parseItemIntCompDefaults(byte[] mcnt, DirEntry e, IntComponentDef[] comps) {
+        if (e.version() != MIDC_VERSION) {
+            throw new IllegalArgumentException("unsupported MIDC version: " + e.version());
+        }
+        int cnt = validateFixedHeader(mcnt, e, MIDC_MAGIC, STRIDE_ITEM_INT_COMP_DEFAULT, MIDC_VERSION, ITEM_INT_COMP_DEFAULT_MAX_COUNT, "MIDC");
+        ItemIntCompDefaultDef[] out = new ItemIntCompDefaultDef[cnt];
+        long prevItem = 0L;
+        long prevComp = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_ITEM_INT_COMP_DEFAULT;
+            long itemHash = le64(mcnt, at);
+            long compHash = le64(mcnt, at + 8);
+            int defaultVal = Xxh64.le32(mcnt, at + 16);
+            int flags = Xxh64.le32(mcnt, at + 20);
+            if (itemHash == 0L || compHash == 0L || flags != 0) {
+                throw new IllegalArgumentException("MIDC invalid record at " + i);
+            }
+            if (i > 0 && compareItemIntCompKey(prevItem, prevComp, itemHash, compHash) >= 0) {
+                throw new IllegalArgumentException("MIDC key unsorted or duplicate at " + i);
+            }
+            IntComponentDef cd = findIntComponent(comps, compHash);
+            if (cd == null) {
+                throw new IllegalArgumentException("MIDC references undeclared MDCI component at " + i);
+            }
+            if (defaultVal < cd.minVal() || defaultVal > cd.maxVal()) {
+                throw new IllegalArgumentException("MIDC default_val out of bounds at " + i);
+            }
+            out[i] = new ItemIntCompDefaultDef(itemHash, compHash, defaultVal);
+            prevItem = itemHash;
+            prevComp = compHash;
+        }
+        return out;
+    }
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
         if (e.version() != MSPN_VERSION) {
             throw new IllegalArgumentException("unsupported MSPN version: " + e.version());
