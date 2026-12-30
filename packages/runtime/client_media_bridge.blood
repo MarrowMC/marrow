@@ -60,7 +60,7 @@ pub const SYNC_OP_SET_DEATH_SCREEN: u32 = 624u32
 pub const SYNC_OP_CLIENT_VOICE_STATE: u32 = 625u32
 /// Host sync opcode: retire held and item-frame canvas bindings referencing a destroyed `tex_id` (mutating, client-only).
 pub const SYNC_OP_CANVAS_TEX_DESTROYED: u32 = 626u32
-/// Host sync opcode: send one local-player block dig action and return its prediction sequence (mutating, client-only).
+/// Host sync opcode: queue one local-player block dig action (mutating, client-only).
 pub const SYNC_OP_LOCAL_PLAYER_DIG_BLOCK: u32 = 627u32
 /// Host sync opcode: read a vanilla lectern's placed book, `meta_id`, page, page count, and signal.
 pub const SYNC_OP_LECTERN_GET: u32 = 650u32
@@ -687,14 +687,16 @@ pub fn rt_input_write_use_block(
 
 @budget(max_heap_allocs: 0)
 priv fn rt_input_write_dig_block_live(
-    b: HostBridge,
+    mut b: HostBridge,
     mod_slot: u32,
     x: i32,
     y: i32,
     z: i32,
     face: u8,
     action: u8,
-) -> Option<u32> needs { sys.SysC } {
+) -> bool needs { sys.SysC } {
+    // Drain any queued slot clears first so a stale reload/unload clear cannot drop this request.
+    rt_client_media_flush_pending(mut b)
     let req: [u8; 18] = [0u8; 18]
     wire.put_u32_le(mut req, 0u64, mod_slot)
     wire.put_i32_le(mut req, 4u64, x)
@@ -702,16 +704,16 @@ priv fn rt_input_write_dig_block_live(
     wire.put_i32_le(mut req, 12u64, z)
     req[16u64] = face
     req[17u64] = action
-    let out: [u8; 4] = [0u8; 4]
-    if rt_host_sync_call_mut(b, SYNC_OP_LOCAL_PLAYER_DIG_BLOCK, req, mut out) != 4i32 {
-        return .None
+    let out: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_LOCAL_PLAYER_DIG_BLOCK, req, mut out)
+    if rc == 1i32 && out[0u64] == 1u8 {
+        cm_mark_slot_active(mut b.client_media, mod_slot)
+        return true
     }
-    let seq: u32 = wire.get_u32_le(out, 0u64)
-    if seq == 0u32 { .None } else { .Some(seq) }
+    false
 }
 
-/// Sends `InputWrite.dig_block` via `SYNC_OP_LOCAL_PLAYER_DIG_BLOCK` (or offline `SimState`).
-/// Returns the prediction sequence of the submitted action, or `.None` when nothing was sent.
+/// Queues `InputWrite.dig_block` via `SYNC_OP_LOCAL_PLAYER_DIG_BLOCK` (or offline `SimState`).
 pub fn rt_input_write_dig_block(
     mut b: HostBridge,
     mod_slot: u32,
@@ -720,21 +722,21 @@ pub fn rt_input_write_dig_block(
     z: i32,
     face: u8,
     action: u8,
-) -> Option<u32> needs { sys.SysC } {
+) -> bool needs { sys.SysC } {
     if mod_slot >= MAX_MOD_SLOTS || face > prim.FACE_EAST || action > marrow.DIG_ABORT {
-        return .None
+        return false
     }
     if b.sim_cmd_mode != SIM_CMD_LIVE {
         rt_sim_sink_note_suppressed(b.sim_sink_handle)
-        return .None
+        return false
     }
     if b.frame_addr == 0u64 && b.host_sync_call_fn == 0u64 {
         return marrow.sim_local_player_dig_block_locked(mut b.sim, mod_slot, x, y, z, face, action)
     }
     if b.host_sync_call_fn == 0u64 {
-        return .None
+        return false
     }
-    rt_input_write_dig_block_live(b, mod_slot, x, y, z, face, action)
+    rt_input_write_dig_block_live(mut b, mod_slot, x, y, z, face, action)
 }
 
 @budget(max_heap_allocs: 0)

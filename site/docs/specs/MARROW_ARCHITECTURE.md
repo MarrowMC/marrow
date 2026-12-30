@@ -119,7 +119,7 @@ Every mod crosses two capability firewalls:
 
 ## 4. SDK v3 & Append-Only `.bmod` Vtable ABI v4
 
-`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **1054** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0x7B551CF366377307`):
+`packages/sdk` (`namespace marrow`, `SDK_VERSION = 3`) exposes **17** capability-split, side-scoped services and **1054** opcodes generated from `packages/core/wire/sdk_schema.blood` into `packages/sdk/opcodes_gen.blood` (`SDK_SCHEMA_HASH = 0xE96ABDA453490C51`):
 
 | ID | Service | Ops | Capability | Side |
 |---:|---|---:|---|---|

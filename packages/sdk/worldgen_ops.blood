@@ -4403,7 +4403,7 @@ pub fn sim_write_chunk_biomes_batch_locked(mut st: SimState, dim: i32, cx: i32, 
 /// - `dim_names`, `world_info`, `dims`, `chunk_gens`, `evicting_chunks`, `signs`, and `entity_extras`
 /// - `chunk_events` and `block_changes` (incrementing `block_changes.reset_epoch`)
 /// - resident `lod` regions, per-owner indexes, and `used_bytes` (preserving `lod.mem_info` budgets and `lod.force_busy`)
-/// - `current_event`, `event_cancelled`, and `block_ops.event_hit`
+/// - `current_event`, `event_cancelled`, `block_ops.event_hit`, and the active `InputWrite.dig_block` dig
 ///
 /// Preserves process-level state: `active_mod_slot`, mod identities, `host_caps_mask`, `registry_ids`,
 /// `Save` config/buckets, and fault-injection schedules. Low-level setters remain independent.
@@ -4435,6 +4435,7 @@ pub fn sim_transition_world_locked(mut st: SimState, next_identity: WorldIdentit
     st.lod.atmo.sections_index.clear()
     st.lod.atmo.sections_indexed_len = 0u64
     st.lod.atmo.sections_queried = false
+    st.client_media.dig_block_owner = .None
     st.dim_names.clear()
     st.world_info.clear()
     st.dims.clear()
@@ -4467,7 +4468,8 @@ pub fn sim_transition_world(s: std.sync.Shared<std.sync.Mutex<SimState>>, next_i
 /// dimension worldgen descriptors, generation-cell reservations, column/structure fixtures, and
 /// process-level state. Clears transient per-dispatch/per-dimension state (`gen_stage`, uncommitted
 /// `NOISE_BIOMES` quarts, pending `initial_spawn_override` and `find_spawn_override` without
-/// committing, `evicting_chunks`, `current_event`, `event_cancelled`, and `block_ops.event_hit`).
+/// committing, `evicting_chunks`, `current_event`, `event_cancelled`, `block_ops.event_hit`, and the
+/// active `InputWrite.dig_block` dig).
 /// When `world_identity` is connected, updates `dim`, `dim_key_hash`, and `dim_type_hash` and
 /// increments `dim_epoch` (saturating).
 pub fn sim_transition_dimension_locked(
@@ -4480,6 +4482,7 @@ pub fn sim_transition_dimension_locked(
     st.worldgen.gen_stage = sim_gen_stage_ctx_none()
     st.worldgen.initial_spawn_override = .None
     st.worldgen.find_spawn_override = .None
+    st.client_media.dig_block_owner = .None
     st.evicting_chunks.clear()
     st.current_event = event_context_empty()
     st.event_cancelled = false

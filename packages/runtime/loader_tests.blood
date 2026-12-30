@@ -18644,13 +18644,16 @@ test "issue_351_block_acks_reset_on_world_load_disconnect_and_shutdown" {
         assert test_set_cfg(0u64, "world_dir", "") == 0i32
         assert (provide { RuntimeWorldRead(bh) } { marrow.WorldRead.block_acks() }) == (0u32, 0u32)
 
-        // rt_shutdown resets both mirrored and sim block_acks to (0, 0) and reopens the dig_block tick gate.
+        // rt_shutdown resets both mirrored and sim block_acks to (0, 0), reopens the dig_block tick gate, and drops its owner.
         {
             let b3: HostBridge = rt_slot_take<HostBridge>(bh)
             assert rt_world_meta_apply_record(mut b3.world_meta, rec)
             b3.sim.block_acks_sent = 99u32
             b3.sim.block_acks_confirmed = 77u32
             b3.sim.client_media.dig_block_used_this_tick = true
+            b3.sim.client_media.dig_block_owner = .Some(marrow.SimClientDigBlock {
+                owner_slot: 1u32, x: 0i32, y: 64i32, z: 0i32, face: prim.FACE_UP, action: marrow.DIG_START,
+            })
             rt_slot_put<HostBridge>(bh, move b3)
         }
         rt_shutdown()
@@ -18660,6 +18663,7 @@ test "issue_351_block_acks_reset_on_world_load_disconnect_and_shutdown" {
             assert rt_world_meta_block_acks(b4.world_meta) == (0u32, 0u32)
             assert b4.sim.block_acks_sent == 0u32 && b4.sim.block_acks_confirmed == 0u32
             assert !b4.sim.client_media.dig_block_used_this_tick
+            assert b4.sim.client_media.dig_block_owner is .None
             rt_slot_put<HostBridge>(bh_after, move b4)
         }
     }

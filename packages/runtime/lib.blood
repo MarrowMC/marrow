@@ -12284,6 +12284,7 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
         b_init_sl[0u64].sim.block_acks_sent = 0u32
         b_init_sl[0u64].sim.block_acks_confirmed = 0u32
         b_init_sl[0u64].sim.client_media.dig_block_used_this_tick = false
+        b_init_sl[0u64].sim.client_media.dig_block_owner = .None
         b_init_sl[0u64].sim.world_identity = marrow.world_identity_empty()
         b_init_sl[0u64].sim.dim_names.clear()
         rt_appearance_reset_sim(mut b_init_sl[0u64])
@@ -12781,6 +12782,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].sim.block_acks_sent = 0u32
     b_sl62[0u64].sim.block_acks_confirmed = 0u32
     b_sl62[0u64].sim.client_media.dig_block_used_this_tick = false
+    b_sl62[0u64].sim.client_media.dig_block_owner = .None
     b_sl62[0u64].sim.world_identity = marrow.world_identity_empty()
     b_sl62[0u64].sim.dim_names.clear()
     rt_appearance_reset_sim(mut b_sl62[0u64])

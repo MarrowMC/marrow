@@ -6122,8 +6122,7 @@ priv fn svc_dispatch_input_write(
         svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_INPUT_WRITE_DIG_BLOCK {
         if out_cap > 0u32 && out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
-        // Check the reply size before sending: the action cannot be taken back.
-        if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
         if b_sl36[0u64].is_server_hook
             || svc_recipes_is_dedicated_server(b_sl36[0u64])
             || !rt_client_session_slot_allowed(b_sl36[0u64], mod_slot)
@@ -6133,11 +6132,8 @@ priv fn svc_dispatch_input_write(
         let .Some((x, y, z, face, action)) = marrow.decode_dig_block_req(in_bytes) else {
             return abi_vtable.SVC_ERR_BAD_ARG
         }
-        let seq: u32 = match rt_input_write_dig_block(mut b_sl36[0u64], mod_slot, x, y, z, face, action) {
-            .Some(s) => s,
-            .None => 0u32,
-        }
-        svc_reply_u32(out_ptr, out_cap, seq)
+        let ok: bool = rt_input_write_dig_block(mut b_sl36[0u64], mod_slot, x, y, z, face, action)
+        svc_reply_bool(out_ptr, out_cap, ok)
     } else {
         abi_vtable.SVC_ERR_UNKNOWN_OP
     }

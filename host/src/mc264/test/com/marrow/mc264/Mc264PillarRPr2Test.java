@@ -618,7 +618,7 @@ public final class Mc264PillarRPr2Test {
         check(Mc264ClientVoices.buildUseBlockHit(0, 0, 0, -1) == null, "face -1 -> null");
         check(Mc264ClientVoices.buildUseBlockHit(0, 0, 0, 6) == null, "face 6 -> null");
         check(!Mc264ClientVoices.executeUseBlock(null, null, 0, 0, 0, 0, 0), "executeUseBlock null false");
-        check(!Mc264ClientVoices.isUseBlockAllowedNow(null, null, 0, 0, 0, 0, 0), "isUseBlockAllowedNow null false");
+        check(!Mc264ClientVoices.isUseBlockAllowedNow(null, null, 0, 0, 0, 0, 0, false), "isUseBlockAllowedNow null false");
         check(!Mc264ClientVoices.drainPendingUseBlock(null, null), "drainPendingUseBlock null false");
 
         // Deferred single-slot queue, 1-per-tick gate, generation guard, slot clear (603), and reset.
@@ -790,7 +790,7 @@ public final class Mc264PillarRPr2Test {
     }
 
     private static boolean evalDigBlockGate(int action, int flipIdx) {
-        return Mc264ClientVoices.canDigBlockState(
+        return Mc264ClientDig.canDigBlockState(
             action,
             flipIdx != 0, // connected
             flipIdx != 1, // clientLoaded
@@ -812,7 +812,7 @@ public final class Mc264PillarRPr2Test {
             for (int i = 0; i < 10; i++) {
                 boolean binds = switch (action) {
                     case ClientMediaCodec.DIG_START -> true;
-                    case ClientMediaCodec.DIG_STOP -> i < 9;
+                    case ClientMediaCodec.DIG_CONTINUE -> i < 9;
                     default -> i < 5;
                 };
                 check(evalDigBlockGate(action, i) == !binds, "dig action " + action + " gate " + i);
@@ -820,42 +820,58 @@ public final class Mc264PillarRPr2Test {
         }
         check(!evalDigBlockGate(3, -1), "unknown dig action refused");
 
-        Mc264ClientVoices.resetDigBlockGate();
+        Mc264ClientDig.reset();
         try {
-            byte[] valid = encodeUseBlockSyncReq(3, 10, 64, -5, 5, ClientMediaCodec.DIG_ABORT);
-            byte[] out = new byte[4];
-            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, null, 18, out, 4), "dig null in");
-            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 17, out, 4), "dig short inLen");
-            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, new byte[19], 19, out, 4), "dig long inLen");
-            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, new byte[17], 18, out, 4), "dig short backing in");
-            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 18, null, 4), "dig null out");
-            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 18, out, 3), "dig short outCap");
-            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 18, new byte[3], 4), "dig short backing out");
+            byte[] valid = encodeUseBlockSyncReq(3, 10, 64, -5, 5, ClientMediaCodec.DIG_START);
+            byte[] out = { 9 };
+            checkEq(-1, Mc264ClientDig.sync(null, null, null, 18, out, 1), "dig null in");
+            checkEq(-1, Mc264ClientDig.sync(null, null, valid, 17, out, 1), "dig short inLen");
+            checkEq(-1, Mc264ClientDig.sync(null, null, new byte[19], 19, out, 1), "dig long inLen");
+            checkEq(-1, Mc264ClientDig.sync(null, null, new byte[17], 18, out, 1), "dig short backing in");
+            checkEq(-1, Mc264ClientDig.sync(null, null, valid, 18, null, 1), "dig null out");
+            checkEq(-1, Mc264ClientDig.sync(null, null, valid, 18, out, 0), "dig zero outCap");
+            checkEq(-1, Mc264ClientDig.sync(null, null, valid, 18, new byte[0], 1), "dig short backing out");
             for (int[] bad : new int[][] { { -1, 0, 0 }, { 1024, 0, 0 }, { 0, 6, 0 }, { 0, 255, 0 }, { 0, 0, 3 }, { 0, 0, 255 } }) {
                 byte[] req = encodeUseBlockSyncReq(bad[0], 0, 0, 0, bad[1], bad[2]);
-                checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, req, 18, out, 4),
+                checkEq(-1, Mc264ClientDig.sync(null, null, req, 18, out, 1),
                     "dig rejects slot " + bad[0] + " face " + bad[1] + " action " + bad[2]);
             }
+            checkEq(1, Mc264ClientDig.sync(null, null, valid, 18, out, 1), "dig reply fits one byte");
+            checkEq(0, out[0], "no queue without a client");
 
-            java.util.Arrays.fill(out, (byte) 9);
-            checkEq(4, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 18, out, 4), "dig without client returns 4 B");
-            checkEq(0, HostCallCodec.getLe32(out, 0), "dig without client sends nothing");
-
-            check(Mc264ClientVoices.tryAcquireDigBlockGate(), "refused dig does not spend the tick");
-            check(!Mc264ClientVoices.tryAcquireDigBlockGate(), "second dig in one tick refused");
-            byte[] cleared = new byte[1];
-            Mc264ClientVoices.handleSyncCall(
-                null, ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT, new byte[] { 3, 0, 0, 0 }, 4, cleared, 1);
-            check(!Mc264ClientVoices.tryAcquireDigBlockGate(), "mod slot reload cannot regain the tick");
-            Mc264ClientVoices.reset();
-            check(Mc264ClientVoices.tryAcquireDigBlockGate(), "level reset reopens the gate");
+            var start = new Mc264ClientDig.Step(3, 10, 64, -5, 5, ClientMediaCodec.DIG_START);
+            var hold = new Mc264ClientDig.Step(3, 10, 64, -5, 3, ClientMediaCodec.DIG_CONTINUE);
+            var abort = new Mc264ClientDig.Step(3, 10, 64, -5, 3, ClientMediaCodec.DIG_ABORT);
+            check(!Mc264ClientDig.enqueue(hold) && !Mc264ClientDig.enqueue(abort), "no target to continue or abort");
+            check(Mc264ClientDig.enqueue(start), "refused calls do not spend the tick");
+            check(Mc264ClientDig.finish(start, true), "first request takes ownership");
+            check(!Mc264ClientDig.enqueue(hold), "at most one step per tick");
+            Mc264ClientDig.beginTick(true);
+            check(!Mc264ClientDig.enqueue(start), "an active dig cannot restart");
+            check(!Mc264ClientDig.enqueue(new Mc264ClientDig.Step(4, 10, 64, -5, 3, ClientMediaCodec.DIG_ABORT)),
+                "another slot cannot abort this dig");
+            check(!Mc264ClientDig.enqueue(new Mc264ClientDig.Step(3, 11, 64, -5, 3, ClientMediaCodec.DIG_CONTINUE)),
+                "cannot advance a different block");
+            check(Mc264ClientDig.enqueue(hold), "the owner can change face on the same block");
+            check(!Mc264ClientDig.finish(start, false), "old scheduled drain does not consume the new step");
+            check(Mc264ClientDig.finish(hold, true), "still active");
+            Mc264ClientDig.beginTick(true);
+            check(Mc264ClientDig.enqueue(abort), "owner can abort");
+            check(Mc264ClientDig.finish(abort, false), "abort releases ownership");
+            Mc264ClientDig.beginTick(true);
+            check(!Mc264ClientDig.enqueue(hold), "continued dig after abort rejected");
+            check(Mc264ClientDig.enqueue(start), "a new dig can start");
+            Mc264ClientVoices.handleSyncCall(null, ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT,
+                new byte[] { 3, 0, 0, 0 }, 4, out, 1);
+            check(!Mc264ClientDig.finish(start, true), "cleared slot cannot drain");
+            check(!Mc264ClientDig.enqueue(start), "slot reload cannot regain the tick");
+            Mc264ClientDig.beginTick(true);
+            check(Mc264ClientDig.enqueue(start), "next tick reopens the gate");
+            Mc264ClientDig.beginTick(false);
+            check(!Mc264ClientDig.finish(start, true), "no queued action crosses a level change");
         } finally {
-            Mc264ClientVoices.resetDigBlockGate();
+            Mc264ClientDig.reset();
         }
-
-        check(methodRefs("com/marrow/mc264/Mc264ClientVoices.class", "onClientTick").contains("resetDigBlockGate"),
-            "onClientTick reopens the dig gate");
-        check(Mc264ClientVoices.PredictionAccess.GET_HANDLER != null, "26.4.1 prediction handler getter resolves");
     }
 
     private static byte[] encodeSetMusicDelayReq(int slot, long hash, int minTicks, int maxTicks) {

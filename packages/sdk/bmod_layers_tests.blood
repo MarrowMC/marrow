@@ -3076,9 +3076,8 @@ priv fn mock_dispatch(
         0x0B17u32 => {
             if ctx.mod_slot == 220u32 { return abi_vtable.SVC_ERR_DENIED }
             if decode_dig_block_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
-            if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
-            wire.put_u32_le(mut out, 0u64, if absent { 0u32 } else { 0x0102_0304u32 })
-            mock_finish(lm, 4u64)
+            let _ = encode_bool_resp(mut out, !absent)
+            mock_finish(lm, 1u64)
         },
         0x0D08u32 => {
             if decode_set_music_delay_req(in_bytes).is_none() { return abi_vtable.SVC_ERR_BAD_ARG }
@@ -13124,7 +13123,7 @@ test "bmod_input_write_dig_block_wire_and_gates" {
     let ctx_denied: VtableCallCtx = VtableCallCtx { mod_slot: 220u32, ..ctx }
     provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
         provide { marrow.InputWrite = BmodInputWriteLayer(ctx) } {
-            assert InputWrite.dig_block(-12i32, -64i32, 305i32, prim.FACE_EAST, DIG_ABORT) == .Some(0x0102_0304u32)
+            assert InputWrite.dig_block(-12i32, -64i32, 305i32, prim.FACE_EAST, DIG_ABORT)
             assert mock_last_op(s) == (abi_vtable.SVC_INPUT_WRITE, OP_INPUT_WRITE_DIG_BLOCK)
             let want: [u8; 14] = [0xF4u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xC0u8, 0xFFu8, 0xFFu8, 0xFFu8, 0x31u8, 1u8, 0u8, 0u8, 5u8, 2u8]
             let req: Vec<u8> = mock_last_req(s)
@@ -13132,21 +13131,22 @@ test "bmod_input_write_dig_block_wire_and_gates" {
             for i in 0u64..14u64 { assert req[i] == want[i] }
 
             let before_bad: u64 = mock_call_count(s)
-            assert InputWrite.dig_block(0i32, 64i32, 0i32, 6u8, DIG_START) is .None
-            assert InputWrite.dig_block(0i32, 64i32, 0i32, prim.FACE_UP, 3u8) is .None
+            assert !InputWrite.dig_block(0i32, 64i32, 0i32, 6u8, DIG_START)
+            assert !InputWrite.dig_block(0i32, 64i32, 0i32, prim.FACE_UP, 3u8)
             assert mock_call_count(s) == before_bad
 
-            // A zero reply means the host sent nothing.
+            // A one-byte `0` reply means the host refused the action.
             std.sync.Shared.with_mutex<MockInvokerState, ()>(s, |mut st: MockInvokerState| { st.return_absent = true })
-            assert InputWrite.dig_block(1i32, 2i32, 3i32, prim.FACE_DOWN, DIG_START) is .None
+            assert !InputWrite.dig_block(1i32, 2i32, 3i32, prim.FACE_DOWN, DIG_CONTINUE)
+            assert mock_call_count(s) == before_bad + 1u64
             std.sync.Shared.with_mutex<MockInvokerState, ()>(s, |mut st: MockInvokerState| { st.return_absent = false })
         }
         provide { marrow.InputWrite = BmodInputWriteLayer(ctx_denied) } {
-            assert InputWrite.dig_block(1i32, 2i32, 3i32, prim.FACE_DOWN, DIG_START) is .None
+            assert !InputWrite.dig_block(1i32, 2i32, 3i32, prim.FACE_DOWN, DIG_START)
         }
         let before_no: u64 = mock_call_count(s)
         provide { marrow.InputWrite = BmodInputWriteLayer(ctx_no) } {
-            assert InputWrite.dig_block(1i32, 2i32, 3i32, prim.FACE_DOWN, DIG_START) is .None
+            assert !InputWrite.dig_block(1i32, 2i32, 3i32, prim.FACE_DOWN, DIG_START)
         }
         assert mock_call_count(s) == before_no
     }

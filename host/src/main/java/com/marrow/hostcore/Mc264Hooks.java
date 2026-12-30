@@ -173,6 +173,8 @@ public final class Mc264Hooks {
     public static final String PLAYER_ADVANCEMENTS_ACCESS = "com/marrow/mc264/PlayerAdvancementsAccess";
     public static final String HELD_CANVAS = "com/marrow/mc264/Mc264HeldCanvas";
     public static final String CLIENT_VOICES = "com/marrow/mc264/Mc264ClientVoices";
+    private static final String CLIENT_DIG = "com/marrow/mc264/Mc264ClientDig";
+    private static final String CLIENT_DIG_ACCESS = "com/marrow/mc264/ClientDigAccess";
     public static final String ANVIL_SCREEN_ACCESS = "com/marrow/mc264/AnvilScreenAccess";
     public static final String MERCHANT_SCREEN_ACCESS = "com/marrow/mc264/MerchantScreenAccess";
     public static final String CHAT_SCREEN_ACCESS = "com/marrow/mc264/ChatScreenAccess";
@@ -4576,6 +4578,10 @@ public final class Mc264Hooks {
                 DETACHED_CAM, "shouldBlockAttack", "()Z"),
             Hook.headVeto("continueAttack", "(Z)V",
                 DETACHED_CAM, "shouldBlockAttack", "()Z"),
+            // Delay the automatic release of an owned block until this tick's client callbacks have run.
+            Hook.redirectInvoke("continueAttack", "(Z)V",
+                InvokeMatch.first(CLS_MULTI_PLAYER_GAME_MODE, "stopDestroyBlock", "()V"),
+                CLIENT_DIG, "onAttackRelease", "(Lnet/minecraft/client/multiplayer/MultiPlayerGameMode;)V"),
             Hook.headVeto("pickBlockOrEntity", "()V",
                 DETACHED_CAM, "shouldBlockInteract", "()Z"),
             Hook.redirectInvoke("pick", "(F)V",
@@ -7404,7 +7410,16 @@ public final class Mc264Hooks {
         if (!dedicatedServer && CLS_MULTI_PLAYER_GAME_MODE.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;
             byte[] next = patchCreativeInstabuild(base, resolver, true);
-            return next != null ? next : patched;
+            byte[] dig = ClassFileHooker.implementFieldAccessors(
+                next != null ? next : base, CLIENT_DIG_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor("destroyBlockPos", "Lnet/minecraft/core/BlockPos;", "marrow$getDestroyBlockPos", null),
+                    new ClassFileHooker.FieldAccessor("destroyDelay", "I", "marrow$getDestroyDelay", null)
+                ),
+                List.of(new ClassFileHooker.MethodInvoker("ensureHasSentCarriedItem", "()V", "marrow$ensureHasSentCarriedItem")),
+                resolver
+            );
+            return dig != null ? dig : next != null ? next : patched;
         }
         if (CLS_LIVING_ENTITY.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;

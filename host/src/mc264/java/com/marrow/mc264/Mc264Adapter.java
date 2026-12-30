@@ -10008,6 +10008,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         ad.applyModInput(mc);
         Mc264ClientVoices.drainPendingUseBlock(ad, mc);
+        Mc264ClientDig.endTick(ad, mc);
         Mc264Keybinds.drainActions(mc, ad.runtime, ad.marrowScreenOpen, ad.heldGlfwMouseButtons());
         Mc264ModMeta.syncPackOverlays(mc, ad.runtime);
         Mc264ScreenHooks.drainActions(mc, ad, true);

@@ -114,8 +114,8 @@ pub const MOVEMENT_SET_HELD_REQ_WIRE_BYTES: u64 = 4u64
 pub const USE_BLOCK_REQ_WIRE_BYTES: u64 = 14u64
 /// `InputWrite.dig_block` action: start breaking the block.
 pub const DIG_START: u8 = 0u8
-/// `InputWrite.dig_block` action: finish breaking the block.
-pub const DIG_STOP: u8 = 1u8
+/// `InputWrite.dig_block` action: advance the current dig by one vanilla step.
+pub const DIG_CONTINUE: u8 = 1u8
 /// `InputWrite.dig_block` action: cancel breaking the block.
 pub const DIG_ABORT: u8 = 2u8
 /// Fixed wire byte length of an `OP_INPUT_WRITE_DIG_BLOCK` request (`x, y, z: i32` LE, `face: u8`, `action: u8`).
@@ -612,13 +612,11 @@ pub struct SimClientUseBlock {
     pub hand: u8
 }
 
-/// One `InputWrite.dig_block` action sent on `SimHost`. The simulated world is not changed.
+/// One accepted `InputWrite.dig_block` call recorded by `SimHost`. The simulated world is not changed.
 @derive(Copy, Eq)
 pub struct SimClientDigBlock {
-    /// Owning mod slot index that sent the action.
+    /// Owning mod slot index that queued the action.
     pub owner_slot: u32
-    /// Prediction sequence returned to the mod.
-    pub sequence: u32
     /// Target block X coordinate.
     pub x: i32
     /// Target block Y coordinate.
@@ -627,7 +625,7 @@ pub struct SimClientDigBlock {
     pub z: i32
     /// Target block face ordinal (`0..=5`, `prim.FACE_DOWN..=prim.FACE_EAST`).
     pub face: u8
-    /// `DIG_START`, `DIG_STOP`, or `DIG_ABORT`.
+    /// `DIG_START`, `DIG_CONTINUE`, or `DIG_ABORT`.
     pub action: u8
 }
 
@@ -704,10 +702,12 @@ pub struct SimClientMediaState {
     pub use_block_calls: Vec<SimClientUseBlock>
     /// `true` once `InputWrite.use_block` succeeded in the current simulated tick (reset by `sim_advance_frame`).
     pub use_block_used_this_tick: bool
-    /// `InputWrite.dig_block` actions sent in `SimHost`, oldest first.
+    /// Accepted `InputWrite.dig_block` calls recorded in `SimHost`, oldest first.
     pub dig_block_calls: Vec<SimClientDigBlock>
-    /// `true` once `InputWrite.dig_block` sent an action in the current simulated tick (reset by `sim_advance_frame`).
+    /// `true` once `InputWrite.dig_block` succeeded in the current simulated tick (reset by `sim_advance_frame`).
     pub dig_block_used_this_tick: bool
+    /// Last accepted step of the active `InputWrite.dig_block` dig (`.None` when no mod slot owns one).
+    pub dig_block_owner: Option<SimClientDigBlock>
     /// Active per-slot declarative item marks installed via `Ui.set_item_marks` (ascending `owner_slot`, then rule order).
     pub item_marks: Vec<SimItemMarkEntry>
     /// Active per-slot vanilla F3 hidden-line prefixes installed via `Ui.debug_hide_lines`.
@@ -802,6 +802,7 @@ pub fn SimClientMediaState.new() -> SimClientMediaState {
         use_block_used_this_tick: false,
         dig_block_calls: Vec.new<SimClientDigBlock>(),
         dig_block_used_this_tick: false,
+        dig_block_owner: .None,
         item_marks: Vec.new<SimItemMarkEntry>(),
         debug_hide_prefixes: Vec.new<SimDebugHidePrefix>(),
         sound_watches: Vec.new<SimSoundWatchEntry>(),
@@ -1468,17 +1469,29 @@ pub fn sim_clear_use_block_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
-/// Applies `InputWrite.dig_block` into `SimState` and returns the sent prediction sequence.
+priv fn sim_dig_block_is_air_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let state_id: u32 = get_block_locked(st, dim, x, y, z)
+    if state_id == 0u32 {
+        return true
+    }
+    match st.block_facts.lookup(state_id) {
+        .Some(f) => (f.flags & BLOCK_AIR) != 0u32,
+        .None => false,
+    }
+}
+
+/// Applies `InputWrite.dig_block` into `SimState` and returns `true` when the action was accepted.
 ///
-/// Adds to the `use_block` gates: build height, attack or use held, an active
-/// `sim_set_break_progress` or item use, and one sent action per tick across slots (reset by
-/// `sim_advance_frame`). `DIG_START` and `DIG_STOP` also refuse air, a
-/// `sim_set_block_destroy_info` entry with `restricted`, and adventure mode without an
-/// unrestricted entry.
+/// Adds to the `use_block` gates: build height, attack or use held, item use, a
+/// `sim_set_break_progress` that is not the caller's own dig, and one accepted action per tick
+/// across slots (reset by `sim_advance_frame`). `DIG_START` needs no active dig, or one whose block
+/// is already air. `DIG_CONTINUE` and `DIG_ABORT` need the caller's own dig on the same block.
+/// `DIG_START` and `DIG_CONTINUE` also refuse air, a `sim_set_block_destroy_info` entry with
+/// `restricted`, and adventure mode without an unrestricted entry.
 ///
-/// Only advances `block_acks_sent` and records a `SimClientDigBlock`. The block stays, and tests
-/// confirm the action themselves with `sim_set_block_acks`. Protected boxes are not checked,
-/// because a client cannot see spawn protection and only the server refuses the action.
+/// Only records a `SimClientDigBlock` and the dig's owner. The block, `break_progress`, and
+/// `block_acks` stay unchanged, so tests set them when they matter. Protected boxes are not
+/// checked, because a client cannot see spawn protection and only the server refuses the action.
 pub fn sim_local_player_dig_block_locked(
     mut st: SimState,
     owner_slot: u32,
@@ -1487,70 +1500,86 @@ pub fn sim_local_player_dig_block_locked(
     z: i32,
     face: u8,
     action: u8,
-) -> Option<u32> {
+) -> bool {
     if face > prim.FACE_EAST || action > DIG_ABORT || st.client_media.dig_block_used_this_tick {
-        return .None
+        return false
     }
     let held_mask: u32 = (1u32 << ACTION_ATTACK) | (1u32 << ACTION_USE)
     if (sim_effective_actions(st) & held_mask) != 0u32
-        || st.block_ops.break_progress.is_some()
         || st.entity_combat.local_use_state.is_using
         || sim_local_player_explicitly_absent(st)
     {
-        return .None
+        return false
     }
-    let .Some(dim) = sim_client_block_action_dim_locked(st, x, y, z) else { return .None }
+    let .Some(dim) = sim_client_block_action_dim_locked(st, x, y, z) else { return false }
     let (min_y, max_y): (i32, i32) = sim_dim_y_bounds_locked(st, dim)
     if y < min_y || y > max_y {
-        return .None
+        return false
+    }
+    if action == DIG_START {
+        if st.block_ops.break_progress.is_some() {
+            return false
+        }
+        if st.client_media.dig_block_owner is .Some(d) {
+            if !sim_dig_block_is_air_locked(st, dim, d.x, d.y, d.z) {
+                return false
+            }
+        }
+    } else {
+        let .Some(d) = st.client_media.dig_block_owner else { return false }
+        if d.owner_slot != owner_slot || d.x != x || d.y != y || d.z != z {
+            return false
+        }
+        if st.block_ops.break_progress is .Some((bx, by, bz, _)) {
+            if bx != x || by != y || bz != z {
+                return false
+            }
+        }
     }
     let adventure: bool = false
     if sim_player_vitals_locked(st, LOCAL_PLAYER_ID) is .Some(v) {
         if (v.flags & PLAYER_FLAG_USING_ITEM) != 0u32 {
-            return .None
+            return false
         }
         adventure = v.game_mode == GAME_MODE_ADVENTURE
     }
     if action != DIG_ABORT {
-        let state_id: u32 = get_block_locked(st, dim, x, y, z)
-        if state_id == 0u32 {
-            return .None
-        }
-        if st.block_facts.lookup(state_id) is .Some(f) {
-            if (f.flags & BLOCK_AIR) != 0u32 {
-                return .None
-            }
+        if sim_dig_block_is_air_locked(st, dim, x, y, z) {
+            return false
         }
         let restricted: bool = match sim_block_destroy_info_locked(st, LOCAL_PLAYER_ID, dim, x, y, z) {
             .Some(info) => info.restricted,
             .None => adventure,
         }
         if restricted {
-            return .None
+            return false
         }
     }
-    // Vanilla counts sequences in a signed `int`, and the server rejects negative ones.
-    if st.block_acks_sent >= 0x7FFF_FFFFu32 {
-        return .None
-    }
-    st.block_acks_sent += 1u32
-    st.client_media.dig_block_used_this_tick = true
-    st.client_media.dig_block_calls.push(SimClientDigBlock {
+    let call: SimClientDigBlock = SimClientDigBlock {
         owner_slot: owner_slot,
-        sequence: st.block_acks_sent,
         x: x,
         y: y,
         z: z,
         face: face,
         action: action,
-    })
-    .Some(st.block_acks_sent)
+    }
+    st.client_media.dig_block_used_this_tick = true
+    st.client_media.dig_block_owner = if action == DIG_ABORT { .None } else { .Some(call) }
+    st.client_media.dig_block_calls.push(call)
+    true
 }
 
-/// Returns a copy of all `InputWrite.dig_block` actions sent on `SimHost`, oldest first.
+/// Returns a copy of all accepted `InputWrite.dig_block` calls recorded on `SimHost`, oldest first.
 pub fn sim_dig_block_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimClientDigBlock> {
     std.sync.Shared.with_mutex<SimState, Vec<SimClientDigBlock>>(s, |mut st: SimState| -> Vec<SimClientDigBlock> {
         st.client_media.dig_block_calls.clone()
+    })
+}
+
+/// Clears recorded `InputWrite.dig_block` calls on `SimHost`. The active dig and the per-tick gate stay.
+pub fn sim_clear_dig_block_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.dig_block_calls.clear()
     })
 }
 
@@ -3274,8 +3303,14 @@ pub fn sim_clear_music_delays(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     })
 }
 
-/// Clears all simulated creative-tab overrides, active client voices, item marks, and music delay rules owned by `slot`.
+/// Clears all simulated creative-tab overrides, active client voices, item marks, and music delay rules owned by `slot`,
+/// and releases its `InputWrite.dig_block` dig without reopening the per-tick gate.
 pub fn sim_client_media_clear_slot_locked(mut cm: SimClientMediaState, slot: u32) {
+    if cm.dig_block_owner is .Some(d) {
+        if d.owner_slot == slot {
+            cm.dig_block_owner = .None
+        }
+    }
     if slot < 1024u32 {
         let kw: u64 = (slot / 64u32).to_u64()
         let kbit: u64 = 1u64 << (slot % 64u32).to_u64()

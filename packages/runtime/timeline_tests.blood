@@ -2571,8 +2571,8 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 1i32
         }
-        if op_u == SYNC_OP_LOCAL_PLAYER_DIG_BLOCK && out_cap >= 4i32 {
-            // x picks the reply: 10 sends, 11 refuses, 12 replies short, anything else is invalid.
+        if op_u == SYNC_OP_LOCAL_PLAYER_DIG_BLOCK && out_cap >= 1i32 {
+            // x picks the reply: 10 queues, 11 refuses, 12 replies short, anything else is invalid.
             if in_addr == 0u64 || in_len != 18i32 {
                 return -1i32
             }
@@ -2588,12 +2588,9 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             {
                 return -1i32
             }
-            let r: [u8; 4] = [0u8; 4]
-            if x != 11i32 {
-                wire.put_u32_le(mut r, 0u64, 0x0102_0300u32 + req[17u64].to_u32())
-            }
+            let r: [u8; 1] = [if x == 11i32 { 0u8 } else { 1u8 }]
             sys.SysC.msys_mem_write(out_addr, r)
-            return if x == 12i32 { 1i32 } else { 4i32 }
+            return if x == 12i32 { 0i32 } else { 1i32 }
         }
         if op_u == SYNC_OP_PLAYER_SAVE && out_cap >= 1i32 {
             let r: [u8; 1] = [0u8; 1]

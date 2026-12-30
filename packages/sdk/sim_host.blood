@@ -8149,7 +8149,8 @@ priv fn sim_effective_actions(st: SimState) -> u32 {
 /// Advances the simulation by one frame: increments `frame`, advances `time_ns` by `dt`,
 /// clears single-frame key and keybind taps, typed characters, pending clicks, emitted UI trees/draws/stacks,
 /// hovered ingredient, `mouse_captured`, and per-frame GPU draw lists, resets `scroll` to `0.0`,
-/// and flushes any `spawn_entity` and `entity_heal` calls queued under `sim_set_live_entities`.
+/// flushes any `spawn_entity` and `entity_heal` calls queued under `sim_set_live_entities`, and
+/// abandons an `InputWrite.dig_block` dig that got no step since the previous call.
 pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         st.frame += 1u64
@@ -8183,6 +8184,9 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.screen_meta.host_screen_acked = st.gui_screen_open || st.gui_screen_id != 0u32
         st.action_clicks = 0u32
         st.client_media.use_block_used_this_tick = false
+        if !st.client_media.dig_block_used_this_tick {
+            st.client_media.dig_block_owner = .None
+        }
         st.client_media.dig_block_used_this_tick = false
         st.pending_turn_yaw = 0.0f32
         st.pending_turn_pitch = 0.0f32

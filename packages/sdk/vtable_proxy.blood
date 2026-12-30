@@ -15360,8 +15360,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_local_player_use_block_locked(mut st, slot, x, y, z, face, hand)
         })
     }
-    fn dig_block(x: i32, y: i32, z: i32, face: u8, action: u8) -> Option<u32> {
-        std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
+    fn dig_block(x: i32, y: i32, z: i32, face: u8, action: u8) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             let slot: u32 = st.active_mod_slot.to_u32()
             sim_local_player_dig_block_locked(mut st, slot, x, y, z, face, action)
         })
