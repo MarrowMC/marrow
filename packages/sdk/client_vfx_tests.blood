@@ -1003,3 +1003,38 @@ test "issue_3349_sim_heightmap_y_batch" {
         assert out[5u64] == .Some(555i32)
     }
 }
+
+test "entity_pick_radius_sanitize_and_simhost" {
+    assert OP_WR_ENTITY_PICK_RADIUS == 0x010704u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    assert sanitize_entity_pick_radius(0.0f32) == .Some(0.0f32)
+    let .Some(nz) = sanitize_entity_pick_radius(f32.from_bits(0x8000_0000u32)) else { assert false; return }
+    assert nz.to_bits() == 0u32
+    assert sanitize_entity_pick_radius(1.0f32) == .Some(1.0f32)
+    assert sanitize_entity_pick_radius(-0.25f32).is_none()
+    assert sanitize_entity_pick_radius(f32.from_bits(0x7FC0_0000u32)).is_none()
+    assert sanitize_entity_pick_radius(f32.from_bits(0x7F80_0000u32)).is_none()
+
+    let sim: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let proj: ai.EntityId = sim_add_entity(sim, "minecraft:fireball", 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }, 0.5f32, 1.0f32, 0.0f32)
+    let mob: ai.EntityId = sim_add_entity(sim, "minecraft:zombie", 0i32, Vec3d { x: 2.0f64, y: 64.0f64, z: 0.0f64 }, 0.3f32, 1.95f32, 20.0f32)
+    sim_set_entity_pick_radius(sim, ai.ENTITY_NULL, 1.0f32)
+    sim_set_entity_pick_radius(sim, proj, 1.0f32)
+    sim_set_entity_pick_radius(sim, mob, 0.0f32)
+    provide { SimHost(sim) } {
+        // Common: works on both client and server domains.
+        sim_set_active_state_domain(sim, STATE_DOMAIN_CLIENT)
+        assert WorldRead.entity_pick_radius(proj) == .Some(1.0f32)
+        assert WorldRead.entity_pick_radius(mob) == .Some(0.0f32)
+        assert WorldRead.entity_pick_radius(ai.ENTITY_NULL).is_none()
+        sim_set_active_state_domain(sim, STATE_DOMAIN_SERVER)
+        assert WorldRead.entity_pick_radius(proj) == .Some(1.0f32)
+        // Negative / NaN clears; explicit clear removes.
+        sim_set_entity_pick_radius(sim, proj, -1.0f32)
+        assert WorldRead.entity_pick_radius(proj).is_none()
+        sim_clear_entity_pick_radius(sim, mob)
+        assert WorldRead.entity_pick_radius(mob).is_none()
+    }
+    sim_close(move sim)
+}

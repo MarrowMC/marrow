@@ -397,6 +397,7 @@ public final class Mc264BiomeClimate {
             case ClientVfxCodec.SYNC_OP_ENTITY_VISUAL_META -> syncEntityVisualMeta(srv, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ITEM_ATTRIBUTE_MODIFIER -> syncItemAttributeModifier(ad, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS -> syncEntityAgeTicks(srv, ad, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_ENTITY_PICK_RADIUS -> syncEntityPickRadius(srv, ad, in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -819,38 +820,84 @@ public final class Mc264BiomeClimate {
         if (in == null || inLen != 8 || in.length < 8 || out == null || outCap < 5 || out.length < 5) {
             return -1;
         }
-        long eidBits = PlayerOpsCodec.le64(in, 0);
+        Entity e = resolveCommonEntity(srv, ad, PlayerOpsCodec.le64(in, 0));
+        return encodeEntityAgeTicks(e, out);
+    }
+
+    /**
+     * Resolves a live or transient-alias {@link Entity} on the owning server or client thread
+     * without loading chunks. Returns {@code null} for invalid IDs, off-thread calls, or missing
+     * entities.
+     */
+    private static Entity resolveCommonEntity(MinecraftServer srv, Mc264Adapter ad, long eidBits) {
         long gen = eidBits >>> 32;
         int mcId = (int) eidBits;
         if (eidBits == 0L || gen == 0L || mcId == 0) {
-            out[0] = 0;
-            return 1;
+            return null;
         }
-        Entity e = null;
         if (srv != null && srv.isSameThread()) {
             if (ad != null && (gen == 1L || gen == EntityAliasCodec.TRANSIENT_ENTITY_GEN)) {
-                e = ad.resolveTargetEntity(srv, eidBits, mcId);
-            } else if (ad == null && gen == 1L) {
+                return ad.resolveTargetEntity(srv, eidBits, mcId);
+            }
+            if (ad == null && gen == 1L) {
                 for (ServerLevel sl : srv.getAllLevels()) {
                     Entity cand = sl.getEntity(mcId);
                     if (cand != null) {
-                        e = cand;
-                        break;
+                        return cand;
                     }
                 }
             }
-        } else if (gen == 1L) {
+            return null;
+        }
+        if (gen == 1L) {
             if (ad == null || ad.hostRuntime() == null || !ad.hostRuntime().isDedicatedServer()) {
-                e = clientEntityOnClientThread(mcId);
+                return clientEntityOnClientThread(mcId);
             }
-        } else if (gen == EntityAliasCodec.TRANSIENT_ENTITY_GEN && ad != null) {
+            return null;
+        }
+        if (gen == EntityAliasCodec.TRANSIENT_ENTITY_GEN && ad != null) {
             HostCoreRuntime rt = ad.hostRuntime();
             ClientLookup cl = clientLookup;
             if (rt != null && !rt.isDedicatedServer() && cl != null && cl.isClientThread()) {
-                e = ad.resolveClientEntityForGlow(eidBits);
+                return ad.resolveClientEntityForGlow(eidBits);
             }
         }
-        return encodeEntityAgeTicks(e, out);
+        return null;
+    }
+
+    /**
+     * Handles {@link ClientVfxCodec#SYNC_OP_ENTITY_PICK_RADIUS} on the owning server or client
+     * thread ({@code 8 B} {@code entity_id: u64} -> {@code [1, f32 LE]} or {@code [0]}).
+     */
+    static int syncEntityPickRadius(
+        MinecraftServer srv, Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap
+    ) {
+        if (in == null || inLen != 8 || in.length < 8 || out == null || outCap < 5 || out.length < 5) {
+            return -1;
+        }
+        Entity e = resolveCommonEntity(srv, ad, PlayerOpsCodec.le64(in, 0));
+        return encodeEntityPickRadius(e, out);
+    }
+
+    /** Encodes {@code Entity.getPickRadius()} as {@code [1, f32 LE]}, or {@code [0]} when absent/removed/invalid. */
+    static int encodeEntityPickRadius(Entity e, byte[] out) {
+        if (e == null || e.isRemoved()) {
+            out[0] = 0;
+            return 1;
+        }
+        return encodePickRadiusValue(true, e.getPickRadius(), out);
+    }
+
+    /** Pure encoder for {@link ClientVfxCodec#SYNC_OP_ENTITY_PICK_RADIUS}; rejects non-finite or negative values. */
+    static int encodePickRadiusValue(boolean present, float raw, byte[] out) {
+        if (!present || !Float.isFinite(raw) || raw < 0.0f) {
+            out[0] = 0;
+            return 1;
+        }
+        float norm = (raw == 0.0f) ? 0.0f : raw;
+        out[0] = 1;
+        PlayerOpsCodec.putLe32(out, 1, Float.floatToRawIntBits(norm));
+        return 5;
     }
 
     /** Encodes {@code ItemEntity.getAge()} as {@code [1, i32 LE]}, or {@code [0]} when absent/non-item/removed. */

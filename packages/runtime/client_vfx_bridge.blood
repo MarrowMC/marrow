@@ -50,6 +50,8 @@ pub const SYNC_OP_CLIENT_ENTITY_EVENTS: u32 = 424u32
 pub const SYNC_OP_CLIENT_SOUND_EVENTS: u32 = 425u32
 /// Host sync opcode: query `ItemEntity.getAge()` in ticks (common: client and server).
 pub const SYNC_OP_ENTITY_AGE_TICKS: u32 = 426u32
+/// `CFG_HOST_SYNC_CALL` opcode for common, read-only `WorldRead.entity_pick_radius`.
+pub const SYNC_OP_ENTITY_PICK_RADIUS: u32 = 463u32
 /// Host sync opcode: set or clear one mod slot's render-only time-of-day and weather override.
 pub const SYNC_OP_SET_SKY_OVERRIDE: u32 = 428u32
 /// Host sync opcode: set or clear one mod slot's client-side hurt-camera tilt override.
@@ -335,6 +337,7 @@ pub fn rt_is_wr_client_vfx_op(op: u32) -> bool {
         || op == marrow.OP_WR_CLIENT_ENTITY_EVENTS
         || op == marrow.OP_WR_CLIENT_SOUND_EVENTS
         || op == marrow.OP_WR_ENTITY_AGE_TICKS
+        || op == marrow.OP_WR_ENTITY_PICK_RADIUS
         || op == marrow.OP_WR_CLIENT_DAMAGE_SOURCE_POS
         || op == marrow.OP_WR_HEIGHTMAP_Y_BATCH
 }
@@ -500,6 +503,24 @@ pub fn rtw_entity_age_ticks(b: HostBridge, entity: ai.EntityId) -> Option<i32> n
         return .None
     }
     marrow.sim_entity_age_ticks_locked(b.sim, entity)
+}
+
+/// Runtime implementation of `WorldRead.entity_pick_radius` (`SYNC_OP_ENTITY_PICK_RADIUS = 463`).
+@budget(max_heap_allocs: 0)
+pub fn rtw_entity_pick_radius(b: HostBridge, entity: ai.EntityId) -> Option<f32> needs { sys.SysC } {
+    if ai.EntityId.is_null(entity) { return .None }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 5] = [0u8; 5]
+        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_ENTITY_PICK_RADIUS, req, mut resp)
+        if rc == 5i32 && resp[0u64] == 1u8 {
+            return marrow.sanitize_entity_pick_radius(f32.from_bits(wire.get_u32_le(resp, 1u64)))
+        }
+        return .None
+    }
+    marrow.sim_entity_pick_radius_locked(b.sim, entity)
 }
 
 /// Runtime implementation of `WorldRead.item_attribute_modifier`.
@@ -1924,6 +1945,21 @@ priv fn rt_dispatch_wr_client_vfx(
             return svc_reply_bytes(out_ptr, out_cap, resp)
         }
         return svc_reply_bytes(out_ptr, out_cap, resp[0u64..1u64])
+    } else if op == marrow.OP_WR_ENTITY_PICK_RADIUS {
+        if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        if out_cap < 5u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        let eid: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(in_bytes, 0u64) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let res: Option<f32> = rtw_entity_pick_radius(b_sl[0u64], eid)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let resp: [u8; 5] = [0u8; 5]
+        if res is .Some(r) {
+            resp[0u64] = 1u8
+            wire.put_u32_le(mut resp, 1u64, r.to_bits())
+            return svc_reply_bytes(out_ptr, out_cap, resp)
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..1u64])
     } else if op == marrow.OP_WR_ITEM_ATTRIBUTE_MODIFIER {
         if in_bytes.len() != 24u64 { return abi_vtable.SVC_ERR_BAD_ARG }
         if out_cap < 9u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -2168,6 +2204,7 @@ test "client_vfx_bridge slot cleanup bitmask and sync op predicates" {
     assert rt_is_wr_client_vfx_op(marrow.OP_WR_CLIENT_ENTITY_EVENTS)
     assert rt_is_wr_client_vfx_op(marrow.OP_WR_CLIENT_SOUND_EVENTS)
     assert rt_is_wr_client_vfx_op(marrow.OP_WR_ENTITY_AGE_TICKS)
+    assert rt_is_wr_client_vfx_op(marrow.OP_WR_ENTITY_PICK_RADIUS)
     assert !rt_is_wr_client_vfx_op(marrow.OP_WR_PLAYER_ITEM_COOLDOWN)
     b.client_vfx.active_entity_hidden[0u64] = 1u64 << 5u64
     rt_client_vfx_clear_slot(mut b, 5u32)

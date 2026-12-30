@@ -6790,6 +6790,15 @@ pub shareable service WorldRead {
     /// server-side stack-merge resets. Mods that need exact ages for pre-existing items on the
     /// client should read on the server and sync them over `marrow.Net`.
     fn entity_age_ticks(entity: ai.EntityId) -> Option<i32>
+    /// Returns the entity's extra raycast pick-box inflation radius in blocks from Minecraft's
+    /// `Entity.getPickRadius()` (for example `0.0` for most entities and `1.0` for pickable
+    /// `Projectile` entities in `26.4.1`), on either the client or server thread without loading
+    /// chunks.
+    ///
+    /// Returns `.None` for null, unknown, unloaded, or removed entities, off-thread calls, or
+    /// non-finite / negative values; `-0.0` is normalized to `+0.0`. Test offline with
+    /// `sim_set_entity_pick_radius` and `sim_clear_entity_pick_radius`. Common (client and server).
+    fn entity_pick_radius(entity: ai.EntityId) -> Option<f32>
     /// Returns the effective `DataComponents.ATTRIBUTE_MODIFIERS` delta (from base `0.0`, including
     /// prototype defaults) for `(item_hash, meta_id, attr_hash, slot)` (`0..=7` or `ITEM_ATTR_SLOT_ANY`),
     /// or `.None` when no matching modifier exists. Works on both client and server hooks.

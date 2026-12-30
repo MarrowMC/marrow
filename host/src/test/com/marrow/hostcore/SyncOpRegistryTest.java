@@ -910,6 +910,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_COPPER_GOLEM_IS_WAXED"), "copper_golem_is_waxed must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_MANNEQUIN_DESCRIPTION"), "mannequin_description must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ENTITY_AGE_TICKS"), "entity_age_ticks must stay read-only");
+        check(readOnlyOps.contains("SYNC_OP_ENTITY_PICK_RADIUS"), "entity_pick_radius must stay read-only");
         check(readOnlyOps.contains("SYNC_OP_ATTR_BASE_VALUE"), "attr_base_value must stay read-only");
         check(WearablesCodec.isAttrSyncOp(WearablesCodec.SYNC_OP_ATTR_BASE_VALUE), "attr_base_value routed to attr sync ops");
         check(!WearablesCodec.isClientSyncOp(WearablesCodec.SYNC_OP_ATTR_BASE_VALUE), "attr_base_value not client-only");
@@ -931,6 +932,8 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES"), "set_entity_hidden_overrides must be mutating");
         check(ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS), "entity_age_ticks routed to common ClientVfx");
         check(!ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS), "entity_age_ticks not client-only");
+        check(ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_PICK_RADIUS), "entity_pick_radius routed to common ClientVfx");
+        check(!ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_PICK_RADIUS), "entity_pick_radius not client-only");
         check(readOnlyOps.contains("SYNC_OP_HEIGHTMAP_Y_BATCH"), "heightmap_y_batch must stay read-only");
         check(ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH), "heightmap_y_batch routed to common ClientVfx");
         check(!ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_HEIGHTMAP_Y_BATCH), "heightmap_y_batch not client-only");

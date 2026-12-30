@@ -8630,6 +8630,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_entity_age_ticks_locked(st, entity)
         })
     }
+    fn entity_pick_radius(entity: ai.EntityId) -> Option<f32> {
+        std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
+            sim_entity_pick_radius_locked(st, entity)
+        })
+    }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         std.sync.Shared.with_mutex<SimState, Option<f64>>(s, |mut st: SimState| -> Option<f64> {
             sim_item_attribute_modifier_locked(st, item_hash, meta_id, attr_hash, slot)

@@ -1220,6 +1220,30 @@ public final class Mc264PillarOPr1Test {
             Mc264ServerPolicy.encodeSunAngleResp(dsaOut, true, Float.NaN);
             checkEq(0, dsaOut[0], "i4057: NaN -> None");
 
+            // SYNC_OP_ENTITY_PICK_RADIUS (463, common, read-only): framing, null/bad IDs, and pure encoder.
+            {
+                int opEpr = com.marrow.hostcore.ClientVfxCodec.SYNC_OP_ENTITY_PICK_RADIUS;
+                byte[] eIn = new byte[8];
+                byte[] eOut = new byte[5];
+                checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, opEpr, null, 8, eOut, 5), "epr: null in");
+                checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, opEpr, eIn, 7, eOut, 5), "epr: short inLen");
+                checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, opEpr, new byte[4], 8, eOut, 5), "epr: short in");
+                checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, opEpr, eIn, 8, eOut, 4), "epr: short outCap");
+                checkEq(-1, Mc264BiomeClimate.handleSyncCall(null, null, opEpr, eIn, 8, new byte[4], 5), "epr: short out");
+                eOut[0] = 9;
+                checkEq(1, Mc264BiomeClimate.handleSyncCall(null, null, opEpr, eIn, 8, eOut, 5), "epr: null eid len");
+                checkEq(0, eOut[0], "epr: null eid -> None");
+                checkEq(5, Mc264BiomeClimate.encodePickRadiusValue(true, 1.0f, eOut), "epr: 1.0 len");
+                check(eOut[0] == 1 && Float.intBitsToFloat(HostCallCodec.getLe32(eOut, 1)) == 1.0f, "epr: 1.0 val");
+                checkEq(5, Mc264BiomeClimate.encodePickRadiusValue(true, -0.0f, eOut), "epr: -0.0 len");
+                check(eOut[0] == 1 && HostCallCodec.getLe32(eOut, 1) == 0, "epr: -0.0 -> +0.0");
+                checkEq(1, Mc264BiomeClimate.encodePickRadiusValue(true, -0.5f, eOut), "epr: neg -> None");
+                checkEq(0, eOut[0], "epr: neg tag");
+                checkEq(1, Mc264BiomeClimate.encodePickRadiusValue(true, Float.NaN, eOut), "epr: NaN -> None");
+                checkEq(1, Mc264BiomeClimate.encodePickRadiusValue(true, Float.POSITIVE_INFINITY, eOut), "epr: +Inf -> None");
+                checkEq(1, Mc264BiomeClimate.encodePickRadiusValue(false, 1.0f, eOut), "epr: absent -> None");
+            }
+
             // #4055: Mc264BreakingRedirect framing, ownership, two-breaker redirect, expiry, cancel, caps, and cleanup.
             {
                 Mc264BreakingRedirect.reset();

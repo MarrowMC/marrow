@@ -9805,6 +9805,17 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < 5u64 || resp[0u64] != 1u8 { return .None }
         .Some(wire.get_i32_le(resp, 1u64))
     }
+    fn entity_pick_radius(entity: ai.EntityId) -> Option<f32> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || ai.EntityId.is_null(entity) { return .None }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        let resp: [u8; 5] = [0u8; 5]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_PICK_RADIUS, req, mut resp) else {
+            return .None
+        }
+        if n < 5u64 || resp[0u64] != 1u8 { return .None }
+        sanitize_entity_pick_radius(f32.from_bits(wire.get_u32_le(resp, 1u64)))
+    }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ)
             || item_hash == 0u64 || attr_hash == 0u64 || meta_id == META_ID_INVALID || !item_attr_slot_valid(slot)

@@ -172,6 +172,8 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_RETARGET_BREAKING_OVERLAY = 461;
     /** Replace or clear client-side per-position chunk-baked textured block quads ({@code Gpu.set_block_quads}). */
     public static final int SYNC_OP_SET_BLOCK_QUADS = 462;
+    /** Query {@code Entity.getPickRadius()} in blocks on client or server ({@code WorldRead.entity_pick_radius}). */
+    public static final int SYNC_OP_ENTITY_PICK_RADIUS = 463;
     /** Fixed sync-call header byte size for {@link #SYNC_OP_SET_BLOCK_QUADS} ({@code slot, dim, x, y, z, flags, count}). */
     public static final int BLOCK_QUADS_SYNC_HDR_BYTES = 28;
     /** Fixed wire byte size of one {@code BlockQuad} record ({@code 104} bytes). */
@@ -535,7 +537,8 @@ public final class ClientVfxCodec {
     public static boolean isCommonSyncOp(int op) {
         return (op >= SYNC_OP_HEIGHTMAP_Y && op <= SYNC_OP_ITEM_ATTRIBUTE_MODIFIER)
             || op == SYNC_OP_ENTITY_AGE_TICKS
-            || op == SYNC_OP_HEIGHTMAP_Y_BATCH;
+            || op == SYNC_OP_HEIGHTMAP_Y_BATCH
+            || op == SYNC_OP_ENTITY_PICK_RADIUS;
     }
 
     // ---- Gpu.spawn_client_particle flags (bits 0..2 match ServerEventCodec.PARTICLE_FLAG_*) ----

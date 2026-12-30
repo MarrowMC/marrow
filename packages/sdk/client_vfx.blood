@@ -968,6 +968,8 @@ pub struct SimClientVfxState {
     pub entity_meta: Map<u64, EntityVisualMeta>
     /// Simulated `WorldRead.entity_age_ticks` (`ItemEntity.getAge()`) values keyed by `EntityId.bits`.
     pub entity_ages: Map<u64, i32>
+    /// Simulated `WorldRead.entity_pick_radius` values keyed by resolved `EntityId.bits`.
+    pub entity_pick_radii: Map<u64, f32>
     /// Simulated `item_attribute_modifier` values keyed by mixed `(item_hash, meta_id, attr_hash, slot)`.
     pub item_attrs: Map<u64, f64>
     priv item_attrs_exact: Map<CvAttrKey, f64>
@@ -1107,6 +1109,7 @@ pub fn sim_client_vfx_state_new() -> SimClientVfxState {
         block_tints_exact: Map.new<CvTintKey, u32>(),
         entity_meta: Map.new<u64, EntityVisualMeta>(),
         entity_ages: Map.new<u64, i32>(),
+        entity_pick_radii: Map.new<u64, f32>(),
         item_attrs: Map.new<u64, f64>(),
         item_attrs_exact: Map.new<CvAttrKey, f64>(),
         damage_events: Vec.new<ClientDamageEvent>(),
@@ -1357,6 +1360,38 @@ pub fn sim_clear_entity_age_ticks(s: std.sync.Shared<std.sync.Mutex<SimState>>, 
         let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
         if ai.EntityId.is_null(resolved) { return }
         let _ = st.client_vfx.entity_ages.remove(resolved.bits)
+    })
+}
+
+/// Normalizes a raw `Entity.getPickRadius()` value, returning `.None` for non-finite or negative values and `+0.0` for `-0.0`.
+@budget(max_heap_allocs: 0)
+pub fn sanitize_entity_pick_radius(radius: f32) -> Option<f32> {
+    if !radius.is_finite() || radius < 0.0f32 { return .None }
+    .Some(if radius == 0.0f32 { 0.0f32 } else { radius })
+}
+
+/// Sets a simulated `WorldRead.entity_pick_radius` entry on `SimHost` (removes it if non-finite or negative).
+pub fn sim_set_entity_pick_radius(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId, radius: f32) {
+    if ai.EntityId.is_null(entity) { return }
+    let norm: Option<f32> = sanitize_entity_pick_radius(radius)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        if norm is .Some(r) {
+            st.client_vfx.entity_pick_radii.insert(resolved.bits, r)
+        } else {
+            let _ = st.client_vfx.entity_pick_radii.remove(resolved.bits)
+        }
+    })
+}
+
+/// Removes a simulated `WorldRead.entity_pick_radius` entry on `SimHost`.
+pub fn sim_clear_entity_pick_radius(s: std.sync.Shared<std.sync.Mutex<SimState>>, entity: ai.EntityId) {
+    if ai.EntityId.is_null(entity) { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+        if ai.EntityId.is_null(resolved) { return }
+        let _ = st.client_vfx.entity_pick_radii.remove(resolved.bits)
     })
 }
 
@@ -1625,6 +1660,17 @@ pub fn sim_entity_age_ticks_locked(st: SimState, entity: ai.EntityId) -> Option<
     let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
     if ai.EntityId.is_null(resolved) { return .None }
     st.client_vfx.entity_ages.lookup(resolved.bits)
+}
+
+/// Locked `SimState` implementation of `WorldRead.entity_pick_radius`.
+@budget(max_heap_allocs: 0)
+pub fn sim_entity_pick_radius_locked(st: SimState, entity: ai.EntityId) -> Option<f32> {
+    if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 || ai.EntityId.is_null(entity) {
+        return .None
+    }
+    let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+    if ai.EntityId.is_null(resolved) { return .None }
+    st.client_vfx.entity_pick_radii.lookup(resolved.bits)
 }
 
 /// Locked `SimState` implementation of `WorldRead.item_attribute_modifier`.
