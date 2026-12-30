@@ -1712,6 +1712,8 @@ pub struct SimModSaveBucket {
     pub blobs: Map<u64, Vec<u8>>
     /// Whether this owner has been written or marked dirty.
     pub dirty: bool
+    /// Monotonic per-bucket write sequence invalidating in-flight `Save.list_blob_keys` cursors.
+    pub write_seq: u64 = 0u64
 }
 
 /// Caller-owned snapshot of a `SimHost` world's `Save` blob buckets (both unnamed and named
@@ -1769,6 +1771,8 @@ pub fn sim_swap_world_save_locked(mut st: SimState, move next: SimWorldSave) -> 
     )
     let prev_dirty: bool = st.save_dirty
     st.save_dirty = next.save_dirty
+    st.save_world_epoch = std.u64.wrapping_add(st.save_world_epoch, 1u64)
+    if st.save_world_epoch == 0u64 { st.save_world_epoch = 1u64 }
     SimWorldSave {
         save_blobs: move prev_blobs,
         mod_save_buckets: move prev_buckets,
@@ -2192,6 +2196,10 @@ pub struct SimState {
     pub save_blobs: Map<u64, Vec<u8>>
     /// Per-owner world-save blob buckets for mod slots named via `sim_set_mod_slot_id`.
     pub mod_save_buckets: Vec<SimModSaveBucket>
+    /// Monotonic world-save epoch bumped by `sim_swap_world_save_locked` to invalidate `Save.list_blob_keys` cursors.
+    pub save_world_epoch: u64 = 1u64
+    /// Monotonic write sequence for unnamed-slot `save_blobs`.
+    pub save_blobs_seq: u64 = 0u64
     /// Recorded sound events emitted via `World.play_sound`.
     pub sounds: Vec<SoundEvent>
     /// Recorded particle events emitted via `World.spawn_particle`.

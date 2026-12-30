@@ -10914,6 +10914,178 @@ pub shareable service Save {
     /// In `SimHost`, flushes in memory without a wall-clock cooldown; set
     /// `SimState.config_flush_fail` to simulate a failed write.
     fn cfg_flush() -> bool
+    /// Pages through the opaque `u64` world-save blob keys owned by the calling mod in the active
+    /// world, in strictly ascending order, writing at most `min(out.len(), SAVE_BLOB_KEYS_MAX_PAGE)`
+    /// (`256`) keys per call.
+    ///
+    /// Pass `SaveBlobKeysCursor.start()` for the first page, then pass `page.next_cursor` while
+    /// `page.status == SAVE_BLOB_KEYS_OK`. Returns `SAVE_BLOB_KEYS_END` on the final page (including
+    /// when the mod has zero blobs), `SAVE_BLOB_KEYS_INVALIDATED` if the calling mod's blobs changed
+    /// or the world was unloaded/reloaded since the cursor was issued, `SAVE_BLOB_KEYS_UNLOADED`
+    /// before the world's save files are loaded or when save access is blocked after a failed load,
+    /// and `SAVE_BLOB_KEYS_ERROR` when denied or given an invalid cursor. Never exposes blob values,
+    /// file paths, or other mods' keys (even when two mods store identical `u64` keys).
+    fn list_blob_keys(cursor: SaveBlobKeysCursor, mut out: [u64]) -> SaveBlobKeysPage
+}
+
+/// Maximum number of opaque `u64` blob keys returned by one `Save.list_blob_keys` call.
+pub const SAVE_BLOB_KEYS_MAX_PAGE: u64 = 256u64
+/// Fixed little-endian request byte length for `OP_SAVE_LIST_BLOB_KEYS` (`gen:u64, after_key:u64, max_keys:u32, started:u8, reserved:[u8;3]`).
+pub const SAVE_BLOB_KEYS_REQ_BYTES: u64 = 24u64
+/// Fixed little-endian response header byte length for `OP_SAVE_LIST_BLOB_KEYS` (`status:u8, next_started:u8, reserved:[u8;2], count:u32, next_gen:u64, next_after_key:u64`).
+pub const SAVE_BLOB_KEYS_RESP_HDR_BYTES: u64 = 24u64
+/// Maximum little-endian response byte length for `OP_SAVE_LIST_BLOB_KEYS` (`24 + 256 * 8 = 2072`).
+pub const SAVE_BLOB_KEYS_MAX_RESP_BYTES: u64 = 2072u64
+/// `Save.list_blob_keys` status: page filled and more keys remain; pass `next_cursor` to continue.
+pub const SAVE_BLOB_KEYS_OK: u8 = 0u8
+/// `Save.list_blob_keys` status: final page reached (all owned keys have been returned; `count` may be `0`).
+pub const SAVE_BLOB_KEYS_END: u8 = 1u8
+/// `Save.list_blob_keys` status: cursor generation was invalidated by a save mutation or world reload; restart from `SaveBlobKeysCursor.start()`.
+pub const SAVE_BLOB_KEYS_INVALIDATED: u8 = 2u8
+/// `Save.list_blob_keys` status: no active world save is loaded yet, or save access is blocked after a failed load.
+pub const SAVE_BLOB_KEYS_UNLOADED: u8 = 3u8
+/// `Save.list_blob_keys` status: denied capability, invalid cursor/arguments, or transport error.
+pub const SAVE_BLOB_KEYS_ERROR: u8 = 4u8
+
+/// Opaque, generation-checked pagination cursor for `Save.list_blob_keys`.
+@derive(Copy, Eq)
+pub struct SaveBlobKeysCursor {
+    /// Host-assigned non-zero generation token for the active world load and mod save bucket (`0` before the first call).
+    pub gen: u64
+    /// Last key returned by the previous page in strictly ascending `u64` order (`0` before the first call).
+    pub after_key: u64
+    /// `false` for the initial page, `true` when continuing after `after_key`.
+    pub started: bool
+}
+
+/// Returns the initial cursor that starts `Save.list_blob_keys` from the smallest owned key.
+@budget(max_heap_allocs: 0)
+pub fn SaveBlobKeysCursor.start() -> SaveBlobKeysCursor {
+    SaveBlobKeysCursor { gen: 0u64, after_key: 0u64, started: false }
+}
+
+/// Result metadata returned by one `Save.list_blob_keys` call.
+@derive(Copy, Eq)
+pub struct SaveBlobKeysPage {
+    /// One of `SAVE_BLOB_KEYS_OK`, `SAVE_BLOB_KEYS_END`, `SAVE_BLOB_KEYS_INVALIDATED`, `SAVE_BLOB_KEYS_UNLOADED`, or `SAVE_BLOB_KEYS_ERROR`.
+    pub status: u8
+    /// Number of strictly ascending `u64` keys written into `out[0..count]`.
+    pub count: u32
+    /// Cursor to pass to the next `Save.list_blob_keys` call when `status == SAVE_BLOB_KEYS_OK`.
+    pub next_cursor: SaveBlobKeysCursor
+}
+
+/// Mixes a monotonic world-load `epoch` and per-mod `write_seq` into a non-zero cursor generation token.
+@budget(max_heap_allocs: 0)
+pub fn save_blob_keys_mix_gen(epoch: u64, write_seq: u64) -> u64 {
+    let z: u64 = std.u64.wrapping_add(epoch, 0x9E37_79B9_7F4A_7C15u64)
+    let z1: u64 = std.u64.wrapping_mul(z ^ (z >> 30u64), 0xBF58_476D_1CE4_E5B9u64)
+    let z2: u64 = std.u64.wrapping_add(z1 ^ write_seq, 0x9E37_79B9_7F4A_7C15u64)
+    let z3: u64 = std.u64.wrapping_mul(z2 ^ (z2 >> 27u64), 0x94D0_49BB_1331_11EBu64)
+    let out: u64 = z3 ^ (z3 >> 31u64)
+    if out == 0u64 { 1u64 } else { out }
+}
+
+/// Evaluates `Save.list_blob_keys` against an empty owned bucket with generation `gen`.
+@budget(max_heap_allocs: 0)
+pub fn save_blob_keys_page_empty(gen: u64, cursor: SaveBlobKeysCursor) -> SaveBlobKeysPage {
+    if !cursor.started && (cursor.gen != 0u64 || cursor.after_key != 0u64) {
+        return SaveBlobKeysPage { status: SAVE_BLOB_KEYS_ERROR, count: 0u32, next_cursor: SaveBlobKeysCursor.start() }
+    }
+    if cursor.started && cursor.gen != gen {
+        return SaveBlobKeysPage { status: SAVE_BLOB_KEYS_INVALIDATED, count: 0u32, next_cursor: SaveBlobKeysCursor.start() }
+    }
+    SaveBlobKeysPage {
+        status: SAVE_BLOB_KEYS_END,
+        count: 0u32,
+        next_cursor: SaveBlobKeysCursor { gen, after_key: cursor.after_key, started: true },
+    }
+}
+
+/// Zero-allocation ascending-order page selector for `Save.list_blob_keys` over one mod's blob map.
+@budget(max_heap_allocs: 0)
+pub fn save_blob_keys_page_from_map(
+    bucket: Map<u64, Vec<u8>>,
+    gen: u64,
+    cursor: SaveBlobKeysCursor,
+    mut out: [u64],
+) -> SaveBlobKeysPage {
+    if !cursor.started && (cursor.gen != 0u64 || cursor.after_key != 0u64) {
+        return SaveBlobKeysPage { status: SAVE_BLOB_KEYS_ERROR, count: 0u32, next_cursor: SaveBlobKeysCursor.start() }
+    }
+    if cursor.started && cursor.gen != gen {
+        return SaveBlobKeysPage { status: SAVE_BLOB_KEYS_INVALIDATED, count: 0u32, next_cursor: SaveBlobKeysCursor.start() }
+    }
+    let cap: u64 = if out.len() < SAVE_BLOB_KEYS_MAX_PAGE { out.len() } else { SAVE_BLOB_KEYS_MAX_PAGE }
+    let keys: [u64] = bucket.keys_view()
+    if cap == 0u64 {
+        let ki: u64 = 0u64
+        while ki < keys.len() {
+            if !cursor.started || keys[ki] > cursor.after_key {
+                return SaveBlobKeysPage {
+                    status: SAVE_BLOB_KEYS_OK,
+                    count: 0u32,
+                    next_cursor: if cursor.started { cursor } else { SaveBlobKeysCursor.start() },
+                }
+            }
+            ki += 1u64
+        }
+        return SaveBlobKeysPage {
+            status: SAVE_BLOB_KEYS_END,
+            count: 0u32,
+            next_cursor: SaveBlobKeysCursor { gen, after_key: cursor.after_key, started: true },
+        }
+    }
+    let n: u64 = 0u64
+    let has_more: bool = false
+    let i: u64 = 0u64
+    while i < keys.len() {
+        let k: u64 = keys[i]
+        i += 1u64
+        if cursor.started && k <= cursor.after_key {
+            continue
+        }
+        if n == cap {
+            has_more = true
+            if k >= out[cap - 1u64] {
+                continue
+            }
+        }
+        // Binary search insertion position in sorted `out[0..n]`.
+        let lo: u64 = 0u64
+        let hi: u64 = n
+        while lo < hi {
+            let mid: u64 = lo + (hi - lo) / 2u64
+            if out[mid] < k {
+                lo = mid + 1u64
+            } else {
+                hi = mid
+            }
+        }
+        let end_idx: u64 = if n < cap { n } else { cap - 1u64 }
+        let s: u64 = end_idx
+        while s > lo {
+            out[s] = out[s - 1u64]
+            s -= 1u64
+        }
+        out[lo] = k
+        if n < cap {
+            n += 1u64
+        }
+    }
+    if n == 0u64 {
+        return SaveBlobKeysPage {
+            status: SAVE_BLOB_KEYS_END,
+            count: 0u32,
+            next_cursor: SaveBlobKeysCursor { gen, after_key: cursor.after_key, started: true },
+        }
+    }
+    let last_k: u64 = out[n - 1u64]
+    SaveBlobKeysPage {
+        status: if has_more { SAVE_BLOB_KEYS_OK } else { SAVE_BLOB_KEYS_END },
+        count: n.to_u32(),
+        next_cursor: SaveBlobKeysCursor { gen, after_key: last_k, started: true },
+    }
 }
 
 /// Byte length of the `OP_DATA_REGISTRY_IDS` vtable response header (`i64` + `u64` + `u32`).

@@ -373,3 +373,81 @@ test "issue_2716_sdk_cfg_load_preserves_rare_float_default_and_clamp" {
         assert clamped.get_float(sc, "chance") == .Some(0.0000001f64)
     }
 }
+
+test "issue_4060_sim_save_list_blob_keys_paging_invalidation_and_isolation" {
+    assert OP_SAVE_LIST_BLOB_KEYS == 0x0907u32
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    sim_set_mod_slot_id(s, 1u16, "alpha")
+    sim_set_mod_slot_id(s, 2u16, "beta")
+
+    provide { SimHost(s) } {
+        // Empty bucket returns END with count 0.
+        sim_set_active_mod_slot(s, 1u16)
+        let buf2: [u64; 2] = [0u64; 2]
+        let pe: SaveBlobKeysPage = Save.list_blob_keys(SaveBlobKeysCursor.start(), mut buf2)
+        assert pe.status == SAVE_BLOB_KEYS_END && pe.count == 0u32
+
+        // Invalid unstarted cursor with non-zero gen/after_key returns ERROR.
+        let bad_c: SaveBlobKeysCursor = SaveBlobKeysCursor { gen: 1u64, after_key: 0u64, started: false }
+        assert Save.list_blob_keys(bad_c, mut buf2).status == SAVE_BLOB_KEYS_ERROR
+
+        // Two mods store identical and disjoint keys (including 0 and u64::MAX).
+        assert Save.save_blob(0xFFFF_FFFF_FFFF_FFFFu64, [1u8])
+        assert Save.save_blob(0u64, [2u8])
+        assert Save.save_blob(50u64, [3u8])
+        assert Save.save_blob(10u64, [4u8])
+        assert Save.save_blob(99u64, [5u8])
+
+        sim_set_active_mod_slot(s, 2u16)
+        assert Save.save_blob(0u64, [9u8])
+        assert Save.save_blob(777u64, [8u8])
+
+        // Page through alpha (2 keys per page -> [0, 10], [50, 99], [u64::MAX]).
+        sim_set_active_mod_slot(s, 1u16)
+        let p1: SaveBlobKeysPage = Save.list_blob_keys(SaveBlobKeysCursor.start(), mut buf2)
+        assert p1.status == SAVE_BLOB_KEYS_OK && p1.count == 2u32 && buf2[0u64] == 0u64 && buf2[1u64] == 10u64
+        let p2: SaveBlobKeysPage = Save.list_blob_keys(p1.next_cursor, mut buf2)
+        assert p2.status == SAVE_BLOB_KEYS_OK && p2.count == 2u32 && buf2[0u64] == 50u64 && buf2[1u64] == 99u64
+
+        // Mutating beta must NOT invalidate alpha's cursor!
+        sim_set_active_mod_slot(s, 2u16)
+        assert Save.save_blob(888u64, [7u8])
+        let pb: SaveBlobKeysPage = Save.list_blob_keys(SaveBlobKeysCursor.start(), mut buf2)
+        assert pb.status == SAVE_BLOB_KEYS_OK && pb.count == 2u32 && buf2[0u64] == 0u64 && buf2[1u64] == 777u64
+
+        sim_set_active_mod_slot(s, 1u16)
+        let p3: SaveBlobKeysPage = Save.list_blob_keys(p2.next_cursor, mut buf2)
+        assert p3.status == SAVE_BLOB_KEYS_END && p3.count == 1u32 && buf2[0u64] == 0xFFFF_FFFF_FFFF_FFFFu64
+
+        // Mutating alpha DOES invalidate an in-flight alpha cursor.
+        let pm1: SaveBlobKeysPage = Save.list_blob_keys(SaveBlobKeysCursor.start(), mut buf2)
+        assert pm1.status == SAVE_BLOB_KEYS_OK
+        assert Save.save_blob(123u64, [6u8])
+        let pm2: SaveBlobKeysPage = Save.list_blob_keys(pm1.next_cursor, mut buf2)
+        assert pm2.status == SAVE_BLOB_KEYS_INVALIDATED && pm2.count == 0u32
+
+        // World swap invalidates an in-flight cursor even after swapping back.
+        let pw1: SaveBlobKeysPage = Save.list_blob_keys(SaveBlobKeysCursor.start(), mut buf2)
+        assert pw1.status == SAVE_BLOB_KEYS_OK
+        let saved: SimWorldSave = sim_swap_world_save(s, SimWorldSave.new())
+        let pw_empty: SaveBlobKeysPage = Save.list_blob_keys(pw1.next_cursor, mut buf2)
+        assert pw_empty.status == SAVE_BLOB_KEYS_INVALIDATED
+        let _old: SimWorldSave = sim_swap_world_save(s, move saved)
+        let pw_back: SaveBlobKeysPage = Save.list_blob_keys(pw1.next_cursor, mut buf2)
+        assert pw_back.status == SAVE_BLOB_KEYS_INVALIDATED
+
+        // Page cap of 256 when caller provides a larger buffer (300 keys -> 256 + 44).
+        sim_set_active_mod_slot(s, 0u16)
+        let k: u64 = 0u64
+        while k < 300u64 {
+            assert Save.save_blob(300u64 - k, [1u8])
+            k += 1u64
+        }
+        let big: [u64; 300] = [0u64; 300]
+        let b1: SaveBlobKeysPage = Save.list_blob_keys(SaveBlobKeysCursor.start(), mut big)
+        assert b1.status == SAVE_BLOB_KEYS_OK && b1.count == 256u32 && big[0u64] == 1u64 && big[255u64] == 256u64
+        let b2: SaveBlobKeysPage = Save.list_blob_keys(b1.next_cursor, mut big)
+        assert b2.status == SAVE_BLOB_KEYS_END && b2.count == 44u32 && big[0u64] == 257u64 && big[43u64] == 300u64
+    }
+}

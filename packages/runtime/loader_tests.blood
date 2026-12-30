@@ -737,7 +737,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 1050u32
+        assert total_ops == 1051u32
         let adm_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_ADMIN)
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_START) == adm_bit
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_STATUS) == adm_bit
@@ -1551,7 +1551,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_DAMAGE_STACK) == ww_bit
         assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, 0x010814u32) == 0u64
 
-        // Contiguous Save opcodes through OP_SAVE_CFG_FLUSH (0x0906) and bounds check at 0x0907.
+        // Contiguous Save opcodes through OP_SAVE_LIST_BLOB_KEYS (0x0907) and bounds check at 0x0908.
         let save_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_SAVE)
         assert required_cap_for_op(abi_vtable.SVC_SAVE, marrow.OP_SAVE_SAVE_BLOB) == save_bit
         assert required_cap_for_op(abi_vtable.SVC_SAVE, marrow.OP_SAVE_LOAD_BLOB) == save_bit
@@ -1559,7 +1559,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_SAVE, marrow.OP_SAVE_CFG_GET) == save_bit
         assert required_cap_for_op(abi_vtable.SVC_SAVE, marrow.OP_SAVE_CFG_SET) == save_bit
         assert required_cap_for_op(abi_vtable.SVC_SAVE, marrow.OP_SAVE_CFG_FLUSH) == save_bit
-        assert required_cap_for_op(abi_vtable.SVC_SAVE, 0x0907u32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_SAVE, marrow.OP_SAVE_LIST_BLOB_KEYS) == save_bit
+        assert required_cap_for_op(abi_vtable.SVC_SAVE, 0x0908u32) == 0u64
 
         // Contiguous Files opcodes through OP_FILES_WRITE_CONFIG (0x0F06) and bounds check at 0x0F07.
         let files_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_FILES)
@@ -19163,4 +19164,77 @@ test "issue_3317_rt_mirror_is_loaded_and_sees_sky_above_overworld_ceiling" {
     assert rt_mirror_is_chunk_loaded(wm, wire.MC_26_4_1, 3i32, -2i32, -1i32)
     assert world_mirror.set_block(mut wm.chunks, 3i32, -17i32, -150i32, -1i32, 1u32)
     assert !rt_mirror_sees_sky(wm, wire.MC_26_4_1, 3i32, -17i32, -155i32, -1i32)
+}
+
+test "issue_4060_runtime_save_list_blob_keys_store_and_vtable" {
+    let blobs: WorldSaveBlobs = WorldSaveBlobs.new()
+    let dirty: save.DirtySaveTracker = save.DirtySaveTracker.new()
+    let out: [u64; 2] = [0u64; 2]
+
+    // Insert identical and distinct keys for two mods (including 0 and u64::MAX).
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "dyson", 0xFFFF_FFFF_FFFF_FFFFu64, "c")
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "dyson", 0u64, "a")
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "dyson", 42u64, "b")
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 1u32, "other", 0u64, "x")
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 1u32, "other", 999u64, "y")
+
+    let p1: marrow.SaveBlobKeysPage = rt_save_blob_list_keys_store(blobs, "dyson", marrow.SaveBlobKeysCursor.start(), mut out)
+    assert p1.status == marrow.SAVE_BLOB_KEYS_OK && p1.count == 2u32 && out[0u64] == 0u64 && out[1u64] == 42u64
+
+    // Other mod write does not invalidate dyson's cursor.
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 1u32, "other", 1000u64, "z")
+    let p2: marrow.SaveBlobKeysPage = rt_save_blob_list_keys_store(blobs, "dyson", p1.next_cursor, mut out)
+    assert p2.status == marrow.SAVE_BLOB_KEYS_END && p2.count == 1u32 && out[0u64] == 0xFFFF_FFFF_FFFF_FFFFu64
+
+    // Same-mod write invalidates cursor.
+    let pm: marrow.SaveBlobKeysPage = rt_save_blob_list_keys_store(blobs, "dyson", marrow.SaveBlobKeysCursor.start(), mut out)
+    assert rt_save_blob_put_store(mut blobs, mut dirty, 0u32, "dyson", 42u64, "b2")
+    assert rt_save_blob_list_keys_store(blobs, "dyson", pm.next_cursor, mut out).status == marrow.SAVE_BLOB_KEYS_INVALIDATED
+
+    // access_blocked returns UNLOADED; invalid mod_id returns ERROR.
+    blobs.access_blocked = true
+    assert rt_save_blob_list_keys_store(blobs, "dyson", marrow.SaveBlobKeysCursor.start(), mut out).status == marrow.SAVE_BLOB_KEYS_UNLOADED
+    blobs.access_blocked = false
+    assert rt_save_blob_list_keys_store(blobs, "../bad", marrow.SaveBlobKeysCursor.start(), mut out).status == marrow.SAVE_BLOB_KEYS_ERROR
+
+    // Store reset (world unload) bumps load_epoch and invalidates prior cursor.
+    let pr: marrow.SaveBlobKeysPage = rt_save_blob_list_keys_store(blobs, "dyson", marrow.SaveBlobKeysCursor.start(), mut out)
+    wsave_reset_store(mut blobs, mut dirty)
+    assert rt_save_blob_list_keys_store(blobs, "dyson", pr.next_cursor, mut out).status == marrow.SAVE_BLOB_KEYS_INVALIDATED
+
+    // Vtable dispatch checks: live bridge unloaded gate, bad arg, too small, and round-trip.
+    provide { sys.SysC, RtC } {
+        let hb: HostBridge = HostBridge.new()
+        hb.world_borrowed = true
+        hb.has_game_dir = true
+        hb.active_mod_id = "dyson"
+        hb.save_blobs.loaded = false
+        let bh: u64 = rt_slot_new<HostBridge>(move hb)
+        defer { let _d: bool = rt_slot_try_drop<HostBridge>(bh) }
+        let req: [u8; 24] = [0u8; 24]
+        wire.put_u32_le(mut req, 16u64, 2u32)
+        let r_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(r_addr)
+        let bad_req: [u8; 24] = [0u8; 24]
+        bad_req[20u64] = 2u8
+        assert svc_dispatch_save(bh, 0u32, marrow.OP_SAVE_LIST_BLOB_KEYS, bad_req, r_addr, 64u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_save(bh, 0u32, marrow.OP_SAVE_LIST_BLOB_KEYS, req[0u64..12u64], r_addr, 64u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_save(bh, 0u32, marrow.OP_SAVE_LIST_BLOB_KEYS, req, r_addr, 24u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        let rc_u: i32 = svc_dispatch_save(bh, 0u32, marrow.OP_SAVE_LIST_BLOB_KEYS, req, r_addr, 64u32)
+        let resp: [u8; 64] = [0u8; 64]
+        sys.SysC.msys_mem_copy(r_addr, mut resp)
+        assert rc_u == 24i32 && resp[0u64] == marrow.SAVE_BLOB_KEYS_UNLOADED
+
+        // Mark loaded and verify a 2-key page round-trip over OP_SAVE_LIST_BLOB_KEYS.
+        let hb2: HostBridge = rt_slot_take<HostBridge>(bh)
+        hb2.save_blobs.loaded = true
+        assert rt_save_blob_put_store(mut hb2.save_blobs, mut hb2.dirty_saves, 0u32, "dyson", 7u64, "v")
+        assert rt_save_blob_put_store(mut hb2.save_blobs, mut hb2.dirty_saves, 0u32, "dyson", 3u64, "v")
+        rt_slot_put<HostBridge>(bh, move hb2)
+        let rc_ok: i32 = svc_dispatch_save(bh, 0u32, marrow.OP_SAVE_LIST_BLOB_KEYS, req, r_addr, 64u32)
+        sys.SysC.msys_mem_copy(r_addr, mut resp)
+        assert rc_ok == 40i32 && resp[0u64] == marrow.SAVE_BLOB_KEYS_END && wire.get_u32_le(resp, 4u64) == 2u32
+        assert wire.get_u64_le(resp, 24u64) == 3u64 && wire.get_u64_le(resp, 32u64) == 7u64
+        assert svc_op_uses_active_mod(abi_vtable.SVC_SAVE, marrow.OP_SAVE_LIST_BLOB_KEYS)
+    }
 }

@@ -14769,6 +14769,24 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_cfg_flush_locked(mut st)
         })
     }
+    fn list_blob_keys(cursor: SaveBlobKeysCursor, mut out: [u64]) -> SaveBlobKeysPage {
+        let want: u64 = if out.len() < SAVE_BLOB_KEYS_MAX_PAGE { out.len() } else { SAVE_BLOB_KEYS_MAX_PAGE }
+        let (page, keys): (SaveBlobKeysPage, Vec<u64>) = std.sync.Shared.with_mutex<SimState, (SaveBlobKeysPage, Vec<u64>)>(s, |mut st: SimState| -> (SaveBlobKeysPage, Vec<u64>) {
+            if sim_consume_save_read_fault_locked(mut st) {
+                return (SaveBlobKeysPage { status: SAVE_BLOB_KEYS_UNLOADED, count: 0u32, next_cursor: SaveBlobKeysCursor.start() }, Vec.new<u64>())
+            }
+            let buf: Vec<u64> = Vec.filled<u64>(want, 0u64)
+            let pg: SaveBlobKeysPage = sim_list_blob_keys_locked(st, cursor, mut buf.view_of_mut())
+            (pg, move buf)
+        })
+        let cnt: u64 = if page.count.to_u64() <= want { page.count.to_u64() } else { want }
+        let i: u64 = 0u64
+        while i < cnt {
+            out[i] = keys[i]
+            i += 1u64
+        }
+        page
+    }
 
     // --- 10: Data ---
     fn tag_has(tag_hash: u64, key: resource.ResourceKey) -> bool {
@@ -18035,6 +18053,7 @@ priv fn sim_save_blob_locked(mut st: SimState, key: u64, move copied: Vec<u8>) -
     let mod_id: str = sim_active_mod_id_locked(st)
     if mod_id.len() == 0u64 {
         st.save_blobs.insert(key, move copied)
+        st.save_blobs_seq = std.u64.wrapping_add(st.save_blobs_seq, 1u64)
         st.save_dirty = true
         return true
     }
@@ -18045,14 +18064,37 @@ priv fn sim_save_blob_locked(mut st: SimState, key: u64, move copied: Vec<u8>) -
     }
     if found is .Some(i) {
         st.mod_save_buckets[i].blobs.insert(key, move copied)
+        st.mod_save_buckets[i].write_seq = std.u64.wrapping_add(st.mod_save_buckets[i].write_seq, 1u64)
         st.mod_save_buckets[i].dirty = true
     } else {
         let blobs: Map<u64, Vec<u8>> = Map.new<u64, Vec<u8>>()
         blobs.insert(key, move copied)
-        st.mod_save_buckets.push(SimModSaveBucket { slot, mod_id, blobs: move blobs, dirty: true })
+        st.mod_save_buckets.push(SimModSaveBucket { slot, mod_id, blobs: move blobs, dirty: true, write_seq: 1u64 })
     }
     st.save_dirty = true
     true
+}
+
+priv fn sim_list_blob_keys_locked(
+    st: SimState,
+    cursor: SaveBlobKeysCursor,
+    mut out: [u64],
+) -> SaveBlobKeysPage {
+    let mod_id: str = sim_active_mod_id_locked(st)
+    if mod_id.len() == 0u64 {
+        let gen: u64 = save_blob_keys_mix_gen(st.save_world_epoch, st.save_blobs_seq)
+        return save_blob_keys_page_from_map(st.save_blobs, gen, cursor, mut out)
+    }
+    let (conflict, found): (bool, Option<u64>) = sim_find_save_bucket_locked(st, st.active_mod_slot, mod_id)
+    if conflict {
+        return SaveBlobKeysPage { status: SAVE_BLOB_KEYS_ERROR, count: 0u32, next_cursor: SaveBlobKeysCursor.start() }
+    }
+    if found is .Some(i) {
+        let gen: u64 = save_blob_keys_mix_gen(st.save_world_epoch, st.mod_save_buckets[i].write_seq)
+        return save_blob_keys_page_from_map(st.mod_save_buckets[i].blobs, gen, cursor, mut out)
+    }
+    let gen0: u64 = save_blob_keys_mix_gen(st.save_world_epoch, 0u64)
+    save_blob_keys_page_empty(gen0, cursor)
 }
 
 priv fn sim_load_blob_locked(st: SimState, key: u64, cap: u64) -> SimBytesBuf {

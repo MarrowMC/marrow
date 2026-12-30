@@ -4763,6 +4763,7 @@ priv fn rtw_save_blob(mut b: HostBridge, key: u64, data: [u8]) -> bool {
         }
         let copy: Vec<u8> = rt_copy_slice_to_vec(data)
         b.sim.save_blobs.insert(key, move copy)
+        b.sim.save_blobs_seq = std.u64.wrapping_add(b.sim.save_blobs_seq, 1u64)
         true
     }
 }
@@ -4783,6 +4784,26 @@ priv fn rtw_load_blob(b: HostBridge, key: u64, mut out: [u8]) -> i64 {
         total
     } else {
         -1i64
+    }
+}
+
+priv fn rtw_list_blob_keys(
+    b: HostBridge,
+    cursor: marrow.SaveBlobKeysCursor,
+    mut out: [u64],
+) -> marrow.SaveBlobKeysPage {
+    if rt_bridge_uses_live_world(b) {
+        if (b.has_game_dir && !b.save_blobs.loaded) || b.save_blobs.access_blocked {
+            return marrow.SaveBlobKeysPage {
+                status: marrow.SAVE_BLOB_KEYS_UNLOADED,
+                count: 0u32,
+                next_cursor: marrow.SaveBlobKeysCursor.start(),
+            }
+        }
+        rt_save_blob_list_keys_store(b.save_blobs, b.active_mod_id, cursor, mut out)
+    } else {
+        let gen: u64 = marrow.save_blob_keys_mix_gen(b.sim.save_world_epoch, b.sim.save_blobs_seq)
+        marrow.save_blob_keys_page_from_map(b.sim.save_blobs, gen, cursor, mut out)
     }
 }
 
@@ -11506,6 +11527,12 @@ pub layer RuntimeSave(h: u64): marrow.Save needs { std.sys.Fs, std.sys.Clock } {
             b_sl[0u64].active_mod_id.clone()
         }
         rtw_save_cfg_flush(mut b_sl[0u64], owner_id, std.sys.Clock.now())
+    }
+    fn list_blob_keys(cursor: marrow.SaveBlobKeysCursor, mut out: [u64]) -> marrow.SaveBlobKeysPage {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_list_blob_keys(b_sl[0u64], cursor, mut out)
     }
 }
 

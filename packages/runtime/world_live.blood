@@ -44,6 +44,8 @@ pub struct WorldSaveBlobs {
     priv owner_index: Map<str, u32>
     /// Monotonic token pairing this store instance with cached async-save baselines (`0` = invalid).
     priv async_cache_token: u64
+    /// Monotonic non-zero world-load epoch bumped on reset/load/restore to invalidate `Save.list_blob_keys` cursors.
+    priv load_epoch: u64
 }
 
 /// Constructs an empty `WorldSaveBlobs` store with zero heap allocations.
@@ -65,6 +67,7 @@ pub fn WorldSaveBlobs.new() -> WorldSaveBlobs {
         failed_load_dirs: Vec.new<str>(),
         owner_index: Map.new<str, u32>(),
         async_cache_token: 0u64,
+        load_epoch: 1u64,
     }
 }
 
@@ -343,6 +346,8 @@ priv fn wsave_reset_store(mut blobs: WorldSaveBlobs, mut dirty: save.DirtySaveTr
     blobs.bound_from_core_cfg = false
     blobs.access_blocked = false
     blobs.loaded = false
+    blobs.load_epoch = std.u64.wrapping_add(blobs.load_epoch, 1u64)
+    if blobs.load_epoch == 0u64 { blobs.load_epoch = 1u64 }
     save.DirtySaveTracker.clear_all(mut dirty)
 }
 
@@ -761,6 +766,43 @@ pub fn rt_save_blob_put_store(
     wsave_record_slot_seq(mut blobs, idx, seq)
     wsave_record_key_seq(mut blobs, idx, key, seq)
     save.DirtySaveTracker.mark_dirty(mut dirty, idx)
+}
+
+/// Pages through the opaque `u64` blob keys owned by `mod_id` in `blobs` in strictly ascending
+/// order, scoped strictly to `mod_id`'s winning slot via `owner_index` (#4060).
+@budget(max_heap_allocs: 0)
+pub fn rt_save_blob_list_keys_store(
+    blobs: WorldSaveBlobs,
+    mod_id: str,
+    cursor: marrow.SaveBlobKeysCursor,
+    mut out: [u64],
+) -> marrow.SaveBlobKeysPage {
+    if blobs.access_blocked {
+        return marrow.SaveBlobKeysPage {
+            status: marrow.SAVE_BLOB_KEYS_UNLOADED,
+            count: 0u32,
+            next_cursor: marrow.SaveBlobKeysCursor.start(),
+        }
+    }
+    if mod_id.len() == 0u64 || !save.is_valid_mod_save_id(mod_id) {
+        return marrow.SaveBlobKeysPage {
+            status: marrow.SAVE_BLOB_KEYS_ERROR,
+            count: 0u32,
+            next_cursor: marrow.SaveBlobKeysCursor.start(),
+        }
+    }
+    let .Some(slot) = rt_save_find_slot(blobs, mod_id) else {
+        let gen0: u64 = marrow.save_blob_keys_mix_gen(blobs.load_epoch, 0u64)
+        return marrow.save_blob_keys_page_empty(gen0, cursor)
+    }
+    let idx: u64 = slot.to_u64()
+    if idx >= blobs.buckets.len() {
+        let gen0: u64 = marrow.save_blob_keys_mix_gen(blobs.load_epoch, 0u64)
+        return marrow.save_blob_keys_page_empty(gen0, cursor)
+    }
+    let seq: u64 = if idx < blobs.slot_write_seqs.len() { blobs.slot_write_seqs[idx] } else { 0u64 }
+    let gen: u64 = marrow.save_blob_keys_mix_gen(blobs.load_epoch, seq)
+    marrow.save_blob_keys_page_from_map(blobs.buckets[idx], gen, cursor, mut out)
 }
 
 /// Reads the blob stored under `(slot, key)` in `blobs` into `out`, returning its full
@@ -2192,6 +2234,8 @@ pub fn rt_load_world_blobs(mut core: RuntimeCore, world_dir: str) -> u32 needs {
         wsave_mark_load_blocked(mut core.save_blobs, norm_target)
     }
     core.save_blobs.loaded = true
+    core.save_blobs.load_epoch = std.u64.wrapping_add(core.save_blobs.load_epoch, 1u64)
+    if core.save_blobs.load_epoch == 0u64 { core.save_blobs.load_epoch = 1u64 }
     loaded
 }
 
@@ -2378,4 +2422,6 @@ pub fn rt_save_blobs_restore_snapshot(
     blobs.next_write_seq = snap.next_write_seq
     blobs.async_cache_token = 0u64
     blobs.loaded = true
+    blobs.load_epoch = std.u64.wrapping_add(blobs.load_epoch, 1u64)
+    if blobs.load_epoch == 0u64 { blobs.load_epoch = 1u64 }
 }
