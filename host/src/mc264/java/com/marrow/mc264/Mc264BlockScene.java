@@ -182,6 +182,7 @@ final class Mc264BlockScene {
         int slot, int sceneId, int flags,
         float rx, float ry, float rw, float rh,
         float yawDeg, float pitchDeg, float panX, float panY, float zoom,
+        boolean explicitCam, float fovDeg,
         float cx, float cy, float cw, float ch
     ) {}
 
@@ -1298,9 +1299,12 @@ final class Mc264BlockScene {
         return replyBool(out, outCap, wasRemoved);
     }
 
-    // in: slot@0, scene_id@4, flags@8, rect(4*f32)@12, yaw@28, pitch@32, panX@36, panY@40, zoom@44, clip(4*f32)@48 (64 B)
+    // in (64 B orbit):  slot@0, scene_id@4, flags@8, rect(4*f32)@12, yaw@28, pitch@32, panX@36, panY@40, zoom@44, clip(4*f32)@48
+    // in (68 B camera): slot@0, scene_id@4, flags@8, rect(4*f32)@12, yaw@28, pitch@32, eyeX@36, eyeY@40, eyeZ@44, fov@48, clip(4*f32)@52
     private static int syncUiBlockScene(byte[] in, int inLen, byte[] out, int outCap) {
-        if (in == null || inLen != ClientVfxCodec.UI_BLOCK_SCENE_SYNC_BYTES || out == null || outCap < 1) {
+        boolean explicitCam = inLen == ClientVfxCodec.UI_BLOCK_SCENE_CAM_SYNC_BYTES;
+        if (in == null || (!explicitCam && inLen != ClientVfxCodec.UI_BLOCK_SCENE_SYNC_BYTES)
+            || in.length < inLen || out == null || outCap < 1) {
             return -1;
         }
         int slot = HostCallCodec.getLe32(in, 0);
@@ -1312,21 +1316,33 @@ final class Mc264BlockScene {
         float rh = Float.intBitsToFloat(HostCallCodec.getLe32(in, 24));
         float yaw = Float.intBitsToFloat(HostCallCodec.getLe32(in, 28));
         float pitch = Float.intBitsToFloat(HostCallCodec.getLe32(in, 32));
-        float panX = Float.intBitsToFloat(HostCallCodec.getLe32(in, 36));
-        float panY = Float.intBitsToFloat(HostCallCodec.getLe32(in, 40));
-        float zoom = Float.intBitsToFloat(HostCallCodec.getLe32(in, 44));
-        float cx = Float.intBitsToFloat(HostCallCodec.getLe32(in, 48));
-        float cy = Float.intBitsToFloat(HostCallCodec.getLe32(in, 52));
-        float cw = Float.intBitsToFloat(HostCallCodec.getLe32(in, 56));
-        float ch = Float.intBitsToFloat(HostCallCodec.getLe32(in, 60));
-        if (slot < 0 || sceneId == 0 || (flags & ~ClientVfxCodec.UI_SCENE_FLAGS_MASK) != 0
+        float p0 = Float.intBitsToFloat(HostCallCodec.getLe32(in, 36));
+        float p1 = Float.intBitsToFloat(HostCallCodec.getLe32(in, 40));
+        float p2 = Float.intBitsToFloat(HostCallCodec.getLe32(in, 44));
+        float fov = explicitCam ? Float.intBitsToFloat(HostCallCodec.getLe32(in, 48)) : PIP_FOV_DEG;
+        int clipOff = explicitCam ? 52 : 48;
+        float cx = Float.intBitsToFloat(HostCallCodec.getLe32(in, clipOff));
+        float cy = Float.intBitsToFloat(HostCallCodec.getLe32(in, clipOff + 4));
+        float cw = Float.intBitsToFloat(HostCallCodec.getLe32(in, clipOff + 8));
+        float ch = Float.intBitsToFloat(HostCallCodec.getLe32(in, clipOff + 12));
+        int flagMask = explicitCam ? ClientVfxCodec.UI_SCENE_CAMERA_FLAGS_MASK : ClientVfxCodec.UI_SCENE_FLAGS_MASK;
+        if (slot < 0 || sceneId == 0 || (flags & ~flagMask) != 0
             || !Float.isFinite(rx) || !Float.isFinite(ry) || !Float.isFinite(rw) || !Float.isFinite(rh)
             || rw <= 0.0f || rh <= 0.0f
             || rw > ClientVfxCodec.UI_BLOCK_SCENE_MAX_DIM || rh > ClientVfxCodec.UI_BLOCK_SCENE_MAX_DIM
-            || !Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(panX) || !Float.isFinite(panY)
-            || !Float.isFinite(zoom)
-            || zoom < ClientVfxCodec.UI_BLOCK_SCENE_MIN_ZOOM || zoom > ClientVfxCodec.UI_BLOCK_SCENE_MAX_ZOOM
+            || !Float.isFinite(yaw) || !Float.isFinite(pitch) || !Float.isFinite(p0) || !Float.isFinite(p1)
+            || !Float.isFinite(p2)
             || !Float.isFinite(cx) || !Float.isFinite(cy) || !Float.isFinite(cw) || !Float.isFinite(ch)) {
+            return replyBool(out, outCap, false);
+        }
+        if (explicitCam) {
+            float maxEye = ClientVfxCodec.UI_BLOCK_SCENE_MAX_EYE;
+            if (p0 < -maxEye || p0 > maxEye || p1 < -maxEye || p1 > maxEye || p2 < -maxEye || p2 > maxEye
+                || !Float.isFinite(fov)
+                || fov < ClientVfxCodec.UI_BLOCK_SCENE_MIN_FOV || fov > ClientVfxCodec.UI_BLOCK_SCENE_MAX_FOV) {
+                return replyBool(out, outCap, false);
+            }
+        } else if (p2 < ClientVfxCodec.UI_BLOCK_SCENE_MIN_ZOOM || p2 > ClientVfxCodec.UI_BLOCK_SCENE_MAX_ZOOM) {
             return replyBool(out, outCap, false);
         }
         synchronized (LOCK) {
@@ -1334,7 +1350,7 @@ final class Mc264BlockScene {
             if (UI_SCENES.size() >= ClientVfxCodec.UI_BLOCK_SCENE_MAX_PER_FRAME) {
                 return replyBool(out, outCap, false);
             }
-            UI_SCENES.add(new UiSceneCmd(slot, sceneId, flags, rx, ry, rw, rh, yaw, pitch, panX, panY, zoom, cx, cy, cw, ch));
+            UI_SCENES.add(new UiSceneCmd(slot, sceneId, flags, rx, ry, rw, rh, yaw, pitch, p0, p1, p2, explicitCam, fov, cx, cy, cw, ch));
             return replyBool(out, outCap, true);
         }
     }
@@ -1671,6 +1687,26 @@ final class Mc264BlockScene {
         double minSin = Math.max(0.05, Math.min(sinV, sinH));
         float base = (float) (Math.max(0.5f, radius) / minSin) * 1.15f;
         return Math.max(0.25f, base / Math.max(ClientVfxCodec.UI_BLOCK_SCENE_MIN_ZOOM, zoom));
+    }
+
+    /** Near clipping plane for explicit interior {@code Ui.block_scene_camera} views. */
+    static final float UI_SCENE_CAM_Z_NEAR = 0.05f;
+
+    /** Computes a far clipping plane covering the scene bounding sphere from an explicit scene-local eye. */
+    static float computeCameraFarPlane(float eyeX, float eyeY, float eyeZ, float cx, float cy, float cz, float radius) {
+        double dx = (double) eyeX - cx;
+        double dy = (double) eyeY - cy;
+        double dz = (double) eyeZ - cz;
+        double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        return (float) Math.max(256.0d, dist + Math.max(1.0d, radius) * 4.0d);
+    }
+
+    /** Builds the view matrix for an explicit scene-local perspective camera (looking along {@code -Z} at {@code 0, 0}). */
+    static Matrix4f buildExplicitCameraView(float eyeX, float eyeY, float eyeZ, float yawDeg, float pitchDeg, Matrix4f dst) {
+        return dst.identity()
+            .rotateX((float) Math.toRadians(pitchDeg))
+            .rotateY((float) Math.toRadians(yawDeg))
+            .translate(-eyeX, -eyeY, -eyeZ);
     }
 
     /**
@@ -2539,6 +2575,7 @@ final class Mc264BlockScene {
         HostCoreRuntime runtime,
         int x0, int y0, int x1, int y1,
         float yawDeg, float pitchDeg, float panX, float panY, float zoom,
+        boolean explicitCam, float fovDeg,
         int flags,
         ScreenRectangle scissorArea,
         ScreenRectangle bounds
@@ -2607,26 +2644,36 @@ final class Mc264BlockScene {
             boolean ortho = (state.flags() & ClientVfxCodec.UI_SCENE_ORTHO) != 0;
             boolean gray = (state.flags() & ClientVfxCodec.UI_SCENE_GRAYSCALE) != 0;
             Matrix4f mv = new Matrix4f();
-            if (ortho) {
-                float span = Math.max(1.0f, radius * 2.3f / state.zoom());
-                float aspect = (float) pw / (float) ph;
-                float ow = aspect >= 1.0f ? span * aspect : span;
-                float oh = aspect >= 1.0f ? span : span / aspect;
-                float zRange = Math.max(100.0f, radius * 8.0f);
-                proj.setupOrtho(-zRange, zRange, ow, oh, false);
-                RenderSystem.setProjectionMatrix(projBuf.getBuffer(proj), ProjectionType.ORTHOGRAPHIC);
-                mv.translate(ow * 0.5f + state.panX(), oh * 0.5f + state.panY(), 0.0f);
-            } else {
-                float dist = computeFitDistance(radius, pw, ph, state.zoom());
-                float zNear = Math.max(0.05f, Math.min(0.25f, dist * 0.05f));
-                float zFar = Math.max(256.0f, dist + radius * 8.0f);
-                proj.setupPerspective(zNear, zFar, PIP_FOV_DEG, pw, ph);
+            if (state.explicitCam()) {
+                float eyeX = state.panX();
+                float eyeY = state.panY();
+                float eyeZ = state.zoom();
+                float zFar = computeCameraFarPlane(eyeX, eyeY, eyeZ, sc.centerX(), sc.centerY(), sc.centerZ(), radius);
+                proj.setupPerspective(UI_SCENE_CAM_Z_NEAR, zFar, state.fovDeg(), pw, ph);
                 RenderSystem.setProjectionMatrix(projBuf.getBuffer(proj), ProjectionType.PERSPECTIVE);
-                mv.translate(state.panX(), state.panY(), -dist);
+                buildExplicitCameraView(eyeX, eyeY, eyeZ, state.yawDeg(), state.pitchDeg(), mv);
+            } else {
+                if (ortho) {
+                    float span = Math.max(1.0f, radius * 2.3f / state.zoom());
+                    float aspect = (float) pw / (float) ph;
+                    float ow = aspect >= 1.0f ? span * aspect : span;
+                    float oh = aspect >= 1.0f ? span : span / aspect;
+                    float zRange = Math.max(100.0f, radius * 8.0f);
+                    proj.setupOrtho(-zRange, zRange, ow, oh, false);
+                    RenderSystem.setProjectionMatrix(projBuf.getBuffer(proj), ProjectionType.ORTHOGRAPHIC);
+                    mv.translate(ow * 0.5f + state.panX(), oh * 0.5f + state.panY(), 0.0f);
+                } else {
+                    float dist = computeFitDistance(radius, pw, ph, state.zoom());
+                    float zNear = Math.max(0.05f, Math.min(0.25f, dist * 0.05f));
+                    float zFar = Math.max(256.0f, dist + radius * 8.0f);
+                    proj.setupPerspective(zNear, zFar, PIP_FOV_DEG, pw, ph);
+                    RenderSystem.setProjectionMatrix(projBuf.getBuffer(proj), ProjectionType.PERSPECTIVE);
+                    mv.translate(state.panX(), state.panY(), -dist);
+                }
+                mv.rotateX((float) Math.toRadians(state.pitchDeg()));
+                mv.rotateY((float) Math.toRadians(state.yawDeg()));
+                mv.translate(-sc.centerX(), -sc.centerY(), -sc.centerZ());
             }
-            mv.rotateX((float) Math.toRadians(state.pitchDeg()));
-            mv.rotateY((float) Math.toRadians(state.yawDeg()));
-            mv.translate(-sc.centerX(), -sc.centerY(), -sc.centerZ());
 
             GpuBufferSlice transform = RenderSystem.getDynamicUniforms().writeTransform(mv);
             RenderSystem.AutoStorageIndexBuffer seq = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
@@ -2718,6 +2765,7 @@ final class Mc264BlockScene {
                 guiState.addPicturesInPictureState(new BlockScenePipState(
                     sc, mc, runtime, x0, y0, x1, y1,
                     cmd.yawDeg(), cmd.pitchDeg(), cmd.panX(), cmd.panY(), cmd.zoom(),
+                    cmd.explicitCam(), cmd.fovDeg(),
                     cmd.flags(), scissor, bounds));
                 gr.render();
             } catch (RuntimeException ex) {

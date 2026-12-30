@@ -872,6 +872,11 @@ public final class ClientVfxCodec {
     public static final int BLOCK_SCENE_DRAW_SYNC_BYTES = 56;
     public static final int BLOCK_SCENE_FREE_SYNC_BYTES = 8;
     public static final int UI_BLOCK_SCENE_SYNC_BYTES = 64;
+    /** Explicit scene-local perspective camera payload size for {@link #SYNC_OP_UI_BLOCK_SCENE} ({@code Ui.block_scene_camera}). */
+    public static final int UI_BLOCK_SCENE_CAM_SYNC_BYTES = 68;
+    public static final float UI_BLOCK_SCENE_MIN_FOV = 10.0f;
+    public static final float UI_BLOCK_SCENE_MAX_FOV = 140.0f;
+    public static final float UI_BLOCK_SCENE_MAX_EYE = 65536.0f;
 
     public static final int SCENE_CULL_NEIGHBORS = 1 << 0;
     public static final int SCENE_BIOME_TINT = 1 << 1;
@@ -895,6 +900,7 @@ public final class ClientVfxCodec {
     public static final int UI_SCENE_ORTHO = 1 << 0;
     public static final int UI_SCENE_GRAYSCALE = 1 << 1;
     public static final int UI_SCENE_FLAGS_MASK = UI_SCENE_ORTHO | UI_SCENE_GRAYSCALE;
+    public static final int UI_SCENE_CAMERA_FLAGS_MASK = UI_SCENE_GRAYSCALE;
 
     /** Returns {@code true} when {@code flags} is a valid {@code WORLD_BLOCK_*} combination. */
     public static boolean isValidWorldBlockFlags(int flags) {

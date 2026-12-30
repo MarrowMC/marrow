@@ -91,6 +91,16 @@ pub const BLOCK_SCENE_UPSERT_HDR_BYTES: u64 = 12u64
 pub const BLOCK_SCENE_DRAW_REQ_BYTES: u64 = 52u64
 /// Fixed little-endian request size of `OP_UI_BLOCK_SCENE` (`44` bytes).
 pub const UI_BLOCK_SCENE_REQ_BYTES: u64 = 44u64
+/// Fixed little-endian request size of `OP_UI_BLOCK_SCENE_CAMERA` (`48` bytes).
+pub const UI_BLOCK_SCENE_CAM_REQ_BYTES: u64 = 48u64
+/// Minimum vertical FOV in degrees accepted by `Ui.block_scene_camera` (`10.0`).
+pub const UI_BLOCK_SCENE_MIN_FOV: f32 = 10.0f32
+/// Maximum vertical FOV in degrees accepted by `Ui.block_scene_camera` (`140.0`).
+pub const UI_BLOCK_SCENE_MAX_FOV: f32 = 140.0f32
+/// Maximum absolute scene-local eye coordinate accepted by `Ui.block_scene_camera` (`65536.0`).
+pub const UI_BLOCK_SCENE_MAX_EYE: f32 = 65536.0f32
+/// Valid `flags` mask for `Ui.block_scene_camera` (`UI_SCENE_GRAYSCALE` only; perspective-only).
+pub const UI_SCENE_CAMERA_FLAGS_MASK: u32 = UI_SCENE_GRAYSCALE
 
 /// `Gpu.block_scene_upsert` flag: cull hidden interior faces against neighboring blocks in the same scene.
 pub const SCENE_CULL_NEIGHBORS: u32 = 1u32 << 0u32
@@ -961,6 +971,8 @@ pub struct SimBlockSceneState {
     pub posed_draws: Vec<SimBlockScenePoseDraw>
     /// In-GUI `Ui.block_scene` draws recorded since the last `sim_block_scene_clear_frame`.
     pub ui_draws: Vec<SimUiBlockSceneDraw>
+    /// Recorded `Ui.block_scene_camera` calls for the current frame.
+    pub ui_camera_draws: Vec<SimUiBlockSceneCameraDraw>
     /// Active client-side solid scene poses set via `InputWrite.block_scene_collide`, keyed by `(mod_slot, scene_id)`.
     pub colliders: Vec<SimBlockScenePoseDraw>
     /// When `true`, `sim_block_scene_draw_posed_locked` returns `0` (simulates a custom `core/terrain.vsh` or active Look).
@@ -980,6 +992,7 @@ pub fn sim_block_scene_state_new() -> SimBlockSceneState {
         scene_draws: Vec.new<SimBlockSceneDraw>(),
         posed_draws: Vec.new<SimBlockScenePoseDraw>(),
         ui_draws: Vec.new<SimUiBlockSceneDraw>(),
+        ui_camera_draws: Vec.new<SimUiBlockSceneCameraDraw>(),
         colliders: Vec.new<SimBlockScenePoseDraw>(),
         posed_unavailable: false,
     }
@@ -992,6 +1005,7 @@ pub fn sim_block_scene_clear_frame(mut st: SimBlockSceneState) {
     st.scene_draws.clear()
     st.posed_draws.clear()
     st.ui_draws.clear()
+    st.ui_camera_draws.clear()
 }
 
 @budget(max_heap_allocs: 0)
@@ -1546,7 +1560,7 @@ pub fn sim_ui_block_scene_locked(
         return false
     }
     if sim_bs_find(st, slot, scene_id) is .None { return false }
-    if st.ui_draws.len() >= UI_BLOCK_SCENE_MAX_PER_FRAME { return false }
+    if st.ui_draws.len() + st.ui_camera_draws.len() >= UI_BLOCK_SCENE_MAX_PER_FRAME { return false }
     st.ui_draws.push(SimUiBlockSceneDraw {
         mod_slot: slot,
         scene_id: scene_id,
@@ -1560,6 +1574,113 @@ pub fn sim_ui_block_scene_locked(
     })
     true
 }
+
+/// Recorded `Ui.block_scene_camera` call in `SimBlockSceneState`.
+@derive(Copy)
+pub struct SimUiBlockSceneCameraDraw {
+    /// Owning mod slot.
+    pub mod_slot: u32
+    /// Mod-local scene handle.
+    pub scene_id: u32
+    /// GUI-space rectangle.
+    pub rect: Rect
+    /// Scene-local eye X coordinate.
+    pub eye_x: f32
+    /// Scene-local eye Y coordinate.
+    pub eye_y: f32
+    /// Scene-local eye Z coordinate.
+    pub eye_z: f32
+    /// Camera yaw in degrees.
+    pub yaw_deg: f32
+    /// Camera pitch in degrees.
+    pub pitch_deg: f32
+    /// Vertical field of view in degrees (`10.0..=140.0`).
+    pub fov_deg: f32
+    /// `UI_SCENE_CAMERA_FLAGS_MASK` flags.
+    pub flags: u32
+}
+
+/// Returns `true` when all `Ui.block_scene_camera` arguments are finite and within bounds.
+@budget(max_heap_allocs: 0)
+pub fn ui_block_scene_camera_args_ok(
+    scene_id: u32,
+    rect: Rect,
+    eye_x: f32,
+    eye_y: f32,
+    eye_z: f32,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    fov_deg: f32,
+    flags: u32,
+) -> bool {
+    scene_id != 0u32
+        && (flags & (~UI_SCENE_CAMERA_FLAGS_MASK)) == 0u32
+        && bs_f32_finite(rect.x) && bs_f32_finite(rect.y)
+        && bs_f32_finite(rect.w) && bs_f32_finite(rect.h)
+        && rect.w > 0.0f32 && rect.h > 0.0f32
+        && rect.w <= UI_BLOCK_SCENE_MAX_DIM && rect.h <= UI_BLOCK_SCENE_MAX_DIM
+        && bs_f32_finite(eye_x) && bs_f32_finite(eye_y) && bs_f32_finite(eye_z)
+        && eye_x >= -UI_BLOCK_SCENE_MAX_EYE && eye_x <= UI_BLOCK_SCENE_MAX_EYE
+        && eye_y >= -UI_BLOCK_SCENE_MAX_EYE && eye_y <= UI_BLOCK_SCENE_MAX_EYE
+        && eye_z >= -UI_BLOCK_SCENE_MAX_EYE && eye_z <= UI_BLOCK_SCENE_MAX_EYE
+        && bs_f32_finite(yaw_deg) && bs_f32_finite(pitch_deg)
+        && bs_f32_finite(fov_deg)
+        && fov_deg >= UI_BLOCK_SCENE_MIN_FOV && fov_deg <= UI_BLOCK_SCENE_MAX_FOV
+}
+
+/// Encodes an `OP_UI_BLOCK_SCENE_CAMERA` request (48 bytes LE).
+@budget(max_heap_allocs: 0)
+pub fn encode_ui_block_scene_camera_req(
+    mut out: [u8],
+    scene_id: u32,
+    rect: Rect,
+    eye_x: f32,
+    eye_y: f32,
+    eye_z: f32,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    fov_deg: f32,
+    flags: u32,
+) {
+    wire.put_u32_le(mut out, 0u64, scene_id)
+    wire.put_u32_le(mut out, 4u64, flags)
+    wire.put_u32_le(mut out, 8u64, rect.x.to_bits())
+    wire.put_u32_le(mut out, 12u64, rect.y.to_bits())
+    wire.put_u32_le(mut out, 16u64, rect.w.to_bits())
+    wire.put_u32_le(mut out, 20u64, rect.h.to_bits())
+    wire.put_u32_le(mut out, 24u64, yaw_deg.to_bits())
+    wire.put_u32_le(mut out, 28u64, pitch_deg.to_bits())
+    wire.put_u32_le(mut out, 32u64, eye_x.to_bits())
+    wire.put_u32_le(mut out, 36u64, eye_y.to_bits())
+    wire.put_u32_le(mut out, 40u64, eye_z.to_bits())
+    wire.put_u32_le(mut out, 44u64, fov_deg.to_bits())
+}
+
+/// Locked `SimState` implementation of `Ui.block_scene_camera`.
+pub fn sim_ui_block_scene_camera_locked(
+    mut st: SimBlockSceneState,
+    slot: u32,
+    scene_id: u32,
+    rect: Rect,
+    eye_x: f32,
+    eye_y: f32,
+    eye_z: f32,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    fov_deg: f32,
+    flags: u32,
+) -> bool {
+    if !ui_block_scene_camera_args_ok(scene_id, rect, eye_x, eye_y, eye_z, yaw_deg, pitch_deg, fov_deg, flags) {
+        return false
+    }
+    if sim_bs_find(st, slot, scene_id) is .None { return false }
+    if st.ui_draws.len() + st.ui_camera_draws.len() >= UI_BLOCK_SCENE_MAX_PER_FRAME { return false }
+    st.ui_camera_draws.push(SimUiBlockSceneCameraDraw {
+        mod_slot: slot, scene_id, rect, eye_x, eye_y, eye_z, yaw_deg, pitch_deg, fov_deg, flags,
+    })
+    true
+}
+
 /// One stored block-entity NBT entry inside a `SimHost` block scene.
 pub struct SimSceneBlockEntity {
     /// Packed 48-bit scene-local `(x, y, z)` key (`bs_pack_local`).

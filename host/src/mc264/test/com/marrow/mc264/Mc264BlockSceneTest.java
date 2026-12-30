@@ -881,6 +881,49 @@ public final class Mc264BlockSceneTest {
         check(Mc264BlockScene.hasPendingUiScenes(), "hasPendingUiScenes true");
         Mc264BlockScene.endFrame();
         check(!Mc264BlockScene.hasPendingUiScenes(), "endFrame clears ui scenes");
+        // #4051: 68 B explicit scene-local perspective camera payload, validation, ownership, and view math.
+        byte[] cam = new byte[ClientVfxCodec.UI_BLOCK_SCENE_CAM_SYNC_BYTES];
+        HostCallCodec.putLe32(cam, 0, 3);
+        HostCallCodec.putLe32(cam, 4, 9);
+        HostCallCodec.putLe32(cam, 8, ClientVfxCodec.UI_SCENE_GRAYSCALE);
+        HostCallCodec.putLe32(cam, 20, Float.floatToRawIntBits(128.0f));
+        HostCallCodec.putLe32(cam, 24, Float.floatToRawIntBits(128.0f));
+        HostCallCodec.putLe32(cam, 28, Float.floatToRawIntBits(0.0f));
+        HostCallCodec.putLe32(cam, 32, Float.floatToRawIntBits(0.0f));
+        HostCallCodec.putLe32(cam, 36, Float.floatToRawIntBits(4.0f));
+        HostCallCodec.putLe32(cam, 40, Float.floatToRawIntBits(2.0f));
+        HostCallCodec.putLe32(cam, 44, Float.floatToRawIntBits(4.0f));
+        HostCallCodec.putLe32(cam, 48, Float.floatToRawIntBits(70.0f));
+        HostCallCodec.putLe32(cam, 60, Float.floatToRawIntBits(128.0f));
+        HostCallCodec.putLe32(cam, 64, Float.floatToRawIntBits(128.0f));
+        check(Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE, cam, 67, out1, 1) == -1, "i4051: 67 B rejected");
+        check(Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE, cam, 68, out1, 1) == 1 && out1[0] == 1, "i4051: 68 B accepted");
+        // Foreign slot rejected.
+        HostCallCodec.putLe32(cam, 0, 4);
+        check(Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE, cam, 68, out1, 1) == 1 && out1[0] == 0, "i4051: foreign slot rejected");
+        HostCallCodec.putLe32(cam, 0, 3);
+        // ORTHO flag rejected on explicit perspective camera.
+        HostCallCodec.putLe32(cam, 8, ClientVfxCodec.UI_SCENE_ORTHO);
+        check(Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE, cam, 68, out1, 1) == 1 && out1[0] == 0, "i4051: ortho rejected");
+        HostCallCodec.putLe32(cam, 8, 0);
+        // Non-finite eye and out-of-range FOV rejected.
+        HostCallCodec.putLe32(cam, 44, Float.floatToRawIntBits(Float.NaN));
+        check(Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE, cam, 68, out1, 1) == 1 && out1[0] == 0, "i4051: NaN eye rejected");
+        HostCallCodec.putLe32(cam, 44, Float.floatToRawIntBits(-4.0f));
+        HostCallCodec.putLe32(cam, 48, Float.floatToRawIntBits(150.0f));
+        check(Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE, cam, 68, out1, 1) == 1 && out1[0] == 0, "i4051: fov>140 rejected");
+        // View matrix: crossing center (0,0,0) flips center's view-space Z sign; rotating yaw 180 swaps opposite walls.
+        var mv = new org.joml.Matrix4f();
+        var pt = new org.joml.Vector3f();
+        Mc264BlockScene.buildExplicitCameraView(0.0f, 0.0f, 2.0f, 0.0f, 0.0f, mv).transformPosition(0.0f, 0.0f, 0.0f, pt);
+        check(pt.z < -1.99f, "i4051: center in front when eye at +2Z");
+        Mc264BlockScene.buildExplicitCameraView(0.0f, 0.0f, -2.0f, 0.0f, 0.0f, mv).transformPosition(0.0f, 0.0f, 0.0f, pt);
+        check(pt.z > 1.99f, "i4051: center behind after crossing to -2Z");
+        Mc264BlockScene.buildExplicitCameraView(0.0f, 0.0f, 0.0f, 180.0f, 0.0f, mv).transformPosition(0.0f, 0.0f, 5.0f, pt);
+        check(pt.z < -4.99f, "i4051: yaw 180 faces +Z wall");
+        check(Mc264BlockScene.UI_SCENE_CAM_Z_NEAR == 0.05f, "i4051: safe interior near plane");
+        check(Mc264BlockScene.computeCameraFarPlane(0.0f, 0.0f, 500.0f, 0.0f, 0.0f, 0.0f, 10.0f) >= 540.0f, "i4051: far plane covers scene");
+        Mc264BlockScene.endFrame();
     }
 
     private static byte[] encodeSceneBlocks(int[][] entries) {

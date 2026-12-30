@@ -827,3 +827,44 @@ test "issue_2670_sim_raycast_block_colliders_cached_bounds_and_oversized_boxes" 
         assert st.block_box_min[0u64] == 0.0f64 && st.block_box_max[1u64] == 1.0f64
     })
 }
+
+test "issue_4051_ui_block_scene_camera_codec_and_sim" {
+    assert OP_UI_BLOCK_SCENE_CAMERA == 0x05B7u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let r: Rect = Rect { x: 10.0f32, y: 10.0f32, w: 128.0f32, h: 128.0f32 }
+    assert ui_block_scene_camera_args_ok(1u32, r, 4.5f32, 2.0f32, -3.5f32, 90.0f32, 15.0f32, 70.0f32, UI_SCENE_GRAYSCALE)
+    assert !ui_block_scene_camera_args_ok(1u32, r, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_ORTHO)
+    assert !ui_block_scene_camera_args_ok(1u32, r, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 9.9f32, 0u32)
+    assert !ui_block_scene_camera_args_ok(1u32, r, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 140.1f32, 0u32)
+    assert !ui_block_scene_camera_args_ok(1u32, r, 70000.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 70.0f32, 0u32)
+    assert !ui_block_scene_camera_args_ok(1u32, r, f32.from_bits(0x7FC0_0000u32), 0.0f32, 0.0f32, 0.0f32, 0.0f32, 70.0f32, 0u32)
+    assert !ui_block_scene_camera_args_ok(0u32, r, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 70.0f32, 0u32)
+
+    let req: [u8; 48] = [0u8; 48]
+    encode_ui_block_scene_camera_req(mut req, 7u32, r, 1.5f32, 2.5f32, 3.5f32, 180.0f32, -10.0f32, 60.0f32, UI_SCENE_GRAYSCALE)
+    assert wire.get_u32_le(req, 0u64) == 7u32
+    assert f32.from_bits(wire.get_u32_le(req, 40u64)) == 3.5f32
+    assert f32.from_bits(wire.get_u32_le(req, 44u64)) == 60.0f32
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let blk: SceneBlock = SceneBlock { x: -300i16, y: 12i16, z: 32767i16, pad: 0u16, state_id: 99u32, tint_rgba: 0xAABB_CCDDu32 }
+    provide { SimHost(s) } {
+        assert !Ui.block_scene_camera("room", 7u32, r, 0.5f32, 0.5f32, 0.5f32, 0.0f32, 0.0f32, 70.0f32, 0u32)
+        assert Gpu.block_scene_upsert(7u32, [blk], 0u32)
+        // Cross center at fixed orientation and turn in place.
+        assert Ui.block_scene_camera("room", 7u32, r, 0.5f32, 0.5f32, 2.0f32, 0.0f32, 0.0f32, 70.0f32, 0u32)
+        assert Ui.block_scene_camera("room", 7u32, r, 0.5f32, 0.5f32, -2.0f32, 0.0f32, 0.0f32, 70.0f32, 0u32)
+        assert Ui.block_scene_camera("room", 7u32, r, 0.5f32, 0.5f32, 0.5f32, 180.0f32, 0.0f32, 90.0f32, UI_SCENE_GRAYSCALE)
+        // Foreign slot cannot draw slot 0's scene.
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        assert !Ui.block_scene_camera("room", 7u32, r, 0.5f32, 0.5f32, 0.5f32, 0.0f32, 0.0f32, 70.0f32, 0u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 0u16 })
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.block_scene.ui_camera_draws.len() == 3u64
+        assert st.block_scene.ui_camera_draws[1u64].eye_z == -2.0f32
+        assert st.block_scene.ui_camera_draws[2u64].fov_deg == 90.0f32
+    })
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

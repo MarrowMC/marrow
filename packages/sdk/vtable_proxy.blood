@@ -3168,7 +3168,24 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let ok: bool = if st.record_draws {
                 sim_ui_block_scene_locked(mut st.block_scene, slot, scene_id, rect, yaw_deg, pitch_deg, pan_x, pan_y, zoom, flags)
             } else {
-                sim_bs_find(st.block_scene, slot, scene_id).is_some() && st.block_scene.ui_draws.len() < UI_BLOCK_SCENE_MAX_PER_FRAME
+                sim_bs_find(st.block_scene, slot, scene_id).is_some() && st.block_scene.ui_draws.len() + st.block_scene.ui_camera_draws.len() < UI_BLOCK_SCENE_MAX_PER_FRAME
+            }
+            if ok { st.draw_count += 1u64 }
+            ok
+        })
+    }
+    fn block_scene_camera(id: str, scene_id: u32, rect: Rect, eye_x: f32, eye_y: f32, eye_z: f32, yaw_deg: f32, pitch_deg: f32, fov_deg: f32, flags: u32) -> bool {
+        let _id_len: u64 = id.len()
+        if !ui_block_scene_camera_args_ok(scene_id, rect, eye_x, eye_y, eye_z, yaw_deg, pitch_deg, fov_deg, flags) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let ok: bool = if st.record_draws {
+                sim_ui_block_scene_camera_locked(mut st.block_scene, slot, scene_id, rect, eye_x, eye_y, eye_z, yaw_deg, pitch_deg, fov_deg, flags)
+            } else {
+                sim_bs_find(st.block_scene, slot, scene_id).is_some() && st.block_scene.ui_draws.len() + st.block_scene.ui_camera_draws.len() < UI_BLOCK_SCENE_MAX_PER_FRAME
             }
             if ok { st.draw_count += 1u64 }
             ok

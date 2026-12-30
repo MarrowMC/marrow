@@ -495,6 +495,83 @@ pub fn rt_svc_dispatch_ui_block_scene(
     bs_reply_bool(out_ptr, out_cap, ok)
 }
 
+/// Dispatcher for `OP_UI_BLOCK_SCENE_CAMERA` (captures active `UiContext` clip rect; sends 68 B on `SYNC_OP_UI_BLOCK_SCENE`).
+pub fn rt_svc_dispatch_ui_block_scene_camera(
+    bh: u64,
+    uh: u64,
+    mod_slot: u32,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if in_bytes.len() != marrow.UI_BLOCK_SCENE_CAM_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+    let scene_id: u32 = wire.get_u32_le(in_bytes, 0u64)
+    let flags: u32 = wire.get_u32_le(in_bytes, 4u64)
+    let r: marrow.Rect = marrow.Rect {
+        x: f32.from_bits(wire.get_u32_le(in_bytes, 8u64)),
+        y: f32.from_bits(wire.get_u32_le(in_bytes, 12u64)),
+        w: f32.from_bits(wire.get_u32_le(in_bytes, 16u64)),
+        h: f32.from_bits(wire.get_u32_le(in_bytes, 20u64)),
+    }
+    let yaw_deg: f32 = f32.from_bits(wire.get_u32_le(in_bytes, 24u64))
+    let pitch_deg: f32 = f32.from_bits(wire.get_u32_le(in_bytes, 28u64))
+    let eye_x: f32 = f32.from_bits(wire.get_u32_le(in_bytes, 32u64))
+    let eye_y: f32 = f32.from_bits(wire.get_u32_le(in_bytes, 36u64))
+    let eye_z: f32 = f32.from_bits(wire.get_u32_le(in_bytes, 40u64))
+    let fov_deg: f32 = f32.from_bits(wire.get_u32_le(in_bytes, 44u64))
+    if !marrow.ui_block_scene_camera_args_ok(scene_id, r, eye_x, eye_y, eye_z, yaw_deg, pitch_deg, fov_deg, flags) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if uh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let u_bx: std.Box<ui.UiContext> = rt_box_take<ui.UiContext>(uh)
+    let u_sl: [ui.UiContext] = std.Box.view_of_mut<ui.UiContext>(mut u_bx)
+    let clip: marrow.Rect = ui.current_clip_rect(u_sl[0u64])
+    let cur_layer: u8 = ui.current_layer(u_sl[0u64])
+    rt_box_put<ui.UiContext>(uh, move u_bx)
+
+    let x0: f32 = std.f32.max(r.x, clip.x)
+    let y0: f32 = std.f32.max(r.y, clip.y)
+    let x1: f32 = std.f32.min(r.x + r.w, clip.x + clip.w)
+    let y1: f32 = std.f32.min(r.y + r.h, clip.y + clip.h)
+    if !(x1 > x0 && y1 > y0) {
+        return bs_reply_bool(out_ptr, out_cap, true)
+    }
+    if b_sl[0u64].host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b_sl[0u64]) {
+            return bs_reply_bool(out_ptr, out_cap, false)
+        }
+        let ok: bool = marrow.sim_ui_block_scene_camera_locked(
+            mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, r, eye_x, eye_y, eye_z, yaw_deg, pitch_deg, fov_deg, flags)
+        if ok {
+            rt_mrhi_mark_ui_preview(mut b_sl[0u64], cur_layer)
+        }
+        return bs_reply_bool(out_ptr, out_cap, ok)
+    }
+    let req: [u8; 68] = [0u8; 68]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    let i: u64 = 0u64
+    while i < 48u64 { req[4u64 + i] = in_bytes[i]; i += 1u64 }
+    wire.put_u32_le(mut req, 52u64, x0.to_bits())
+    wire.put_u32_le(mut req, 56u64, y0.to_bits())
+    wire.put_u32_le(mut req, 60u64, (x1 - x0).to_bits())
+    wire.put_u32_le(mut req, 64u64, (y1 - y0).to_bits())
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_UI_BLOCK_SCENE, req, mut resp)
+    let ok: bool = rc >= 1i32 && resp[0u64] != 0u8
+    if ok {
+        rt_mrhi_mark_ui_preview(mut b_sl[0u64], cur_layer)
+    }
+    bs_reply_bool(out_ptr, out_cap, ok)
+}
+
 /// Dispatcher for `OP_UI_MAP` (works in `HOOK_HUD_2D` with active `UiContext` clip and in `HOOK_HUD_PHASE`).
 pub fn rt_svc_dispatch_ui_map(
     bh: u64,

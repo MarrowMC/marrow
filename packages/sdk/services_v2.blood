@@ -2107,6 +2107,20 @@ pub shareable service Ui {
     /// fits the bounding sphere (`0.05..=64.0`). Positive `pitch_deg` looks down from above. `flags`
     /// accepts `UI_SCENE_ORTHO` and `UI_SCENE_GRAYSCALE`. Capped at `UI_BLOCK_SCENE_MAX_PER_FRAME = 16`.
     fn block_scene(id: str, scene_id: u32, rect: Rect, yaw_deg: f32, pitch_deg: f32, pan_x: f32, pan_y: f32, zoom: f32, flags: u32) -> bool
+    /// Renders a retained `BlockState` scene (created by `Gpu.block_scene_upsert` in the same mod slot)
+    /// inside `rect` (up to `512x512` GUI pixels, scissored to the active `Ui` clip rect) using an
+    /// explicit scene-local perspective camera at `(eye_x, eye_y, eye_z)` (each finite in
+    /// `-65536.0..=65536.0`), oriented by `yaw_deg` and `pitch_deg` (at `0, 0` looking along `-Z`;
+    /// positive `pitch_deg` looks down, matching `Ui.block_scene`), with vertical `fov_deg` in
+    /// `UI_BLOCK_SCENE_MIN_FOV..=UI_BLOCK_SCENE_MAX_FOV` (`10.0..=140.0`).
+    ///
+    /// Unlike `Ui.block_scene`, the eye is not clamped outside the scene center, allowing free
+    /// interior movement and turning in place with a `0.05` near plane and a far plane covering the
+    /// scene bounding sphere from the eye. Does not modify the world camera. `flags` accepts
+    /// `UI_SCENE_GRAYSCALE` only (`UI_SCENE_ORTHO` is rejected). Rejects non-finite inputs and
+    /// missing/foreign scene IDs, and shares `UI_BLOCK_SCENE_MAX_PER_FRAME = 16` with
+    /// `Ui.block_scene`.
+    fn block_scene_camera(id: str, scene_id: u32, rect: Rect, eye_x: f32, eye_y: f32, eye_z: f32, yaw_deg: f32, pitch_deg: f32, fov_deg: f32, flags: u32) -> bool
     /// Draws the `128x128` picture (and markers) of filled map `map_id` scaled into GUI-space
     /// rectangle `r` using Minecraft's `MapRenderer` and `GuiGraphicsExtractor.map`.
     ///
