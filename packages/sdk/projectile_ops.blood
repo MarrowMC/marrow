@@ -23,6 +23,12 @@ pub const CRAFT_KIND_BREW_TAKE: u32 = 2u32
 pub const CRAFT_KIND_SMITHING: u32 = 3u32
 /// `Core.event_context().flags` during `.CraftEval`: `MITX_FLAG_DYNAMIC_FUEL` `AbstractFurnaceBlockEntity.consumeFuel` (`width=1, height=1`, `[fuel]`, `recipe_hash = item_hash`).
 pub const CRAFT_KIND_FUEL_CONSUME: u32 = 4u32
+/// `Core.event_context().flags` during `.CraftEval`: `MITX_FLAG_DYNAMIC_CRAFT_REMAINDER` item leaving a crafting grid
+/// (`width=1, height=1`, `[tool]` with `amount == 1`, `recipe_hash = item_hash`). `ctx.player_id` is the crafting
+/// server player's entity ID during `ResultSlot.onTake`, or `0` in a `CrafterBlock` or other non-player craft.
+/// Answer with `WorldWrite.set_craft_output(remainder, [])`; an empty stack leaves nothing behind, and no answer
+/// keeps the item's static remainder.
+pub const CRAFT_KIND_REMAINDER: u32 = 5u32
 
 /// `ProjectileEvent.kind`: projectile struck an entity (cancellable; `WorldWrite.set_damage_out` overrides damage).
 pub const PROJ_EV_HIT_ENTITY: u8 = 0u8

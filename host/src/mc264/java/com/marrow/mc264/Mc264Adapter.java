@@ -8905,13 +8905,22 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return true;
     }
 
+    private static VoxelShape cachedVoxelShape(IdentityHashMap<double[][], VoxelShape> voxelCache, double[][] boxes) {
+        VoxelShape cached = voxelCache.get(boxes);
+        if (cached == null) {
+            cached = MarrowBlock.toVoxelShape(boxes);
+            voxelCache.put(boxes, cached);
+        }
+        return cached;
+    }
+
     private static BlockShapeSummary computeShapeSummary(
         Msh2ShapeReader shapes, int shapeDefId, IdentityHashMap<double[][], VoxelShape> voxelCache
     ) {
         double[][] defOut = shapes.lookupExact(shapeDefId, Msh2ShapeReader.STATE_DEFAULT, Msh2ShapeReader.OUTLINE);
         double[][] defCol = shapes.lookupExact(shapeDefId, Msh2ShapeReader.STATE_DEFAULT, Msh2ShapeReader.COLLISION);
-        VoxelShape outline = defOut != null ? voxelCache.computeIfAbsent(defOut, MarrowBlock::toVoxelShape) : Shapes.block();
-        VoxelShape collision = defCol != null ? voxelCache.computeIfAbsent(defCol, MarrowBlock::toVoxelShape) : outline;
+        VoxelShape outline = defOut != null ? cachedVoxelShape(voxelCache, defOut) : Shapes.block();
+        VoxelShape collision = defCol != null ? cachedVoxelShape(voxelCache, defCol) : outline;
         boolean anyNonFull = !Block.isShapeFullBlock(outline) || !Block.isShapeFullBlock(collision);
         boolean allColEmpty = collision.isEmpty();
         for (int sk : shapes.stateKeysForBlock(shapeDefId)) {
@@ -8920,8 +8929,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             double[][] skOut = shapes.lookup(shapeDefId, sk, Msh2ShapeReader.OUTLINE);
             double[][] skCol = shapes.lookup(shapeDefId, sk, Msh2ShapeReader.COLLISION);
-            VoxelShape so = skOut != null ? voxelCache.computeIfAbsent(skOut, MarrowBlock::toVoxelShape) : outline;
-            VoxelShape sc = skCol != null ? voxelCache.computeIfAbsent(skCol, MarrowBlock::toVoxelShape) : so;
+            VoxelShape so = skOut != null ? cachedVoxelShape(voxelCache, skOut) : outline;
+            VoxelShape sc = skCol != null ? cachedVoxelShape(voxelCache, skCol) : so;
             if (!Block.isShapeFullBlock(so) || !Block.isShapeFullBlock(sc)) {
                 anyNonFull = true;
             }

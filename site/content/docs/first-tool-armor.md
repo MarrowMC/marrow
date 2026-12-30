@@ -168,6 +168,8 @@ The setter returns `false` if the item is missing. A cost of `1..=255` returns o
 
 Set the cost to `0` to restore the item's usual remainder behavior. Explicit remainders in `marrow:custom_crafting` always take priority. `WorldRead.match_crafting` answers the worn tool, so autocrafters pay as well. `WorldRead.item_craft_props` only looks an item up and answers it unworn.
 
+For tools whose remainder depends on custom state (such as draining a battery, rolling occasional wear, or leaving an empty power unit when broken), set `MITX_FLAG_DYNAMIC_CRAFT_REMAINDER` in `ItemExtras.flags` and handle `.CraftEval` when `Core.event_context().flags == CRAFT_KIND_REMAINDER`. The server dispatches a `1x1` grid holding `[tool]` (`amount == 1`, `recipe_hash = item_hash`) only when the result is taken, with `ctx.player_id` set for a player taking from `ResultSlot` and `0` in a `CrafterBlock`. Answer with `WorldWrite.set_craft_output(remainder, [])`; an empty stack leaves nothing behind, and omitting the call (or running client prediction or a re-entrant `WorldRead.match_crafting` query) keeps the item's static remainder.
+
 :::details Show attribute stack modifiers & powered durability (combat.AttributeStack)
 ```blood title=ember/gear_attributes.blood
 namespace ember

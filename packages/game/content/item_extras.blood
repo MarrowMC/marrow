@@ -98,8 +98,13 @@ pub const MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS: u32 = 1u32 << 21u32
 /// (for example a harvested crop item sharing an ID with its crop block). Rejected when combined
 /// with a non-empty `ItemExtras.block_id`, a non-zero `ItemDef.block_id`, or `ITEM_BLOCK_ITEM`.
 pub const MITX_FLAG_NO_BLOCK: u32 = 1u32 << 22u32
+/// `ItemExtras.flags` bit 23: dispatch `.CraftEval` (`CRAFT_KIND_REMAINDER`) on the server thread when this item
+/// would return its default crafting remainder (`width=1, height=1`, `[tool]` with `amount == 1`, `recipe_hash = item_hash`).
+/// Answer with `WorldWrite.set_craft_output(remainder, [])`; an empty stack leaves nothing behind, and no answer
+/// keeps the item's static remainder. Registers no `Item.getCraftingRemainder()` template of its own.
+pub const MITX_FLAG_DYNAMIC_CRAFT_REMAINDER: u32 = 1u32 << 23u32
 /// Bitmask of all defined `MITX_FLAG_*` bits.
-pub const MITX_FLAGS_MASK: u32 = (1u32 << 23u32) - 1u32
+pub const MITX_FLAGS_MASK: u32 = (1u32 << 24u32) - 1u32
 
 /// `ItemExtraEffect.flags` bit 0: ambient mob effect particles (beacon-style).
 pub const MITX_EFF_AMBIENT: u8 = 1u8 << 0u8

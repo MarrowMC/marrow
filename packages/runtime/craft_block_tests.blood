@@ -692,3 +692,45 @@ test "issue_1089_bev_open_changed_active_bit_and_sync_ingest_drain" {
         }
     }
 }
+
+test "issue_4088 rtw_set_craft_output allows explicit empty only for CRAFT_KIND_REMAINDER" {
+    let b: HostBridge = HostBridge.new()
+    let tool: marrow.StackHandle = marrow.StackHandle {
+        key: resource.key_from_bits(0x555u64),
+        amount: 1i64,
+        aux_val: 9u64,
+    }
+    let neg: marrow.StackHandle = marrow.StackHandle {
+        key: resource.key_from_bits(0x555u64),
+        amount: -1i64,
+        aux_val: 0u64,
+    }
+    b.craft_block.craft_active = true
+    b.craft_block.craft_kind = marrow.CRAFT_KIND_CRAFTING
+    b.craft_block.craft_width = 1u8
+    b.craft_block.craft_height = 1u8
+    assert !rtw_set_craft_output(mut b, marrow.stack_handle_empty(), [])
+
+    b.craft_block.craft_kind = marrow.CRAFT_KIND_REMAINDER
+    assert !rtw_set_craft_output(mut b, neg, [])
+    assert !rtw_set_craft_output(mut b, tool, [tool])
+    assert rtw_set_craft_output(mut b, marrow.stack_handle_empty(), [])
+    assert b.craft_block.craft_matched && !b.craft_block.craft_has_rem
+    assert b.craft_block.craft_result.key.bits == 0u64 && b.craft_block.craft_result.amount == 0i64
+    // First answer wins.
+    assert !rtw_set_craft_output(mut b, tool, [])
+
+    // Non-empty answer with amount=0 normalizes to empty; positive amount preserves meta_id.
+    b.craft_block.craft_matched = false
+    let zero_amt: marrow.StackHandle = marrow.StackHandle {
+        key: resource.key_from_bits(0x555u64),
+        amount: 0i64,
+        aux_val: 9u64,
+    }
+    assert rtw_set_craft_output(mut b, zero_amt, [])
+    assert b.craft_block.craft_result.key.bits == 0u64 && b.craft_block.craft_result.amount == 0i64
+
+    b.craft_block.craft_matched = false
+    assert rtw_set_craft_output(mut b, tool, [])
+    assert b.craft_block.craft_result == tool
+}

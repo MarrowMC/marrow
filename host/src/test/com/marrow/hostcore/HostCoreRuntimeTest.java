@@ -6850,6 +6850,27 @@ public final class HostCoreRuntimeTest {
                 crf.putIntLE(HostCallCodec.CRAFT_OUT_REM_OFF + 28L, ComponentInternBridge.META_ID_INVALID);
                 check(!HostCallCodec.readCraftEvalResult(crf, 2).matched(),
                     "CRF1 brewing rejects invalid remainder meta_id");
+
+                // #4088: CRAFT_KIND_REMAINDER distinguishes NO_MATCH from explicit empty result.
+                HostCallCodec.writeCraftEvalRequest(crf, 0x555L, 1, 1, new HostCallCodec.CraftStack[] {
+                    new HostCallCodec.CraftStack(0x555L, 1, 9),
+                }, HostCallCodec.CRAFT_KIND_REMAINDER, 42);
+                check(crf.getIntLE(12L) == HostCallCodec.CRAFT_KIND_REMAINDER
+                    && crf.getIntLE(HostCallCodec.CRAFT_PLAYER_ID_OFF) == 42, "i4088: CRF1 remainder kind + playerId");
+                check(!HostCallCodec.readCraftEvalResult(crf, 1).matched(), "i4088: CRF1 remainder default NO_MATCH");
+                crf.putByte(10L, (byte) HostCallCodec.CRAFT_STATUS_MATCHED);
+                crf.putLongLE(HostCallCodec.CRAFT_OUT_RESULT_OFF, 0L);
+                crf.putIntLE(HostCallCodec.CRAFT_OUT_RESULT_OFF + 8L, 0);
+                crf.putIntLE(HostCallCodec.CRAFT_OUT_RESULT_OFF + 12L, 0);
+                HostCallCodec.CraftEvalResult crEmpty = HostCallCodec.readCraftEvalResult(crf, 1);
+                check(crEmpty.matched() && crEmpty.result().isEmpty(), "i4088: CRF1 remainder explicit empty matched");
+                crf.putIntLE(12L, HostCallCodec.CRAFT_KIND_CRAFTING);
+                check(!HostCallCodec.readCraftEvalResult(crf, 1).matched(), "i4088: CRF1 crafting still rejects empty");
+                crf.putIntLE(12L, HostCallCodec.CRAFT_KIND_REMAINDER);
+                crf.putLongLE(HostCallCodec.CRAFT_OUT_RESULT_OFF, 0x555L);
+                crf.putIntLE(HostCallCodec.CRAFT_OUT_RESULT_OFF + 8L, 1);
+                crf.putIntLE(HostCallCodec.CRAFT_OUT_RESULT_OFF + 12L, ComponentInternBridge.META_ID_INVALID);
+                check(!HostCallCodec.readCraftEvalResult(crf, 1).matched(), "i4088: CRF1 remainder rejects invalid meta_id");
             }
             {
                 OffHeapRegion bev = new HeapRegion(0x2000L, HostCallCodec.BLOCK_EVENT_MAILBOX_BYTES);

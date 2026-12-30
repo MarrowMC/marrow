@@ -1517,6 +1517,7 @@ public final class HostCallCodec {
     public static final int CRAFT_KIND_BREW_TAKE = 2;
     public static final int CRAFT_KIND_SMITHING = 3;
     public static final int CRAFT_KIND_FUEL_CONSUME = 4;
+    public static final int CRAFT_KIND_REMAINDER = 5;
     public static final long CRAFT_BREW_TAKE_HASH = Xxh64.hash("marrow:brew_take");
 
     /** Little-endian {@code "BEV1"} magic for the 256-byte {@code .BlockEvent} off-heap mailbox. */
@@ -2239,10 +2240,17 @@ public final class HostCallCodec {
         if (reg.getIntLE(0L) != CRAFT_EVAL_MAILBOX_MAGIC || (reg.getByte(10L) & 0xFF) != CRAFT_STATUS_MATCHED) {
             return CraftEvalResult.NO_MATCH;
         }
+        int kind = reg.getIntLE(12L);
         long rh = reg.getLongLE(CRAFT_OUT_RESULT_OFF);
         int rc = reg.getIntLE(CRAFT_OUT_RESULT_OFF + 8L);
         int rm = reg.getIntLE(CRAFT_OUT_RESULT_OFF + 12L);
-        if (rh == 0L || rc <= 0 || rm == ComponentInternBridge.META_ID_INVALID) {
+        if (rh == 0L || rc <= 0) {
+            if (kind == CRAFT_KIND_REMAINDER && rh == 0L && rc == 0 && rm == 0) {
+                return new CraftEvalResult(true, false, CraftStack.EMPTY, new CraftStack[0]);
+            }
+            return CraftEvalResult.NO_MATCH;
+        }
+        if (rm == ComponentInternBridge.META_ID_INVALID) {
             return CraftEvalResult.NO_MATCH;
         }
         boolean hasRem = (reg.getByte(11L) & 0xFF) != 0;

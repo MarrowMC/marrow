@@ -783,13 +783,17 @@ pub fn sim_craft_input_locked(st: SimState) -> Option<CraftInput> {
 pub fn sim_set_craft_output_locked(mut st: SimState, result: StackHandle, remainders: [StackHandle]) -> bool {
     let .Some(ci) = st.craft_block.craft_in else { return false }
     if st.craft_block.craft_out.is_some() { return false }
-    if result.key.bits == 0u64 || result.amount <= 0i64 { return false }
+    let is_rem_kind: bool = st.current_event.flags == CRAFT_KIND_REMAINDER
+    let is_empty: bool = result.key.bits == 0u64 || result.amount <= 0i64
+    if is_empty && (!is_rem_kind || result.amount < 0i64) { return false }
+    if is_rem_kind && remainders.len() != 0u64 { return false }
     let expect: u64 = ci.width.to_u64() * ci.height.to_u64()
     if remainders.len() != 0u64 && remainders.len() != expect { return false }
     let rem: Vec<StackHandle> = Vec.with_capacity<StackHandle>(remainders.len())
     let i: u64 = 0u64
     while i < remainders.len() { rem.push(remainders[i]); i += 1u64 }
-    st.craft_block.craft_out = .Some(CraftOutput { result: result, remainders: move rem })
+    let norm_res: StackHandle = if is_empty { stack_handle_empty() } else { result }
+    st.craft_block.craft_out = .Some(CraftOutput { result: norm_res, remainders: move rem })
     true
 }
 

@@ -96,6 +96,108 @@ public final class Mc264ItemProps {
         new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile boolean hasKeepCraftRemainderItems;
     private static volatile boolean hasCraftDamageItems;
+    private static final java.util.Set<Item> DYNAMIC_CRAFT_REMAINDER_ITEMS =
+        java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static volatile boolean hasDynamicCraftRemainderItems;
+
+    private static final class CraftPlayerScope {
+        int depth;
+        int[] ids = new int[4];
+    }
+
+    private static final ThreadLocal<CraftPlayerScope> CRAFT_PLAYER_SCOPE =
+        ThreadLocal.withInitial(CraftPlayerScope::new);
+
+    /**
+     * {@code HEAD} hook on {@code ResultSlot.onTake(Player, ItemStack)} recording the crafting
+     * server player's entity ID for {@link HostCallCodec#CRAFT_KIND_REMAINDER}.
+     */
+    public static void onEnterResultSlotTake(net.minecraft.world.entity.player.Player player) {
+        if (!hasDynamicCraftRemainderItems) return;
+        int pid = (player instanceof net.minecraft.server.level.ServerPlayer sp) ? sp.getId() : 0;
+        pushCraftPlayerId(pid);
+    }
+
+    /**
+     * {@code EXIT} ({@code finally}) hook on {@code ResultSlot.onTake(Player, ItemStack)} paired
+     * with {@link #onEnterResultSlotTake}.
+     */
+    public static void onExitResultSlotTake() {
+        if (!hasDynamicCraftRemainderItems) return;
+        CraftPlayerScope s = CRAFT_PLAYER_SCOPE.get();
+        if (s.depth > 0) {
+            s.depth--;
+            s.ids[s.depth] = 0;
+        }
+    }
+
+    static void pushCraftPlayerId(int pid) {
+        CraftPlayerScope s = CRAFT_PLAYER_SCOPE.get();
+        if (s.depth == s.ids.length) {
+            s.ids = java.util.Arrays.copyOf(s.ids, s.ids.length * 2);
+        }
+        s.ids[s.depth++] = pid;
+    }
+
+    static int currentCraftPlayerId() {
+        if (!hasDynamicCraftRemainderItems) return 0;
+        CraftPlayerScope s = CRAFT_PLAYER_SCOPE.get();
+        return s.depth > 0 ? s.ids[s.depth - 1] : 0;
+    }
+
+    static void registerDynamicCraftRemainder(Item item) {
+        if (item == null) return;
+        DYNAMIC_CRAFT_REMAINDER_ITEMS.add(item);
+        hasDynamicCraftRemainderItems = true;
+    }
+
+    static boolean isDynamicCraftRemainder(Item item) {
+        return hasDynamicCraftRemainderItems && item != null && DYNAMIC_CRAFT_REMAINDER_ITEMS.contains(item);
+    }
+
+    /**
+     * Decodes a {@link HostCallCodec#CRAFT_KIND_REMAINDER} reply: returns {@code null} when the mod
+     * did not answer (or returned an unresolvable stack) so the static remainder is kept,
+     * {@link ItemStack#EMPTY} when the mod explicitly answered empty, or the built remainder stack.
+     */
+    static ItemStack decodeDynamicCraftRemainder(Mc264Adapter ad, com.marrow.hostcore.HostCallCodec.CraftEvalResult res) {
+        if (res == null || !res.matched()) {
+            return null;
+        }
+        if (res.result().isEmpty()) {
+            return ItemStack.EMPTY;
+        }
+        if (ad == null) {
+            return null;
+        }
+        ItemStack built = MarrowCustomRecipe.buildCraftStack(ad, res.result(), "CRAFT_REMAINDER_OUT_META");
+        return (built == null || built.isEmpty()) ? null : built;
+    }
+
+    private static ItemStack evalDynamicCraftRemainder(ItemStack in) {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) return null;
+        net.minecraft.server.MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread()) return null;
+        HostCoreRuntime rt = ad.runtime();
+        if (rt == null || !rt.hasActiveExtHooks() || rt.isInNativeDispatch() || rt.isInHostCall()) {
+            return null;
+        }
+        long itemHash = Mc264PortBeOps.itemHashOf(in.getItem());
+        int metaId = in.getComponentsPatch().isEmpty()
+            ? com.marrow.hostcore.ComponentInternBridge.META_ID_EMPTY
+            : ad.internItemStackMeta(in);
+        if (itemHash == 0L || metaId == com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID) {
+            return null;
+        }
+        // Pass count = 1: one item leaves the crafting grid slot per craft (prevents stack dupes).
+        com.marrow.hostcore.HostCallCodec.CraftStack[] slots = new com.marrow.hostcore.HostCallCodec.CraftStack[] {
+            new com.marrow.hostcore.HostCallCodec.CraftStack(itemHash, 1, metaId),
+        };
+        com.marrow.hostcore.HostCallCodec.CraftEvalResult res = rt.invokeCraftEval(
+            itemHash, 1, 1, slots, com.marrow.hostcore.HostCallCodec.CRAFT_KIND_REMAINDER, currentCraftPlayerId());
+        return decodeDynamicCraftRemainder(ad, res);
+    }
 
     private Mc264ItemProps() {
     }
@@ -179,7 +281,7 @@ public final class Mc264ItemProps {
         NonNullList<ItemStack> orig,
         CraftingInput input
     ) {
-        if (!hasKeepCraftRemainderItems || orig == null || input == null) {
+        if ((!hasKeepCraftRemainderItems && !hasDynamicCraftRemainderItems) || orig == null || input == null) {
             return orig;
         }
         boolean repair = RepairItemRecipe.INSTANCE.matches(input, null);
@@ -187,8 +289,22 @@ public final class Mc264ItemProps {
         for (int i = 0; i < n; i++) {
             ItemStack in = input.getItem(i);
             if (in == null || in.isEmpty()) continue;
-            Integer cost = SELF_REMAINDER_COSTS.get(in.getItem());
-            if (cost != null) orig.set(i, repair ? ItemStack.EMPTY : selfRemainder(in, cost));
+            Item item = in.getItem();
+            if (hasDynamicCraftRemainderItems && DYNAMIC_CRAFT_REMAINDER_ITEMS.contains(item)) {
+                if (repair) {
+                    orig.set(i, ItemStack.EMPTY);
+                    continue;
+                }
+                ItemStack dyn = evalDynamicCraftRemainder(in);
+                if (dyn != null) {
+                    orig.set(i, dyn);
+                    continue;
+                }
+            }
+            if (hasKeepCraftRemainderItems) {
+                Integer cost = SELF_REMAINDER_COSTS.get(item);
+                if (cost != null) orig.set(i, repair ? ItemStack.EMPTY : selfRemainder(in, cost));
+            }
         }
         return orig;
     }
@@ -343,6 +459,9 @@ public final class Mc264ItemProps {
             }
             if (ex.hasFlag(ItemExtras.FLAG_DYNAMIC_FUEL)) {
                 Mc264EntityControl.registerDynamicFuelItem(reg);
+            }
+            if (ex.hasFlag(ItemExtras.FLAG_DYNAMIC_CRAFT_REMAINDER)) {
+                registerDynamicCraftRemainder(reg);
             }
             if (ex.hasFlag(ItemExtras.FLAG_ITEM_ENTITY_FLUID_EVENT)) {
                 Mc264EntityControl.registerFluidEventItem(reg);

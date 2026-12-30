@@ -1825,7 +1825,13 @@ public final class McntExtensionsTest {
     private static void testMitxKeepCraftRemainderComponentsFlag() {
         check(ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS == (1 << 21),
             "FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS is bit 21");
-        check(ItemExtras.FLAGS_MASK == ((1 << 23) - 1), "ItemExtras.FLAGS_MASK covers 23 bits");
+        check(ItemExtras.FLAGS_MASK == ((1 << 24) - 1), "ItemExtras.FLAGS_MASK covers 24 bits");
+        check(ItemExtras.FLAG_DYNAMIC_CRAFT_REMAINDER == (1 << 23), "i4088: FLAG_DYNAMIC_CRAFT_REMAINDER is bit 23");
+        check((ItemExtras.FLAG_DYNAMIC_CRAFT_REMAINDER & ((1 << 23) - 1)) == 0, "i4088: FLAG_DYNAMIC_CRAFT_REMAINDER disjoint from bits 0..22");
+        ItemDef88[] dynRem = ItemDef88.decodeTableFromMcnt(
+            buildSingleItemMitxMcnt("gt:lv_wrench", ItemExtras.FLAG_DYNAMIC_CRAFT_REMAINDER, ""));
+        check(dynRem.length == 1 && dynRem[0].extras.hasFlag(ItemExtras.FLAG_DYNAMIC_CRAFT_REMAINDER),
+            "i4088: MITX decodes FLAG_DYNAMIC_CRAFT_REMAINDER");
         check((ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS & ((1 << 21) - 1)) == 0,
             "FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS disjoint from bits 0..20");
 
@@ -1844,12 +1850,12 @@ public final class McntExtensionsTest {
             "MITX decodes FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS with empty craft_remainder");
 
         checkThrows(
-            () -> ItemDef88.decodeTableFromMcnt(buildSingleItemMitxMcnt("hc:bad", 1 << 23, "hc:bad")),
-            "MITX rejects reserved bit 23");
+            () -> ItemDef88.decodeTableFromMcnt(buildSingleItemMitxMcnt("hc:bad", 1 << 24, "hc:bad")),
+            "MITX rejects reserved bit 24");
         checkThrows(
             () -> ItemDef88.decodeTableFromMcnt(buildSingleItemMitxMcnt(
-                "hc:bad2", ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS | (1 << 23), "")),
-            "MITX rejects reserved bit 23 combined with bit 21");
+                "hc:bad2", ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS | (1 << 24), "")),
+            "MITX rejects reserved bit 24 combined with bit 21");
 
         // #2012: MITX_FLAG_NO_BLOCK (bit 22) decodes and rejects conflicting block_id / ITEM_BLOCK_ITEM.
         check(ItemExtras.FLAG_NO_BLOCK == (1 << 22), "i2012: FLAG_NO_BLOCK is bit 22");

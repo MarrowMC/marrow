@@ -68,6 +68,8 @@ pub struct CraftBlockRuntimeState {
     pub block_event_mailbox_addr: u64
     /// `true` while dispatching `.CraftEval`.
     pub craft_active: bool
+    /// Active `CRAFT_KIND_*` discriminant while dispatching `.CraftEval`.
+    pub craft_kind: u32
     /// Active `CraftInput` recipe hash.
     pub craft_recipe_hash: u64
     /// Active `CraftInput` width (`1..=3`).
@@ -102,6 +104,7 @@ pub fn CraftBlockRuntimeState.new() -> CraftBlockRuntimeState {
         craft_mailbox_addr: 0u64,
         block_event_mailbox_addr: 0u64,
         craft_active: false,
+        craft_kind: 0u32,
         craft_recipe_hash: 0u64,
         craft_width: 0u8,
         craft_height: 0u8,
@@ -231,6 +234,7 @@ priv fn rt_handle_host_craft_eval(
         defer rt_box_put<HostBridge>(bh, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         b_sl[0u64].craft_block.craft_active = true
+        b_sl[0u64].craft_block.craft_kind = ckind
         b_sl[0u64].craft_block.craft_recipe_hash = rhash
         b_sl[0u64].craft_block.craft_width = w
         b_sl[0u64].craft_block.craft_height = h
@@ -258,11 +262,12 @@ priv fn rt_handle_host_craft_eval(
         let r0: marrow.StackHandle = b_sl[0u64].craft_block.craft_result
         let rm: [marrow.StackHandle; 9] = b_sl[0u64].craft_block.craft_rem
         b_sl[0u64].craft_block.craft_active = false
+        b_sl[0u64].craft_block.craft_kind = 0u32
         b_sl[0u64].craft_block.craft_matched = false
         b_sl[0u64].craft_block.craft_has_rem = false
         (m, hr, r0, rm)
     }
-    if matched && res.key.bits != 0u64 && res.amount > 0i64 {
+    if matched && ((res.key.bits != 0u64 && res.amount > 0i64) || ckind == marrow.CRAFT_KIND_REMAINDER) {
         let out_buf: [u8; 160] = [0u8; 160]
         let _e0: bool = marrow.encode_craft_stack(mut out_buf[0u64..16u64], res)
         if has_rem {
@@ -400,9 +405,15 @@ priv fn rtw_craft_input(b: HostBridge) -> Option<marrow.CraftInput> {
 
 priv fn rtw_set_craft_output(mut b: HostBridge, result: marrow.StackHandle, remainders: [marrow.StackHandle]) -> bool {
     if !b.craft_block.craft_active || b.craft_block.craft_matched { return false }
-    if result.key.bits == 0u64 || result.amount <= 0i64 { return false }
-    let rmeta: u32 = (result.aux_val & 0xFFFF_FFFFu64).to_u32()
-    if rmeta == 0xFFFF_FFFFu32 { return false }
+    let is_rem_kind: bool = b.craft_block.craft_kind == marrow.CRAFT_KIND_REMAINDER
+    let is_empty: bool = result.key.bits == 0u64 || result.amount <= 0i64
+    if is_empty {
+        if !is_rem_kind || result.amount < 0i64 { return false }
+    } else {
+        let rmeta: u32 = (result.aux_val & 0xFFFF_FFFFu64).to_u32()
+        if rmeta == 0xFFFF_FFFFu32 { return false }
+    }
+    if is_rem_kind && remainders.len() != 0u64 { return false }
     let expect: u64 = b.craft_block.craft_width.to_u64() * b.craft_block.craft_height.to_u64()
     if remainders.len() != 0u64 && remainders.len() != expect { return false }
     let rem: [marrow.StackHandle; 9] = [marrow.stack_handle_empty(); 9]
@@ -415,7 +426,7 @@ priv fn rtw_set_craft_output(mut b: HostBridge, result: marrow.StackHandle, rema
         rem[i] = remainders[i]
         i += 1u64
     }
-    b.craft_block.craft_result = result
+    b.craft_block.craft_result = if is_empty { marrow.stack_handle_empty() } else { result }
     b.craft_block.craft_rem = rem
     b.craft_block.craft_has_rem = remainders.len() > 0u64
     b.craft_block.craft_matched = true
@@ -776,6 +787,7 @@ priv fn rt_eval_custom_crafting_hashes(
             let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
             let ps: u32 = b_sl[0u64].active_mod_slot
             b_sl[0u64].craft_block.craft_active = true
+            b_sl[0u64].craft_block.craft_kind = marrow.CRAFT_KIND_CRAFTING
             b_sl[0u64].craft_block.craft_recipe_hash = rhash
             b_sl[0u64].craft_block.craft_width = tw
             b_sl[0u64].craft_block.craft_height = th

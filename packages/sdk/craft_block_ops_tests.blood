@@ -440,3 +440,54 @@ test "issue_4052_bev_place_committed_codec_and_helper" {
     other.kind = BEV_SCHEDULED_TICK
     assert block_event_place_hand(other) == 0u8
 }
+
+test "issue_4088 CRAFT_KIND_REMAINDER SimHost accepts non-empty and explicit empty remainder" {
+    assert CRAFT_KIND_REMAINDER == 5u32
+    assert content.MITX_FLAG_DYNAMIC_CRAFT_REMAINDER == (1u32 << 23u32)
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let tool_full: StackHandle = cb_stack(0x555u64, 1i64, 10u32)
+    let tool_used: StackHandle = cb_stack(0x555u64, 1i64, 11u32)
+    let neg: StackHandle = StackHandle { key: resource.key_from_bits(0x555u64), amount: -1i64, aux_val: 0u64 }
+
+    let ctx: EventContext = event_context_empty()
+    ctx.flags = CRAFT_KIND_REMAINDER
+    ctx.player_id = 42u32
+    ctx.block_hash = 0x555u64
+    ctx.item_hash = 0x555u64
+    sim_set_event_context(s, ctx)
+
+    // 1. Non-empty remainder accepted; non-empty remainders slice and negative amount rejected.
+    let s1: Vec<StackHandle> = [tool_full]
+    sim_set_craft_input(s, .Some(CraftInput { recipe_hash: 0x555u64, width: 1u8, height: 1u8, slots: move s1 }))
+    provide { SimHost(s) } {
+        assert Core.event_context().flags == CRAFT_KIND_REMAINDER
+        assert Core.event_context().player_id == 42u32
+        assert !WorldWrite.set_craft_output(tool_used, [tool_used])
+        assert !WorldWrite.set_craft_output(neg, [])
+        assert WorldWrite.set_craft_output(tool_used, [])
+        assert !WorldWrite.set_craft_output(stack_handle_empty(), [])
+    }
+    let .Some(o1) = sim_take_craft_output(s) else { assert false; return }
+    assert o1.result == tool_used && o1.remainders.len() == 0u64
+
+    // 2. Explicit empty stack is accepted and distinct from no answer (.None).
+    let s2: Vec<StackHandle> = [tool_used]
+    sim_set_craft_input(s, .Some(CraftInput { recipe_hash: 0x555u64, width: 1u8, height: 1u8, slots: move s2 }))
+    assert sim_take_craft_output(s) is .None
+    provide { SimHost(s) } {
+        assert WorldWrite.set_craft_output(stack_handle_empty(), [])
+    }
+    let .Some(o2) = sim_take_craft_output(s) else { assert false; return }
+    assert o2.result.key.bits == 0u64 && o2.result.amount == 0i64 && o2.remainders.len() == 0u64
+
+    // 3. CRAFT_KIND_CRAFTING still rejects empty output.
+    ctx.flags = CRAFT_KIND_CRAFTING
+    sim_set_event_context(s, ctx)
+    let s3: Vec<StackHandle> = [tool_full]
+    sim_set_craft_input(s, .Some(CraftInput { recipe_hash: 0x555u64, width: 1u8, height: 1u8, slots: move s3 }))
+    provide { SimHost(s) } {
+        assert !WorldWrite.set_craft_output(stack_handle_empty(), [])
+    }
+    assert sim_take_craft_output(s) is .None
+}

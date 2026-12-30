@@ -64,7 +64,9 @@ public final class ItemExtras {
     public static final int FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS = 1 << 21;
     /** Do not implicitly pair this item with a block sharing its registry ID (mutually exclusive with {@code block_id} and {@code ITEM_BLOCK_ITEM}). */
     public static final int FLAG_NO_BLOCK = 1 << 22;
-    public static final int FLAGS_MASK = (1 << 23) - 1;
+    /** Dispatch {@code .CraftEval} ({@code CRAFT_KIND_REMAINDER}) on the server when this item returns its default crafting remainder. */
+    public static final int FLAG_DYNAMIC_CRAFT_REMAINDER = 1 << 23;
+    public static final int FLAGS_MASK = (1 << 24) - 1;
 
     public static final int EFF_AMBIENT = 1 << 0;
     public static final int EFF_HIDE_PARTICLES = 1 << 1;

@@ -569,6 +569,7 @@ public final class Mc264Hooks {
     public static final String CLS_BLOCK_ITEM = "net/minecraft/world/item/BlockItem";
     public static final String CLS_ITEM_STACK = "net/minecraft/world/item/ItemStack";
     public static final String CLS_CRAFTING_MENU = "net/minecraft/world/inventory/CraftingMenu";
+    public static final String CLS_RESULT_SLOT = "net/minecraft/world/inventory/ResultSlot";
     public static final String CLS_CROSSBOW_ITEM = "net/minecraft/world/item/CrossbowItem";
     public static final String CLS_MAP_ITEM = "net/minecraft/world/item/MapItem";
     public static final String CLS_MAP_ITEM_SAVED_DATA = "net/minecraft/world/level/saveddata/maps/MapItemSavedData";
@@ -4229,7 +4230,7 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/world/item/ItemStackTemplate;Lnet/minecraft/world/item/Item;)Lnet/minecraft/world/item/ItemStackTemplate;",
                 Arg.THIS)
         )),
-        // Component-preserving self crafting remainders (MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS).
+        // Component-preserving, wearing, and dynamic crafting remainders (MITX / MIT2).
         Map.entry(CLS_CRAFTING_RECIPE, List.of(
             Hook.tailFilterReturn(
                 "defaultCraftingReminder",
@@ -4237,6 +4238,20 @@ public final class Mc264Hooks {
                 ITEM_PROPS, "filterDefaultCraftingRemainder",
                 "(Lnet/minecraft/core/NonNullList;Lnet/minecraft/world/item/crafting/CraftingInput;)Lnet/minecraft/core/NonNullList;",
                 Arg.aload(0))
+        )),
+        // Track the crafting ServerPlayer across ResultSlot.onTake for CRAFT_KIND_REMAINDER.
+        Map.entry(CLS_RESULT_SLOT, List.of(
+            Hook.head(
+                "onTake",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V",
+                ITEM_PROPS, "onEnterResultSlotTake",
+                "(Lnet/minecraft/world/entity/player/Player;)V",
+                Arg.aload(1)),
+            Hook.exit(
+                "onTake",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)V",
+                ITEM_PROPS, "onExitResultSlotTake",
+                "()V")
         )),
         // WorldWrite.set_map_off_map_marker: keep the directional PLAYER marker on the map edge.
         Map.entry(CLS_MAP_ITEM_SAVED_DATA, List.of(

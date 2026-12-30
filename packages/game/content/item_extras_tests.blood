@@ -213,14 +213,14 @@ test "MITX_FLAG_NO_REEQUIP_ANIM round-trips and rejects bit 12" {
     let bad: ContentPackBuilder = ContentPackBuilder.new()
     bad.add_item("inmis", "bad_bag", mitx_test_item())
     let bex: ItemExtras = item_extras_empty()
-    bex.flags = 1u32 << 23u32
+    bex.flags = 1u32 << 24u32
     assert bad.set_item_extras("inmis", "bad_bag", bex)
     assert bad.finish_checked() is .Err(.InvalidRecord { .. })
 }
 
 test "MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS round-trips, merges, and rejects bit 22" {
     assert MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS == (1u32 << 21u32)
-    assert MITX_FLAGS_MASK == ((1u32 << 23u32) - 1u32)
+    assert MITX_FLAGS_MASK == ((1u32 << 24u32) - 1u32)
     assert (MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS & ((1u32 << 21u32) - 1u32)) == 0u32
 
     let b1: ContentPackBuilder = ContentPackBuilder.new()
@@ -260,10 +260,10 @@ test "MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS round-trips, merges, and rejects
     assert pdec.flags == MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS
     assert pdec.craft_remainder == ""
 
-    // Corrupting the encoded MITX flags word with reserved bit 23 fails closed on decode.
+    // Corrupting the encoded MITX flags word with reserved bit 24 fails closed on decode.
     let corrupt: Vec<u8> = merged
     let mitx_off: u64 = wire.get_u32_le(corrupt.view_of(), MCNT_MITX_DIR_EXT_OFF).to_u64()
-    wire.put_u32_le(mut corrupt.view_of_mut(), mitx_off + ITEM_EXTRAS_HEADER_BYTES + 4u64, 1u32 << 23u32)
+    wire.put_u32_le(mut corrupt.view_of_mut(), mitx_off + ITEM_EXTRAS_HEADER_BYTES + 4u64, 1u32 << 24u32)
     assert ContentPackView.open_fast(corrupt.view_of()) is .Err(.MalformedPacket)
 }
 
@@ -296,7 +296,7 @@ test "finish_checked InvalidRecord names offending item and field (compost_chanc
 
 test "MITX_FLAG_NO_BLOCK round-trips, merges, and rejects conflicting block_id and bit 23" {
     assert MITX_FLAG_NO_BLOCK == (1u32 << 22u32)
-    assert MITX_FLAGS_MASK == ((1u32 << 23u32) - 1u32)
+    assert MITX_FLAGS_MASK == ((1u32 << 24u32) - 1u32)
     assert (MITX_FLAG_NO_BLOCK & ((1u32 << 22u32) - 1u32)) == 0u32
 
     let b1: ContentPackBuilder = ContentPackBuilder.new()
@@ -372,4 +372,43 @@ test "MITX_FLAG_NO_BLOCK round-trips, merges, and rejects conflicting block_id a
     let c_cat: Vec<u8> = merged.clone()
     c_cat[itm_off + 25u64] = ITEM_BLOCK_ITEM
     assert ContentPackView.open_fast(c_cat.view_of()) is .Err(.MalformedPacket)
+}
+test "issue_4088 MITX_FLAG_DYNAMIC_CRAFT_REMAINDER round-trips, merges, and rejects bit 24" {
+    assert MITX_FLAG_DYNAMIC_CRAFT_REMAINDER == (1u32 << 23u32)
+    assert MITX_FLAGS_MASK == ((1u32 << 24u32) - 1u32)
+    assert (MITX_FLAG_DYNAMIC_CRAFT_REMAINDER & ((1u32 << 23u32) - 1u32)) == 0u32
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    let wrench: ItemDef = mitx_test_item()
+    wrench.max_stack = 1u16
+    wrench.durability = 256u32
+    wrench.category = ITEM_TOOL
+    b1.add_item("gt", "lv_wrench", wrench)
+    let wex: ItemExtras = item_extras_empty()
+    wex.flags = MITX_FLAG_DYNAMIC_CRAFT_REMAINDER | MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS
+    assert !item_extras_is_empty(wex)
+    assert b1.set_item_extras("gt", "lv_wrench", wex)
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_item("gt", "mv_wrench", wrench)
+    let mex: ItemExtras = item_extras_empty()
+    mex.flags = MITX_FLAG_DYNAMIC_CRAFT_REMAINDER
+    assert b2.set_item_extras("gt", "mv_wrench", mex)
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+
+    let .Ok(merged) = merge_content_packs_strict([raw1, raw2]) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    let .Some(i1) = mitx_find_item_idx(vm, merged.view_of(), id_hash("gt", "lv_wrench")) else { assert false; return }
+    let .Some(e1) = vm.item_extras(merged.view_of(), i1) else { assert false; return }
+    assert vm.decode_item_extras(merged.view_of(), e1).flags
+        == (MITX_FLAG_DYNAMIC_CRAFT_REMAINDER | MITX_FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS)
+    let .Some(i2) = mitx_find_item_idx(vm, merged.view_of(), id_hash("gt", "mv_wrench")) else { assert false; return }
+    let .Some(e2) = vm.item_extras(merged.view_of(), i2) else { assert false; return }
+    assert vm.decode_item_extras(merged.view_of(), e2).flags == MITX_FLAG_DYNAMIC_CRAFT_REMAINDER
+
+    let corrupt: Vec<u8> = merged
+    let mitx_off: u64 = wire.get_u32_le(corrupt.view_of(), MCNT_MITX_DIR_EXT_OFF).to_u64()
+    wire.put_u32_le(mut corrupt.view_of_mut(), mitx_off + ITEM_EXTRAS_HEADER_BYTES + 4u64, 1u32 << 24u32)
+    assert ContentPackView.open_fast(corrupt.view_of()) is .Err(.MalformedPacket)
 }

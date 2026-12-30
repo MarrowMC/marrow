@@ -2104,6 +2104,53 @@ public final class Mc264ItemComponentsTest {
                 NonNullList<ItemStack> emptyOut = Mc264ItemProps.filterDefaultCraftingRemainder(
                     NonNullList.create(), CraftingInput.EMPTY);
                 check(emptyOut.isEmpty(), "empty CraftingInput stays empty");
+
+                // #4088: MITX_FLAG_DYNAMIC_CRAFT_REMAINDER registration, player scope, decode, and repair/fallback.
+                Item dynOnly = craftTool(rt, 90, "dyn_wrench", 64, 0, ItemExtras.FLAG_DYNAMIC_CRAFT_REMAINDER);
+                Item dynWithWear = craftTool(rt, 91, "dyn_wear_wrench", 64, 2, ItemExtras.FLAG_DYNAMIC_CRAFT_REMAINDER);
+                Item dynWithKeep = craftTool(rt, 92, "dyn_keep_wrench", 64, 0,
+                    ItemExtras.FLAG_DYNAMIC_CRAFT_REMAINDER | ItemExtras.FLAG_KEEP_CRAFT_REMAINDER_COMPONENTS);
+                for (var pending : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(reloadable)) pending.apply();
+                check(Mc264ItemProps.isDynamicCraftRemainder(dynOnly), "i4088: dynOnly flagged");
+                check(Mc264ItemProps.isDynamicCraftRemainder(dynWithWear), "i4088: dynWithWear flagged before craft_damage return");
+                check(Mc264ItemProps.isDynamicCraftRemainder(dynWithKeep), "i4088: dynWithKeep flagged");
+                check(Mc264ItemProps.filterCraftingRemainder(null, dynOnly) == null,
+                    "i4088: standalone dynOnly adds no Item.getCraftingRemainder template");
+                // Player-ID scope defaults to 0 (CrafterBlock), nests cleanly, and clears on exit.
+                checkEq(0, Mc264ItemProps.currentCraftPlayerId(), "i4088: default player_id is 0");
+                Mc264ItemProps.pushCraftPlayerId(17);
+                Mc264ItemProps.onEnterResultSlotTake(null);
+                checkEq(0, Mc264ItemProps.currentCraftPlayerId(), "i4088: nested null player pushes 0");
+                Mc264ItemProps.onExitResultSlotTake();
+                checkEq(17, Mc264ItemProps.currentCraftPlayerId(), "i4088: pop restores outer player_id");
+                Mc264ItemProps.onExitResultSlotTake();
+                checkEq(0, Mc264ItemProps.currentCraftPlayerId(), "i4088: final pop restores 0");
+                // Reply decoder distinguishes NO_MATCH (null -> keep static) from explicit empty (ItemStack.EMPTY).
+                check(Mc264ItemProps.decodeDynamicCraftRemainder(null, com.marrow.hostcore.HostCallCodec.CraftEvalResult.NO_MATCH) == null,
+                    "i4088: NO_MATCH keeps static remainder");
+                var explicitEmpty = new com.marrow.hostcore.HostCallCodec.CraftEvalResult(
+                    true, false, com.marrow.hostcore.HostCallCodec.CraftStack.EMPTY, new com.marrow.hostcore.HostCallCodec.CraftStack[0]);
+                check(Mc264ItemProps.decodeDynamicCraftRemainder(null, explicitEmpty) == ItemStack.EMPTY,
+                    "i4088: explicit empty returns ItemStack.EMPTY");
+                var badMeta = new com.marrow.hostcore.HostCallCodec.CraftEvalResult(
+                    true, false, new com.marrow.hostcore.HostCallCodec.CraftStack(Xxh64.hash("minecraft:stick"), 1, ComponentInternBridge.META_ID_INVALID),
+                    new com.marrow.hostcore.HostCallCodec.CraftStack[0]);
+                check(Mc264ItemProps.decodeDynamicCraftRemainder(null, badMeta) == null,
+                    "i4088: invalid/unresolvable reply falls back to static remainder");
+                // Without an active server thread (client prediction / no answer), static fallback applies.
+                ItemStack dkIn = new ItemStack(dynWithKeep);
+                dkIn.setDamageValue(5);
+                NonNullList<ItemStack> dkOut = Mc264ItemProps.filterDefaultCraftingRemainder(
+                    NonNullList.withSize(1, ItemStack.EMPTY), CraftingInput.of(1, 1, List.of(dkIn)));
+                check(dkOut.get(0).getItem() == dynWithKeep && dkOut.get(0).getDamageValue() == 5,
+                    "i4088: no-server fallback keeps static KEEP_CRAFT_REMAINDER_COMPONENTS");
+                // Two damaged dynamic tools in RepairItemRecipe are consumed (never duped).
+                ItemStack rA = new ItemStack(dynWithKeep); rA.setDamageValue(10);
+                ItemStack rB = new ItemStack(dynWithKeep); rB.setDamageValue(20);
+                NonNullList<ItemStack> rOut = Mc264ItemProps.filterDefaultCraftingRemainder(
+                    NonNullList.withSize(2, ItemStack.EMPTY), CraftingInput.of(2, 1, List.of(rA, rB)));
+                check(rOut.get(0).isEmpty() && rOut.get(1).isEmpty(),
+                    "i4088: RepairItemRecipe consumes both dynamic-remainder tools");
             } finally {
                 rt.shutdown();
                 try (var walk = Files.walk(tmp)) {
