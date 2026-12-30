@@ -2967,3 +2967,57 @@ test "mext_mpls_plant_supports_roundtrip_dedup_merge_and_validation" {
     assert validate_data_only_mcnt(rm.view_of(), ["flora"], false, false) is .Ok
     assert validate_data_only_mcnt(rm.view_of(), ["flora"], true, false) is .Err
 }
+
+// Opens the pack and looks up a fluid the way client hooks do on each frame.
+@budget(max_heap_allocs: 0)
+priv fn fluid_lookup_zero_alloc(raw: [u8], fluid_hash: u64) -> bool {
+    let .Ok { value: v } = ContentPackView.open_fast(raw) else { return false }
+    v.count(TBL_FLUID) == 1u32 && find_fluid_extras(raw, fluid_hash) is .Some(_)
+}
+
+test "opening a pack with an MEXT block allocates nothing and still rejects overlaps and repeated tags" {
+    let b: ContentPackBuilder = ContentPackBuilder.new()
+    b.add_fluid("alchemy", "essence", vdt_fluid())
+    let fx: FluidExtras = fluid_extras_default()
+    fx.still_tex = "alchemy:block/essence_still"
+    b.set_fluid_extras("alchemy", "essence", fx)
+    b.add_game_event("alchemy", "boil", 16u16, 3u8)
+    b.set_item_spawn_egg("alchemy", "orb_egg", "minecraft:pig")
+    let raw: Vec<u8> = ContentPackBuilder.finish(move b)
+    assert (wire.get_u32_le(raw.view_of(), 8u64) & CONTENT_FLAG_EXT_DIR) != 0u32
+    assert fluid_lookup_zero_alloc(raw.view_of(), id_hash("alchemy", "essence"))
+
+    let dir: u64 = wire.get_u32_le(raw.view_of(), MCNT_MEXT_DIR_EXT_OFF).to_u64()
+    let e0: u64 = dir + EXT_DIR_HEADER_BYTES
+    let e1: u64 = e0 + EXT_DIR_ENTRY_BYTES
+    // The second entry over the first one, then over the directory itself.
+    let over_entry: Vec<u8> = raw.clone()
+    wire.put_u32_le(mut over_entry.view_of_mut(), e1 + 4u64, wire.get_u32_le(raw.view_of(), e0 + 4u64))
+    assert ContentPackView.open_fast(over_entry.view_of()) is .Err { error: .TableOutOfBounds }
+    let over_dir: Vec<u8> = raw.clone()
+    wire.put_u32_le(mut over_dir.view_of_mut(), e1 + 4u64, dir.to_u32())
+    assert ContentPackView.open_fast(over_dir.view_of()) is .Err { error: .TableOutOfBounds }
+
+    // A second directory block: empty it is fine, with a tag of the first block it is refused.
+    let chained: Vec<u8> = raw.clone()
+    while (chained.len() & 7u64) != 0u64 {
+        chained.push(0u8)
+    }
+    let next: u64 = chained.len()
+    let k: u64 = 0u64
+    while k < EXT_DIR_HEADER_BYTES + EXT_DIR_ENTRY_BYTES {
+        chained.push(0u8)
+        k += 1u64
+    }
+    let total: u64 = chained.len()
+    let c: [u8] = chained.view_of_mut()
+    wire.put_u64_le(mut c, 16u64, total)
+    wire.put_u32_le(mut c, dir + 8u64, next.to_u32())
+    wire.put_u32_le(mut c, next, EXT_DIR_MAGIC)
+    wire.put_u16_le(mut c, next + 4u64, EXT_DIR_VERSION)
+    assert ContentPackView.open_fast(c) is .Ok { .. }
+    wire.put_u16_le(mut c, next + 6u64, 1u16)
+    wire.put_u32_le(mut c, next + EXT_DIR_HEADER_BYTES, wire.get_u32_le(c, e0))
+    wire.put_u32_le(mut c, next + EXT_DIR_HEADER_BYTES + 4u64, next.to_u32())
+    assert ContentPackView.open_fast(c) is .Err { error: .MalformedPacket }
+}

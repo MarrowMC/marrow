@@ -375,6 +375,7 @@ test "issue_961 Data.fluid_texture and Data.fluid_flags codec, SimHost, and Bmod
         luminosity: 0u8, is_gas: false, flags: 0u32, block_id: 0u32, bucket_id: 0u32,
         tex_still_id: 0u32, tex_flow_id: 0u32,
     })
+    b.add_game_event("tconstruct", "smelt", 16u16, 3u8) // Adds an MEXT block
     let .Ok(mcnt) = content.ContentPackBuilder.finish_checked(move b) else { assert false; return }
 
     let h_iron: u64 = channel_hash("tconstruct:molten_iron")

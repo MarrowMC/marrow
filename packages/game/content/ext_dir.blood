@@ -80,12 +80,6 @@ priv struct MextDirRec {
 }
 
 @derive(Copy, Eq)
-priv struct MextRange {
-    pub start: u64
-    pub end: u64
-}
-
-@derive(Copy, Eq)
 priv struct MextSpans {
     pub present: bool
     pub min_off: u64
@@ -660,16 +654,38 @@ priv fn validate_fixed_subtable_header(
     .Ok(TableSpan { off: off + 16u64, count: count, stride: s64 })
 }
 
-priv fn mext_push_disjoint(mut ranges: Vec<MextRange>, start: u64, end: u64) -> bool {
-    let i: u64 = 0u64
-    while i < ranges.len() {
-        if ranges_overlap(ranges[i].start, ranges[i].end, start, end) {
-            return false
+// Compares one `MEXT` directory block (`tag == 0`) or entry with everything validated before it:
+// the first `blocks` blocks of the chain with their entries, and the first `entries` entries of
+// the next block. Returns `true` when a byte range overlaps or `tag` was used before. Re-reads the
+// directory instead of collecting it, so opening a pack allocates nothing.
+@budget(max_heap_allocs: 0)
+priv fn mext_conflicts_before(raw: [u8], blocks: u64, entries: u64, start: u64, end: u64, tag: u32) -> bool {
+    let off: u64 = wire.get_u32_le(raw, MCNT_MEXT_DIR_EXT_OFF).to_u64()
+    let d: u64 = 0u64
+    while d <= blocks {
+        let cnt: u64 = if d < blocks { wire.get_u16_le(raw, off + 6u64).to_u64() } else { entries }
+        if d < blocks && ranges_overlap(off, off + EXT_DIR_HEADER_BYTES + cnt * EXT_DIR_ENTRY_BYTES, start, end) {
+            return true
         }
-        i += 1u64
+        let i: u64 = 0u64
+        while i < cnt {
+            let at: u64 = off + EXT_DIR_HEADER_BYTES + i * EXT_DIR_ENTRY_BYTES
+            if tag != 0u32 && wire.get_u32_le(raw, at) == tag {
+                return true
+            }
+            let e_off: u64 = wire.get_u32_le(raw, at + 4u64).to_u64()
+            let e_len: u64 = wire.get_u32_le(raw, at + 8u64).to_u64()
+            if e_len > 0u64 && start < end && ranges_overlap(e_off, e_off + e_len, start, end) {
+                return true
+            }
+            i += 1u64
+        }
+        if d < blocks {
+            off = wire.get_u32_le(raw, off + 8u64).to_u64()
+        }
+        d += 1u64
     }
-    ranges.push(MextRange { start: start, end: end })
-    true
+    false
 }
 
 priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, ContentError> {
@@ -678,8 +694,6 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
     spans.present = true
     spans.min_off = layout.total
     spans.max_end = 0u64
-    let ranges: Vec<MextRange> = Vec.new<MextRange>()
-    let seen_tags: Vec<u32> = Vec.new<u32>()
     let depth: u64 = 0u64
     let min_next: u64 = layout.max_end
     while true {
@@ -711,7 +725,7 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
             return .Err(.TableOutOfBounds)
         }
         let block_end: u64 = cur_off + EXT_DIR_HEADER_BYTES + cnt * EXT_DIR_ENTRY_BYTES
-        if !mext_push_disjoint(mut ranges, cur_off, block_end) {
+        if mext_conflicts_before(raw, depth, 0u64, cur_off, block_end, 0u32) {
             return .Err(.TableOutOfBounds)
         }
         if cur_off < spans.min_off { spans.min_off = cur_off }
@@ -732,14 +746,9 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
             if (e_flags & (~MEXT_ENTRY_FLAGS_MASK)) != 0u16 {
                 return .Err(.MalformedPacket)
             }
-            let ti: u64 = 0u64
-            while ti < seen_tags.len() {
-                if seen_tags[ti] == tag {
-                    return .Err(.MalformedPacket)
-                }
-                ti += 1u64
+            if mext_conflicts_before(raw, depth, i, 0u64, 0u64, tag) {
+                return .Err(.MalformedPacket)
             }
-            seen_tags.push(tag)
             if e_off < layout.max_end
                 || (e_off & MCNT_ALIGN_MASK) != 0u64
                 || e_off > layout.total
@@ -749,7 +758,9 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
             }
             let e_end: u64 = e_off + e_len
             if e_len > 0u64 {
-                if !mext_push_disjoint(mut ranges, e_off, e_end) {
+                if ranges_overlap(cur_off, block_end, e_off, e_end)
+                    || mext_conflicts_before(raw, depth, i, e_off, e_end, 0u32)
+                {
                     return .Err(.TableOutOfBounds)
                 }
                 if e_off < spans.min_off { spans.min_off = e_off }
