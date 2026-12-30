@@ -11139,6 +11139,15 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_intern_canonical_locked(mut st, mcp1, CLIENT_COMPONENT_INTERN_MAX_BYTES)
         })
     }
+    fn component_preview_client(mcp1: [u8]) -> u32 {
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return META_ID_INVALID
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_component_preview_client_locked(mut st, slot, mcp1)
+        })
+    }
     fn entity(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32) -> bool {
         if id.len() > UI_ENTITY_MAX_ID_BYTES || !ui_entity_args_valid(entity, type_hash, r, scale, yaw_deg, pitch_deg) {
             return false

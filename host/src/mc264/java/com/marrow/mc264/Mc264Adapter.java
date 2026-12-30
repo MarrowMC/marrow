@@ -1647,6 +1647,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264BlockOps.setClientLookup(null);
         Mc264BlockOps.clearCaches();
         Mc264BlockOps.clearClientRenderStacks();
+        if (itemComponents != null) itemComponents.clearPreviews();
         if (!runtime.isDedicatedServer()) {
             Mc264BlockOpsClient.resetPickState();
         }
@@ -2208,8 +2209,17 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    void clearClientPreviewSlot(int slot) {
+        if (itemComponents != null) {
+            itemComponents.clearPreviewSlot(slot);
+        }
+    }
+
     void syncScreenOpenFlag(Minecraft mc) {
         Screen screen = mc != null && mc.gui != null ? mc.gui.screen() : null;
+        if (itemComponents != null) {
+            itemComponents.onClientScreenObserved(screen);
+        }
         boolean vanillaOpen = screen != null && !MarrowScreen.isInstance(screen);
         boolean onClientThread = mc == null || mc.getRunningThread() == null
             || Thread.currentThread() == mc.getRunningThread();
@@ -5187,7 +5197,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (metaId != ComponentInternBridge.META_ID_EMPTY && metaId != ComponentInternBridge.META_ID_INVALID) {
             Identifier key = BuiltInRegistries.ITEM.getKey(item);
             long itemHash = key != null ? Xxh64.hash(key.toString()) : 0L;
-            ItemStack rich = buildItemStack(item, itemHash, 1, metaId, "MRHI_ICON_META");
+            ItemStack rich = ComponentInternBridge.isPreviewMetaId(metaId)
+                ? (itemComponents != null ? itemComponents.resolveClientPreviewStack(itemHash, metaId) : null)
+                : buildItemStack(item, itemHash, 1, metaId, "MRHI_ICON_META");
             if (rich != null && !rich.isEmpty()) {
                 return rich;
             }
@@ -11764,6 +11776,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.syncScreenOpenFlag(mc);
         ad.localCrosshair = CrosshairSnapshot.NONE;
         Mc264BlockOps.clearClientRenderStacks();
+        if (ad.itemComponents != null) ad.itemComponents.clearPreviews();
         Mc264BlockOpsClient.onClientLevelChanged(mc, null);
         ad.localView = Mc264EntityInspect.LocalViewSnapshot.NONE;
         ad.clientSenses.clear();
@@ -12148,6 +12161,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (ad.worldBridge != null) {
                 ad.worldBridge.beginFrame();
             }
+            if (ad.itemComponents != null) ad.itemComponents.onClientFrameBegin();
             int fbFlags = ad.runtime.onFrameBegin(ad.client);
             if (ad.runtime.isStepFrameHeld()) {
                 if (ad.worldBridge != null) {
@@ -14730,6 +14744,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             Mc264BlockAppearance.onClientLevelChanged(ad, newLevel);
             Mc264BlockOps.clearClientRenderStacks();
+            if (ad.itemComponents != null) ad.itemComponents.clearPreviews();
             Mc264BlockOpsClient.onClientLevelChanged(mc, newLevel);
             MarrowScreen.clearSuspendedEditorParent(mc);
             ad.runtime.clearHudCaptureMouse();

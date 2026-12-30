@@ -418,6 +418,77 @@ public final class Mc264ItemComponentsTest {
                     "depth 9 rejected");
                 byte[] deepMcp1 = ser.encodeComponents(nested);
                 checkEq(ComponentInternBridge.META_ID_INVALID, ic.internClientPatch(deepMcp1), "client intern rejects depth 9");
+                // #4063: Ephemeral client-only MCP1 preview cache (>256 KiB up to 1 MiB, never in ComponentInternBridge).
+                net.minecraft.nbt.CompoundTag bigTag = new net.minecraft.nbt.CompoundTag();
+                bigTag.putByteArray("blob", new byte[270_000]);
+                ItemStack bigStack = new ItemStack(Items.STONE);
+                bigStack.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(bigTag));
+                byte[] bigMcp1 = ser.encodeComponents(bigStack);
+                check(bigMcp1.length > HostQueryCodec.CLIENT_INTERN_MAX_BYTES
+                    && bigMcp1.length <= HostQueryCodec.CLIENT_PREVIEW_MAX_BYTES,
+                    "i4063: bigMcp1 in (256 KiB, 1 MiB]: " + bigMcp1.length);
+                checkEq(ComponentInternBridge.META_ID_INVALID, ic.internClientPatch(bigMcp1),
+                    "i4063: persistent intern rejects >256 KiB");
+                byte[] pvReq = new byte[4 + bigMcp1.length];
+                ByteBuffer.wrap(pvReq).order(ByteOrder.LITTLE_ENDIAN).putInt(0, 3);
+                System.arraycopy(bigMcp1, 0, pvReq, 4, bigMcp1.length);
+                byte[] pvOut = new byte[4];
+                checkEq(4L, ic.handle(HostQueryCodec.OP_COMPONENT_PREVIEW_CLIENT, pvReq, pvOut), "i4063: HQ 64 rc");
+                int pvId = ByteBuffer.wrap(pvOut).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
+                check(ComponentInternBridge.isPreviewMetaId(pvId) && !ComponentInternBridge.isJvmMetaId(pvId),
+                    "i4063: preview handle in [0x7F000000..0x7FFFFFFF]");
+                check(rt.componentBridge().lookupBytes(pvId) == null, "i4063: never in ComponentInternBridge");
+                long stoneHash = com.marrow.hostcore.Xxh64.hash("minecraft:stone");
+                check(ic.resolveStack(stoneHash, pvId) == null, "i4063: server/shared resolveStack rejects preview");
+                ItemStack pvResolved = ic.resolveClientRenderStack(stoneHash, pvId);
+                check(pvResolved != null && !pvResolved.isEmpty(), "i4063: client render resolves preview");
+                // Dedup returns same ID without doubling accounting.
+                int bytesBefore = ic.previewTotalBytes();
+                checkEq(pvId, ic.previewClientPatch(3, bigMcp1), "i4063: dedup returns same ID");
+                checkEq(bytesBefore, ic.previewTotalBytes(), "i4063: dedup does not double-count bytes");
+                // Invalid, oversized (>1 MiB), depth-9 rejected; loot seed redacted.
+                checkEq(ComponentInternBridge.META_ID_INVALID, ic.previewClientPatch(3, new byte[HostQueryCodec.CLIENT_PREVIEW_MAX_BYTES + 1]),
+                    "i4063: >1 MiB rejected");
+                checkEq(ComponentInternBridge.META_ID_INVALID, ic.previewClientPatch(3, deepMcp1), "i4063: depth 9 rejected");
+                int pvLoot = ic.previewClientPatch(4, ser.encodeComponents(lootBox));
+                check(ComponentInternBridge.isPreviewMetaId(pvLoot), "i4063: loot preview ok");
+                DataComponentPatch pvLootPatch = ser.decodePatch(ic.lookupPreviewBytes(pvLoot));
+                checkEq(0L, pvLootPatch.split().added().get(DataComponents.CONTAINER_LOOT).seed(), "i4063: loot seed stripped");
+                // Per-slot clear removes slot 3 only; slot 4 stays.
+                ic.clearPreviewSlot(3);
+                check(ic.lookupPreviewBytes(pvId) == null && ic.lookupPreviewBytes(pvLoot) != null, "i4063: slot clear isolated");
+                // Screen close expires all previews and never reuses expired IDs.
+                Object scr = new Object();
+                ic.onClientScreenObserved(scr);
+                check(ic.lookupPreviewBytes(pvLoot) != null, "i4063: opening screen keeps preview");
+                ic.onClientScreenObserved(null);
+                check(ic.lookupPreviewBytes(pvLoot) == null && ic.previewEntryCount() == 0 && ic.previewTotalBytes() == 0,
+                    "i4063: closing screen clears previews");
+                int pvAfter = ic.previewClientPatch(3, bigMcp1);
+                check(pvAfter > pvLoot, "i4063: monotonic ID never aliases expired preview");
+                // Per-frame rate limit (16 new/frame) + per-slot quota (8 entries).
+                ic.onClientFrameBegin();
+                int lastOk = 0;
+                for (int k = 0; k < HostQueryCodec.CLIENT_PREVIEW_MAX_NEW_PER_FRAME; k++) {
+                    net.minecraft.nbt.CompoundTag tk = new net.minecraft.nbt.CompoundTag();
+                    tk.putInt("k", k);
+                    ItemStack sk = new ItemStack(Items.STONE);
+                    sk.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tk));
+                    lastOk = ic.previewClientPatch(5, ser.encodeComponents(sk));
+                    check(ComponentInternBridge.isPreviewMetaId(lastOk), "i4063: frame allow " + k);
+                }
+                net.minecraft.nbt.CompoundTag tOver = new net.minecraft.nbt.CompoundTag();
+                tOver.putInt("k", 999);
+                ItemStack sOver = new ItemStack(Items.STONE);
+                sOver.set(DataComponents.CUSTOM_DATA, net.minecraft.world.item.component.CustomData.of(tOver));
+                checkEq(ComponentInternBridge.META_ID_INVALID, ic.previewClientPatch(5, ser.encodeComponents(sOver)),
+                    "i4063: 17th new preview in same frame rejected");
+                check(ic.previewEntryCount() <= HostQueryCodec.CLIENT_PREVIEW_MAX_ENTRIES, "i4063: global entry cap");
+                ic.onClientFrameBegin();
+                check(ComponentInternBridge.isPreviewMetaId(ic.previewClientPatch(5, ser.encodeComponents(sOver))),
+                    "i4063: next frame resets rate limit");
+                ic.clearCaches();
+                checkEq(0, ic.previewEntryCount(), "i4063: clearCaches clears previews");
                 checkEq(ComponentInternBridge.META_ID_INVALID, ic.mergeAndIntern(0, deepMcp1), "merge rejects depth 9");
                 int deepMeta = rt.componentBridge().internCanonical(deepMcp1);
                 check(ic.sanitizeForExport(deepMcp1) == null, "export rejects depth 9");

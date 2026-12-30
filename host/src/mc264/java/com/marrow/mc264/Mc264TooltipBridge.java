@@ -812,7 +812,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
             boolean hasDeferred = (gge instanceof GuiGraphicsTooltipAccess acc)
                 && acc.marrow$getDeferredTooltip() != null;
             if (!hasDeferred) {
-                ItemStack stack = b.itemComponents.resolveStack(req.itemHash(), req.metaId());
+                ItemStack stack = b.itemComponents.resolveClientRenderStack(req.itemHash(), req.metaId());
                 if (mc != null && mc.font != null && stack != null && !stack.isEmpty()) {
                     stack.setCount(Math.max(1, Math.min(req.count(), stack.getMaxStackSize())));
                     b.emittingShowItem = true;
@@ -918,7 +918,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         if (req == null || lockActive || emitter == null) {
             return false;
         }
-        ItemStack stack = itemComponents.resolveStack(req.itemHash(), req.metaId());
+        ItemStack stack = itemComponents.resolveClientRenderStack(req.itemHash(), req.metaId());
         if (stack == null || stack.isEmpty()) {
             return false;
         }
@@ -1356,7 +1356,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         if (!isClientRenderThread(mc) || mc.options == null) {
             return HostQueryCodec.ERR_NOT_FOUND;
         }
-        ItemStack stack = itemComponents.resolveStack(itemHash, metaId);
+        ItemStack stack = itemComponents.resolveClientRenderStack(itemHash, metaId);
         if (stack == null || stack.isEmpty()) {
             return HostQueryCodec.ERR_NOT_FOUND;
         }
@@ -1538,7 +1538,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
                     int count = le32(cmds, off + 18);
                     int lblLen = le16u(cmds, off + 22);
                     if (itemComponents != null) {
-                        ItemStack stack = itemComponents.resolveStack(itemHash, metaId);
+                        ItemStack stack = itemComponents.resolveClientRenderStack(itemHash, metaId);
                         if (stack != null && !stack.isEmpty()) {
                             int max = Math.max(1, stack.getMaxStackSize());
                             long ucount = Integer.toUnsignedLong(count);

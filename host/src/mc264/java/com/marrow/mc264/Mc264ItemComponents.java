@@ -216,6 +216,226 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
         synchronized (bundleSelLock) {
             bundleSelectedByMeta.clear();
         }
+        clearPreviews();
+    }
+
+    private record PreviewEntry(int id, int ownerSlot, long hash, byte[] mcp1) {}
+
+    private final Object previewLock = new Object();
+    private final java.util.LinkedHashMap<Integer, PreviewEntry> previewById =
+        new java.util.LinkedHashMap<>(16, 0.75f, true);
+    private int previewTotalBytes;
+    private int nextPreviewId = ComponentInternBridge.PREVIEW_META_ID_MIN;
+    private boolean previewIdsExhausted;
+    private int previewNewThisFrame;
+    private Object lastPreviewScreen;
+
+    /** Clears all ephemeral client-only {@code MCP1} previews without resetting the monotonic ID counter. */
+    void clearPreviews() {
+        synchronized (previewLock) {
+            previewById.clear();
+            previewTotalBytes = 0;
+        }
+    }
+
+    /** Clears ephemeral client-only {@code MCP1} previews owned by {@code ownerSlot}. */
+    void clearPreviewSlot(int ownerSlot) {
+        synchronized (previewLock) {
+            if (previewById.isEmpty()) return;
+            java.util.Iterator<PreviewEntry> it = previewById.values().iterator();
+            while (it.hasNext()) {
+                PreviewEntry e = it.next();
+                if (e.ownerSlot() == ownerSlot) {
+                    previewTotalBytes = Math.max(0, previewTotalBytes - e.mcp1().length);
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    /** Resets the per-frame new-preview allocation counter at the start of each client frame. */
+    void onClientFrameBegin() {
+        synchronized (previewLock) {
+            previewNewThisFrame = 0;
+        }
+    }
+
+    /** Expires ephemeral client-only previews whenever an open screen/menu closes or is replaced. */
+    void onClientScreenObserved(Object screen) {
+        synchronized (previewLock) {
+            Object prev = this.lastPreviewScreen;
+            this.lastPreviewScreen = screen;
+            if (prev != null && prev != screen) {
+                previewById.clear();
+                previewTotalBytes = 0;
+            }
+        }
+    }
+
+    int previewEntryCount() {
+        synchronized (previewLock) {
+            return previewById.size();
+        }
+    }
+
+    int previewTotalBytes() {
+        synchronized (previewLock) {
+            return previewTotalBytes;
+        }
+    }
+
+    byte[] lookupPreviewBytes(int metaId) {
+        if (!ComponentInternBridge.isPreviewMetaId(metaId) || runtime.isDedicatedServer()) {
+            return null;
+        }
+        synchronized (previewLock) {
+            PreviewEntry e = previewById.get(Integer.valueOf(metaId));
+            return e != null ? e.mcp1() : null;
+        }
+    }
+
+    /**
+     * Resolves a client-only UI item-icon or tooltip {@link ItemStack}, consulting the ephemeral
+     * preview cache strictly for {@link ComponentInternBridge#isPreviewMetaId(int)} handles.
+     * Never call from server mint/mutate paths (use {@link #resolveStack(long, int)} instead).
+     */
+    ItemStack resolveClientRenderStack(long itemHash, int metaId) {
+        if (ComponentInternBridge.isPreviewMetaId(metaId)) {
+            return resolveClientPreviewStack(itemHash, metaId);
+        }
+        return resolveStack(itemHash, metaId);
+    }
+
+    ItemStack resolveClientPreviewStack(long itemHash, int metaId) {
+        if (itemHash == 0L || runtime.isDedicatedServer() || !ComponentInternBridge.isPreviewMetaId(metaId)) {
+            return null;
+        }
+        Item item = itemResolver.apply(itemHash);
+        if (item == null || item == Items.AIR) {
+            return null;
+        }
+        byte[] mcp1 = lookupPreviewBytes(metaId);
+        if (mcp1 == null) {
+            return null;
+        }
+        return serializer.decodeStack(item, 1, metaId, mcp1);
+    }
+
+    private long handleComponentPreviewClient(byte[] in, byte[] out) {
+        if (out.length < 4 || runtime.isDedicatedServer() || in == null || in.length < 4 + ComponentInternBridge.PATCH_HEADER_BYTES) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        int ownerSlot = le32(in, 0);
+        byte[] mcp1 = Arrays.copyOfRange(in, 4, in.length);
+        int id = previewClientPatch(ownerSlot, mcp1);
+        putLe32(out, 0, id);
+        return 4L;
+    }
+
+    private byte[] validateAndRedactClientPatch(byte[] mcp1, int maxBytes) {
+        if (mcp1 == null
+            || mcp1.length < ComponentInternBridge.PATCH_HEADER_BYTES
+            || mcp1.length > maxBytes
+            || !ComponentInternBridge.isValidCanonicalPatch(mcp1, 0, mcp1.length)) {
+            return null;
+        }
+        DataComponentPatch patch = serializer.decodePatch(mcp1);
+        if (patch == null) {
+            return null;
+        }
+        HolderLookup.Provider regs = registries.get();
+        if (!checkContainerDepth(patch, regs, HostQueryCodec.MAX_CONTAINER_DEPTH, HostQueryCodec.MAX_CONTAINER_TOTAL_ITEMS)) {
+            return null;
+        }
+        byte[] toStore = mcp1;
+        DataComponentPatch redacted = redactLootSeeds(patch, regs);
+        if (redacted != patch) {
+            try {
+                toStore = serializer.encodePatch(redacted);
+            } catch (IllegalArgumentException ex) {
+                return null;
+            }
+            if (toStore == null || toStore.length > maxBytes) {
+                return null;
+            }
+        }
+        return toStore;
+    }
+
+    int previewClientPatch(int ownerSlot, byte[] mcp1) {
+        if (runtime.isDedicatedServer() || ownerSlot < 0 || ownerSlot >= 1024 || mcp1 == null) {
+            return ComponentInternBridge.META_ID_INVALID;
+        }
+        if (mcp1.length == ComponentInternBridge.PATCH_HEADER_BYTES
+            && Arrays.equals(mcp1, ComponentInternBridge.emptyPatchBytes())) {
+            return ComponentInternBridge.META_ID_EMPTY;
+        }
+        byte[] validated = validateAndRedactClientPatch(mcp1, HostQueryCodec.CLIENT_PREVIEW_MAX_BYTES);
+        if (validated == null) {
+            return ComponentInternBridge.META_ID_INVALID;
+        }
+        if (Arrays.equals(validated, ComponentInternBridge.emptyPatchBytes())) {
+            return ComponentInternBridge.META_ID_EMPTY;
+        }
+        long hash = com.marrow.hostcore.Xxh64.hash(validated, 0, validated.length, 0L);
+        synchronized (previewLock) {
+            // Content-hash + exact-byte dedup per owning slot (no extra memory or rate-limit charge).
+            Integer hitKey = null;
+            for (PreviewEntry e : previewById.values()) {
+                if (e.ownerSlot() == ownerSlot && e.hash() == hash && Arrays.equals(e.mcp1(), validated)) {
+                    hitKey = Integer.valueOf(e.id());
+                    break;
+                }
+            }
+            if (hitKey != null) {
+                previewById.get(hitKey); // refresh LRU order
+                return hitKey.intValue();
+            }
+            if (previewNewThisFrame >= HostQueryCodec.CLIENT_PREVIEW_MAX_NEW_PER_FRAME || previewIdsExhausted) {
+                return ComponentInternBridge.META_ID_INVALID;
+            }
+            int addLen = validated.length;
+            // Evict eldest entries belonging to ownerSlot until within per-slot quota.
+            for (;;) {
+                int sc = 0;
+                int sb = 0;
+                Integer eldestSlotKey = null;
+                for (PreviewEntry e : previewById.values()) {
+                    if (e.ownerSlot() == ownerSlot) {
+                        if (eldestSlotKey == null) eldestSlotKey = Integer.valueOf(e.id());
+                        sc++;
+                        sb += e.mcp1().length;
+                    }
+                }
+                if (sc < HostQueryCodec.CLIENT_PREVIEW_MAX_ENTRIES_PER_SLOT
+                    && sb + addLen <= HostQueryCodec.CLIENT_PREVIEW_MAX_BYTES_PER_SLOT) {
+                    break;
+                }
+                if (eldestSlotKey == null) break;
+                PreviewEntry rm = previewById.remove(eldestSlotKey);
+                if (rm != null) previewTotalBytes = Math.max(0, previewTotalBytes - rm.mcp1().length);
+            }
+            // Evict global eldest entries until within global quota.
+            while (!previewById.isEmpty()
+                && (previewById.size() >= HostQueryCodec.CLIENT_PREVIEW_MAX_ENTRIES
+                    || previewTotalBytes + addLen > HostQueryCodec.CLIENT_PREVIEW_MAX_TOTAL_BYTES)) {
+                java.util.Iterator<PreviewEntry> it = previewById.values().iterator();
+                PreviewEntry rm = it.next();
+                it.remove();
+                previewTotalBytes = Math.max(0, previewTotalBytes - rm.mcp1().length);
+            }
+            int id = nextPreviewId;
+            if (id == ComponentInternBridge.PREVIEW_META_ID_MAX) {
+                previewIdsExhausted = true;
+            } else {
+                nextPreviewId = id + 1;
+            }
+            byte[] copy = validated == mcp1 ? mcp1.clone() : validated;
+            previewById.put(Integer.valueOf(id), new PreviewEntry(id, ownerSlot, hash, copy));
+            previewTotalBytes += copy.length;
+            previewNewThisFrame++;
+            return id;
+        }
     }
 
     /** Records a live {@link BundleContents#getSelectedItemIndex()} (transient, omitted from CODEC). */
@@ -260,6 +480,7 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
             case HostQueryCodec.OP_ITEM_TEXT_FOR -> handleItemTextFor(in, out);
             case HostQueryCodec.OP_MENU_ITEM_META -> handleMenuItemMeta(in, out);
             case HostQueryCodec.OP_COMPONENT_INTERN_CLIENT -> handleComponentInternClient(in, out);
+            case HostQueryCodec.OP_COMPONENT_PREVIEW_CLIENT -> handleComponentPreviewClient(in, out);
             case HostQueryCodec.OP_COMPONENT_MERGE -> handleComponentMerge(in, out);
             case HostQueryCodec.OP_PLAYER_SLOT_CONTAINER_EXTRACT -> handlePlayerSlotContainerExtract(in, out);
             case HostQueryCodec.OP_TOOLTIP_CONTEXT,
@@ -940,34 +1161,13 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
     }
 
     int internClientPatch(byte[] mcp1) {
-        if (mcp1 == null
-            || mcp1.length < ComponentInternBridge.PATCH_HEADER_BYTES
-            || mcp1.length > HostQueryCodec.CLIENT_INTERN_MAX_BYTES
-            || !ComponentInternBridge.isValidCanonicalPatch(mcp1, 0, mcp1.length)) {
-            return ComponentInternBridge.META_ID_INVALID;
-        }
-        if (Arrays.equals(mcp1, ComponentInternBridge.emptyPatchBytes())) {
+        if (mcp1 != null && mcp1.length == ComponentInternBridge.PATCH_HEADER_BYTES
+            && Arrays.equals(mcp1, ComponentInternBridge.emptyPatchBytes())) {
             return ComponentInternBridge.META_ID_EMPTY;
         }
-        DataComponentPatch patch = serializer.decodePatch(mcp1);
-        if (patch == null) {
+        byte[] toIntern = validateAndRedactClientPatch(mcp1, HostQueryCodec.CLIENT_INTERN_MAX_BYTES);
+        if (toIntern == null) {
             return ComponentInternBridge.META_ID_INVALID;
-        }
-        HolderLookup.Provider regs = registries.get();
-        if (!checkContainerDepth(patch, regs, HostQueryCodec.MAX_CONTAINER_DEPTH, HostQueryCodec.MAX_CONTAINER_TOTAL_ITEMS)) {
-            return ComponentInternBridge.META_ID_INVALID;
-        }
-        byte[] toIntern = mcp1;
-        DataComponentPatch redacted = redactLootSeeds(patch, regs);
-        if (redacted != patch) {
-            try {
-                toIntern = serializer.encodePatch(redacted);
-            } catch (IllegalArgumentException ex) {
-                return ComponentInternBridge.META_ID_INVALID;
-            }
-            if (toIntern == null || toIntern.length > HostQueryCodec.CLIENT_INTERN_MAX_BYTES) {
-                return ComponentInternBridge.META_ID_INVALID;
-            }
         }
         return runtime.componentBridge().internCanonical(toIntern);
     }

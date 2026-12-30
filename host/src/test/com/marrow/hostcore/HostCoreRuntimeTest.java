@@ -23532,6 +23532,10 @@ public final class HostCoreRuntimeTest {
         checkEq(980, ServerPolicyCodec.SYNC_OP_DIMENSION_SUN_ANGLE, "i4057: SYNC_OP_DIMENSION_SUN_ANGLE == 980");
         checkEq(461, ClientVfxCodec.SYNC_OP_RETARGET_BREAKING_OVERLAY, "i4055: SYNC_OP_RETARGET_BREAKING_OVERLAY == 461");
         check(ClientVfxCodec.isClientSyncOp(461) && !ClientVfxCodec.isCommonSyncOp(461), "i4055: client-only 461");
+        checkEq(64, HostQueryCodec.OP_COMPONENT_PREVIEW_CLIENT, "i4063: OP_COMPONENT_PREVIEW_CLIENT == 64");
+        check(VersionPolicy.checkClotCompat("prev-1052.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xDD0286F063016FE4L, 0L, 5141, "0.3.26"),
+            HostAbi.MC_26_4_1, true).ok(), "i4063: prior 1052-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1051.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x85913A0012CC2CEEL, 0L, 5141, "0.3.26"),
             HostAbi.MC_26_4_1, true).ok(), "i4062: prior 1051-op SDK_SCHEMA_HASH stays compatible");

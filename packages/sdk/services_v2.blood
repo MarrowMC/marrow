@@ -2088,6 +2088,19 @@ pub shareable service Ui {
     /// Returned entries stay pinned against LRU eviction until world unload or disconnect.
     /// Denied on `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`.
     fn component_intern_client(mcp1: [u8]) -> u32
+    /// Validates and stores a canonical `MCP1` component patch (up to `CLIENT_COMPONENT_PREVIEW_MAX_BYTES`,
+    /// `1 MiB`, matching `WorldRead.component_export`, nesting depth `<= ITEM_MAX_CONTAINER_DEPTH`) in a
+    /// separate, short-lived, client-only LRU preview cache for UI item-icon and tooltip rendering.
+    ///
+    /// Strips any `minecraft:container_loot` `seed` field, deduplicates identical payloads per owning mod
+    /// slot, and enforces bounded quotas (`16` entries / `8 MiB` total, `8` entries / `4 MiB` per slot,
+    /// `16` new entries per frame). Returned handles lie in `[META_ID_PREVIEW_MIN..=META_ID_PREVIEW_MAX]`
+    /// (`0x7F00_0000..=0x7FFF_FFFF`), are never placed in the persistent `ComponentInternBridge`, cannot
+    /// be used to mint or mutate server items, and expire on screen/menu close, world change, disconnect,
+    /// mod-slot unload, and shutdown (without reusing expired IDs). Returns `META_ID_EMPTY` (`0`) for the
+    /// 12-byte empty patch or `META_ID_INVALID` (`0xFFFF_FFFF`) on failure. Denied on `.Server` hooks and
+    /// dedicated servers with `SVC_ERR_DENIED`.
+    fn component_preview_client(mcp1: [u8]) -> u32
     /// Queues a 3D entity model preview inside logical GUI rectangle `r`, clipped to the active
     /// `Ui.push_clip` rectangle and drawn above `ui48` panels (bounded to `UI_ENTITY_MAX_PER_FRAME` = `32`).
     ///

@@ -21,6 +21,38 @@ pub const MENU_SLOT_CARRIED: u32 = 0xFFFF_FFFEu32
 pub const COMPONENT_MAX_PATCH_BYTES: u64 = 1_048_576u64
 /// Maximum canonical `MCP1` patch byte length accepted by `Ui.component_intern_client` (`256 KiB`).
 pub const CLIENT_COMPONENT_INTERN_MAX_BYTES: u64 = 262_144u64
+/// Maximum canonical `MCP1` patch byte length accepted by `Ui.component_preview_client` (`1 MiB`, matching `COMPONENT_MAX_PATCH_BYTES`).
+pub const CLIENT_COMPONENT_PREVIEW_MAX_BYTES: u64 = 1_048_576u64
+/// Maximum live entries retained in the ephemeral client-only `Ui.component_preview_client` LRU cache.
+pub const CLIENT_COMPONENT_PREVIEW_MAX_ENTRIES: u64 = 16u64
+/// Maximum total canonical `MCP1` bytes retained in the ephemeral client-only preview cache (`8 MiB`).
+pub const CLIENT_COMPONENT_PREVIEW_MAX_TOTAL_BYTES: u64 = 8_388_608u64
+/// Maximum live preview entries retained per owning mod slot.
+pub const CLIENT_COMPONENT_PREVIEW_MAX_ENTRIES_PER_SLOT: u64 = 8u64
+/// Maximum total canonical `MCP1` preview bytes retained per owning mod slot (`4 MiB`).
+pub const CLIENT_COMPONENT_PREVIEW_MAX_BYTES_PER_SLOT: u64 = 4_194_304u64
+/// Maximum newly allocated (non-deduplicated) client preview entries accepted per client frame.
+pub const CLIENT_COMPONENT_PREVIEW_MAX_NEW_PER_FRAME: u32 = 16u32
+/// Lowest ephemeral client-only preview `meta_id` (`0x7F00_0000`, disjoint from persistent JVM and Blood ranges).
+pub const META_ID_PREVIEW_MIN: u32 = 0x7F00_0000u32
+/// Highest ephemeral client-only preview `meta_id` (`0x7FFF_FFFF`).
+pub const META_ID_PREVIEW_MAX: u32 = 0x7FFF_FFFFu32
+
+/// Returns `true` when `meta_id` lies in the ephemeral client-only preview range `[0x7F00_0000..=0x7FFF_FFFF]`.
+@budget(max_heap_allocs: 0)
+pub fn is_preview_meta_id(meta_id: u32) -> bool {
+    meta_id >= META_ID_PREVIEW_MIN && meta_id <= META_ID_PREVIEW_MAX
+}
+
+/// One ephemeral client-only `MCP1` preview entry stored in `SimItemCompState` (never in `SimState.interned_components`).
+pub struct SimPreviewEntry {
+    /// Monotonic preview handle in `[META_ID_PREVIEW_MIN..=META_ID_PREVIEW_MAX]`.
+    pub id: u32
+    /// Owning mod slot.
+    pub slot: u32
+    /// Canonical `MCP1` patch bytes.
+    pub mcp1: Vec<u8>
+}
 /// Maximum container/bundle nesting depth accepted for `MCP1` export, client intern, merge, and child-slot interning (`8`).
 pub const ITEM_MAX_CONTAINER_DEPTH: u32 = 8u32
 /// Maximum total nested item stacks visited during `MCP1` container-depth validation (`1024`).
@@ -1515,6 +1547,18 @@ pub struct SimItemCompState {
     pub consume_budget_tick: u64
     /// Calls consumed during `consume_budget_tick`.
     pub consume_budget_used: u32
+    /// Separate ephemeral client-only `MCP1` preview LRU cache (oldest at index 0, never in `interned_components`).
+    pub previews: Vec<SimPreviewEntry> = []
+    /// Next monotonic preview handle in `[META_ID_PREVIEW_MIN..=META_ID_PREVIEW_MAX]`.
+    pub next_preview_id: u32 = 0x7F00_0000u32
+    /// `true` once `META_ID_PREVIEW_MAX` has been allocated.
+    pub preview_ids_exhausted: bool = false
+    /// Total canonical `MCP1` bytes currently stored in `previews`.
+    pub preview_total_bytes: u64 = 0u64
+    /// Last frame observed by the simulated per-frame preview rate limit.
+    pub preview_frame: u64 = 0u64
+    /// New (non-deduplicated) previews created during `preview_frame`.
+    pub preview_frame_used: u32 = 0u32
 }
 
 /// Returns an empty `SimItemCompState`.
@@ -1700,7 +1744,7 @@ priv fn sim_alloc_meta_id(mut st: SimState) -> u32 {
     let tries: u32 = 0u32
     while tries < 65536u32 {
         let id: u32 = st.item_comp.next_meta_id
-        if id == 0u32 || id >= 0x7FFF_FFFFu32 {
+        if id == 0u32 || id >= 0x7EFF_FFFFu32 {
             st.item_comp.next_meta_id = 1u32
         } else {
             st.item_comp.next_meta_id = id + 1u32
@@ -2375,4 +2419,137 @@ pub fn sim_player_consume_stack_locked(
         remainder: rem
     })
     .Some(rem)
+}
+
+/// Inserts or deduplicates an ephemeral client-only `MCP1` preview in `SimState` (never touching `interned_components`).
+pub fn sim_component_preview_client_locked(mut st: SimState, slot: u32, mcp1: [u8]) -> u32 {
+    if slot >= 1024u32 || !sim_mcp1_is_valid(mcp1, CLIENT_COMPONENT_PREVIEW_MAX_BYTES) {
+        return META_ID_INVALID
+    }
+    if mcp1.len() == SIM_MCP1_HDR && wire.get_u32_le(mcp1, 8u64) == 0u32 {
+        return META_ID_EMPTY
+    }
+    if !sim_mcp1_payloads_valid(mcp1) {
+        return META_ID_INVALID
+    }
+    // Dedup per owning slot (moves hit to MRU tail without consuming frame budget or extra bytes).
+    let i: u64 = 0u64
+    while i < st.item_comp.previews.len() {
+        if st.item_comp.previews[i].slot == slot && std.bytes.eq(st.item_comp.previews[i].mcp1.view_of(), mcp1) {
+            let hit_id: u32 = st.item_comp.previews[i].id
+            if i + 1u64 < st.item_comp.previews.len() {
+                let moved: Option<SimPreviewEntry> = try { .Some(st.item_comp.previews.remove(i)?) } catch { _ => .None }
+                if moved is .Some(me) {
+                    st.item_comp.previews.push(move me)
+                }
+            }
+            return hit_id
+        }
+        i += 1u64
+    }
+    if st.item_comp.preview_frame != st.frame {
+        st.item_comp.preview_frame = st.frame
+        st.item_comp.preview_frame_used = 0u32
+    }
+    if st.item_comp.preview_frame_used >= CLIENT_COMPONENT_PREVIEW_MAX_NEW_PER_FRAME {
+        return META_ID_INVALID
+    }
+    if st.item_comp.preview_ids_exhausted {
+        return META_ID_INVALID
+    }
+    let add_len: u64 = mcp1.len()
+    // Evict LRU entries owned by `slot` until within per-slot quota.
+    while true {
+        let sc: u64 = 0u64
+        let sb: u64 = 0u64
+        let first_idx: Option<u64> = .None
+        let j: u64 = 0u64
+        while j < st.item_comp.previews.len() {
+            if st.item_comp.previews[j].slot == slot {
+                if first_idx is .None { first_idx = .Some(j) }
+                sc += 1u64
+                sb += st.item_comp.previews[j].mcp1.len()
+            }
+            j += 1u64
+        }
+        if sc < CLIENT_COMPONENT_PREVIEW_MAX_ENTRIES_PER_SLOT && sb + add_len <= CLIENT_COMPONENT_PREVIEW_MAX_BYTES_PER_SLOT {
+            break
+        }
+        let .Some(fi) = first_idx else { break }
+        let rm: Option<SimPreviewEntry> = try { .Some(st.item_comp.previews.remove(fi)?) } catch { _ => .None }
+        if rm is .Some(re) {
+            st.item_comp.preview_total_bytes = std.u64.saturating_sub(st.item_comp.preview_total_bytes, re.mcp1.len())
+        } else {
+            break
+        }
+    }
+    // Evict global LRU entries until within global quota.
+    while st.item_comp.previews.len() >= CLIENT_COMPONENT_PREVIEW_MAX_ENTRIES
+        || st.item_comp.preview_total_bytes + add_len > CLIENT_COMPONENT_PREVIEW_MAX_TOTAL_BYTES
+    {
+        if st.item_comp.previews.len() == 0u64 { break }
+        let rm: Option<SimPreviewEntry> = try { .Some(st.item_comp.previews.remove(0u64)?) } catch { _ => .None }
+        if rm is .Some(re) {
+            st.item_comp.preview_total_bytes = std.u64.saturating_sub(st.item_comp.preview_total_bytes, re.mcp1.len())
+        } else {
+            break
+        }
+    }
+    let id: u32 = st.item_comp.next_preview_id
+    if id == META_ID_PREVIEW_MAX {
+        st.item_comp.preview_ids_exhausted = true
+    } else {
+        st.item_comp.next_preview_id = id + 1u32
+    }
+    st.item_comp.previews.push(SimPreviewEntry { id, slot, mcp1: copy_slice_to_vec(mcp1) })
+    st.item_comp.preview_total_bytes += add_len
+    st.item_comp.preview_frame_used += 1u32
+    id
+}
+
+/// Clears all ephemeral client-only `MCP1` previews on `SimHost` (simulating menu close or world change)
+/// without resetting the monotonic preview ID counter so stale handles never alias new previews.
+pub fn sim_clear_component_previews(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.item_comp.previews.clear()
+        st.item_comp.preview_total_bytes = 0u64
+    })
+}
+
+/// Clears ephemeral client-only `MCP1` previews owned by `slot` on `SimHost`.
+pub fn sim_clear_component_previews_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, slot: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.item_comp.previews.len() {
+            if st.item_comp.previews[i].slot == slot {
+                let rm: Option<SimPreviewEntry> = try { .Some(st.item_comp.previews.remove(i)?) } catch { _ => .None }
+                if rm is .Some(re) {
+                    st.item_comp.preview_total_bytes = std.u64.saturating_sub(st.item_comp.preview_total_bytes, re.mcp1.len())
+                }
+            } else {
+                i += 1u64
+            }
+        }
+    })
+}
+
+/// Returns a copy of the cached canonical `MCP1` bytes for an active `SimHost` preview handle, or `.None`.
+pub fn sim_component_preview_lookup(s: std.sync.Shared<std.sync.Mutex<SimState>>, meta_id: u32) -> Option<Vec<u8>> {
+    std.sync.Shared.with_mutex<SimState, Option<Vec<u8>>>(s, |mut st: SimState| -> Option<Vec<u8>> {
+        let i: u64 = 0u64
+        while i < st.item_comp.previews.len() {
+            if st.item_comp.previews[i].id == meta_id {
+                return .Some(st.item_comp.previews[i].mcp1.clone())
+            }
+            i += 1u64
+        }
+        .None
+    })
+}
+
+/// Returns the total retained canonical `MCP1` bytes in `SimHost`'s ephemeral client preview cache.
+pub fn sim_component_preview_bytes(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.item_comp.preview_total_bytes
+    })
 }

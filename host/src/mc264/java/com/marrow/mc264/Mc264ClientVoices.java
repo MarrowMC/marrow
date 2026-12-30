@@ -457,6 +457,7 @@ public final class Mc264ClientVoices {
             Mc264WorldOps.clearKeepBreakProgressForSlot(slot);
             Mc264ClientBlockCollider.clearSlot(slot);
             Mc264DeathScreen.clearSlot(slot);
+            if (ad != null) ad.clearClientPreviewSlot(slot);
             out[0] = 1;
             return 1;
         }

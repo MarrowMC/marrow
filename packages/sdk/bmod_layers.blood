@@ -4372,6 +4372,15 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_u32_or(ctx, abi_vtable.SVC_UI, OP_UI_COMPONENT_INTERN_CLIENT, mcp1, META_ID_INVALID)
     }
+    fn component_preview_client(mcp1: [u8]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_UI)
+            || mcp1.len() < 12u64
+            || mcp1.len() > CLIENT_COMPONENT_PREVIEW_MAX_BYTES
+        {
+            return META_ID_INVALID
+        }
+        bmod_call_u32_or(ctx, abi_vtable.SVC_UI, OP_UI_COMPONENT_PREVIEW_CLIENT, mcp1, META_ID_INVALID)
+    }
     fn entity(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
         let id_b: [u8] = id

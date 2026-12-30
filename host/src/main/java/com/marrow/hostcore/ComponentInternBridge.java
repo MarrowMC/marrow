@@ -36,8 +36,12 @@ public final class ComponentInternBridge {
 
     /** Lowest JVM-originated {@code meta_id} ({@code 1}). */
     public static final int JVM_META_ID_MIN = 1;
-    /** Highest JVM-originated {@code meta_id} ({@code 0x7FFFFFFF}). */
-    public static final int JVM_META_ID_MAX = 0x7FFFFFFF;
+    /** Highest persistent JVM-originated {@code meta_id} ({@code 0x7EFFFFFF}; {@code 0x7F000000..0x7FFFFFFF} is reserved for ephemeral client-only previews). */
+    public static final int JVM_META_ID_MAX = 0x7EFF_FFFF;
+    /** Lowest ephemeral client-only preview {@code meta_id} ({@code 0x7F000000}, never stored in this bridge). */
+    public static final int PREVIEW_META_ID_MIN = 0x7F00_0000;
+    /** Highest ephemeral client-only preview {@code meta_id} ({@code 0x7FFFFFFF}, never stored in this bridge). */
+    public static final int PREVIEW_META_ID_MAX = 0x7FFF_FFFF;
     /** Lowest Blood-originated {@code meta_id} ({@code 0x80000000}). */
     public static final int BLOOD_META_ID_MIN = 0x80000000;
     /** Highest Blood-originated {@code meta_id} ({@code 0xFFFFFFFE}). */
@@ -1645,9 +1649,14 @@ public final class ComponentInternBridge {
         }
     }
 
-    /** Returns {@code true} when {@code metaId} lies in the JVM-originated range {@code [1 .. 0x7FFFFFFF]}. */
+    /** Returns {@code true} when {@code metaId} lies in the persistent JVM-originated range {@code [1 .. 0x7EFFFFFF]}. */
     public static boolean isJvmMetaId(int metaId) {
-        return metaId >= JVM_META_ID_MIN;
+        return metaId >= JVM_META_ID_MIN && metaId <= JVM_META_ID_MAX;
+    }
+
+    /** Returns {@code true} when {@code metaId} lies in the ephemeral client-only preview range {@code [0x7F000000 .. 0x7FFFFFFF]}. */
+    public static boolean isPreviewMetaId(int metaId) {
+        return metaId >= PREVIEW_META_ID_MIN;
     }
 
     /** Returns {@code true} when {@code metaId} lies in the Blood-originated range {@code [0x80000000 .. 0xFFFFFFFE]}. */

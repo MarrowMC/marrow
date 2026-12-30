@@ -21,6 +21,18 @@ public final class HostQueryCodec {
     public static final int MAX_BUFFER_BYTES = 16 * 1024 * 1024;
     /** Maximum canonical {@code MCP1} byte length accepted by {@link #OP_COMPONENT_INTERN_CLIENT} ({@code 256 KiB}). */
     public static final int CLIENT_INTERN_MAX_BYTES = 262_144;
+    /** Maximum canonical {@code MCP1} byte length accepted by {@link #OP_COMPONENT_PREVIEW_CLIENT} ({@code 1 MiB}). */
+    public static final int CLIENT_PREVIEW_MAX_BYTES = ComponentInternBridge.MAX_PATCH_BYTES;
+    /** Maximum live entries in the ephemeral client-only preview LRU cache. */
+    public static final int CLIENT_PREVIEW_MAX_ENTRIES = 16;
+    /** Maximum total canonical {@code MCP1} bytes in the ephemeral client-only preview cache ({@code 8 MiB}). */
+    public static final int CLIENT_PREVIEW_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+    /** Maximum live preview entries per owning mod slot. */
+    public static final int CLIENT_PREVIEW_MAX_ENTRIES_PER_SLOT = 8;
+    /** Maximum total preview bytes per owning mod slot ({@code 4 MiB}). */
+    public static final int CLIENT_PREVIEW_MAX_BYTES_PER_SLOT = 4 * 1024 * 1024;
+    /** Maximum newly allocated (non-deduplicated) client preview entries per client frame. */
+    public static final int CLIENT_PREVIEW_MAX_NEW_PER_FRAME = 16;
     /** Maximum container/bundle nesting depth accepted for export, client intern, merge, and child-slot interning. */
     public static final int MAX_CONTAINER_DEPTH = 8;
     /** Maximum total nested item stacks visited during container-depth validation. */
@@ -228,6 +240,8 @@ public final class HostQueryCodec {
     public static final int NUMBER_FORMAT_SYMBOLS_REPLY_BYTES = 16;
     /** Client: read active block-breaking overlays from {@code ClientLevel.destructionProgress()}. */
     public static final int OP_BREAKING_OVERLAYS = 63;
+    /** Ephemeral client-only {@code MCP1} preview intern ({@code slot:u32} + canonical {@code MCP1} up to 1 MiB -> {@code meta_id:u32}). */
+    public static final int OP_COMPONENT_PREVIEW_CLIENT = 64;
     /** Request byte size for {@link #OP_BREAKING_OVERLAYS}: {@code max_entries: u32} LE. */
     public static final int BREAKING_OVERLAYS_REQ_BYTES = 4;
     /** Reply header byte size for {@link #OP_BREAKING_OVERLAYS}: {@code total: u32, written: u32} LE. */

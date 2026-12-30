@@ -2697,7 +2697,9 @@ public final class EventAndComponentTest {
 
         // Boundary checks for JVM vs Blood meta_id ranges.
         check(!ComponentInternBridge.isJvmMetaId(0) && !ComponentInternBridge.isBloodMetaId(0), "0 neither JVM nor Blood");
-        check(ComponentInternBridge.isJvmMetaId(1) && ComponentInternBridge.isJvmMetaId(0x7FFFFFFF), "JVM range ends");
+        check(ComponentInternBridge.isJvmMetaId(1) && ComponentInternBridge.isJvmMetaId(0x7EFF_FFFF), "JVM range ends");
+        check(!ComponentInternBridge.isJvmMetaId(0x7F00_0000) && !ComponentInternBridge.isJvmMetaId(0x7FFF_FFFF), "preview range disjoint from JVM");
+        check(ComponentInternBridge.isPreviewMetaId(0x7F00_0000) && ComponentInternBridge.isPreviewMetaId(0x7FFF_FFFF) && !ComponentInternBridge.isPreviewMetaId(0x7EFF_FFFF) && !ComponentInternBridge.isPreviewMetaId(0x8000_0000), "preview range ends");
         check(!ComponentInternBridge.isJvmMetaId(0x80000000), "0x80000000 not JVM");
         check(ComponentInternBridge.isBloodMetaId(0x80000000) && ComponentInternBridge.isBloodMetaId(0xFFFFFFFE), "Blood range ends");
         check(!ComponentInternBridge.isBloodMetaId(0xFFFFFFFF), "0xFFFFFFFF not Blood");

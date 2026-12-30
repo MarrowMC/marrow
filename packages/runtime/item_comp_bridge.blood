@@ -44,6 +44,8 @@ pub const HQ_COMPONENT_MERGE: u32 = 12u32
 pub const HQ_PLAYER_SLOT_CONTAINER_EXTRACT: u32 = 13u32
 /// Synchronous host-query opcode: import a Blood-range `(meta_id, MCP1)` entry immediately.
 pub const HQ_COMPONENT_INTERN_BLOOD: u32 = 38u32
+/// Synchronous host-query opcode: ephemeral client-only `MCP1` preview (up to 1 MiB, `slot:u32` + `MCP1`).
+pub const HQ_COMPONENT_PREVIEW_CLIENT: u32 = 64u32
 
 priv const RT_COMP_DELTA_DRAIN_MAX: u32 = 16384u32
 priv const RT_COMP_DELTA_MAX_FRAME: u64 = component.DELTA_HEADER_BYTES + component.DELTA_MAX_PAYLOAD_BYTES
@@ -996,6 +998,7 @@ priv fn svc_wr_item_comp(
 
 priv fn svc_ui_item_comp(
     bh: u64,
+    mod_slot: u32,
     op: u32,
     in_bytes: [u8],
     out_ptr: u64,
@@ -1056,6 +1059,45 @@ priv fn svc_ui_item_comp(
             .None => marrow.META_ID_INVALID,
         }
         b_sl1[0u64].item_comp = .Some(move bx)
+        rt_box_put<HostBridge>(bh, move b_bx1)
+        return svc_reply_u32(out_ptr, out_cap, id)
+    }
+    if op == marrow.OP_UI_COMPONENT_PREVIEW_CLIENT {
+        if out_cap < 4u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if mod_slot >= MAX_MOD_SLOTS { return abi_vtable.SVC_ERR_BAD_ARG }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let denied: bool = b_sl[0u64].is_server_hook || svc_recipes_is_dedicated_server(b_sl[0u64])
+        let is_offline: bool = b_sl[0u64].frame_addr == 0u64
+        rt_box_put<HostBridge>(bh, move b_bx)
+        if denied {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if in_bytes.len() < component.PATCH_HEADER_BYTES
+            || in_bytes.len() > marrow.CLIENT_COMPONENT_PREVIEW_MAX_BYTES
+            || !component.is_valid_canonical_patch(in_bytes)
+        {
+            return svc_reply_u32(out_ptr, out_cap, marrow.META_ID_INVALID)
+        }
+        if component.is_empty_canonical_patch(in_bytes) {
+            return svc_reply_u32(out_ptr, out_cap, marrow.META_ID_EMPTY)
+        }
+        if sys.SysC.msys_host_query_get_fn() != 0u64 {
+            let req: Vec<u8> = Vec.filled<u8>(4u64 + in_bytes.len(), 0u8)
+            let rv: [u8] = req.view_of_mut()
+            wire.put_u32_le(mut rv, 0u64, mod_slot)
+            let _: u64 = std.slice.copy_bytes(mut rv[4u64..(4u64 + in_bytes.len())], in_bytes)
+            let resp: [u8; 4] = [0u8; 4]
+            let rc: i64 = sys.SysC.msys_host_query_call(HQ_COMPONENT_PREVIEW_CLIENT, req.view_of(), mut resp)
+            let id: u32 = if rc == 4i64 { wire.get_u32_le(resp, 0u64) } else { marrow.META_ID_INVALID }
+            return svc_reply_u32(out_ptr, out_cap, id)
+        }
+        if !is_offline {
+            return svc_reply_u32(out_ptr, out_cap, marrow.META_ID_INVALID)
+        }
+        let b_bx1: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl1: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx1)
+        let id: u32 = marrow.sim_component_preview_client_locked(mut b_sl1[0u64].sim, mod_slot, in_bytes)
         rt_box_put<HostBridge>(bh, move b_bx1)
         return svc_reply_u32(out_ptr, out_cap, id)
     }

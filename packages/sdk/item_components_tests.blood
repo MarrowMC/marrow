@@ -673,3 +673,53 @@ test "issue_2471_nested_container_export_and_fresh_intern_round_trip" {
         assert slots[0u64].item_hash == gold_h && slots[0u64].count == 9u32
     }
 }
+
+test "issue_4063_sim_component_preview_client_bounds_and_isolation" {
+    assert OP_UI_COMPONENT_PREVIEW_CLIENT == 0x05B8u32
+    assert is_preview_meta_id(0x7F00_0000u32) && is_preview_meta_id(0x7FFF_FFFFu32)
+    assert !is_preview_meta_id(0x7EFF_FFFFu32) && !is_preview_meta_id(0x8000_0000u32)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+
+    // 12 + 16 + 21 = 49 header bytes -> payload 262_096 gives exact 262_145 B; 1_048_527 gives exact 1_048_576 B.
+    let pl1: Vec<u8> = Vec.filled<u8>(262_096u64, 'a')
+    let p_262145: Vec<u8> = ic_make_single_mcp1("minecraft:custom_name", pl1.view_of())
+    assert p_262145.len() == 262_145u64
+    let pl2: Vec<u8> = Vec.filled<u8>(1_048_527u64, 'b')
+    let p_1m: Vec<u8> = ic_make_single_mcp1("minecraft:custom_name", pl2.view_of())
+    assert p_1m.len() == 1_048_576u64
+    let pl3: Vec<u8> = Vec.filled<u8>(1_048_528u64, 'c')
+    let p_over: Vec<u8> = ic_make_single_mcp1("minecraft:custom_name", pl3.view_of())
+    assert p_over.len() == 1_048_577u64
+
+    provide { SimHost(s) } {
+        assert Ui.component_preview_client(empty_mcp1_patch()) == META_ID_EMPTY
+        assert Ui.component_preview_client([1u8, 2u8, 3u8]) == META_ID_INVALID
+        assert Ui.component_intern_client(p_262145.view_of()) == META_ID_INVALID
+
+        sim_set_active_mod_slot(s, 1u16)
+        let id1: u32 = Ui.component_preview_client(p_262145.view_of())
+        assert is_preview_meta_id(id1)
+        assert sim_component_preview_bytes(s) == 262_145u64
+        // Dedup returns same ID without increasing retained bytes.
+        assert Ui.component_preview_client(p_262145.view_of()) == id1
+        assert sim_component_preview_bytes(s) == 262_145u64
+        // Exact 1 MiB accepted; 1 MiB + 1 rejected.
+        sim_set_active_mod_slot(s, 2u16)
+        let id2: u32 = Ui.component_preview_client(p_1m.view_of())
+        assert is_preview_meta_id(id2) && id2 > id1
+        assert Ui.component_preview_client(p_over.view_of()) == META_ID_INVALID
+        // Preview ID is NOT in persistent interned_components (cannot be merged/minted on server).
+        assert WorldWrite.component_merge(id1, empty_mcp1_patch()) == META_ID_INVALID
+        // Slot clear isolates slot 1 vs slot 2.
+        sim_clear_component_previews_slot(s, 1u32)
+        assert sim_component_preview_lookup(s, id1) is .None
+        assert sim_component_preview_lookup(s, id2) is .Some(_)
+        // Full clear expires all and never reuses expired IDs.
+        sim_clear_component_previews(s)
+        assert sim_component_preview_bytes(s) == 0u64
+        let id3: u32 = Ui.component_preview_client(p_262145.view_of())
+        assert id3 > id2
+    }
+}

@@ -737,7 +737,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 1052u32
+        assert total_ops == 1053u32
         let adm_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_ADMIN)
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_START) == adm_bit
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_STATUS) == adm_bit
@@ -988,7 +988,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_UI, marrow.OP_UI_SCOREBOARD_PAGE) == ui_bit
         assert required_cap_for_op(abi_vtable.SVC_UI, marrow.OP_UI_NUMBER_FORMAT_SYMBOLS) == ui_bit
         assert required_cap_for_op(abi_vtable.SVC_UI, marrow.OP_UI_BLOCK_SCENE_CAMERA) == ui_bit
-        assert required_cap_for_op(abi_vtable.SVC_UI, 0x05B8u32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_UI, marrow.OP_UI_COMPONENT_PREVIEW_CLIENT) == ui_bit
+        assert required_cap_for_op(abi_vtable.SVC_UI, 0x05B9u32) == 0u64
         assert required_cap_for_op(abi_vtable.SVC_CACHE, marrow.OP_CACHE_DISCARD) == abi_vtable.SVC_BIT_CACHE
         assert required_cap_for_op(abi_vtable.SVC_CACHE, 0x100Au32) == 0u64
         assert required_cap_for_op(abi_vtable.SVC_NET, marrow.OP_NET_PEEK) == abi_vtable.SVC_BIT_NET
