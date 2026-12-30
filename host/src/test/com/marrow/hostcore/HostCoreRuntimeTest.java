@@ -155,6 +155,7 @@ public final class HostCoreRuntimeTest {
             testIssue3214BatchedMcntItemAppend(tmp);
             testIssue3965NativeStatusMarker(tmp);
             testIssue3981AccelStatusMarker(tmp);
+            testIssue4062CommandSuggestDispatchAndReplyScope(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -23531,6 +23532,9 @@ public final class HostCoreRuntimeTest {
         checkEq(980, ServerPolicyCodec.SYNC_OP_DIMENSION_SUN_ANGLE, "i4057: SYNC_OP_DIMENSION_SUN_ANGLE == 980");
         checkEq(461, ClientVfxCodec.SYNC_OP_RETARGET_BREAKING_OVERLAY, "i4055: SYNC_OP_RETARGET_BREAKING_OVERLAY == 461");
         check(ClientVfxCodec.isClientSyncOp(461) && !ClientVfxCodec.isCommonSyncOp(461), "i4055: client-only 461");
+        check(VersionPolicy.checkClotCompat("prev-1051.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x85913A0012CC2CEEL, 0L, 5141, "0.3.26"),
+            HostAbi.MC_26_4_1, true).ok(), "i4062: prior 1051-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1050.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xB1AEAD6A51E4DD39L, 0L, 5141, "0.3.26"),
             HostAbi.MC_26_4_1, true).ok(), "i4060: prior 1050-op SDK_SCHEMA_HASH stays compatible");
@@ -25772,6 +25776,72 @@ public final class HostCoreRuntimeTest {
             if (prevVessel == null) System.clearProperty("marrow.vessel.enabled");
             else System.setProperty("marrow.vessel.enabled", prevVessel);
             PerfAccelConfig.resetFromSystemProperties();
+        }
+    }
+
+    private static void testIssue4062CommandSuggestDispatchAndReplyScope(Path tmp) {
+        checkEq(46, HostCoreRuntime.EXT_HOOK_ID_COMMAND_SUGGEST, "i4062: ext hook id == 46");
+        checkEq(0x4753_434D, HostCoreRuntime.COMMAND_SUGGEST_MAGIC, "i4062: MCSG magic");
+        checkEq(809, CommandSuggestions.SYNC_OP_CMD_SUGGEST_REPLY, "i4062: sync op 809");
+        check(CommandSuggestions.isSuggestSyncOp(809), "i4062: isSuggestSyncOp(809)");
+
+        // 1. Scoped reply outside beginReplyScope is rejected and never pollutes persistent cache.
+        CommandSuggestions cs = new CommandSuggestions();
+        byte[] out1 = new byte[1];
+        byte[] replyBytes = "sphere_129\n".getBytes(StandardCharsets.UTF_8);
+        checkEq(1, cs.handleSyncCall(true, false, pid -> true,
+            CommandSuggestions.SYNC_OP_CMD_SUGGEST_REPLY, replyBytes, replyBytes.length, out1, 1), "i4062: rc outside");
+        checkEq(0, out1[0], "i4062: rejected outside reply scope");
+
+        cs.beginReplyScope();
+        checkEq(1, cs.handleSyncCall(false, true, pid -> true,
+            CommandSuggestions.SYNC_OP_CMD_SUGGEST_REPLY, replyBytes, replyBytes.length, out1, 1), "i4062: rc client");
+        checkEq(0, out1[0], "i4062: rejected without server access");
+        checkEq(1, cs.handleSyncCall(true, false, pid -> true,
+            CommandSuggestions.SYNC_OP_CMD_SUGGEST_REPLY, replyBytes, replyBytes.length, out1, 1), "i4062: rc inside");
+        checkEq(1, out1[0], "i4062: accepted inside reply scope");
+        java.util.List<String> got = cs.endReplyScope();
+        check(got != null && got.equals(java.util.List.of("sphere_129")), "i4062: reply words");
+        check(cs.resolve(CommandTreeCodec.SIDE_SERVER, "dyson", "dyson", "dyson", "sphere", 7) == null,
+            "i4062: persistent cache untouched");
+
+        // Empty reply produces List.of() (distinct from null when no reply submitted).
+        cs.beginReplyScope();
+        checkEq(1, cs.handleSyncCall(true, false, pid -> true,
+            CommandSuggestions.SYNC_OP_CMD_SUGGEST_REPLY, new byte[0], 0, out1, 1), "i4062: empty rc");
+        checkEq(1, out1[0], "i4062: empty accepted");
+        java.util.List<String> emptyGot = cs.endReplyScope();
+        check(emptyGot != null && emptyGot.isEmpty(), "i4062: empty reply is non-null empty list");
+
+        // 129 words rejected.
+        StringBuilder sb129 = new StringBuilder();
+        for (int i = 0; i < 129; i++) sb129.append("s").append(i).append('\n');
+        byte[] b129 = sb129.toString().getBytes(StandardCharsets.UTF_8);
+        cs.beginReplyScope();
+        checkEq(1, cs.handleSyncCall(true, false, pid -> true,
+            CommandSuggestions.SYNC_OP_CMD_SUGGEST_REPLY, b129, b129.length, out1, 1), "i4062: 129 rc");
+        checkEq(0, out1[0], "i4062: 129 words rejected");
+        check(cs.endReplyScope() == null, "i4062: rejected reply leaves null");
+
+        // 2. Per-player and global rate limits.
+        long t0 = 10_000_000_000L;
+        for (int i = 0; i < CommandSuggestions.MAX_DYNAMIC_PER_PLAYER_PER_SEC; i++) {
+            check(cs.tryAcquireDynamicSuggest(42, t0), "i4062: player 42 allow " + i);
+        }
+        check(!cs.tryAcquireDynamicSuggest(42, t0 + 100L), "i4062: player 42 rate-limited");
+        check(cs.tryAcquireDynamicSuggest(43, t0 + 100L), "i4062: player 43 independent");
+        check(cs.tryAcquireDynamicSuggest(42, t0 + 1_000_000_001L), "i4062: window resets after 1s");
+
+        // 3. Unsubscribed HostCoreRuntime returns null without dispatching.
+        MockBackend b = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(b, tmp.resolve("i4062-rt"), HostAbi.MC_26_4_1, false, false, false);
+        try {
+            check(rt.init(0L), "i4062: init");
+            check(rt.dispatchCommandSuggest("dyson", "dyson", "sphere", "sp", false, 7, 4) == null,
+                "i4062: unsubscribed returns null");
+        } finally {
+            rt.shutdown();
+            b.shutdown();
         }
     }
 

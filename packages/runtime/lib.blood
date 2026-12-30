@@ -8819,8 +8819,24 @@ priv fn dispatch_dynamic_ext_mods_with(
             RtC.mrt_free(anvil_ext_ptr)
         }
     }
+    let is_cmd_sug: bool = ext_id == wire.EXT_HOOK_ID_COMMAND_SUGGEST
+    let (cmd_sug_ptr, cmd_sug_owner): (u64, str) = if is_cmd_sug {
+        rt_stage_cmd_suggest_payload(frame_addr)
+    } else {
+        (0u64, "")
+    }
+    defer {
+        if cmd_sug_ptr != 0u64 {
+            RtC.mrt_free(cmd_sug_ptr)
+        }
+    }
+    if is_cmd_sug && (cmd_sug_ptr == 0u64 || cmd_sug_owner.len() == 0u64) {
+        return 0u32
+    }
     let payload_ptr: u64 = if anvil_ext_ptr != 0u64 {
         anvil_ext_ptr
+    } else if cmd_sug_ptr != 0u64 {
+        cmd_sug_ptr
     } else {
         frame_addr + wire.HF_COMBAT_LOOT_MAILBOX
     }
@@ -8865,6 +8881,7 @@ priv fn dispatch_dynamic_ext_mods_with(
                 && (!is_blk_rt || rt_random_tick_watch_slot_matches_boxed(cs, blk_rt_hash))
                 && (!is_mob_grief || rt_mob_grief_watch_slot_matches_boxed(cs, mob_grief_type_hash))
                 && (!is_screenshot || rt_client_session_slot_allowed_boxed(cs))
+                && (!is_cmd_sug || core.active_dyn_labels[ci] == cmd_sug_owner)
             {
                 ext_order[ext_n] = ci.to_u16()
                 ext_n += 1u64
@@ -8917,6 +8934,9 @@ priv fn dispatch_dynamic_ext_mods_with(
             } else {
                 (0u32, 0u32, .None)
             }
+            if is_cmd_sug {
+                rt_cmd_suggest_begin_slot(slot_u)
+            }
             trap_buf[0u64] = 0u8
             let t0: u64 = if has_t_prev { t_prev } else { std.sys.Clock.now() }
             let rc: i64 = LoaderDyn.call(
@@ -8955,6 +8975,9 @@ priv fn dispatch_dynamic_ext_mods_with(
             }
             if is_pc {
                 rt_player_crit_finish_slot(trapped, pc_prev_seq, pc_prev_ov)
+            }
+            if is_cmd_sug {
+                rt_cmd_suggest_finish_slot(trapped)
             }
             rt_leave_dynamic_mod_context_cached_ex(mut core, ai, slot_u, swapped, hook_tag, clip_scope, trapped, false, 0u64, 0u64)
             let dur: u64 = elapsed_us(t0, t1)
@@ -9281,6 +9304,11 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.container_open_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_COMMAND_SUGGEST {
+        match marrow.decode_command_suggest_mailbox(mbox) {
+            .Some((_fl, pid, _pm, _ol, _cl, _al, _pl, _bp)) => .Some(marrow.command_suggest_event_context(pid)),
+            .None => .None,
+        }
     } else if ext_id == wire.EXT_HOOK_ID_PLAYER_WAKE {
         match marrow.decode_player_wake_event(mbox) {
             .Some(ev) => .Some(marrow.player_wake_event_context(ev)),
@@ -9331,6 +9359,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_ADVANCEMENT
         || ext_id == wire.EXT_HOOK_ID_PLAYER_WAKE
         || ext_id == wire.EXT_HOOK_ID_CONTAINER_OPEN
+        || ext_id == wire.EXT_HOOK_ID_COMMAND_SUGGEST
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
     if is_bic {

@@ -982,6 +982,15 @@ public final class HostCoreRuntime {
     public static final int CONTAINER_OPEN_VERSION = 1;
     /** Fixed byte size of one {@code MCOP} mailbox payload ({@code 40} bytes). */
     public static final int CONTAINER_OPEN_BYTES = 40;
+    /** 1-based extended hook ID for server-side non-cancellable {@code .CommandSuggest} ({@code on_command_suggest}). */
+    public static final int EXT_HOOK_ID_COMMAND_SUGGEST = 46;
+    /** Little-endian {@code "MCSG"} magic for {@code .CommandSuggest} mailbox descriptors (32 B). */
+    public static final int COMMAND_SUGGEST_MAGIC = 0x4753_434D;
+    public static final int COMMAND_SUGGEST_VERSION = 1;
+    public static final int COMMAND_SUGGEST_FLAG_QUOTED = 1;
+    public static final int COMMAND_SUGGEST_MBOX_BYTES = 32;
+    public static final int COMMAND_SUGGEST_BUF_BYTES = 1024;
+    public static final int COMMAND_SUGGEST_MAX_PREFIX_BYTES = 128;
     /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
     public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
     /** Wire format version for {@code MAD1} mailbox payloads. */
@@ -1096,6 +1105,7 @@ public final class HostCoreRuntime {
     private static final ThreadLocal<AnvilConsume[]> ACTIVE_ANVIL_CONSUME = new ThreadLocal<>();
     /** Lazily allocated off-heap scratch buffer for {@code .AnvilEval} rename tails {@code > 128} UTF-8 bytes (guarded by {@code eventContextLock}). */
     OffHeapRegion anvilRenameTailBuf;
+    OffHeapRegion cmdSuggestBuf;
     /** Custom output, XP override, and input-slot remainders recorded during {@link #dispatchGrindstoneEval}. */
     public record GrindstoneEvalResult(
         long itemHash, int metaId, int count, int xp,
@@ -9302,7 +9312,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_PLAYER_CRIT
             || id == EXT_HOOK_ID_PRECIPITATION_PLACE
             || id == EXT_HOOK_ID_PORTAL_TRAVEL
-            || id == EXT_HOOK_ID_CONTAINER_OPEN;
+            || id == EXT_HOOK_ID_CONTAINER_OPEN
+            || id == EXT_HOOK_ID_COMMAND_SUGGEST;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -12155,6 +12166,92 @@ public final class HostCoreRuntime {
         }
         drainServerCommandsForActor(0L);
         return true;
+    }
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .CommandSuggest} extended hook
+     * ({@link #EXT_HOOK_ID_COMMAND_SUGGEST}, {@code MCSG}, 32 B mailbox + 1024 B side buffer)
+     * strictly to {@code ownerMod}. Returns the scoped reply words (possibly empty when the mod
+     * explicitly replied with zero matches), or {@code null} when unsubscribed, re-entrant, invalid,
+     * or when the mod did not call {@code Core.command_suggest_reply}.
+     */
+    public List<String> dispatchCommandSuggest(
+        String ownerMod,
+        String commandPath,
+        String argName,
+        String prefix,
+        boolean quoted,
+        int playerId,
+        int permissionLevel
+    ) {
+        if (shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_COMMAND_SUGGEST)) {
+            return null;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_COMMAND_SUGGEST", EXT_HOOK_ACTIVE_BIT)) {
+            return null;
+        }
+        if (ownerMod == null || ownerMod.isEmpty()
+            || commandPath == null || commandPath.isEmpty()
+            || argName == null || argName.isEmpty()) {
+            return null;
+        }
+        byte[] ownerBytes = ownerMod.getBytes(StandardCharsets.UTF_8);
+        byte[] cmdBytes = commandPath.getBytes(StandardCharsets.UTF_8);
+        byte[] argBytes = argName.getBytes(StandardCharsets.UTF_8);
+        if (ownerBytes.length > CommandSuggestions.MAX_OWNER_BYTES
+            || cmdBytes.length > CommandSuggestions.MAX_COMMAND_BYTES
+            || argBytes.length > CommandSuggestions.MAX_ARG_BYTES) {
+            return null;
+        }
+        byte[] rawPrefix = (prefix != null ? prefix : "").getBytes(StandardCharsets.UTF_8);
+        int prefixLen = clampUtf8Boundary(rawPrefix, COMMAND_SUGGEST_MAX_PREFIX_BYTES);
+        int clampedPerm = Math.max(0, Math.min(4, permissionLevel));
+        int flags = quoted ? COMMAND_SUGGEST_FLAG_QUOTED : 0;
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_COMMAND_SUGGEST)) {
+                return null;
+            }
+            OffHeapRegion buf = this.cmdSuggestBuf;
+            if (buf == null || buf.address() == 0L) {
+                buf = backend.allocAligned(COMMAND_SUGGEST_BUF_BYTES, HostAbi.ALIGNMENT);
+                this.cmdSuggestBuf = buf;
+            }
+            if (buf == null || buf.address() == 0L) {
+                return null;
+            }
+            long s0 = frame.getLong(base);
+            long s1 = frame.getLong(base + 8L);
+            long s2 = frame.getLong(base + 16L);
+            long s3 = frame.getLong(base + 24L);
+            commandSuggestions.beginReplyScope();
+            try {
+                buf.putBytes(0L, ownerBytes, 0, ownerBytes.length);
+                buf.putBytes(128L, cmdBytes, 0, cmdBytes.length);
+                buf.putBytes(640L, argBytes, 0, argBytes.length);
+                if (prefixLen > 0) {
+                    buf.putBytes(768L, rawPrefix, 0, prefixLen);
+                }
+                frame.putInt(base, COMMAND_SUGGEST_MAGIC);
+                frame.putShort(base + 4L, (short) COMMAND_SUGGEST_VERSION);
+                frame.putShort(base + 6L, (short) flags);
+                frame.putInt(base + 8L, playerId);
+                frame.putInt(base + 12L, clampedPerm);
+                frame.putShort(base + 16L, (short) ownerBytes.length);
+                frame.putShort(base + 18L, (short) cmdBytes.length);
+                frame.putShort(base + 20L, (short) argBytes.length);
+                frame.putShort(base + 22L, (short) prefixLen);
+                frame.putLong(base + 24L, buf.address());
+                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_COMMAND_SUGGEST));
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+            }
+            return commandSuggestions.endReplyScope();
+        }
     }
 
     /**

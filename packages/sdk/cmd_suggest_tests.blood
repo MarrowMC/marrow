@@ -67,8 +67,9 @@ priv fn cst_validate_zero_alloc() {
 test "cmd_suggest_validators_bounds_and_wire_codec" {
     assert OP_CORE_COMMAND_SUGGESTIONS_SET == 0x002Au32
     assert op_is_valid(abi_vtable.SVC_CORE, OP_CORE_COMMAND_SUGGESTIONS_SET)
-    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0032u32)
-    assert op_count_for_service(abi_vtable.SVC_CORE) == 49u32
+    assert op_is_valid(abi_vtable.SVC_CORE, OP_CORE_COMMAND_SUGGEST_REPLY)
+    assert !op_is_valid(abi_vtable.SVC_CORE, 0x0033u32)
+    assert op_count_for_service(abi_vtable.SVC_CORE) == 50u32
     assert CMD_SUGGEST_MAX_REQ_BYTES
         == CMD_SUGGEST_REQ_HDR_BYTES + CMD_SUGGEST_MAX_COMMAND_BYTES + CMD_SUGGEST_MAX_ARG_BYTES + CMD_SUGGEST_MAX_WORDS_BYTES
 
@@ -197,5 +198,66 @@ test "cmd_suggest_sim_host_parity_precedence_and_caps" {
         assert Core.command_suggestions_set("home", "name", 9999u32, "base")
         sim_command_suggestions_clear_all(s)
         assert sim_command_suggestions_count(s) == 0u64
+    }
+}
+
+test "issue_4062_command_suggest_event_codec_and_sim_reply" {
+    assert OP_CORE_COMMAND_SUGGEST_REPLY == 0x0032u32
+    assert HOOK_ID_COMMAND_SUGGEST == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_COMMAND_SUGGEST.to_u16()
+    assert HOOK_ID_COMMAND_SUGGEST == 1046u16
+
+    let .Some(ev) = command_suggest_event("dyson sphere select", "name", "zeta_", 7u32, 4u32, true) else {
+        assert false; return
+    }
+    assert command_suggest_command(ev) == "dyson sphere select"
+    assert command_suggest_argument(ev) == "name"
+    assert command_suggest_prefix(ev) == "zeta_"
+    assert ev.player_id == 7u32 && ev.permission_level == 4u32 && ev.quoted
+    assert command_suggest_event("", "name", "", 0u32, 0u32, false) is .None
+    assert command_suggest_event("dyson", "name", "", 0u32, 5u32, false) is .None
+
+    let buf: [u8; 792] = [0u8; 792]
+    assert encode_command_suggest_event(mut buf, ev)
+    assert decode_command_suggest_event(buf) == .Some(ev)
+    let bad: [u8; 792] = buf
+    bad[6u64] = 2u8 // reserved flag bit
+    assert decode_command_suggest_event(bad) is .None
+    assert decode_command_suggest_event(buf[0u64..100u64]) is .None
+
+    // SimHost: 129-entry catalog, scoped reply without polluting persistent cache, non-cancellable.
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let catalog: Vec<str> = Vec.with_capacity<str>(129u64)
+    let i: u64 = 1u64
+    while i <= 128u64 { catalog.push("alpha_${i}"); i += 1u64 }
+    catalog.push("zeta_sphere_129")
+
+    provide { SimHost(s) } {
+        // Outside .CommandSuggest -> rejected.
+        assert !Core.command_suggest_reply("zeta_sphere_129")
+        assert Core.command_suggestions_set("dyson", "name", 0u32, "alpha_1")
+
+        sim_raise_command_suggest(s, ev)
+        assert Core.event_context().hook_id == HOOK_ID_COMMAND_SUGGEST
+        Core.cancel_event()
+        assert !sim_event_cancelled(s)
+        let pfx: str = command_suggest_prefix(ev)
+        let hits: std.bytes.Bytes = std.bytes.Bytes.new()
+        let ci: u64 = 0u64
+        while ci < catalog.len() {
+            if catalog[ci].starts_with(pfx) {
+                hits.push_str(catalog[ci])
+                hits.push_byte('\n')
+            }
+            ci += 1u64
+        }
+        assert Core.command_suggest_reply(std.text.from_utf8_lossy(hits.view_of()))
+        let .Some(rep) = sim_end_command_suggest(s) else { assert false; return }
+        assert rep.len() == 1u64 && rep[0u64] == "zeta_sphere_129"
+        // Persistent cache still holds only "alpha_1".
+        let .Some(cached) = sim_command_suggestions_resolve(s, "dyson", "name", 7u32) else { assert false; return }
+        assert cached.len() == 1u64 && cached[0u64] == "alpha_1"
+        // After end, reply is rejected again.
+        assert !Core.command_suggest_reply("alpha_1")
     }
 }

@@ -1,5 +1,8 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.CommandSuggestions;
+import com.marrow.hostcore.CommandTreeCodec;
+
 import com.marrow.hostcore.ClassFileHooker;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
@@ -88,6 +91,7 @@ public final class Mc264CommandsTest {
         testCommandTreeCodecAndBrigadier();
         testTrackedCommandResultsWiring();
         testDynamicCommandSuggestionsWiring();
+        testIssue4062PrefixAwareServerSuggestions();
         if (hasRuntimeDeps()) {
             testSuggestionBoxRegistration();
             System.out.println("Mc264CommandsTest: ALL PASSED (" + checks + " checks, incl. SuggestionBox)");
@@ -1245,6 +1249,86 @@ public final class Mc264CommandsTest {
             }
             return in.readAllBytes();
         }
+    }
+
+    private static void testIssue4062PrefixAwareServerSuggestions() throws Exception {
+        // 1. 129-entry catalog: unique prefix matches only the 129th entry.
+        List<String> catalog = new java.util.ArrayList<>(129);
+        for (int i = 1; i <= 128; i++) catalog.add("alpha_" + i);
+        catalog.add("zeta_sphere_129");
+        CommandSuggestions store = new CommandSuggestions();
+        java.util.concurrent.atomic.AtomicBoolean authed = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        Mc264Brigadier.DynamicSuggestInvoker inv = (owner, cmd, arg, prefix, quoted, pid, perm) -> {
+            calls.incrementAndGet();
+            List<String> hits = new java.util.ArrayList<>();
+            for (String s : catalog) {
+                if (s.startsWith(prefix)) {
+                    hits.add(s);
+                    if (hits.size() >= CommandSuggestions.MAX_WORDS) break;
+                }
+            }
+            return hits;
+        };
+        var b1 = new com.mojang.brigadier.suggestion.SuggestionsBuilder("/dyson zeta_", 7);
+        var s1 = Mc264Brigadier.suggestWithDynamicHook(
+            store, "dyson", "dyson", "dyson", "sphere", CommandTreeCodec.KIND_WORD,
+            7, 4, authed::get, inv, List.of("alpha_1"), CommandTreeCodec.SUGGEST_NONE,
+            null, null, b1, 1_000_000_000L).get();
+        check(s1.getList().size() == 1 && "zeta_sphere_129".equals(s1.getList().get(0).getText()),
+            "i4062: unique 129th match returned");
+        check(calls.get() == 1, "i4062: invoked once");
+
+        // 2. Quoted string prefix extraction and escaping.
+        var pfx = Mc264Brigadier.extractSuggestPrefix("\"Alpha \\\"Sp", CommandTreeCodec.KIND_STRING);
+        check(pfx.quoted() && "Alpha \"Sp".equals(pfx.text()), "i4062: quoted prefix unescaped: " + pfx);
+        var bq = new com.mojang.brigadier.suggestion.SuggestionsBuilder("/dyson \"Alpha ", 7);
+        var sq = Mc264Brigadier.buildDynamicSuggestions(
+            List.of("Alpha Sphere 129", "Alpha1"), CommandTreeCodec.KIND_STRING, true, bq).get();
+        check(sq.getList().size() == 2
+            && "\"Alpha Sphere 129\"".equals(sq.getList().get(0).getText())
+            && "\"Alpha1\"".equals(sq.getList().get(1).getText()),
+            "i4062: quoted suggestions escaped: " + sq.getList());
+
+        // 3. Revoked permission / disconnected player BEFORE dispatch -> never invokes, returns empty.
+        authed.set(false);
+        int before = calls.get();
+        var bDeny = new com.mojang.brigadier.suggestion.SuggestionsBuilder("/dyson zeta_", 7);
+        var sDeny = Mc264Brigadier.suggestWithDynamicHook(
+            store, "dyson", "dyson", "dyson", "sphere", CommandTreeCodec.KIND_WORD,
+            7, 0, authed::get, inv, List.of("alpha_1"), CommandTreeCodec.SUGGEST_NONE,
+            null, null, bDeny, 1_000_000_100L).get();
+        check(sDeny.isEmpty() && calls.get() == before, "i4062: pre-dispatch auth blocks call");
+
+        // 4. Revoked permission / disconnected player DURING dispatch -> discards reply, returns empty.
+        authed.set(true);
+        Mc264Brigadier.DynamicSuggestInvoker revoking = (owner, cmd, arg, prefix, quoted, pid, perm) -> {
+            authed.set(false);
+            return List.of("zeta_sphere_129");
+        };
+        var bRev = new com.mojang.brigadier.suggestion.SuggestionsBuilder("/dyson zeta_", 7);
+        var sRev = Mc264Brigadier.suggestWithDynamicHook(
+            store, "dyson", "dyson", "dyson", "sphere", CommandTreeCodec.KIND_WORD,
+            7, 4, authed::get, revoking, List.of("alpha_1"), CommandTreeCodec.SUGGEST_NONE,
+            null, null, bRev, 1_000_000_200L).get();
+        check(sRev.isEmpty(), "i4062: post-dispatch auth discards reply");
+
+        // 5. Empty reply suppresses static fallback; null reply falls back to static.
+        authed.set(true);
+        var bEmp = new com.mojang.brigadier.suggestion.SuggestionsBuilder("/dyson a", 7);
+        var sEmp = Mc264Brigadier.suggestWithDynamicHook(
+            store, "dyson", "dyson", "dyson", "sphere", CommandTreeCodec.KIND_WORD,
+            7, 4, authed::get, (o, c, a, p, q, pid, pm) -> List.of(), List.of("alpha_1"),
+            CommandTreeCodec.SUGGEST_NONE, null, null, bEmp, 1_000_000_300L).get();
+        check(sEmp.isEmpty(), "i4062: explicit empty reply suppresses fallback");
+
+        var bNull = new com.mojang.brigadier.suggestion.SuggestionsBuilder("/dyson a", 7);
+        var sNull = Mc264Brigadier.suggestWithDynamicHook(
+            store, "dyson", "dyson", "dyson", "sphere", CommandTreeCodec.KIND_WORD,
+            7, 4, authed::get, (o, c, a, p, q, pid, pm) -> null, List.of("alpha_1"),
+            CommandTreeCodec.SUGGEST_NONE, null, null, bNull, 1_000_000_400L).get();
+        check(sNull.getList().size() == 1 && "alpha_1".equals(sNull.getList().get(0).getText()),
+            "i4062: null reply falls back to static suggestions");
     }
 
     private static void check(boolean cond, String msg) {

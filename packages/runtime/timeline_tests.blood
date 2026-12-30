@@ -2830,7 +2830,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_COMMAND_ARG_ENTITIES,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 299] = [
+        let mut_ops: [u32; 300] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -3075,6 +3075,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_CMD_SUGGEST_CLEAR_SLOT,
             SYNC_OP_CMD_SUGGEST_CLEAR_ALL,
             SYNC_OP_CMD_SUGGEST_CLEAR_SERVER,
+            SYNC_OP_CMD_SUGGEST_REPLY,
             SYNC_OP_PLAYER_SET_MOVEMENT_CHECK,
             SYNC_OP_SET_MAP_SCAN,
             SYNC_OP_SET_MAP_SCAN_FOR,

@@ -766,6 +766,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_SLOT"), "cmd_suggest_clear_slot must be mutating");
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_ALL"), "cmd_suggest_clear_all must be mutating");
         check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_CLEAR_SERVER"), "cmd_suggest_clear_server must be mutating");
+        check(mutatingOps.contains("SYNC_OP_CMD_SUGGEST_REPLY"), "cmd_suggest_reply must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SET_MOVEMENT_CHECK"), "player_set_movement_check must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN"), "set_map_scan must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_SCAN_FOR"), "set_map_scan_for must be mutating");

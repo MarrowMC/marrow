@@ -321,6 +321,10 @@ pub struct SimCmdSuggestState {
     pub entries: Vec<SimCmdSuggestEntry>
     /// Total cached UTF-8 word bytes across `entries`.
     pub total_bytes: u64
+    /// Whether a simulated `.CommandSuggest` dispatch scope is currently active.
+    pub reply_active: bool = false
+    /// Scoped reply captured by `Core.command_suggest_reply` during the active `.CommandSuggest` scope.
+    pub last_reply: Option<Vec<str>> = .None
 }
 
 /// Creates an empty `SimCmdSuggestState`.
@@ -591,5 +595,264 @@ pub fn sim_command_suggestions_clear_all(s: std.sync.Shared<std.sync.Mutex<SimSt
 pub fn sim_command_suggestions_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
     std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
         st.cmd_suggest.entries.len()
+    })
+}
+
+/// Maximum UTF-8 byte length of the `prefix` delivered to `.CommandSuggest` (`on_command_suggest`).
+pub const CMD_SUGGEST_MAX_PREFIX_BYTES: u64 = 128u64
+/// Flag bit `0` in `MCSG` payloads indicating the sender started a quoted string argument (`"` or `'`).
+pub const CMD_SUGGEST_FLAG_QUOTED: u16 = 1u16
+/// Fixed byte size of the staged `.CommandSuggest` event payload passed to `BMOD_OP_EXT_HOOK` (`24 + 512 + 128 + 128 = 792`).
+pub const COMMAND_SUGGEST_EVENT_BYTES: u64 = 792u64
+
+/// Payload delivered to server-side `.CommandSuggest` (`pub fn on_command_suggest(ev: marrow.CommandSuggestEvent)`).
+///
+/// Dispatched strictly to the mod owning the registered server command on the server thread after
+/// permission and rate-limit checks. Call `Core.command_suggest_reply(words)` with up to `128`
+/// newline-separated words filtered by `command_suggest_prefix(ev)` without mutating the persistent
+/// `Core.command_suggestions_set` cache.
+@derive(Copy, Eq)
+pub struct CommandSuggestEvent {
+    /// Sender player entity ID, or `0` for non-player senders (such as console).
+    pub player_id: u32
+    /// Sender's effective server permission level (`0..=4`).
+    pub permission_level: u32
+    /// `true` when the sender opened a quoted string argument (`"` or `'`); `prefix` is already unquoted.
+    pub quoted: bool
+    /// Valid UTF-8 byte length inside `command_bytes` (`1..=CMD_SUGGEST_MAX_COMMAND_BYTES`).
+    pub command_len: u16
+    /// Valid UTF-8 byte length inside `argument_bytes` (`1..=CMD_SUGGEST_MAX_ARG_BYTES`).
+    pub argument_len: u16
+    /// Valid UTF-8 byte length inside `prefix_bytes` (`0..=CMD_SUGGEST_MAX_PREFIX_BYTES`).
+    pub prefix_len: u16
+    /// Inline UTF-8 canonical command root or space-separated ancestor path (use `command_suggest_command`).
+    pub command_bytes: [u8; 512]
+    /// Inline UTF-8 argument node name (use `command_suggest_argument`).
+    pub argument_bytes: [u8; 128]
+    /// Inline UTF-8 bounded current argument prefix (use `command_suggest_prefix`).
+    pub prefix_bytes: [u8; 128]
+}
+
+/// Constructs a validated `CommandSuggestEvent`, or `.None` if lengths or `permission_level` exceed bounds.
+pub fn command_suggest_event(
+    command: str,
+    argument: str,
+    prefix: str,
+    player_id: u32,
+    permission_level: u32,
+    quoted: bool,
+) -> Option<CommandSuggestEvent> {
+    let cb: [u8] = command
+    let ab: [u8] = argument
+    let pb: [u8] = prefix
+    if cb.len() == 0u64 || cb.len() > CMD_SUGGEST_MAX_COMMAND_BYTES
+        || ab.len() == 0u64 || ab.len() > CMD_SUGGEST_MAX_ARG_BYTES
+        || pb.len() > CMD_SUGGEST_MAX_PREFIX_BYTES
+        || permission_level > 4u32
+    {
+        return .None
+    }
+    let c_arr: [u8; 512] = [0u8; 512]
+    let a_arr: [u8; 128] = [0u8; 128]
+    let p_arr: [u8; 128] = [0u8; 128]
+    let _: u64 = std.slice.copy_bytes(mut c_arr[0u64..cb.len()], cb)
+    let _: u64 = std.slice.copy_bytes(mut a_arr[0u64..ab.len()], ab)
+    if pb.len() > 0u64 {
+        let _: u64 = std.slice.copy_bytes(mut p_arr[0u64..pb.len()], pb)
+    }
+    .Some(CommandSuggestEvent {
+        player_id,
+        permission_level,
+        quoted,
+        command_len: cb.len().to_u16(),
+        argument_len: ab.len().to_u16(),
+        prefix_len: pb.len().to_u16(),
+        command_bytes: c_arr,
+        argument_bytes: a_arr,
+        prefix_bytes: p_arr,
+    })
+}
+
+/// Returns the canonical command root or space-separated ancestor path of `ev`.
+pub fn command_suggest_command(ev: CommandSuggestEvent) -> str {
+    let n: u64 = if ev.command_len.to_u64() <= 512u64 { ev.command_len.to_u64() } else { 512u64 }
+    std.text.from_utf8_lossy(ev.command_bytes[0u64..n])
+}
+
+/// Returns the argument node name of `ev`.
+pub fn command_suggest_argument(ev: CommandSuggestEvent) -> str {
+    let n: u64 = if ev.argument_len.to_u64() <= 128u64 { ev.argument_len.to_u64() } else { 128u64 }
+    std.text.from_utf8_lossy(ev.argument_bytes[0u64..n])
+}
+
+/// Returns the bounded current argument prefix of `ev` (unquoted when `ev.quoted` is `true`).
+pub fn command_suggest_prefix(ev: CommandSuggestEvent) -> str {
+    let n: u64 = if ev.prefix_len.to_u64() <= 128u64 { ev.prefix_len.to_u64() } else { 128u64 }
+    std.text.from_utf8_lossy(ev.prefix_bytes[0u64..n])
+}
+
+/// Encodes a `CommandSuggestEvent` into the 792-byte staged `MCSG` v1 `.bmod` payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_command_suggest_event(mut dst: [u8], ev: CommandSuggestEvent) -> bool {
+    let cl: u64 = ev.command_len.to_u64()
+    let al: u64 = ev.argument_len.to_u64()
+    let pl: u64 = ev.prefix_len.to_u64()
+    if dst.len() < COMMAND_SUGGEST_EVENT_BYTES
+        || cl == 0u64 || cl > CMD_SUGGEST_MAX_COMMAND_BYTES
+        || al == 0u64 || al > CMD_SUGGEST_MAX_ARG_BYTES
+        || pl > CMD_SUGGEST_MAX_PREFIX_BYTES
+        || ev.permission_level > 4u32
+    {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, wire.COMMAND_SUGGEST_MAGIC)
+    wire.put_u16_le(mut dst, 4u64, wire.COMMAND_SUGGEST_VERSION)
+    wire.put_u16_le(mut dst, 6u64, if ev.quoted { CMD_SUGGEST_FLAG_QUOTED } else { 0u16 })
+    wire.put_u32_le(mut dst, 8u64, ev.player_id)
+    wire.put_u32_le(mut dst, 12u64, ev.permission_level)
+    wire.put_u16_le(mut dst, 16u64, ev.command_len)
+    wire.put_u16_le(mut dst, 18u64, ev.argument_len)
+    wire.put_u16_le(mut dst, 20u64, ev.prefix_len)
+    wire.put_u16_le(mut dst, 22u64, 0u16)
+    let _: u64 = std.slice.copy_bytes(mut dst[24u64..536u64], ev.command_bytes)
+    let _: u64 = std.slice.copy_bytes(mut dst[536u64..664u64], ev.argument_bytes)
+    let _: u64 = std.slice.copy_bytes(mut dst[664u64..792u64], ev.prefix_bytes)
+    true
+}
+
+/// Decodes and validates a 792-byte staged `MCSG` v1 `.bmod` payload.
+@budget(max_heap_allocs: 0)
+pub fn decode_command_suggest_event(src: [u8]) -> Option<CommandSuggestEvent> {
+    if src.len() < COMMAND_SUGGEST_EVENT_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.COMMAND_SUGGEST_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.COMMAND_SUGGEST_VERSION
+    {
+        return .None
+    }
+    let flags: u16 = wire.get_u16_le(src, 6u64)
+    if (flags & ~CMD_SUGGEST_FLAG_QUOTED) != 0u16 || wire.get_u16_le(src, 22u64) != 0u16 {
+        return .None
+    }
+    let player_id: u32 = wire.get_u32_le(src, 8u64)
+    let perm: u32 = wire.get_u32_le(src, 12u64)
+    let cl: u16 = wire.get_u16_le(src, 16u64)
+    let al: u16 = wire.get_u16_le(src, 18u64)
+    let pl: u16 = wire.get_u16_le(src, 20u64)
+    if perm > 4u32
+        || cl == 0u16 || cl.to_u64() > CMD_SUGGEST_MAX_COMMAND_BYTES
+        || al == 0u16 || al.to_u64() > CMD_SUGGEST_MAX_ARG_BYTES
+        || pl.to_u64() > CMD_SUGGEST_MAX_PREFIX_BYTES
+    {
+        return .None
+    }
+    if !std.bytes.is_valid_utf8(src[24u64..(24u64 + cl.to_u64())])
+        || !std.bytes.is_valid_utf8(src[536u64..(536u64 + al.to_u64())])
+        || !std.bytes.is_valid_utf8(src[664u64..(664u64 + pl.to_u64())])
+    {
+        return .None
+    }
+    let c_arr: [u8; 512] = [0u8; 512]
+    let a_arr: [u8; 128] = [0u8; 128]
+    let p_arr: [u8; 128] = [0u8; 128]
+    let _: u64 = std.slice.copy_bytes(mut c_arr[0u64..cl.to_u64()], src[24u64..(24u64 + cl.to_u64())])
+    let _: u64 = std.slice.copy_bytes(mut a_arr[0u64..al.to_u64()], src[536u64..(536u64 + al.to_u64())])
+    if pl > 0u16 {
+        let _: u64 = std.slice.copy_bytes(mut p_arr[0u64..pl.to_u64()], src[664u64..(664u64 + pl.to_u64())])
+    }
+    .Some(CommandSuggestEvent {
+        player_id,
+        permission_level: perm,
+        quoted: (flags & CMD_SUGGEST_FLAG_QUOTED) != 0u16,
+        command_len: cl,
+        argument_len: al,
+        prefix_len: pl,
+        command_bytes: c_arr,
+        argument_bytes: a_arr,
+        prefix_bytes: p_arr,
+    })
+}
+
+/// Builds the non-cancellable `EventContext` for `.CommandSuggest` (`HOOK_ID_COMMAND_SUGGEST = 1046`).
+@budget(max_heap_allocs: 0)
+pub fn command_suggest_event_context(player_id: u32) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_COMMAND_SUGGEST
+    ctx.flags = EV_FLAG_COMMITTED
+    ctx.player_id = player_id
+    ctx
+}
+
+/// Decodes the 32-byte `MCSG` v1 descriptor in `HF_COMBAT_LOOT_MAILBOX`:
+/// `(flags, player_id, perm_level, owner_len, cmd_len, arg_len, prefix_len, buf_ptr)`.
+@budget(max_heap_allocs: 0)
+pub fn decode_command_suggest_mailbox(src: [u8]) -> Option<(u16, u32, u32, u16, u16, u16, u16, u64)> {
+    if src.len() < wire.COMMAND_SUGGEST_MBOX_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.COMMAND_SUGGEST_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.COMMAND_SUGGEST_VERSION
+    {
+        return .None
+    }
+    let flags: u16 = wire.get_u16_le(src, 6u64)
+    if (flags & ~CMD_SUGGEST_FLAG_QUOTED) != 0u16 {
+        return .None
+    }
+    let player_id: u32 = wire.get_u32_le(src, 8u64)
+    let perm: u32 = wire.get_u32_le(src, 12u64)
+    let ol: u16 = wire.get_u16_le(src, 16u64)
+    let cl: u16 = wire.get_u16_le(src, 18u64)
+    let al: u16 = wire.get_u16_le(src, 20u64)
+    let pl: u16 = wire.get_u16_le(src, 22u64)
+    let ptr: u64 = wire.get_u64_le(src, 24u64)
+    if perm > 4u32 || ptr == 0u64
+        || ol == 0u16 || ol > 128u16
+        || cl == 0u16 || cl.to_u64() > CMD_SUGGEST_MAX_COMMAND_BYTES
+        || al == 0u16 || al.to_u64() > CMD_SUGGEST_MAX_ARG_BYTES
+        || pl.to_u64() > CMD_SUGGEST_MAX_PREFIX_BYTES
+    {
+        return .None
+    }
+    .Some((flags, player_id, perm, ol, cl, al, pl, ptr))
+}
+
+/// Records a scoped `Core.command_suggest_reply` in `SimHost` without touching the persistent cache.
+pub fn sim_cmd_suggest_reply_locked(mut st: SimState, words: str) -> bool {
+    if !st.cmd_suggest.reply_active || st.current_event.hook_id != HOOK_ID_COMMAND_SUGGEST {
+        return false
+    }
+    if st.active_state_domain == STATE_DOMAIN_CLIENT {
+        return false
+    }
+    let .Some((parsed, _bytes)) = cmd_suggest_parse_words(words) else {
+        return false
+    }
+    st.cmd_suggest.last_reply = .Some(move parsed)
+    true
+}
+
+/// Begins a simulated `.CommandSuggest` dispatch scope on `SimHost` and clears any prior reply.
+pub fn sim_raise_command_suggest(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: CommandSuggestEvent,
+) {
+    let next_ev: EventContext = command_suggest_event_context(ev.player_id)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+        st.cmd_suggest.reply_active = true
+        st.cmd_suggest.last_reply = .None
+    })
+}
+
+/// Ends a simulated `.CommandSuggest` dispatch scope on `SimHost` and returns the scoped reply (if any).
+pub fn sim_end_command_suggest(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+) -> Option<Vec<str>> {
+    std.sync.Shared.with_mutex<SimState, Option<Vec<str>>>(s, |mut st: SimState| -> Option<Vec<str>> {
+        st.cmd_suggest.reply_active = false
+        std.mem.replace<Option<Vec<str>>>(mut st.cmd_suggest.last_reply, .None)
     })
 }

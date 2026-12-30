@@ -2086,6 +2086,12 @@ pub layer BmodCoreLayer(ctx: VtableCallCtx): Core needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_CORE, OP_CORE_COMMAND_SUGGESTIONS_SET, req_v.view_of())
     }
+    fn command_suggest_reply(words: str) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_CORE) || words.len() > CMD_SUGGEST_MAX_WORDS_BYTES {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_CORE, OP_CORE_COMMAND_SUGGEST_REPLY, words)
+    }
 }
 
 priv fn bmod_call_cmd_suggest_2k(

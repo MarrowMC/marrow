@@ -627,6 +627,9 @@ pub const HOOK_ID_PORTAL_TRAVEL: u16 = 1044u16
 /// Extended hook identifier of `.ContainerOpen` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CONTAINER_OPEN`) stored in `EventContext.hook_id`.
 /// Fires on the server thread when a `ContainerOpenersCounter` container (chests, trapped/copper/ender chests, barrels) or `ShulkerBoxBlockEntity` is opened or closed (including by mobs such as copper golems, and when `recheckOpeners` drops the count); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_CONTAINER_OPEN: u16 = 1045u16
+/// Extended hook identifier of `.CommandSuggest` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_COMMAND_SUGGEST`) stored in `EventContext.hook_id`.
+/// Fires on the server thread strictly for the mod owning a registered server command when an authorized sender requests tab completion; reply with `Core.command_suggest_reply`. `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_COMMAND_SUGGEST: u16 = 1046u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16
@@ -1196,6 +1199,17 @@ pub shareable service Core {
     /// declared `side` (denied on `.AudioTick`, background `on_job` workers, and remote clients
     /// for server commands). Returns `true` when stored or cleared, or `false` when refused.
     fn command_suggestions_set(command: str, argument: str, player_id: u32, words: str) -> bool
+    /// Supplies a scoped, prefix-filtered tab-completion reply (up to `CMD_SUGGEST_MAX_WORDS` = `128`
+    /// newline-separated words, `<= CMD_SUGGEST_MAX_WORD_BYTES` = `128` UTF-8 bytes each,
+    /// `<= CMD_SUGGEST_MAX_WORDS_BYTES` = `16_640` bytes total) for the active server-side
+    /// `.CommandSuggest` (`on_command_suggest`) dispatch without modifying the persistent
+    /// `Core.command_suggestions_set` cache.
+    ///
+    /// Passing `""` explicitly replies with zero matches (suppressing fallback to cached/static
+    /// suggestions). Not calling this method falls back to cached/static/built-in suggestions.
+    /// Returns `false` outside `.CommandSuggest`, from a non-owning slot, on client hooks, during
+    /// non-live simulation modes, or when `words` fails validation. Discarded if the hook traps.
+    fn command_suggest_reply(words: str) -> bool
 }
 
 /// Maximum payload byte length accepted by `Core.dev_emit` (`16 KiB`).

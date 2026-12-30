@@ -119,7 +119,7 @@ public final class Mc264Brigadier {
                     continue;
                 }
                 LiteralArgumentBuilder<CommandSourceStack> root = buildServerLiteral(
-                    def.nodes(), children, 0, rootName, ownerMod, canonicalRoot, canonicalRoot, store);
+                    def.nodes(), children, 0, rootName, ownerMod, canonicalRoot, canonicalRoot, 0, rt, store);
                 dispatcher.register(root);
                 roots.add(rootName);
                 registeredAny = true;
@@ -430,6 +430,177 @@ public final class Mc264Brigadier {
             || CommandTreeCodec.supportsDynamicSuggestions(nd.kind());
     }
 
+    /** Extracted current argument prefix and whether the sender opened a quoted string literal. */
+    record SuggestPrefix(String text, boolean quoted) {}
+
+    @FunctionalInterface
+    interface DynamicSuggestInvoker {
+        List<String> invoke(String ownerMod, String commandPath, String argName, String prefix, boolean quoted, int playerId, int permLevel);
+    }
+
+    static SuggestPrefix extractSuggestPrefix(String remaining, int argKind) {
+        if (remaining == null || remaining.isEmpty()) {
+            return new SuggestPrefix("", false);
+        }
+        if (argKind == CommandTreeCodec.KIND_STRING) {
+            char first = remaining.charAt(0);
+            if (first == '"' || first == '\'') {
+                StringBuilder sb = new StringBuilder(remaining.length() - 1);
+                boolean esc = false;
+                for (int i = 1; i < remaining.length(); i++) {
+                    char c = remaining.charAt(i);
+                    if (esc) {
+                        sb.append(c);
+                        esc = false;
+                    } else if (c == '\\') {
+                        esc = true;
+                    } else if (c == first && i == remaining.length() - 1) {
+                        break;
+                    } else {
+                        sb.append(c);
+                    }
+                }
+                return new SuggestPrefix(sb.toString(), true);
+            }
+        }
+        return new SuggestPrefix(remaining, false);
+    }
+
+    static CompletableFuture<Suggestions> buildDynamicSuggestions(
+        List<String> words,
+        int argKind,
+        boolean quoted,
+        SuggestionsBuilder builder
+    ) {
+        if (words == null || words.isEmpty()) {
+            return builder.buildFuture();
+        }
+        for (String w : words) {
+            if (w == null || w.isEmpty()) continue;
+            if (argKind == CommandTreeCodec.KIND_STRING) {
+                String escaped = com.mojang.brigadier.arguments.StringArgumentType.escapeIfRequired(w);
+                if (quoted && !escaped.startsWith("\"")) {
+                    escaped = "\"" + escaped + "\"";
+                }
+                builder.suggest(escaped);
+            } else {
+                builder.suggest(w);
+            }
+        }
+        return builder.buildFuture();
+    }
+
+    static Permission permissionForLevel(int permLevel) {
+        return switch (permLevel) {
+            case 1 -> Permissions.COMMANDS_MODERATOR;
+            case 2 -> Permissions.COMMANDS_GAMEMASTER;
+            case 3 -> Permissions.COMMANDS_ADMIN;
+            case 4 -> Permissions.COMMANDS_OWNER;
+            default -> null;
+        };
+    }
+
+    static int permissionLevelOf(net.minecraft.server.permissions.PermissionSet perms) {
+        if (perms == null) return 0;
+        return perms.hasPermission(Permissions.COMMANDS_OWNER) ? 4
+            : perms.hasPermission(Permissions.COMMANDS_ADMIN) ? 3
+            : perms.hasPermission(Permissions.COMMANDS_GAMEMASTER) ? 2
+            : perms.hasPermission(Permissions.COMMANDS_MODERATOR) ? 1
+            : 0;
+    }
+
+    static boolean isAuthorizedAndConnected(SuggestionContext source, int requiredPerm) {
+        if (source == null) {
+            return false;
+        }
+        net.minecraft.server.permissions.PermissionSet perms;
+        if (source.entity() instanceof ServerPlayer sp) {
+            if (sp.hasDisconnected() || sp.isRemoved()) {
+                return false;
+            }
+            perms = sp.permissions();
+        } else {
+            perms = source.permissions();
+        }
+        if (requiredPerm <= 0) {
+            return true;
+        }
+        Permission req = permissionForLevel(Math.min(4, requiredPerm));
+        return req == null || (perms != null && new PermissionCheck.Require(req).check(perms));
+    }
+
+    static CompletableFuture<Suggestions> suggestWithDynamicHook(
+        CommandSuggestions store,
+        String ownerMod,
+        String canonicalRoot,
+        String parentPath,
+        String argName,
+        int argKind,
+        int playerId,
+        int senderPerm,
+        java.util.function.BooleanSupplier authAndConnected,
+        DynamicSuggestInvoker invoker,
+        List<String> staticSugs,
+        int suggestSource,
+        MinecraftServer srv,
+        SuggestionContext source,
+        SuggestionsBuilder builder,
+        long nowNs
+    ) {
+        if (!authAndConnected.getAsBoolean()) {
+            return Suggestions.empty();
+        }
+        if (store != null && !store.tryAcquireDynamicSuggest(playerId, nowNs)) {
+            return Suggestions.empty();
+        }
+        SuggestPrefix pfx = extractSuggestPrefix(builder.getRemaining(), argKind);
+        List<String> reply = invoker.invoke(ownerMod, parentPath, argName, pfx.text(), pfx.quoted(), playerId, senderPerm);
+        if (!authAndConnected.getAsBoolean()) {
+            return Suggestions.empty();
+        }
+        if (reply != null) {
+            return buildDynamicSuggestions(reply, argKind, pfx.quoted(), builder);
+        }
+        return suggestForNodeWithPlayer(
+            store, CommandTreeCodec.SIDE_SERVER, ownerMod, canonicalRoot, parentPath, argName,
+            staticSugs, suggestSource, playerId, srv, source, builder);
+    }
+
+    static CompletableFuture<Suggestions> suggestForServerNode(
+        HostCoreRuntime rt,
+        CommandSuggestions store,
+        String ownerMod,
+        String canonicalRoot,
+        String parentPath,
+        String argName,
+        int argKind,
+        int requiredPerm,
+        List<String> staticSugs,
+        int suggestSource,
+        MinecraftServer srv,
+        SuggestionContext source,
+        SuggestionsBuilder builder
+    ) {
+        if (rt == null || srv == null || !srv.isSameThread()
+            || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_COMMAND_SUGGEST)) {
+            return suggestForNode(store, CommandTreeCodec.SIDE_SERVER, ownerMod, canonicalRoot,
+                parentPath, argName, staticSugs, suggestSource, srv, source, builder);
+        }
+        int playerId = 0;
+        net.minecraft.server.permissions.PermissionSet perms = source != null ? source.permissions() : null;
+        if (source != null && source.entity() instanceof ServerPlayer sp) {
+            playerId = sp.getId();
+            perms = sp.permissions();
+        }
+        int senderPerm = permissionLevelOf(perms);
+        return suggestWithDynamicHook(
+            store, ownerMod, canonicalRoot, parentPath, argName, argKind,
+            playerId, senderPerm,
+            () -> isAuthorizedAndConnected(source, requiredPerm),
+            rt::dispatchCommandSuggest,
+            staticSugs, suggestSource, srv, source, builder, System.nanoTime());
+    }
+
     /**
      * Answers Brigadier tab completion directly from the host's cached {@link CommandSuggestions},
      * falling back to static manifest {@code suggestions} and built-in {@code suggest} sources.
@@ -529,16 +700,19 @@ public final class Mc264Brigadier {
         String ownerMod,
         String canonicalRoot,
         String nodePath,
+        int parentPerm,
+        HostCoreRuntime rt,
         CommandSuggestions store
     ) {
         NodeDef nd = nodes.get(idx);
+        int effPerm = Math.max(parentPerm, nd.permLevel());
         LiteralArgumentBuilder<CommandSourceStack> b = Commands.literal(nameOverride);
         applyServerPerm(b, nd.permLevel());
         if (nd.executable()) {
             b.executes(Mc264Brigadier::executeServer);
         }
         for (int ci : children.get(idx)) {
-            b.then(buildServerNode(nodes, children, ci, ownerMod, canonicalRoot, nodePath, store));
+            b.then(buildServerNode(nodes, children, ci, ownerMod, canonicalRoot, nodePath, effPerm, rt, store));
         }
         return b;
     }
@@ -551,28 +725,32 @@ public final class Mc264Brigadier {
         String ownerMod,
         String canonicalRoot,
         String parentPath,
+        int parentPerm,
+        HostCoreRuntime rt,
         CommandSuggestions store
     ) {
         NodeDef nd = nodes.get(idx);
         String nodePath = parentPath + " " + nd.name();
         if (nd.kind() == CommandTreeCodec.KIND_LITERAL) {
-            return buildServerLiteral(nodes, children, idx, nd.name(), ownerMod, canonicalRoot, nodePath, store);
+            return buildServerLiteral(nodes, children, idx, nd.name(), ownerMod, canonicalRoot, nodePath, parentPerm, rt, store);
         }
+        final int effPerm = Math.max(parentPerm, nd.permLevel());
         RequiredArgumentBuilder b = Commands.argument(nd.name(), (ArgumentType) toArgumentType(nd));
         applyServerPerm(b, nd.permLevel());
         if (shouldAttachSuggestionProvider(nd)) {
             final String argName = nd.name();
+            final int argKind = nd.kind();
             final List<String> sugs = nd.suggestions();
             final int suggestSrc = nd.suggest();
             b.suggests(SuggestionProviders.serverOnly((srv, ctx, builder) ->
-                suggestForNode(store, CommandTreeCodec.SIDE_SERVER, ownerMod, canonicalRoot,
-                    parentPath, argName, sugs, suggestSrc, srv, ctx.getSource(), builder)));
+                suggestForServerNode(rt, store, ownerMod, canonicalRoot,
+                    parentPath, argName, argKind, effPerm, sugs, suggestSrc, srv, ctx.getSource(), builder)));
         }
         if (nd.executable()) {
             b.executes(Mc264Brigadier::executeServer);
         }
         for (int ci : children.get(idx)) {
-            b.then(buildServerNode(nodes, children, ci, ownerMod, canonicalRoot, nodePath, store));
+            b.then(buildServerNode(nodes, children, ci, ownerMod, canonicalRoot, nodePath, effPerm, rt, store));
         }
         return b;
     }

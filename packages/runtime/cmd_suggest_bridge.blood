@@ -18,6 +18,8 @@ pub const SYNC_OP_CMD_SUGGEST_CLEAR_SLOT: u32 = 806u32
 pub const SYNC_OP_CMD_SUGGEST_CLEAR_ALL: u32 = 807u32
 /// Internal `CFG_HOST_SYNC_CALL` opcode: clear all server-side command-suggestion overrides (`808`).
 pub const SYNC_OP_CMD_SUGGEST_CLEAR_SERVER: u32 = 808u32
+/// Internal `CFG_HOST_SYNC_CALL` opcode: commit a scoped `.CommandSuggest` reply (`809`).
+pub const SYNC_OP_CMD_SUGGEST_REPLY: u32 = 809u32
 
 /// Fixed little-endian header size for `SYNC_OP_CMD_SUGGEST_SET`
 /// (`slot: u32, side: u32, player_id: u32, owner_len: u32, cmd_len: u32, arg_len: u32, words_len: u32`).
@@ -39,6 +41,12 @@ pub struct CmdSuggestBridgeState {
     pub pending_clear_server: bool
     /// Whether any server-side live suggestion override was pushed since the last server/all clear.
     pub server_seen: bool
+    /// Whether a server-side `.CommandSuggest` dispatch is currently executing.
+    pub reply_active: bool = false
+    /// Owning mod slot currently permitted to call `Core.command_suggest_reply`.
+    pub reply_slot: u32 = 0u32
+    /// Staged reply committed on clean return (discarded on trap).
+    pub staged_reply: Option<str> = .None
 }
 
 /// Creates an empty `CmdSuggestBridgeState`.
@@ -552,4 +560,134 @@ priv fn rt_dispatch_core_command_suggestions_set(
         return abi_vtable.SVC_ERR_DENIED
     }
     svc_reply_bool(out_ptr, out_cap, rc > 0i32)
+}
+
+/// Stages the 792-byte `CommandSuggestEvent` payload from the 32-byte `MCSG` mailbox descriptor
+/// and returns `(staged_ptr, owner_mod_id)` (or `(0, "")` on invalid input).
+priv fn rt_stage_cmd_suggest_payload(frame_addr: u64) -> (u64, str) needs { sys.SysC, RtC } {
+    if frame_addr == 0u64 {
+        return (0u64, "")
+    }
+    let mbox: [u8; 32] = [0u8; 32]
+    sys.SysC.msys_mem_copy(frame_addr + wire.HF_COMBAT_LOOT_MAILBOX, mut mbox)
+    let .Some((flags, player_id, perm, ol, cl, al, pl, buf_ptr)) = marrow.decode_command_suggest_mailbox(mbox) else {
+        return (0u64, "")
+    }
+    let owner_b: [u8; 128] = [0u8; 128]
+    let cmd_b: [u8; 512] = [0u8; 512]
+    let arg_b: [u8; 128] = [0u8; 128]
+    let pfx_b: [u8; 128] = [0u8; 128]
+    sys.SysC.msys_mem_copy(buf_ptr, mut owner_b[0u64..ol.to_u64()])
+    sys.SysC.msys_mem_copy(buf_ptr + 128u64, mut cmd_b[0u64..cl.to_u64()])
+    sys.SysC.msys_mem_copy(buf_ptr + 640u64, mut arg_b[0u64..al.to_u64()])
+    if pl > 0u16 {
+        sys.SysC.msys_mem_copy(buf_ptr + 768u64, mut pfx_b[0u64..pl.to_u64()])
+    }
+    if !std.bytes.is_valid_utf8(owner_b[0u64..ol.to_u64()])
+        || !std.bytes.is_valid_utf8(cmd_b[0u64..cl.to_u64()])
+        || !std.bytes.is_valid_utf8(arg_b[0u64..al.to_u64()])
+        || !std.bytes.is_valid_utf8(pfx_b[0u64..pl.to_u64()])
+    {
+        return (0u64, "")
+    }
+    let staged: u64 = RtC.mrt_alloc_zero(marrow.COMMAND_SUGGEST_EVENT_BYTES)
+    if staged == 0u64 {
+        return (0u64, "")
+    }
+    let hdr: [u8; 24] = [0u8; 24]
+    wire.put_u32_le(mut hdr, 0u64, wire.COMMAND_SUGGEST_MAGIC)
+    wire.put_u16_le(mut hdr, 4u64, wire.COMMAND_SUGGEST_VERSION)
+    wire.put_u16_le(mut hdr, 6u64, flags)
+    wire.put_u32_le(mut hdr, 8u64, player_id)
+    wire.put_u32_le(mut hdr, 12u64, perm)
+    wire.put_u16_le(mut hdr, 16u64, cl)
+    wire.put_u16_le(mut hdr, 18u64, al)
+    wire.put_u16_le(mut hdr, 20u64, pl)
+    wire.put_u16_le(mut hdr, 22u64, 0u16)
+    sys.SysC.msys_mem_write(staged, hdr)
+    sys.SysC.msys_mem_write(staged + 24u64, cmd_b[0u64..cl.to_u64()])
+    sys.SysC.msys_mem_write(staged + 536u64, arg_b[0u64..al.to_u64()])
+    if pl > 0u16 {
+        sys.SysC.msys_mem_write(staged + 664u64, pfx_b[0u64..pl.to_u64()])
+    }
+    (staged, std.text.from_utf8_lossy(owner_b[0u64..ol.to_u64()]))
+}
+
+priv fn rt_cmd_suggest_begin_slot(slot: u32) needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 { return }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    b_sl[0u64].cmd_suggest.reply_active = true
+    b_sl[0u64].cmd_suggest.reply_slot = slot
+    b_sl[0u64].cmd_suggest.staged_reply = .None
+    rt_box_put<HostBridge>(bh, move b_bx)
+}
+
+priv fn rt_cmd_suggest_finish_slot(trapped: bool) needs { sys.SysC, RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 { return }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    b_sl[0u64].cmd_suggest.reply_active = false
+    b_sl[0u64].cmd_suggest.reply_slot = 0u32
+    let staged: Option<str> = std.mem.replace<Option<str>>(mut b_sl[0u64].cmd_suggest.staged_reply, .None)
+    if !trapped {
+        if staged is .Some(words) {
+            if b_sl[0u64].host_sync_call_fn != 0u64 {
+                let wb: [u8] = words
+                let out1: [u8; 1] = [0u8; 1]
+                let _rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_CMD_SUGGEST_REPLY, wb, mut out1)
+            } else if marrow.cmd_suggest_parse_words(words) is .Some((parsed, _nb)) {
+                b_sl[0u64].sim.cmd_suggest.last_reply = .Some(move parsed)
+            }
+        }
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+}
+
+priv fn rt_dispatch_core_command_suggest_reply(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if mod_slot >= MAX_MOD_SLOTS { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap > 0u32 && out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    let total: u64 = in_len.to_u64()
+    if total > marrow.CMD_SUGGEST_MAX_WORDS_BYTES || (total > 0u64 && in_ptr == 0u64) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let words_opt: Option<str> = if total == 0u64 {
+        .Some("")
+    } else if total <= 256u64 {
+        let buf: [u8; 256] = [0u8; 256]
+        sys.SysC.msys_mem_copy(in_ptr, mut buf[0u64..total])
+        if std.bytes.is_valid_utf8(buf[0u64..total]) { .Some(std.text.from_utf8_lossy(buf[0u64..total])) } else { .None }
+    } else {
+        let buf_v: Vec<u8> = Vec.filled<u8>(total, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut buf_v.view_of_mut())
+        if std.bytes.is_valid_utf8(buf_v.view_of()) { .Some(std.text.from_utf8_lossy(buf_v.view_of())) } else { .None }
+    }
+    let .Some(words) = words_opt else {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    if !marrow.cmd_suggest_words_are_valid(words) {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let ok: bool = b_sl[0u64].cmd_suggest.reply_active
+        && b_sl[0u64].cmd_suggest.reply_slot == mod_slot
+        && b_sl[0u64].is_server_hook
+        && b_sl[0u64].sim_cmd_mode == SIM_CMD_LIVE
+    if ok {
+        b_sl[0u64].cmd_suggest.staged_reply = .Some(move words)
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
+    svc_reply_bool(out_ptr, out_cap, ok)
 }

@@ -40,6 +40,8 @@ public final class CommandSuggestions {
     public static final int SYNC_OP_CMD_SUGGEST_CLEAR_ALL = 807;
     /** Clear all server-side suggestion overrides across all mod slots: empty request. */
     public static final int SYNC_OP_CMD_SUGGEST_CLEAR_SERVER = 808;
+    /** Commit a scoped per-dispatch {@code .CommandSuggest} reply (raw newline-separated UTF-8 words -> 1-byte bool). */
+    public static final int SYNC_OP_CMD_SUGGEST_REPLY = 809;
 
     /** Fixed little-endian header byte length for {@link #SYNC_OP_CMD_SUGGEST_SET}. */
     public static final int SET_REQ_HDR_BYTES = 28;
@@ -82,9 +84,71 @@ public final class CommandSuggestions {
     private Map<String, String> serverRootOwners = Map.of();
     private Map<String, String> clientRootOwners = Map.of();
 
+    /** Maximum dynamic {@code .CommandSuggest} dispatches per player per second. */
+    public static final int MAX_DYNAMIC_PER_PLAYER_PER_SEC = 16;
+    /** Maximum dynamic {@code .CommandSuggest} dispatches globally per second. */
+    public static final int MAX_DYNAMIC_GLOBAL_PER_SEC = 128;
+    private static final int MAX_RATE_TRACKED_PLAYERS = 1024;
+    private static final long RATE_WINDOW_NS = 1_000_000_000L;
+
+    private boolean replyScopeActive;
+    private List<String> activeReply;
+    private long globalRateWindowNs;
+    private int globalRateCount;
+    private final Map<Integer, long[]> playerRates = new HashMap<>();
+
+    /** Opens a scoped per-dispatch reply slot for {@link #SYNC_OP_CMD_SUGGEST_REPLY} (never touches {@code entries}). */
+    public synchronized void beginReplyScope() {
+        replyScopeActive = true;
+        activeReply = null;
+    }
+
+    /** Closes the scoped reply slot and returns the validated reply words, or {@code null} when no reply was submitted. */
+    public synchronized List<String> endReplyScope() {
+        List<String> r = activeReply;
+        activeReply = null;
+        replyScopeActive = false;
+        return r;
+    }
+
+    /**
+     * Enforces bounded per-player and global 1-second rate limits for dynamic server-side
+     * {@code .CommandSuggest} dispatches. Returns {@code true} when permitted.
+     */
+    public synchronized boolean tryAcquireDynamicSuggest(int playerId, long nowNs) {
+        if (globalRateWindowNs == 0L || nowNs - globalRateWindowNs >= RATE_WINDOW_NS) {
+            globalRateWindowNs = nowNs == 0L ? 1L : nowNs;
+            globalRateCount = 0;
+            playerRates.clear();
+        }
+        if (globalRateCount >= MAX_DYNAMIC_GLOBAL_PER_SEC) {
+            return false;
+        }
+        if (playerId != 0) {
+            Integer key = Integer.valueOf(playerId);
+            long[] bucket = playerRates.get(key);
+            if (bucket == null) {
+                if (playerRates.size() >= MAX_RATE_TRACKED_PLAYERS) {
+                    return false;
+                }
+                bucket = new long[] { nowNs, 0L };
+                playerRates.put(key, bucket);
+            } else if (nowNs - bucket[0] >= RATE_WINDOW_NS) {
+                bucket[0] = nowNs;
+                bucket[1] = 0L;
+            }
+            if (bucket[1] >= MAX_DYNAMIC_PER_PLAYER_PER_SEC) {
+                return false;
+            }
+            bucket[1]++;
+        }
+        globalRateCount++;
+        return true;
+    }
+
     /** Returns {@code true} when {@code op} belongs to {@link CommandSuggestions}. */
     public static boolean isSuggestSyncOp(int op) {
-        return op >= SYNC_OP_CMD_SUGGEST_SET && op <= SYNC_OP_CMD_SUGGEST_CLEAR_SERVER;
+        return op >= SYNC_OP_CMD_SUGGEST_SET && op <= SYNC_OP_CMD_SUGGEST_REPLY;
     }
 
     /**
@@ -378,6 +442,9 @@ public final class CommandSuggestions {
 
     /** Clears all server-side per-player overrides for {@code playerId} ({@code 0} is ignored). */
     public synchronized void clearPlayer(int playerId) {
+        if (playerId != 0) {
+            playerRates.remove(Integer.valueOf(playerId));
+        }
         if (playerId == 0 || entries.isEmpty()) {
             return;
         }
@@ -426,6 +493,11 @@ public final class CommandSuggestions {
 
     /** Clears all cached entries for {@code side} ({@code SIDE_CLIENT} or {@code SIDE_SERVER}). */
     public synchronized void clearSide(int side) {
+        if (side == CommandTreeCodec.SIDE_SERVER) {
+            playerRates.clear();
+            globalRateCount = 0;
+            globalRateWindowNs = 0L;
+        }
         if (entries.isEmpty()) {
             return;
         }
@@ -447,6 +519,11 @@ public final class CommandSuggestions {
         totalBytes = 0;
         serverRootOwners = Map.of();
         clientRootOwners = Map.of();
+        playerRates.clear();
+        globalRateCount = 0;
+        globalRateWindowNs = 0L;
+        replyScopeActive = false;
+        activeReply = null;
     }
 
     /** Returns the total number of cached entries across all slots and sides. */
@@ -491,6 +568,29 @@ public final class CommandSuggestions {
             return -1;
         }
         switch (op) {
+            case SYNC_OP_CMD_SUGGEST_REPLY -> {
+                if (inLen > MAX_WORDS_BYTES || outCap < 1) {
+                    return -1;
+                }
+                if (!canAccessServer) {
+                    out[0] = 0;
+                    return 1;
+                }
+                synchronized (this) {
+                    if (!replyScopeActive) {
+                        out[0] = 0;
+                        return 1;
+                    }
+                    ParsedWords pw = inLen == 0 ? new ParsedWords(List.of(), 0) : parseWords(in, 0, inLen);
+                    if (pw == null) {
+                        out[0] = 0;
+                        return 1;
+                    }
+                    activeReply = pw.words();
+                    out[0] = 1;
+                    return 1;
+                }
+            }
             case SYNC_OP_CMD_SUGGEST_CLEAR_ALL -> {
                 if (inLen != 0) {
                     return -1;

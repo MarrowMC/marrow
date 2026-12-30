@@ -5314,6 +5314,7 @@ priv fn svc_dispatch_core(
             || cur_hid == marrow.HOOK_ID_ADVANCEMENT
             || cur_hid == marrow.HOOK_ID_PLAYER_WAKE
             || cur_hid == marrow.HOOK_ID_CONTAINER_OPEN
+            || cur_hid == marrow.HOOK_ID_COMMAND_SUGGEST
             || cur_hid == RT_HOOK_ID_CHUNK_SURFACE
             || cur_hid == RT_HOOK_ID_CHUNK_CARVE
             || (cur_hid == RT_HOOK_ID_CHUNK_DECORATE
@@ -13279,6 +13280,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     }
     if svc_id == abi_vtable.SVC_CORE && op == marrow.OP_CORE_COMMAND_SUGGESTIONS_SET {
         return rt_dispatch_core_command_suggestions_set(bh, ah, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
+    if svc_id == abi_vtable.SVC_CORE && op == marrow.OP_CORE_COMMAND_SUGGEST_REPLY {
+        return rt_dispatch_core_command_suggest_reply(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }
     if svc_id == abi_vtable.SVC_CORE && op == marrow.OP_CORE_UNIX_TIME_S {
         return rt_dispatch_core_unix_time_s(bh, in_len, out_ptr, out_cap)
