@@ -488,6 +488,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_STATUS), "world_backup_status routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SHOULD_TICK_BLOCKS_AT), "should_tick_blocks_at routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DAMAGE_STACK), "damage_stack routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DIMENSION_SUN_ANGLE), "dimension_sun_angle routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT), "player_has_advancement routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE), "dragon_killed_before routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS), "weather_timers routed to serverPolicy");
@@ -783,6 +784,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_WORLD_BACKUP_START"), "world_backup_start must be mutating");
         check(readOnlyOps.contains("SYNC_OP_WORLD_BACKUP_STATUS"), "world_backup_status must be read-only");
         check(readOnlyOps.contains("SYNC_OP_SHOULD_TICK_BLOCKS_AT"), "should_tick_blocks_at must be read-only");
+        check(readOnlyOps.contains("SYNC_OP_DIMENSION_SUN_ANGLE"), "dimension_sun_angle must be read-only");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_FLAGS"), "dimension_flags must be read-only");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_IS_DAY"), "dimension_is_day must be read-only");
         check(readOnlyOps.contains("SYNC_OP_MAP_INFO"), "map_info must be read-only");

@@ -1203,6 +1203,23 @@ public final class Mc264PillarOPr1Test {
             check(dsOut[0] == com.marrow.hostcore.ServerPolicyCodec.STACK_DAMAGE_DAMAGED
                 && HostCallCodec.getLe64(dsOut, 4) == 0x1234L && HostCallCodec.getLe32(dsOut, 16) == 6, "i4050: damaged meta");
 
+            // #4057: SYNC_OP_DIMENSION_SUN_ANGLE framing, null adapter, and pure wrap encoder.
+            int opDsa = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DIMENSION_SUN_ANGLE;
+            byte[] dsaOut = new byte[8];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDsa, new byte[3], 3, dsaOut, 8), "i4057: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opDsa, new byte[4], 4, dsaOut, 7), "i4057: small out");
+            dsaOut[0] = 9;
+            checkEq(8, Mc264ServerPolicy.handleSyncCall(null, opDsa, new byte[4], 4, dsaOut, 8), "i4057: null ad rc=8");
+            checkEq(0, dsaOut[0], "i4057: null ad -> None");
+            Mc264ServerPolicy.encodeSunAngleResp(dsaOut, true, -10.0f);
+            check(dsaOut[0] == 1 && Float.intBitsToFloat(HostCallCodec.getLe32(dsaOut, 4)) == 350.0f, "i4057: -10 -> 350");
+            Mc264ServerPolicy.encodeSunAngleResp(dsaOut, true, 360.0f);
+            check(dsaOut[0] == 1 && Float.intBitsToFloat(HostCallCodec.getLe32(dsaOut, 4)) == 0.0f, "i4057: 360 -> 0");
+            Mc264ServerPolicy.encodeSunAngleResp(dsaOut, true, Float.NaN);
+            checkEq(0, dsaOut[0], "i4057: NaN -> None");
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

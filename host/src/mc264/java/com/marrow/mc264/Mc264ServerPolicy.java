@@ -579,6 +579,61 @@ public final class Mc264ServerPolicy {
         return 1;
     }
 
+    /** Pure encoder for {@link ServerPolicyCodec#SYNC_OP_DIMENSION_SUN_ANGLE} (8 B, wraps into {@code [0, 360)}). */
+    static int encodeSunAngleResp(byte[] out, boolean present, float rawDeg) {
+        HostCallCodec.putLe64(out, 0, 0L);
+        if (present && Float.isFinite(rawDeg)) {
+            double d = rawDeg;
+            float w = (float) (d - Math.floor(d / 360.0d) * 360.0d);
+            if (w <= 0.0f || w >= 360.0f) w = 0.0f;
+            out[0] = 1;
+            HostCallCodec.putLe32(out, 4, Float.floatToRawIntBits(w));
+        }
+        return ServerPolicyCodec.DIMENSION_SUN_ANGLE_RESP_BYTES;
+    }
+
+    /** Server-only, read-only, zero-load handler for {@link ServerPolicyCodec#SYNC_OP_DIMENSION_SUN_ANGLE}. */
+    static int hcDimensionSunAngle(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.DIMENSION_SUN_ANGLE_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.DIMENSION_SUN_ANGLE_RESP_BYTES
+            || out.length < ServerPolicyCodec.DIMENSION_SUN_ANGLE_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return encodeSunAngleResp(out, false, 0.0f);
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return encodeSunAngleResp(out, false, 0.0f);
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return encodeSunAngleResp(out, false, 0.0f);
+        }
+        var dt = lvl.dimensionType();
+        var sunAttr = net.minecraft.world.attribute.EnvironmentAttributes.SUN_ANGLE;
+        if (!dt.hasSkyLight() && (dt.attributes() == null || !dt.attributes().contains(sunAttr))) {
+            return encodeSunAngleResp(out, false, 0.0f);
+        }
+        var env = lvl.environmentAttributes();
+        if (env == null) {
+            return encodeSunAngleResp(out, false, 0.0f);
+        }
+        Float val;
+        try {
+            val = env.getDimensionValue(sunAttr);
+        } catch (IllegalStateException idePositional) {
+            return encodeSunAngleResp(out, false, 0.0f);
+        }
+        if (val == null || !Float.isFinite(val.floatValue())) {
+            return encodeSunAngleResp(out, false, 0.0f);
+        }
+        return encodeSunAngleResp(out, true, val.floatValue());
+    }
+
     private static int writeDropContainerResp(byte[] out, int status, long accepted) {
         HostCallCodec.putLe32(out, 0, status);
         HostCallCodec.putLe64(out, 4, accepted);
@@ -1737,6 +1792,8 @@ public final class Mc264ServerPolicy {
                 hcPoiFind(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SHOULD_TICK_BLOCKS_AT ->
                 hcShouldTickBlocksAt(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_DIMENSION_SUN_ANGLE ->
+                hcDimensionSunAngle(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE ->
                 hcMapCreateImage(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER ->

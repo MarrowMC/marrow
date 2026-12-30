@@ -8061,6 +8061,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_should_tick_blocks_at_locked(st, dim, cx, cz)
         })
     }
+    fn dimension_sun_angle(dim: i32) -> Option<f32> {
+        std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return .None
+            }
+            sim_dimension_sun_angle_locked(st, dim)
+        })
+    }
     fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
         let snap: Option<(u32, Vec<BreakOverlay>)> = std.sync.Shared.with_mutex<SimState, Option<(u32, Vec<BreakOverlay>)>>(
             s,

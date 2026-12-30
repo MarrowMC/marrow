@@ -4500,3 +4500,39 @@ test "issue_4050_world_write_damage_stack_codec_and_sim" {
     assert sim_damage_stack_calls(s).len() == 0u64
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4057_world_read_dimension_sun_angle_codec_and_sim" {
+    assert OP_WR_DIMENSION_SUN_ANGLE == 0x010703u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    assert wrap_sun_angle_deg(0.0f32) == .Some(0.0f32)
+    assert wrap_sun_angle_deg(360.0f32) == .Some(0.0f32)
+    assert wrap_sun_angle_deg(-10.0f32) == .Some(350.0f32)
+    assert wrap_sun_angle_deg(450.0f32) == .Some(90.0f32)
+    assert wrap_sun_angle_deg(f32.from_bits(0x7FC0_0000u32)).is_none()
+
+    let buf: [u8; 8] = [0u8; 8]
+    assert encode_dimension_sun_angle_resp(mut buf, .Some(-10.0f32))
+    assert decode_dimension_sun_angle_resp(buf) == .Some(350.0f32)
+    assert encode_dimension_sun_angle_resp(mut buf, .None)
+    assert decode_dimension_sun_angle_resp(buf).is_none()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_dimension_is_day(s, 0i32, .Some(false))
+    sim_set_dimension_sun_angle(s, 0i32, .Some(180.0f32))
+    sim_set_dimension_sun_angle(s, 1i32, .Some(45.0f32))
+    sim_set_dimension_sun_angle(s, 99i32, .Some(90.0f32))
+    provide { SimHost(s) } {
+        // Independent of dimension_is_day and distinct across dimensions.
+        assert WorldRead.dimension_is_day(0i32) == .Some(false)
+        assert WorldRead.dimension_sun_angle(0i32) == .Some(180.0f32)
+        assert WorldRead.dimension_sun_angle(1i32) == .Some(45.0f32)
+        assert WorldRead.dimension_sun_angle(-1i32).is_none()
+        assert WorldRead.dimension_sun_angle(99i32).is_none()
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldRead.dimension_sun_angle(0i32).is_none()
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    }
+    sim_clear_dimension_sun_angles(s)
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

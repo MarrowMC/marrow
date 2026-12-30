@@ -985,6 +985,12 @@ public final class ServerPolicyCodec {
     public static final int STACK_DAMAGE_UNCHANGED = 1;
     public static final int STACK_DAMAGE_DAMAGED = 2;
     public static final int STACK_DAMAGE_BROKEN = 3;
+    /** {@code WorldRead.dimension_sun_angle} (server-only, read-only, zero-load; {@code 4 B} -> {@code 8 B} optional f32 deg). */
+    public static final int SYNC_OP_DIMENSION_SUN_ANGLE = 980;
+    /** Request byte size for {@link #SYNC_OP_DIMENSION_SUN_ANGLE}. */
+    public static final int DIMENSION_SUN_ANGLE_REQ_BYTES = 4;
+    /** Response byte size for {@link #SYNC_OP_DIMENSION_SUN_ANGLE}. */
+    public static final int DIMENSION_SUN_ANGLE_RESP_BYTES = 8;
     /** Request byte size for {@link #SYNC_OP_WORLD_BACKUP_START} ({@code keep:u32, label_len:u32, label:[u8;32]}). */
     public static final int WORLD_BACKUP_START_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_WORLD_BACKUP_STATUS}. */

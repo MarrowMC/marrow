@@ -6183,6 +6183,19 @@ pub shareable service WorldRead {
     /// Test offline with `sim_set_chunk_block_ticking` and `sim_clear_chunk_block_ticking`.
     /// Server-only.
     fn should_tick_blocks_at(dim: i32, cx: i32, cz: i32) -> bool
+    /// Returns the effective server-side solar angle of loaded dimension `dim` at the current tick
+    /// boundary in degrees wrapped to `[0.0, 360.0)` (`0.0` at noon, `90.0` at sunset, `180.0` at
+    /// midnight, `270.0` at sunrise, matching Minecraft `26.4.1`
+    /// `EnvironmentAttributes.SUN_ANGLE` / `visual/sun_angle`).
+    ///
+    /// Reads the dimension-level `EnvironmentAttributeSystem` value (honoring dimension-specific
+    /// timelines, offsets, and fixed angles even when `dimension_is_day` is `false`) without
+    /// loading worlds or chunks. Returns `.None` for unknown/unloaded dimensions, dimensions with
+    /// neither sky light (`hasSkyLight`) nor an explicit `visual/sun_angle` attribute (such as the
+    /// vanilla Nether and End), non-finite values, or client hooks / `remote_session`
+    /// (`SVC_ERR_DENIED` over the `.bmod` vtable). Test offline with `sim_set_dimension_sun_angle`
+    /// and `sim_clear_dimension_sun_angles`. Server-only.
+    fn dimension_sun_angle(dim: i32) -> Option<f32>
     /// Client-only: reads active block-breaking crack overlays (`breaker_id`, `x`, `y`, `z`,
     /// `stage` in `0..=9`) from the active `ClientLevel.destructionProgress()` map, sorted
     /// deterministically by `(breaker_id, pos)`. Copies up to `min(out.len(), BREAKING_OVERLAYS_MAX)`

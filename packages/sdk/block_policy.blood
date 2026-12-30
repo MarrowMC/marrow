@@ -398,6 +398,8 @@ pub struct SimBlockPolicyState {
     pub damage_stack_calls: Vec<SimDamageStackCall>
     /// Optional programmed next result for `WorldWrite.damage_stack` (consumed once).
     pub next_damage_stack_result: Option<StackDamageResult>
+    /// Simulated solar angles `(dim, deg)` in `[0, 360)` for `WorldRead.dimension_sun_angle`.
+    pub dimension_sun_angles: Vec<(i32, f32)>
     /// Active simulated non-bed sleepers started by `WorldWrite.player_sleep_at` in `SimHost`.
     pub custom_sleepers: Vec<SimCustomSleeper>
     /// Optional programmed next `SLEEP_RESULT_*` for `WorldWrite.player_sleep_at` (consumed once).
@@ -862,6 +864,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         ticking_chunks: Vec.new<(i32, i32, i32)>(),
         damage_stack_calls: Vec.new<SimDamageStackCall>(),
         next_damage_stack_result: .None,
+        dimension_sun_angles: Vec.new<(i32, f32)>(),
         custom_sleepers: Vec.new<SimCustomSleeper>(),
         next_player_sleep_result: .None,
         weapon_ammo_rules: Vec.new<SimWeaponAmmoRule>(),
@@ -11617,4 +11620,91 @@ pub fn sim_damage_stack_locked(mut st: SimState, dim: i32, stack: StackHandle, a
         return r
     }
     StackDamageResult { status: STACK_DAMAGE_UNCHANGED, stack }
+}
+
+// ---------------------------------------------------------------------------
+// WorldRead.dimension_sun_angle (#4057)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian request size of `OP_WR_DIMENSION_SUN_ANGLE` (`4` bytes: `dim: i32`).
+pub const DIMENSION_SUN_ANGLE_REQ_WIRE_BYTES: u64 = 4u64
+/// Fixed little-endian response size of `OP_WR_DIMENSION_SUN_ANGLE` (`8` bytes: `present: u8, rsv: u8[3], deg: f32`).
+pub const DIMENSION_SUN_ANGLE_RESP_WIRE_BYTES: u64 = 8u64
+
+/// Wraps a finite angle in degrees into `[0.0, 360.0)`, returning `.None` for non-finite values.
+@budget(max_heap_allocs: 0)
+pub fn wrap_sun_angle_deg(deg: f32) -> Option<f32> {
+    if !deg.is_finite() { return .None }
+    let turns: f64 = std.f64.floor(deg.to_f64() / 360.0f64)
+    let w: f32 = (deg.to_f64() - turns * 360.0f64).to_f32()
+    if w < 0.0f32 || w >= 360.0f32 { return .Some(0.0f32) }
+    .Some(if w == 0.0f32 { 0.0f32 } else { w })
+}
+
+/// Encodes an `Option<f32>` response for `OP_WR_DIMENSION_SUN_ANGLE` (`8` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_dimension_sun_angle_resp(mut dst: [u8], angle: Option<f32>) -> bool {
+    if dst.len() < DIMENSION_SUN_ANGLE_RESP_WIRE_BYTES { return false }
+    wire.put_u64_le(mut dst, 0u64, 0u64)
+    if angle is .Some(deg) {
+        if wrap_sun_angle_deg(deg) is .Some(w) {
+            dst[0u64] = 1u8
+            wire.put_u32_le(mut dst, 4u64, w.to_bits())
+        }
+    }
+    true
+}
+
+/// Decodes an `Option<f32>` response for `OP_WR_DIMENSION_SUN_ANGLE` (`8` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_dimension_sun_angle_resp(src: [u8]) -> Option<f32> {
+    if src.len() != DIMENSION_SUN_ANGLE_RESP_WIRE_BYTES { return .None }
+    if src[0u64] != 1u8 || src[1u64] != 0u8 || src[2u64] != 0u8 || src[3u64] != 0u8 { return .None }
+    wrap_sun_angle_deg(f32.from_bits(wire.get_u32_le(src, 4u64)))
+}
+
+/// Sets or removes (`.None`) a simulated solar angle (in degrees, independent of `dimension_is_day`) in `SimHost`.
+pub fn sim_set_dimension_sun_angle(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, angle_deg: Option<f32>) {
+    let norm: Option<f32> = match angle_deg {
+        .Some(d) => wrap_sun_angle_deg(d),
+        .None => .None,
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.block_policy.dimension_sun_angles.len() {
+            let (d, _v): (i32, f32) = st.block_policy.dimension_sun_angles[i]
+            if d == dim {
+                if norm is .Some(w) {
+                    st.block_policy.dimension_sun_angles[i] = (dim, w)
+                } else {
+                    try { let _ = st.block_policy.dimension_sun_angles.remove(i)? } catch { std.NotFound { .. } => {} }
+                }
+                return
+            }
+            i += 1u64
+        }
+        if norm is .Some(w) {
+            st.block_policy.dimension_sun_angles.push((dim, w))
+        }
+    })
+}
+
+/// Clears all simulated `WorldRead.dimension_sun_angle` overrides in `SimHost`.
+pub fn sim_clear_dimension_sun_angles(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.dimension_sun_angles.clear()
+    })
+}
+
+/// Evaluates `WorldRead.dimension_sun_angle` against an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_dimension_sun_angle_locked(st: SimState, dim: i32) -> Option<f32> {
+    if (sim_dimension_flags_locked(st, dim) & DIM_FLAG_LOADED) == 0u32 { return .None }
+    let i: u64 = 0u64
+    while i < st.block_policy.dimension_sun_angles.len() {
+        let (d, v): (i32, f32) = st.block_policy.dimension_sun_angles[i]
+        if d == dim { return .Some(v) }
+        i += 1u64
+    }
+    .None
 }
