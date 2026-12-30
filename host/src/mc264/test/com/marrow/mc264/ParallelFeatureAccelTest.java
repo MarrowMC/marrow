@@ -125,11 +125,19 @@ public final class ParallelFeatureAccelTest {
     private static void singleWorkerForkJoinDrain() throws Exception {
         try (var pool = new ForkJoinPool(1)) {
             var lock = new FeatureAccelRuntime.RegionLock(pool);
-            pool.submit(() -> {
-                var queued = lock.submit(0, 0, () -> 7);
+            var result = pool.submit(() -> {
+                var runs = new AtomicInteger();
+                var queued = lock.submit(0, 0, () -> {
+                    runs.incrementAndGet();
+                    return 7;
+                });
                 check(lock.awaitIdle(TimeUnit.SECONDS.toNanos(5)), "1-worker FJP drain must compensate");
-                check(queued.isDone() && queued.join() == 7 && !lock.hasActiveOrWaiting(), "1-worker FJP task completed");
+                check(runs.get() == 1 && !lock.hasActiveOrWaiting(), "1-worker FJP region drained");
+                return queued;
             }).get(5, TimeUnit.SECONDS);
+            // RegionLock releases cells before publishing the result. Wait outside the
+            // pool so waiting on the future cannot provide the compensation under test.
+            check(result.get(5, TimeUnit.SECONDS) == 7, "1-worker FJP task completed");
         }
     }
 
