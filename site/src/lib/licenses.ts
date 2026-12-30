@@ -23,6 +23,9 @@ export const ALLOWED_LICENSES = [
   "MIT / CC0-1.0",
   "MIT OR Apache-2.0",
   "MIT AND CC0-1.0",
+  "MIT AND Apache-2.0",
+  "MIT AND LGPL-3.0-only",
+  "MIT AND LGPL-3.0-or-later",
 ] as const;
 
 export type AllowedLicense = (typeof ALLOWED_LICENSES)[number];
@@ -78,6 +81,15 @@ const LICENSE_ALIASES: Readonly<Record<string, readonly AllowedLicense[]>> = {
   "mit/apache-2.0": ["MIT OR Apache-2.0"],
   "mit / apache-2.0": ["MIT OR Apache-2.0"],
   "apache-2.0 or mit": ["MIT OR Apache-2.0"],
+  "apache-2.0 and mit": ["MIT AND Apache-2.0"],
+  "mit and apache 2.0": ["MIT AND Apache-2.0"],
+  "mit and apache-2": ["MIT AND Apache-2.0"],
+  "mit and lgpl-3.0": ["MIT AND LGPL-3.0-only", "MIT AND LGPL-3.0-or-later"],
+  "mit and lgpl-3": ["MIT AND LGPL-3.0-only", "MIT AND LGPL-3.0-or-later"],
+  "mit and lgpl-3.0+": ["MIT AND LGPL-3.0-or-later"],
+  "mit and lgpl-3+": ["MIT AND LGPL-3.0-or-later"],
+  "lgpl-3.0-only and mit": ["MIT AND LGPL-3.0-only"],
+  "lgpl-3.0-or-later and mit": ["MIT AND LGPL-3.0-or-later"],
 };
 
 /** Returns true when `value` matches an accepted registry license identifier exactly. */

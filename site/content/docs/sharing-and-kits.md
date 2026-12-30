@@ -88,14 +88,14 @@ Two separate license rules apply depending on where the code lives. This section
 
 ### Publishing your own mod to MarrowMC/registry {#registry-licenses}
 
-If you publish your own mod, or a permitted community port in your own repo, [MarrowMC/registry](https://github.com/MarrowMC/registry#allowed-licenses) accepts all 17 exact identifiers in `ALLOWED_LICENSES` (`scripts/validate.ts`):
+If you publish your own mod, or a permitted community port in your own repo, [MarrowMC/registry](https://github.com/MarrowMC/registry#allowed-licenses) accepts all 20 exact identifiers in `ALLOWED_LICENSES` (`scripts/validate.ts`):
 
 | Group | Accepted `license` values |
 |---|---|
 | Permissive | `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC0-1.0`, `Unlicense`, `ISC`, `Zlib` |
 | Copyleft | `MPL-2.0`, `LGPL-3.0-only`, `LGPL-3.0-or-later`, `GPL-3.0-only`, `GPL-3.0-or-later` |
 | Non-commercial (community-only) | `CC-BY-NC-SA-4.0` |
-| Combined | `MIT / CC0-1.0`, `MIT OR Apache-2.0`, `MIT AND CC0-1.0` |
+| Combined | `MIT / CC0-1.0`, `MIT OR Apache-2.0`, `MIT AND CC0-1.0`, `MIT AND Apache-2.0`, `MIT AND LGPL-3.0-only`, `MIT AND LGPL-3.0-or-later` |
 
 - **Use the exact SPDX ID:** Bare or legacy strings fail registry validation. Write `LGPL-3.0-only` or `LGPL-3.0-or-later` (not `LGPL-3.0`), `GPL-3.0-only` or `GPL-3.0-or-later` (not `GPL-3.0`), `CC-BY-NC-SA-4.0` (not `CC BY-NC-SA 4.0`), `CC0-1.0` (not `CC0`), and `BSD-2-Clause` or `BSD-3-Clause` (not `BSD`).
 - **Include license files:** Put `LICENSE` at your mod root, plus `NOTICE` or `COPYING` if applicable. `marrow pack` ships root `LICENSE*`, `NOTICE*`, `COPYING*`, `THIRD_PARTY*`, and `ATTRIBUTION*` files in the `.marrow` archive (since `v0.3.7`, `#560`).

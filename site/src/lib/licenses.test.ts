@@ -25,10 +25,13 @@ const EXPECTED_LICENSES = [
   "MIT / CC0-1.0",
   "MIT OR Apache-2.0",
   "MIT AND CC0-1.0",
+  "MIT AND Apache-2.0",
+  "MIT AND LGPL-3.0-only",
+  "MIT AND LGPL-3.0-or-later",
 ];
 
 describe("registry license helpers", () => {
-  test("matches the exact 17 ALLOWED_LICENSES entries in MarrowMC/registry", () => {
+  test("matches the exact 20 ALLOWED_LICENSES entries in MarrowMC/registry", () => {
     expect(Array.from<string>(ALLOWED_LICENSES)).toEqual(EXPECTED_LICENSES);
     for (const id of EXPECTED_LICENSES) {
       expect(isAllowedLicense(id)).toBe(true);
