@@ -973,6 +973,18 @@ public final class ServerPolicyCodec {
     public static final int SYNC_OP_SHOULD_TICK_BLOCKS_AT = 978;
     /** Request byte size for {@link #SYNC_OP_SHOULD_TICK_BLOCKS_AT}. */
     public static final int SHOULD_TICK_BLOCKS_AT_REQ_BYTES = 12;
+    /** {@code WorldWrite.damage_stack} (server-only, mutating; {@code 28 B} -> {@code 20 B} result). */
+    public static final int SYNC_OP_DAMAGE_STACK = 979;
+    /** Request byte size for {@link #SYNC_OP_DAMAGE_STACK}. */
+    public static final int DAMAGE_STACK_REQ_BYTES = 28;
+    /** Response byte size for {@link #SYNC_OP_DAMAGE_STACK}. */
+    public static final int DAMAGE_STACK_RESP_BYTES = 20;
+    /** Maximum positive damage amount accepted by {@link #SYNC_OP_DAMAGE_STACK}. */
+    public static final int STACK_DAMAGE_MAX_AMOUNT = 1_000_000;
+    public static final int STACK_DAMAGE_REFUSED = 0;
+    public static final int STACK_DAMAGE_UNCHANGED = 1;
+    public static final int STACK_DAMAGE_DAMAGED = 2;
+    public static final int STACK_DAMAGE_BROKEN = 3;
     /** Request byte size for {@link #SYNC_OP_WORLD_BACKUP_START} ({@code keep:u32, label_len:u32, label:[u8;32]}). */
     public static final int WORLD_BACKUP_START_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_WORLD_BACKUP_STATUS}. */

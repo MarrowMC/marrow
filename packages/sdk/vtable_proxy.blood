@@ -14508,6 +14508,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_dispense_item_locked(mut st, dim, x, y, z, facing, stack)
         })
     }
+    fn damage_stack(dim: i32, stack: StackHandle, amount: u32) -> StackDamageResult {
+        std.sync.Shared.with_mutex<SimState, StackDamageResult>(s, |mut st: SimState| -> StackDamageResult {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return StackDamageResult { status: STACK_DAMAGE_REFUSED, stack }
+            }
+            sim_damage_stack_locked(mut st, dim, stack, amount)
+        })
+    }
     fn player_sleep_at(player_id: u32, x: i32, y: i32, z: i32, height: f32) -> u8 {
         std.sync.Shared.with_mutex<SimState, u8>(s, |mut st: SimState| -> u8 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64

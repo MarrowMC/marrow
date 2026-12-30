@@ -4459,3 +4459,44 @@ test "issue_4049_world_read_should_tick_blocks_at_sim" {
     sim_clear_chunk_block_ticking(s)
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4050_world_write_damage_stack_codec_and_sim" {
+    assert OP_WW_DAMAGE_STACK == 0x010813u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let axe_h: u64 = std.hash.xxh64("minecraft:iron_axe", 0u64)
+    let axe: StackHandle = StackHandle { key: resource.key_from_bits(axe_h), amount: 1i64, aux_val: 5u64 }
+    let axe_worn: StackHandle = StackHandle { key: resource.key_from_bits(axe_h), amount: 1i64, aux_val: 6u64 }
+    let req: [u8; 28] = [0u8; 28]
+    assert !encode_damage_stack_req(mut req, 0i32, axe, 0u32)
+    assert !encode_damage_stack_req(mut req, 0i32, axe, STACK_DAMAGE_MAX_AMOUNT + 1u32)
+    assert !encode_damage_stack_req(mut req, 0i32, StackHandle { key: axe.key, amount: 2i64, aux_val: 0u64 }, 1u32)
+    assert !encode_damage_stack_req(mut req, 0i32, StackHandle { key: axe.key, amount: 1i64, aux_val: META_ID_INVALID.to_u64() }, 1u32)
+    assert encode_damage_stack_req(mut req, 0i32, axe, 1u32)
+
+    let resp: [u8; 20] = [0u8; 20]
+    assert encode_damage_stack_resp(mut resp, StackDamageResult { status: STACK_DAMAGE_DAMAGED, stack: axe_worn })
+    assert decode_damage_stack_resp(resp, axe) == .Some(StackDamageResult { status: STACK_DAMAGE_DAMAGED, stack: axe_worn })
+    assert encode_damage_stack_resp(mut resp, StackDamageResult { status: STACK_DAMAGE_BROKEN, stack: axe })
+    assert decode_damage_stack_resp(resp, axe) == .Some(StackDamageResult { status: STACK_DAMAGE_BROKEN, stack: stack_handle_empty() })
+    assert encode_damage_stack_resp(mut resp, StackDamageResult { status: STACK_DAMAGE_UNCHANGED, stack: axe })
+    assert decode_damage_stack_resp(resp, axe) == .Some(StackDamageResult { status: STACK_DAMAGE_UNCHANGED, stack: axe })
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        assert WorldWrite.damage_stack(99i32, axe, 1u32) == StackDamageResult { status: STACK_DAMAGE_REFUSED, stack: axe }
+        assert WorldWrite.damage_stack(0i32, axe, 0u32) == StackDamageResult { status: STACK_DAMAGE_REFUSED, stack: axe }
+        assert WorldWrite.damage_stack(0i32, axe, 1u32) == StackDamageResult { status: STACK_DAMAGE_UNCHANGED, stack: axe }
+        sim_set_next_damage_stack_result(s, .Some(StackDamageResult { status: STACK_DAMAGE_DAMAGED, stack: axe_worn }))
+        assert WorldWrite.damage_stack(0i32, axe, 1u32) == StackDamageResult { status: STACK_DAMAGE_DAMAGED, stack: axe_worn }
+        sim_set_next_damage_stack_result(s, .Some(StackDamageResult { status: STACK_DAMAGE_BROKEN, stack: stack_handle_empty() }))
+        assert WorldWrite.damage_stack(0i32, axe_worn, 1u32) == StackDamageResult { status: STACK_DAMAGE_BROKEN, stack: stack_handle_empty() }
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldWrite.damage_stack(0i32, axe, 1u32) == StackDamageResult { status: STACK_DAMAGE_REFUSED, stack: axe }
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    }
+    assert sim_damage_stack_calls(s).len() == 3u64
+    sim_clear_damage_stack_calls(s)
+    assert sim_damage_stack_calls(s).len() == 0u64
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

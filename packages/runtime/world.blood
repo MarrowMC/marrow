@@ -10854,6 +10854,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_dispense_item(mut b_sl[0u64], dim, x, y, z, facing, stack)
     }
+    fn damage_stack(dim: i32, stack: marrow.StackHandle, amount: u32) -> marrow.StackDamageResult {
+        if h == 0u64 { return marrow.StackDamageResult { status: marrow.STACK_DAMAGE_REFUSED, stack } }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_damage_stack(mut b_sl[0u64], dim, stack, amount)
+    }
     fn player_sleep_at(player_id: u32, x: i32, y: i32, z: i32, height: f32) -> u8 {
         if h == 0u64 { return marrow.SLEEP_RESULT_OTHER }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

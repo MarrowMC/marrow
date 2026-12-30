@@ -23517,6 +23517,10 @@ public final class HostCoreRuntimeTest {
         checkEq(976, ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_START, "i4032: SYNC_OP_WORLD_BACKUP_START == 976");
         checkEq(977, ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_STATUS, "i4032: SYNC_OP_WORLD_BACKUP_STATUS == 977");
         checkEq(978, ServerPolicyCodec.SYNC_OP_SHOULD_TICK_BLOCKS_AT, "i4049: SYNC_OP_SHOULD_TICK_BLOCKS_AT == 978");
+        checkEq(979, ServerPolicyCodec.SYNC_OP_DAMAGE_STACK, "i4050: SYNC_OP_DAMAGE_STACK == 979");
+        check(VersionPolicy.checkClotCompat("prev-1046.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x81956BED217C6117L, 0L, 5141, "0.3.26"),
+            HostAbi.MC_26_4_1, true).ok(), "i4050: prior 1046-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1045.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x0E7C79905CECE7B2L, 0L, 5141, "0.3.26"),
             HostAbi.MC_26_4_1, true).ok(), "i4049: prior v0.3.26 1045-op SDK_SCHEMA_HASH stays compatible");

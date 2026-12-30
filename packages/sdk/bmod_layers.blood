@@ -14965,6 +14965,15 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DISPENSE_ITEM, req, mut resp) else { return .None }
         decode_dispense_item_resp(resp[0u64..n])
     }
+    fn damage_stack(dim: i32, stack: StackHandle, amount: u32) -> StackDamageResult {
+        let refused: StackDamageResult = StackDamageResult { status: STACK_DAMAGE_REFUSED, stack }
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return refused }
+        let req: [u8; 28] = [0u8; 28]
+        if !encode_damage_stack_req(mut req, dim, stack, amount) { return refused }
+        let resp: [u8; 20] = [0u8; 20]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DAMAGE_STACK, req, mut resp) else { return refused }
+        decode_damage_stack_resp(resp[0u64..n], stack) ?? refused
+    }
     fn player_sleep_at(player_id: u32, x: i32, y: i32, z: i32, height: f32) -> u8 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return SLEEP_RESULT_OTHER }
         let req: [u8; 20] = [0u8; 20]

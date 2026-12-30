@@ -2829,7 +2829,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_COMMAND_ARG_ENTITIES,
             SYNC_OP_CONTAINER_SIGNAL_OF,
         ]
-        let mut_ops: [u32; 297] = [
+        let mut_ops: [u32; 298] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -3110,6 +3110,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_OPEN_MERCHANT_MENU,
             SYNC_OP_FISHING_SET_BITE,
             SYNC_OP_DISPENSE_ITEM,
+            SYNC_OP_DAMAGE_STACK,
             SYNC_OP_PLAYER_SLEEP_AT,
             SYNC_OP_WEAPON_AMMO_RULE,
             SYNC_OP_WORLD_BACKUP_START,

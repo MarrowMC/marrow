@@ -1055,6 +1055,80 @@ public final class Mc264ServerPolicy {
         return encodeDispenseItemResp(out, true, rh, rem.getCount(), rmeta);
     }
 
+    /** Pure encoder for {@link ServerPolicyCodec#SYNC_OP_DAMAGE_STACK} (20 B, zero MC {@code <clinit>}). */
+    static int encodeDamageStackResp(byte[] out, int status, long itemHash, int count, int metaId) {
+        java.util.Arrays.fill(out, 0, ServerPolicyCodec.DAMAGE_STACK_RESP_BYTES, (byte) 0);
+        out[0] = (byte) status;
+        if (status != ServerPolicyCodec.STACK_DAMAGE_BROKEN && itemHash != 0L && count > 0) {
+            HostCallCodec.putLe64(out, 4, itemHash);
+            HostCallCodec.putLe32(out, 12, count);
+            HostCallCodec.putLe32(out, 16, metaId);
+        }
+        return ServerPolicyCodec.DAMAGE_STACK_RESP_BYTES;
+    }
+
+    /** Server-only, mutating handler for {@link ServerPolicyCodec#SYNC_OP_DAMAGE_STACK}. */
+    static int hcDamageStack(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.DAMAGE_STACK_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.DAMAGE_STACK_RESP_BYTES
+            || out.length < ServerPolicyCodec.DAMAGE_STACK_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (HostCallCodec.getLe32(in, 24) != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        int amount = HostCallCodec.getLe32(in, 4);
+        long keyBits = HostCallCodec.getLe64(in, 8);
+        int count = HostCallCodec.getLe32(in, 16);
+        int metaId = HostCallCodec.getLe32(in, 20);
+        if (amount < 1 || amount > ServerPolicyCodec.STACK_DAMAGE_MAX_AMOUNT
+            || keyBits == 0L || count != 1
+            || metaId == com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID
+            || ad == null || ad.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(ad)) {
+            return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_REFUSED, keyBits, count, metaId);
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_REFUSED, keyBits, count, metaId);
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_REFUSED, keyBits, count, metaId);
+        }
+        net.minecraft.world.item.Item item = ad.resolveItemByHash(keyBits);
+        if (item == null || item == net.minecraft.world.item.Items.AIR) {
+            return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_REFUSED, keyBits, count, metaId);
+        }
+        ItemStack built = ad.buildItemStack(item, keyBits, 1, metaId, "DAMAGE_STACK");
+        if (built == null || built.isEmpty()) {
+            return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_REFUSED, keyBits, count, metaId);
+        }
+        ItemStack copy = built.copy();
+        if (!copy.isDamageableItem()) {
+            return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_UNCHANGED, keyBits, 1, metaId);
+        }
+        int prevDmg = copy.getDamageValue();
+        int safeAmt = (int) Math.min((long) amount, (long) Integer.MAX_VALUE - Math.max(0, prevDmg));
+        final boolean[] broke = { false };
+        copy.hurtAndBreak(safeAmt, lvl, null, broken -> broke[0] = true);
+        if (broke[0] || copy.isEmpty()) {
+            return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_BROKEN, 0L, 0, 0);
+        }
+        if (copy.getDamageValue() == prevDmg) {
+            return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_UNCHANGED, keyBits, 1, metaId);
+        }
+        int rmeta = copy.getComponentsPatch().isEmpty()
+            ? com.marrow.hostcore.ComponentInternBridge.META_ID_EMPTY
+            : ad.internItemStackMeta(copy);
+        if (rmeta == com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID) {
+            return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_REFUSED, keyBits, 1, metaId);
+        }
+        return encodeDamageStackResp(out, ServerPolicyCodec.STACK_DAMAGE_DAMAGED, keyBits, 1, rmeta);
+    }
+
     // -------------------------------------------------------------------------
     // WorldWrite.player_sleep_at (#4029)
     // -------------------------------------------------------------------------
@@ -1736,6 +1810,8 @@ public final class Mc264ServerPolicy {
                 hcFishingSetBite(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DISPENSE_ITEM ->
                 hcDispenseItem(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_DAMAGE_STACK ->
+                hcDamageStack(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT ->
                 hcPlayerSleepAt(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE ->

@@ -1174,6 +1174,35 @@ public final class Mc264PillarOPr1Test {
             checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opStba, new byte[12], 12, out1, 1), "i4049: null ad rc=1");
             checkEq(0, out1[0], "i4049: null ad -> false");
 
+            // #4050: SYNC_OP_DAMAGE_STACK framing, reserved field, null adapter, and pure encoder.
+            int opDs = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DAMAGE_STACK;
+            byte[] dsOut = new byte[20];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDs, new byte[27], 27, dsOut, 20), "i4050: short req");
+            byte[] dsReq = new byte[28];
+            HostCallCodec.putLe32(dsReq, 4, 1);
+            HostCallCodec.putLe64(dsReq, 8, 0x1234L);
+            HostCallCodec.putLe32(dsReq, 16, 1);
+            HostCallCodec.putLe32(dsReq, 20, 5);
+            HostCallCodec.putLe32(dsReq, 24, 1);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDs, dsReq, 28, dsOut, 20), "i4050: rsv != 0");
+            HostCallCodec.putLe32(dsReq, 24, 0);
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opDs, dsReq, 28, dsOut, 19), "i4050: small out");
+            checkEq(20, Mc264ServerPolicy.handleSyncCall(null, opDs, dsReq, 28, dsOut, 20), "i4050: null ad rc=20");
+            check(dsOut[0] == com.marrow.hostcore.ServerPolicyCodec.STACK_DAMAGE_REFUSED
+                && HostCallCodec.getLe64(dsOut, 4) == 0x1234L
+                && HostCallCodec.getLe32(dsOut, 16) == 5, "i4050: refused preserves original");
+            checkEq(20, Mc264ServerPolicy.encodeDamageStackResp(
+                dsOut, com.marrow.hostcore.ServerPolicyCodec.STACK_DAMAGE_BROKEN, 0x1234L, 1, 5), "i4050: broken len");
+            check(dsOut[0] == com.marrow.hostcore.ServerPolicyCodec.STACK_DAMAGE_BROKEN
+                && HostCallCodec.getLe64(dsOut, 4) == 0L && HostCallCodec.getLe32(dsOut, 12) == 0, "i4050: broken empty");
+            checkEq(20, Mc264ServerPolicy.encodeDamageStackResp(
+                dsOut, com.marrow.hostcore.ServerPolicyCodec.STACK_DAMAGE_DAMAGED, 0x1234L, 1, 6), "i4050: damaged len");
+            check(dsOut[0] == com.marrow.hostcore.ServerPolicyCodec.STACK_DAMAGE_DAMAGED
+                && HostCallCodec.getLe64(dsOut, 4) == 0x1234L && HostCallCodec.getLe32(dsOut, 16) == 6, "i4050: damaged meta");
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

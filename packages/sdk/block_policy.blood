@@ -394,6 +394,10 @@ pub struct SimBlockPolicyState {
     pub next_dispense_result: Option<StackHandle>
     /// Simulated block-ticking chunks `(dim, cx, cz)` for `WorldRead.should_tick_blocks_at`.
     pub ticking_chunks: Vec<(i32, i32, i32)>
+    /// Recorded `WorldWrite.damage_stack` calls in `SimHost`.
+    pub damage_stack_calls: Vec<SimDamageStackCall>
+    /// Optional programmed next result for `WorldWrite.damage_stack` (consumed once).
+    pub next_damage_stack_result: Option<StackDamageResult>
     /// Active simulated non-bed sleepers started by `WorldWrite.player_sleep_at` in `SimHost`.
     pub custom_sleepers: Vec<SimCustomSleeper>
     /// Optional programmed next `SLEEP_RESULT_*` for `WorldWrite.player_sleep_at` (consumed once).
@@ -856,6 +860,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         dispense_item_calls: Vec.new<SimDispenseItemCall>(),
         next_dispense_result: .None,
         ticking_chunks: Vec.new<(i32, i32, i32)>(),
+        damage_stack_calls: Vec.new<SimDamageStackCall>(),
+        next_damage_stack_result: .None,
         custom_sleepers: Vec.new<SimCustomSleeper>(),
         next_player_sleep_result: .None,
         weapon_ammo_rules: Vec.new<SimWeaponAmmoRule>(),
@@ -11466,4 +11472,149 @@ pub fn sim_should_tick_blocks_at_locked(st: SimState, dim: i32, cx: i32, cz: i32
         i += 1u64
     }
     false
+}
+
+// ---------------------------------------------------------------------------
+// WorldWrite.damage_stack (#4050)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian request size of `OP_WW_DAMAGE_STACK` (`28` bytes).
+pub const DAMAGE_STACK_REQ_WIRE_BYTES: u64 = 28u64
+/// Fixed little-endian response size of `OP_WW_DAMAGE_STACK` (`20` bytes).
+pub const DAMAGE_STACK_RESP_WIRE_BYTES: u64 = 20u64
+/// Maximum positive damage amount accepted by `WorldWrite.damage_stack` (`1_000_000`).
+pub const STACK_DAMAGE_MAX_AMOUNT: u32 = 1_000_000u32
+
+/// `StackDamageResult.status`: refused (invalid input, `stack.amount != 1`, bad meta, unknown item/dim, or denied).
+pub const STACK_DAMAGE_REFUSED: u8 = 0u8
+/// `StackDamageResult.status`: valid stack suffered zero wear (non-damageable, `UNBREAKABLE`, or absorbed by Unbreaking).
+pub const STACK_DAMAGE_UNCHANGED: u8 = 1u8
+/// `StackDamageResult.status`: stack durability decreased without breaking (`stack` holds the updated handle).
+pub const STACK_DAMAGE_DAMAGED: u8 = 2u8
+/// `StackDamageResult.status`: stack broke (`stack` is `stack_handle_empty()`).
+pub const STACK_DAMAGE_BROKEN: u8 = 3u8
+
+/// Outcome returned by `WorldWrite.damage_stack`.
+@derive(Copy, Eq)
+pub struct StackDamageResult {
+    /// Outcome code (`STACK_DAMAGE_*`, `0..=3`).
+    pub status: u8
+    /// Updated stack on `DAMAGED`, empty on `BROKEN`, or the original input stack on `REFUSED`/`UNCHANGED`.
+    pub stack: StackHandle
+}
+
+/// Recorded `WorldWrite.damage_stack` call in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimDamageStackCall {
+    /// Dimension ID.
+    pub dim: i32
+    /// Input single-item stack.
+    pub stack: StackHandle
+    /// Requested positive damage amount.
+    pub amount: u32
+}
+
+/// Encodes an `OP_WW_DAMAGE_STACK` request (`28` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_damage_stack_req(mut dst: [u8], dim: i32, stack: StackHandle, amount: u32) -> bool {
+    if dst.len() < DAMAGE_STACK_REQ_WIRE_BYTES { return false }
+    if amount == 0u32 || amount > STACK_DAMAGE_MAX_AMOUNT
+        || stack.key.bits == 0u64 || stack.amount != 1i64
+        || stack.aux_val >= META_ID_INVALID.to_u64()
+    {
+        return false
+    }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    wire.put_u32_le(mut dst, 4u64, amount)
+    wire.put_u64_le(mut dst, 8u64, stack.key.bits)
+    wire.put_u32_le(mut dst, 16u64, 1u32)
+    wire.put_u32_le(mut dst, 20u64, (stack.aux_val & 0xFFFF_FFFFu64).to_u32())
+    wire.put_u32_le(mut dst, 24u64, 0u32)
+    true
+}
+
+/// Encodes a `StackDamageResult` response (`20` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_damage_stack_resp(mut dst: [u8], res: StackDamageResult) -> bool {
+    if dst.len() < DAMAGE_STACK_RESP_WIRE_BYTES || res.status > STACK_DAMAGE_BROKEN { return false }
+    wire.put_u64_le(mut dst, 0u64, 0u64)
+    wire.put_u64_le(mut dst, 8u64, 0u64)
+    wire.put_u32_le(mut dst, 16u64, 0u32)
+    dst[0u64] = res.status
+    if res.status != STACK_DAMAGE_BROKEN && res.stack.key.bits != 0u64 && res.stack.amount > 0i64 {
+        wire.put_u64_le(mut dst, 4u64, res.stack.key.bits)
+        wire.put_u32_le(mut dst, 12u64, res.stack.amount.to_u32())
+        wire.put_u32_le(mut dst, 16u64, (res.stack.aux_val & 0xFFFF_FFFFu64).to_u32())
+    }
+    true
+}
+
+/// Decodes a `StackDamageResult` response (`20` bytes), returning `.None` if malformed.
+@budget(max_heap_allocs: 0)
+pub fn decode_damage_stack_resp(src: [u8], fallback: StackHandle) -> Option<StackDamageResult> {
+    if src.len() != DAMAGE_STACK_RESP_WIRE_BYTES { return .None }
+    let status: u8 = src[0u64]
+    if status > STACK_DAMAGE_BROKEN || src[1u64] != 0u8 || src[2u64] != 0u8 || src[3u64] != 0u8 {
+        return .None
+    }
+    if status == STACK_DAMAGE_BROKEN {
+        return .Some(StackDamageResult { status, stack: stack_handle_empty() })
+    }
+    if status == STACK_DAMAGE_REFUSED || status == STACK_DAMAGE_UNCHANGED {
+        return .Some(StackDamageResult { status, stack: fallback })
+    }
+    let h: u64 = wire.get_u64_le(src, 4u64)
+    let cnt: u32 = wire.get_u32_le(src, 12u64)
+    let meta: u32 = wire.get_u32_le(src, 16u64)
+    if h == 0u64 || cnt == 0u32 || meta == META_ID_INVALID { return .None }
+    .Some(StackDamageResult {
+        status,
+        stack: StackHandle { key: resource.key_from_bits(h), amount: cnt.to_i64(), aux_val: meta.to_u64() },
+    })
+}
+
+/// Programs the next `WorldWrite.damage_stack` result in `SimHost` (consumed once when `.Some`).
+pub fn sim_set_next_damage_stack_result(s: std.sync.Shared<std.sync.Mutex<SimState>>, next: Option<StackDamageResult>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.next_damage_stack_result = next
+    })
+}
+
+/// Returns a copy of all recorded `WorldWrite.damage_stack` calls in `SimHost`.
+pub fn sim_damage_stack_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimDamageStackCall> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimDamageStackCall>>(s, |mut st: SimState| -> Vec<SimDamageStackCall> {
+        let out: Vec<SimDamageStackCall> = Vec.with_capacity<SimDamageStackCall>(st.block_policy.damage_stack_calls.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.damage_stack_calls.len() {
+            out.push(st.block_policy.damage_stack_calls[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears recorded `WorldWrite.damage_stack` calls and any programmed next result in `SimHost`.
+pub fn sim_clear_damage_stack_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.damage_stack_calls.clear()
+        st.block_policy.next_damage_stack_result = .None
+    })
+}
+
+/// Applies `WorldWrite.damage_stack` against an already-locked `SimState`.
+pub fn sim_damage_stack_locked(mut st: SimState, dim: i32, stack: StackHandle, amount: u32) -> StackDamageResult {
+    let refused: StackDamageResult = StackDamageResult { status: STACK_DAMAGE_REFUSED, stack }
+    if amount == 0u32 || amount > STACK_DAMAGE_MAX_AMOUNT
+        || stack.key.bits == 0u64 || stack.amount != 1i64
+        || stack.aux_val >= META_ID_INVALID.to_u64()
+    {
+        return refused
+    }
+    if (sim_dimension_flags_locked(st, dim) & DIM_FLAG_LOADED) == 0u32 { return refused }
+    st.block_policy.damage_stack_calls.push(SimDamageStackCall { dim, stack, amount })
+    if st.block_policy.next_damage_stack_result is .Some(r) {
+        st.block_policy.next_damage_stack_result = .None
+        return r
+    }
+    StackDamageResult { status: STACK_DAMAGE_UNCHANGED, stack }
 }

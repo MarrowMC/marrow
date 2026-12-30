@@ -164,6 +164,8 @@ pub const SYNC_OP_WORLD_BACKUP_START: u32 = 976u32
 pub const SYNC_OP_WORLD_BACKUP_STATUS: u32 = 977u32
 /// `CFG_HOST_SYNC_CALL` opcode for server-only, read-only `WorldRead.should_tick_blocks_at`.
 pub const SYNC_OP_SHOULD_TICK_BLOCKS_AT: u32 = 978u32
+/// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `WorldWrite.damage_stack`.
+pub const SYNC_OP_DAMAGE_STACK: u32 = 979u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -3058,6 +3060,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_OPEN_MERCHANT_MENU
         || op == marrow.OP_WW_FISHING_SET_BITE
         || op == marrow.OP_WW_DISPENSE_ITEM
+        || op == marrow.OP_WW_DAMAGE_STACK
         || op == marrow.OP_WW_PLAYER_SLEEP_AT
         || op == marrow.OP_WW_WEAPON_AMMO_RULE
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
@@ -4763,6 +4766,33 @@ pub fn rt_dispatch_ww_block_policy_raw(
         sys.SysC.msys_mem_write(out_ptr, buf)
         return 1i32
     }
+    if op == marrow.OP_WW_DAMAGE_STACK {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap.to_u64() < marrow.DAMAGE_STACK_RESP_WIRE_BYTES || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if in_ptr == 0u64 || il != marrow.DAMAGE_STACK_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 28] = [0u8; 28]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        if wire.get_u32_le(req, 24u64) != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let dim: i32 = wire.get_i32_le(req, 0u64)
+        let amount: u32 = wire.get_u32_le(req, 4u64)
+        let key_bits: u64 = wire.get_u64_le(req, 8u64)
+        let cnt: u32 = wire.get_u32_le(req, 16u64)
+        let meta: u32 = wire.get_u32_le(req, 20u64)
+        let st_in: marrow.StackHandle = marrow.StackHandle {
+            key: resource.key_from_bits(key_bits),
+            amount: cnt.to_i64(),
+            aux_val: meta.to_u64(),
+        }
+        let res: marrow.StackDamageResult = rtw_damage_stack(mut b_sl[0u64], dim, st_in, amount)
+        let resp: [u8; 20] = [0u8; 20]
+        let _ = marrow.encode_damage_stack_resp(mut resp, res)
+        sys.SysC.msys_mem_write(out_ptr, resp)
+        return 20i32
+    }
     if op == marrow.OP_WW_DISPENSE_ITEM {
         if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) {
             return abi_vtable.SVC_ERR_DENIED
@@ -5798,4 +5828,26 @@ pub fn rt_dispatch_wr_should_tick_blocks_at_raw(
     let ok: bool = rtw_should_tick_blocks_at(b_sl[0u64], dim, cx, cz)
     rt_box_put<HostBridge>(bh, move b_bx)
     bp_reply_bool(out_ptr, out_cap, ok)
+}
+
+/// Runtime implementation of server-only, mutating `WorldWrite.damage_stack`.
+pub fn rtw_damage_stack(
+    mut b: HostBridge,
+    dim: i32,
+    stack: marrow.StackHandle,
+    amount: u32,
+) -> marrow.StackDamageResult needs { sys.SysC } {
+    let refused: marrow.StackDamageResult = marrow.StackDamageResult { status: marrow.STACK_DAMAGE_REFUSED, stack }
+    if b.mod_cfg.remote_session { return refused }
+    let req: [u8; 28] = [0u8; 28]
+    if !marrow.encode_damage_stack_req(mut req, dim, stack, amount) { return refused }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return refused }
+        return marrow.sim_damage_stack_locked(mut b.sim, dim, stack, amount)
+    }
+    if !rt_host_sync_mut_allowed(b) { return refused }
+    let out: [u8; 20] = [0u8; 20]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_DAMAGE_STACK, req, mut out)
+    if rc != 20i32 { return refused }
+    marrow.decode_damage_stack_resp(out, stack) ?? refused
 }

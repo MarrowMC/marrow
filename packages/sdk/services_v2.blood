@@ -10339,6 +10339,19 @@ pub shareable service WorldWrite {
     /// `sim_set_next_dispense_result`, `sim_dispense_item_calls`, and
     /// `sim_clear_dispense_item_calls`. Server-only.
     fn dispense_item(dim: i32, x: i32, y: i32, z: i32, facing: u8, stack: StackHandle) -> Option<StackHandle>
+    /// Applies vanilla non-player durability wear (`ItemStack.hurtAndBreak(amount, level, null, onBreak)`)
+    /// to a copy of a single-item detached `stack` (`stack.amount == 1`) in `dim` for `amount` in
+    /// `1..=STACK_DAMAGE_MAX_AMOUNT` (`1_000_000`). Respects `MAX_DAMAGE`, `DAMAGE`, `UNBREAKABLE`,
+    /// `EnchantmentHelper.processDurabilityChange` (including Unbreaking), and `indestructible_at_one`,
+    /// preserving all unrelated components. Never edits inventories, triggers player advancements or
+    /// stats, fires `EV_FLAG_ITEM_BROKEN`, or spawns items.
+    ///
+    /// Returns `StackDamageResult` with `STACK_DAMAGE_REFUSED` (`0`, original `stack` returned),
+    /// `STACK_DAMAGE_UNCHANGED` (`1`, original `stack` returned), `STACK_DAMAGE_DAMAGED` (`2`,
+    /// updated `stack` with freshly interned `meta_id`), or `STACK_DAMAGE_BROKEN` (`3`, empty
+    /// `stack`). Test offline with `sim_set_next_damage_stack_result`, `sim_damage_stack_calls`, and
+    /// `sim_clear_damage_stack_calls`. Server-only.
+    fn damage_stack(dim: i32, stack: StackHandle, amount: u32) -> StackDamageResult
     /// Puts `player_id` to sleep at block `(x, y, z)` in the player's current dimension without
     /// requiring a vanilla `AbstractBedBlock`, returning a `SLEEP_RESULT_*` code (`0..=6`).
     ///
