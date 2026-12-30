@@ -862,6 +862,33 @@ public final class Mc264PillarOPr1Test {
             checkEq(0, out1[0], "i4027: null ad -> false");
             check(!Mc264ServerPolicy.isMerchantMenuStillValid(null, null, null), "i4027: null trader -> false");
 
+            // #4026: SYNC_OP_FISHING_SET_BITE framing, null adapter, and pure applyFishingSetBite.
+            int opFsb = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_FISHING_SET_BITE;
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opFsb, new byte[11], 11, out1, 1), "i4026: short req");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opFsb, new byte[12], 12, out1, 0), "i4026: small out");
+            byte[] fsbReq = new byte[12];
+            HostCallCodec.putLe64(fsbReq, 0, 55L);
+            HostCallCodec.putLe32(fsbReq, 8, 40);
+            out1[0] = 9;
+            checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opFsb, fsbReq, 12, out1, 1), "i4026: null ad rc=1");
+            checkEq(0, out1[0], "i4026: null ad -> false");
+            final int[] fhState = { 0, 120, 30 }; // nibble, lured, hooked
+            var fakeFh = new com.marrow.bridge.MarrowFishingHookAccess() {
+                @Override public int marrow$getNibble() { return fhState[0]; }
+                @Override public int marrow$getTimeUntilLured() { return fhState[1]; }
+                @Override public void marrow$setTimeUntilLured(int t) { fhState[1] = t; }
+                @Override public int marrow$getTimeUntilHooked() { return fhState[2]; }
+                @Override public void marrow$setTimeUntilHooked(int t) { fhState[2] = t; }
+            };
+            check(!Mc264ServerPolicy.applyFishingSetBite(fakeFh, -2), "i4026: ticks < -1 rejected");
+            check(Mc264ServerPolicy.applyFishingSetBite(fakeFh, 40) && fhState[1] == 40 && fhState[2] == 0, "i4026: ticks=40");
+            check(Mc264ServerPolicy.applyFishingSetBite(fakeFh, -1) && fhState[1] == Integer.MAX_VALUE && fhState[2] == 0, "i4026: ticks=-1");
+            check(Mc264ServerPolicy.applyFishingSetBite(fakeFh, 0) && fhState[1] == 0 && fhState[2] == 0, "i4026: ticks=0");
+            fhState[0] = 10;
+            check(!Mc264ServerPolicy.applyFishingSetBite(fakeFh, 20), "i4026: already biting rejected");
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

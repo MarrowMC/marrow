@@ -150,6 +150,8 @@ pub const SYNC_OP_PLAYER_RECIPE_CRAFTED: u32 = 969u32
 pub const SYNC_OP_POI_FIND: u32 = 970u32
 /// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `WorldWrite.open_merchant_menu`.
 pub const SYNC_OP_OPEN_MERCHANT_MENU: u32 = 971u32
+/// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `WorldWrite.fishing_set_bite`.
+pub const SYNC_OP_FISHING_SET_BITE: u32 = 972u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -3042,6 +3044,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_SCHEDULE_BLOCK_TICK
         || op == marrow.OP_WW_PLAYER_RECIPE_CRAFTED
         || op == marrow.OP_WW_OPEN_MERCHANT_MENU
+        || op == marrow.OP_WW_FISHING_SET_BITE
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
         || op == marrow.OP_WW_SET_BOAT_FRICTION
         || op == marrow.OP_WW_SET_MINECART_MAX_SPEED
@@ -4714,6 +4717,18 @@ pub fn rt_dispatch_ww_block_policy_raw(
         let ok: bool = rtw_waypoint_set(mut b_sl[0u64], mod_slot, pid, key, pos, color, style_h)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
+    if op == marrow.OP_WW_FISHING_SET_BITE {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_ptr == 0u64 || il != marrow.FISHING_SET_BITE_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 12] = [0u8; 12]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let bobber: ai.EntityId = ai.EntityId { bits: wire.get_u64_le(req, 0u64) }
+        let ticks: i32 = wire.get_i32_le(req, 8u64)
+        return bp_reply_bool(out_ptr, out_cap, rtw_fishing_set_bite(mut b_sl[0u64], bobber, ticks))
+    }
     if op == marrow.OP_WW_OPEN_MERCHANT_MENU {
         if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) {
             return abi_vtable.SVC_ERR_DENIED
@@ -5574,4 +5589,19 @@ pub fn rtw_open_merchant_menu(mut b: HostBridge, player_id: u32, entity: ai.Enti
     if !rt_host_sync_mut_allowed(b) { return false }
     let out: [u8; 1] = [0u8; 1]
     rt_host_sync_call_mut(b, SYNC_OP_OPEN_MERCHANT_MENU, req, mut out) == 1i32 && out[0u64] == 1u8
+}
+
+/// Runtime implementation of server-only, mutating `WorldWrite.fishing_set_bite`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_fishing_set_bite(mut b: HostBridge, bobber: ai.EntityId, ticks: i32) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session { return false }
+    let req: [u8; 12] = [0u8; 12]
+    if !marrow.encode_fishing_set_bite_req(mut req, bobber, ticks) { return false }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        return marrow.sim_fishing_set_bite_locked(mut b.sim, bobber, ticks)
+    }
+    if !rt_host_sync_mut_allowed(b) { return false }
+    let out: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_mut(b, SYNC_OP_FISHING_SET_BITE, req, mut out) == 1i32 && out[0u64] == 1u8
 }

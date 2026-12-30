@@ -386,6 +386,8 @@ pub struct SimBlockPolicyState {
     pub openable_merchants: Vec<u64>
     /// Recorded `(player_id, entity_bits)` calls from `WorldWrite.open_merchant_menu` in `SimHost`.
     pub opened_merchant_menus: Vec<(u32, u64)>
+    /// Simulated fishing bobbers for `WorldWrite.fishing_set_bite`.
+    pub fishing_bobbers: Vec<SimFishingBobber>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -834,6 +836,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         pois: Vec.new<SimPoiEntry>(),
         openable_merchants: Vec.new<u64>(),
         opened_merchant_menus: Vec.new<(u32, u64)>(),
+        fishing_bobbers: Vec.new<SimFishingBobber>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -10654,4 +10657,94 @@ pub fn sim_open_merchant_menu_locked(mut st: SimState, player_id: u32, entity: a
     }
     st.block_policy.opened_merchant_menus.push((player_id, entity.bits))
     true
+}
+
+// ---------------------------------------------------------------------------
+// WorldWrite.fishing_set_bite (#4026)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian request size of `OP_WW_FISHING_SET_BITE` (`12` bytes: `bobber_bits: u64, ticks: i32`).
+pub const FISHING_SET_BITE_REQ_WIRE_BYTES: u64 = 12u64
+/// `WorldWrite.fishing_set_bite` sentinel disabling bites until the next call (`-1`).
+pub const FISHING_BITE_NEVER: i32 = -1i32
+
+/// Simulated fishing bobber state for `WorldWrite.fishing_set_bite` in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimFishingBobber {
+    /// Bobber entity ID bits.
+    pub bits: u64
+    /// `true` while a fish is currently biting (`nibble > 0`).
+    pub biting: bool
+    /// Last `ticks` passed to `WorldWrite.fishing_set_bite` (`.None` before first call).
+    pub last_ticks: Option<i32>
+}
+
+/// Encodes an `OP_WW_FISHING_SET_BITE` request (`12` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_fishing_set_bite_req(mut dst: [u8], bobber: ai.EntityId, ticks: i32) -> bool {
+    if dst.len() < FISHING_SET_BITE_REQ_WIRE_BYTES || bobber.bits == 0u64 || ticks < FISHING_BITE_NEVER {
+        return false
+    }
+    wire.put_u64_le(mut dst, 0u64, bobber.bits)
+    wire.put_i32_le(mut dst, 8u64, ticks)
+    true
+}
+
+/// Registers, updates, or removes (`active == false`) a simulated fishing bobber in `SimHost`.
+pub fn sim_set_fishing_bobber(s: std.sync.Shared<std.sync.Mutex<SimState>>, bobber: ai.EntityId, active: bool, biting: bool) {
+    if bobber.bits == 0u64 { return }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.block_policy.fishing_bobbers.len() {
+            if st.block_policy.fishing_bobbers[i].bits == bobber.bits {
+                if active {
+                    st.block_policy.fishing_bobbers[i].biting = biting
+                } else {
+                    try { let _ = st.block_policy.fishing_bobbers.remove(i)? } catch { std.NotFound { .. } => {} }
+                }
+                return
+            }
+            i += 1u64
+        }
+        if active {
+            st.block_policy.fishing_bobbers.push(SimFishingBobber { bits: bobber.bits, biting, last_ticks: .None })
+        }
+    })
+}
+
+/// Returns the last `ticks` value set via `WorldWrite.fishing_set_bite` for `bobber` in `SimHost`.
+pub fn sim_fishing_bite_ticks(s: std.sync.Shared<std.sync.Mutex<SimState>>, bobber: ai.EntityId) -> Option<i32> {
+    std.sync.Shared.with_mutex<SimState, Option<i32>>(s, |mut st: SimState| -> Option<i32> {
+        let i: u64 = 0u64
+        while i < st.block_policy.fishing_bobbers.len() {
+            if st.block_policy.fishing_bobbers[i].bits == bobber.bits {
+                return st.block_policy.fishing_bobbers[i].last_ticks
+            }
+            i += 1u64
+        }
+        .None
+    })
+}
+
+/// Clears all simulated fishing bobbers in `SimHost`.
+pub fn sim_clear_fishing_bobbers(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.fishing_bobbers.clear()
+    })
+}
+
+/// Applies `WorldWrite.fishing_set_bite` against an already-locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_fishing_set_bite_locked(mut st: SimState, bobber: ai.EntityId, ticks: i32) -> bool {
+    if bobber.bits == 0u64 || ticks < FISHING_BITE_NEVER { return false }
+    let i: u64 = 0u64
+    while i < st.block_policy.fishing_bobbers.len() {
+        if st.block_policy.fishing_bobbers[i].bits == bobber.bits {
+            if st.block_policy.fishing_bobbers[i].biting { return false }
+            st.block_policy.fishing_bobbers[i].last_ticks = .Some(ticks)
+            return true
+        }
+        i += 1u64
+    }
+    false
 }

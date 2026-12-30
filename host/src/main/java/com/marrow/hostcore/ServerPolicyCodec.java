@@ -935,6 +935,12 @@ public final class ServerPolicyCodec {
     public static final int SYNC_OP_OPEN_MERCHANT_MENU = 971;
     /** Request byte size for {@link #SYNC_OP_OPEN_MERCHANT_MENU}. */
     public static final int OPEN_MERCHANT_MENU_REQ_BYTES = 16;
+    /** {@code WorldWrite.fishing_set_bite} (server-only, mutating; {@code 12 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_FISHING_SET_BITE = 972;
+    /** Request byte size for {@link #SYNC_OP_FISHING_SET_BITE}. */
+    public static final int FISHING_SET_BITE_REQ_BYTES = 12;
+    /** Sentinel {@code ticks} value disabling bites until the next call ({@code -1}). */
+    public static final int FISHING_BITE_NEVER = -1;
 
     /**
      * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla

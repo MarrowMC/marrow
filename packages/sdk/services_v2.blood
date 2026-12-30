@@ -10274,6 +10274,20 @@ pub shareable service WorldWrite {
     /// already trading, or has no offers. Test offline with `sim_set_merchant_openable`,
     /// `sim_opened_merchant_menus`, and `sim_clear_opened_merchant_menus`. Server-only.
     fn open_merchant_menu(player_id: u32, entity: ai.EntityId) -> bool
+    /// Controls when the next fish bites on a live server `FishingHook` (`bobber`) via its
+    /// `timeUntilLured` and `timeUntilHooked` counters (zero reflection):
+    ///
+    /// - `ticks >= 1`: sets `timeUntilLured = ticks` and clears `timeUntilHooked = 0` so vanilla
+    ///   begins its normal approach trail and splash after roughly `ticks` (rain shortens and a
+    ///   covered sky lengthens vanilla's countdown).
+    /// - `ticks == 0`: clears both counters so vanilla draws a new wait on the next tick.
+    /// - `ticks == -1` (`FISHING_BITE_NEVER`): clears `timeUntilHooked` and sets
+    ///   `timeUntilLured = i32::MAX` so no fish bites until the next call.
+    ///
+    /// Returns `false` when `ticks < -1`, `bobber` is missing/removed or not a `FishingHook`, or a
+    /// fish is already biting (`nibble > 0`). Test offline with `sim_set_fishing_bobber`,
+    /// `sim_fishing_bite_ticks`, and `sim_clear_fishing_bobbers`. Server-only.
+    fn fishing_set_bite(bobber: ai.EntityId, ticks: i32) -> bool
     /// Server-only (active `CommandExec` callback only): parses `component_json` (`1..=16384` UTF-8
     /// bytes, same strict component rules as `chat_message_set`: allows `text`/`translatable`/`keybind`
     /// and `hover_event`, rejects `click_event`, `nbt`/`selector`/`score`/`object`, and NUL) and

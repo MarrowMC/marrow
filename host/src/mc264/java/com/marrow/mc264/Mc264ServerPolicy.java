@@ -855,6 +855,52 @@ public final class Mc264ServerPolicy {
         return 1;
     }
 
+    /** Pure helper applying {@code WorldWrite.fishing_set_bite} to a {@link com.marrow.bridge.MarrowFishingHookAccess}. */
+    static boolean applyFishingSetBite(com.marrow.bridge.MarrowFishingHookAccess acc, int ticks) {
+        if (acc == null || ticks < ServerPolicyCodec.FISHING_BITE_NEVER) {
+            return false;
+        }
+        if (acc.marrow$getNibble() > 0) {
+            return false;
+        }
+        acc.marrow$setTimeUntilHooked(0);
+        if (ticks == ServerPolicyCodec.FISHING_BITE_NEVER) {
+            acc.marrow$setTimeUntilLured(Integer.MAX_VALUE);
+        } else {
+            acc.marrow$setTimeUntilLured(ticks);
+        }
+        return true;
+    }
+
+    /** Server-only, mutating handler for {@link ServerPolicyCodec#SYNC_OP_FISHING_SET_BITE}. */
+    static int hcFishingSetBite(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.FISHING_SET_BITE_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < 1) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        long bobberBits = HostCallCodec.getLe64(in, 0);
+        int ticks = HostCallCodec.getLe32(in, 8);
+        if (bobberBits == 0L || ticks < ServerPolicyCodec.FISHING_BITE_NEVER
+            || ad == null || ad.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(ad)) {
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return 1;
+        }
+        net.minecraft.world.entity.Entity e = ad.resolveTargetEntity(srv, bobberBits, (int) bobberBits);
+        if (!(e instanceof net.minecraft.world.entity.projectile.FishingHook fh)
+            || fh.isRemoved()
+            || !(e instanceof com.marrow.bridge.MarrowFishingHookAccess acc)) {
+            return 1;
+        }
+        out[0] = (byte) (applyFishingSetBite(acc, ticks) ? 1 : 0);
+        return 1;
+    }
+
     private static final Object MAP_CREATE_LOCK = new Object();
     private static int mapCreateTick = Integer.MIN_VALUE;
     private static int mapCreateCountInTick;
@@ -1300,6 +1346,8 @@ public final class Mc264ServerPolicy {
                 hcPlayerRecipeCrafted(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_OPEN_MERCHANT_MENU ->
                 hcOpenMerchantMenu(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_FISHING_SET_BITE ->
+                hcFishingSetBite(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->

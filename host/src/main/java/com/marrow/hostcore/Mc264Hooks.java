@@ -124,6 +124,7 @@ public final class Mc264Hooks {
     public static final String ITEM_COMPONENTS = "com/marrow/mc264/Mc264ItemComponents";
     public static final String XP_ORB_BRIDGE = "com/marrow/mc264/Mc264XpOrbBridge";
     public static final String IFACE_XP_ORB_ACCESS = "com/marrow/bridge/MarrowXpOrbAccess";
+    public static final String IFACE_FISHING_HOOK_ACCESS = "com/marrow/bridge/MarrowFishingHookAccess";
     public static final String ITEM_ENTITY_ACCESS = "com/marrow/mc264/ItemEntityAccess";
     public static final String BASE_SPAWNER_ACCESS = "com/marrow/mc264/BaseSpawnerAccess";
     public static final String IFACE_PALETTED_CONTAINER_ACCESS = "com/marrow/bridge/MarrowPalettedContainerAccess";
@@ -7584,6 +7585,21 @@ public final class Mc264Hooks {
                         "numberOfRestocksToday", "I", "marrow$getNumberOfRestocksToday", null),
                     new ClassFileHooker.FieldAccessor(
                         "lastRestockGameTime", "J", "marrow$getLastRestockGameTime", null)
+                ),
+                List.of(),
+                resolver
+            );
+            return next != null ? next : patched;
+        }
+        if (CLS_FISHING_HOOK.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = ClassFileHooker.implementFieldAccessors(
+                base,
+                IFACE_FISHING_HOOK_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor("nibble", "I", "marrow$getNibble", null),
+                    new ClassFileHooker.FieldAccessor("timeUntilLured", "I", "marrow$getTimeUntilLured", "marrow$setTimeUntilLured"),
+                    new ClassFileHooker.FieldAccessor("timeUntilHooked", "I", "marrow$getTimeUntilHooked", "marrow$setTimeUntilHooked")
                 ),
                 List.of(),
                 resolver

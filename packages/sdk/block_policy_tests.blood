@@ -4181,3 +4181,38 @@ test "issue_4027_open_merchant_menu_codec_and_sim" {
     assert sim_opened_merchant_menus(s).len() == 0u64
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4026_fishing_set_bite_codec_and_sim" {
+    assert OP_WW_FISHING_SET_BITE == 0x01080Fu32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let b1: ai.EntityId = ai.EntityId { bits: 0x1_0000_0055u64 }
+    let b2: ai.EntityId = ai.EntityId { bits: 0x1_0000_0056u64 }
+    let req: [u8; 12] = [0u8; 12]
+    assert !encode_fishing_set_bite_req(mut req, ai.ENTITY_NULL, 20i32)
+    assert !encode_fishing_set_bite_req(mut req, b1, -2i32)
+    assert encode_fishing_set_bite_req(mut req, b1, FISHING_BITE_NEVER)
+    assert wire.get_u64_le(req, 0u64) == b1.bits && wire.get_i32_le(req, 8u64) == -1i32
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_fishing_bobber(s, b1, true, false)
+    provide { SimHost(s) } {
+        assert !WorldWrite.fishing_set_bite(b2, 40i32)
+        assert !WorldWrite.fishing_set_bite(b1, -2i32)
+        assert WorldWrite.fishing_set_bite(b1, 40i32)
+        assert sim_fishing_bite_ticks(s, b1) == .Some(40i32)
+        assert WorldWrite.fishing_set_bite(b1, FISHING_BITE_NEVER)
+        assert sim_fishing_bite_ticks(s, b1) == .Some(-1i32)
+        assert WorldWrite.fishing_set_bite(b1, 0i32)
+        assert sim_fishing_bite_ticks(s, b1) == .Some(0i32)
+        sim_set_fishing_bobber(s, b1, true, true)
+        assert !WorldWrite.fishing_set_bite(b1, 10i32)
+        sim_set_fishing_bobber(s, b1, true, false)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !WorldWrite.fishing_set_bite(b1, 10i32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    }
+    sim_clear_fishing_bobbers(s)
+    assert sim_fishing_bite_ticks(s, b1).is_none()
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

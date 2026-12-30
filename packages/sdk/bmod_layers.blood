@@ -14929,6 +14929,12 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_open_merchant_menu_req(mut req, player_id, entity) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_MERCHANT_MENU, req)
     }
+    fn fishing_set_bite(bobber: ai.EntityId, ticks: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_fishing_set_bite_req(mut req, bobber, ticks) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_FISHING_SET_BITE, req)
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !command_send_success_json_valid(component_json) {
             return false

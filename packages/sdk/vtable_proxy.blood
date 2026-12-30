@@ -14456,6 +14456,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_open_merchant_menu_locked(mut st, player_id, entity)
         })
     }
+    fn fishing_set_bite(bobber: ai.EntityId, ticks: i32) -> bool {
+        if bobber.bits == 0u64 || ticks < FISHING_BITE_NEVER { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return false
+            }
+            sim_fishing_set_bite_locked(mut st, bobber, ticks)
+        })
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !command_send_success_json_valid(component_json) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
