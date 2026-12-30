@@ -1,0 +1,501 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MBHO` v1: declarative per-block alternate outline shape shown
+// only to a player holding an item matching `item_tag` in the main hand
+// (`ContentPackBuilder.set_block_held_outline`). Outline only: collision, interaction/raycast,
+// visual, occlusion, light, and pathfinding keep the block's normal shape.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MBHO" (0x4F48424D)
+//   4..8   count    u32  0..=65536 (BLOCK_HELD_OUTLINE_MAX_COUNT; 16384 per mod)
+//   8..12  stride   u32  24 (STRIDE_BLOCK_HELD_OUTLINE)
+//   12..16 version  u32  1 (BLOCK_HELD_OUTLINE_VERSION)
+//
+// Record layout (24 B, LE, sorted strictly ascending by unsigned `block_hash`):
+//   0..8   block_hash  u64  xxh64("ns:path", 0), non-zero, block in this pack's `TBL_BLOCK`
+//   8..12  tag_off     u32  string-pool byte offset of strict lowercase UTF-8 "ns:path" item tag (no '#')
+//   12..16 tag_len     u32  byte length (3..=256)
+//   16..20 first_box   u32  index into trailing `QuarterBox` pool (0 when `box_count == 0`)
+//   20..22 box_count   u16  0..=64 (BLOCK_HELD_OUTLINE_MAX_BOXES)
+//   22..24 flags       u16  reserved, must be 0
+//
+// Trailing box pool: `box_total * 12` bytes (`6 x i16` LE `QuarterBox`, normalized, in `[-32, 96]`).
+// Identical box slices are deduplicated when emitted so many blocks sharing a full cube take 12 B.
+
+/// Declarative per-block held-item outline override stored in `MEXT`/`MBHO` v1 (`24` bytes).
+@derive(Copy, Eq)
+pub struct BlockHeldOutlineDef {
+    /// Target block `xxh64("ns:path", 0)` in this pack's `TBL_BLOCK`.
+    pub block_hash: u64
+    /// Byte offset of the UTF-8 `"ns:path"` item tag ID (without leading `#`) inside the string pool.
+    pub tag_off: u32
+    /// Byte length of the UTF-8 `"ns:path"` item tag ID inside the string pool.
+    pub tag_len: u32
+    /// Starting index of this record's `QuarterBox` span in the trailing `MBHO` box pool (`0` when empty).
+    pub first_box: u32
+    /// Number of `QuarterBox` entries (`0..=64`).
+    pub box_count: u16
+    /// Reserved flags (must be `0`).
+    pub flags: u16
+}
+
+@derive(Copy)
+priv struct BlockHeldOutlineEntry {
+    pub seq: u64
+    pub block_hash: u64
+    pub tag_sid: u32
+    pub tag_off: u32
+    pub tag_len: u32
+    pub first_box: u64
+    pub box_count: u16
+}
+
+priv fn upsert_block_held_outline_entry(
+    mut b: ContentPackBuilder,
+    block_hash: u64,
+    item_tag: str,
+    boxes: [QuarterBox],
+    keep_first: bool,
+) -> bool {
+    if block_hash == 0u64 || boxes.len() > BLOCK_HELD_OUTLINE_MAX_BOXES {
+        return false
+    }
+    let tb: [u8] = item_tag
+    if !is_strict_resource_id(tb) {
+        return false
+    }
+    let bi: u64 = 0u64
+    while bi < boxes.len() {
+        let nb: QuarterBox = QuarterBox.normalize(boxes[bi])
+        if !QuarterBox.is_in_range(nb) {
+            return false
+        }
+        bi += 1u64
+    }
+    let i: u64 = 0u64
+    while i < b.block_held_outlines.len() {
+        if b.block_held_outlines[i].block_hash == block_hash {
+            if !keep_first {
+                let sid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, item_tag)
+                let first: u64 = b.block_held_outline_boxes.len()
+                let k: u64 = 0u64
+                while k < boxes.len() {
+                    b.block_held_outline_boxes.push(QuarterBox.normalize(boxes[k]))
+                    k += 1u64
+                }
+                b.block_held_outlines[i].tag_sid = sid
+                b.block_held_outlines[i].first_box = first
+                b.block_held_outlines[i].box_count = boxes.len().to_u16()
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if b.block_held_outlines.len() >= BLOCK_HELD_OUTLINE_MAX_COUNT {
+        return false
+    }
+    let sid: u32 = intern_string(mut b.pool_strs, mut b.pool_map, item_tag)
+    let first: u64 = b.block_held_outline_boxes.len()
+    let k: u64 = 0u64
+    while k < boxes.len() {
+        b.block_held_outline_boxes.push(QuarterBox.normalize(boxes[k]))
+        k += 1u64
+    }
+    let seq: u64 = b.block_held_outlines.len()
+    b.block_held_outlines.push(BlockHeldOutlineEntry {
+        seq: seq
+        block_hash: block_hash
+        tag_sid: sid
+        tag_off: 0u32
+        tag_len: 0u32
+        first_box: first
+        box_count: boxes.len().to_u16()
+    })
+    true
+}
+
+/// Shows `boxes` as the outline of the most recently added block `ns:path` to a player who holds
+/// an item in `item_tag` in the main hand.
+///
+/// Stored in `MEXT`/`MBHO` v1 (`0x4F48424D`). `item_tag` is a strict lowercase `"ns:path"` item tag
+/// identifier without a leading `#` (for example `"c:tools/wrench"`). Outline only: collision,
+/// interaction/raycast, visual, occlusion, light, and pathfinding keep the block's normal shape.
+/// `boxes` holds `0..=64` `QuarterBox` entries in the `MSH2` outline range `[-32, 96]` (an empty
+/// slice hides the outline while holding a matching item). Identical box slices are deduplicated in
+/// the emitted `MBHO` pool.
+///
+/// Calling again for the same `ns:path` replaces the prior entry (last-write-wins). Returns `false`
+/// and leaves `b` unchanged if `ns`/`path` or `item_tag` is invalid, `ns:path` has not been added,
+/// `boxes.len() > 64`, any normalized box is outside `[-32, 96]`, or `BLOCK_HELD_OUTLINE_MAX_COUNT`
+/// (`65536`) is full.
+pub fn ContentPackBuilder.set_block_held_outline(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    item_tag: str,
+    boxes: [QuarterBox],
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path) {
+        return false
+    }
+    let .Some(_) = find_latest_block_seq(b, ns, path) else {
+        return false
+    }
+    upsert_block_held_outline_entry(mut b, id_hash(ns, path), item_tag, boxes, false)
+}
+
+@derive(Copy, Eq)
+priv struct MbhoPoolSpan {
+    pub first: u32
+    pub count: u16
+}
+
+priv fn mbho_boxes_eq(pool: [QuarterBox], p_first: u64, src: [QuarterBox], s_first: u64, cnt: u64) -> bool {
+    let i: u64 = 0u64
+    while i < cnt {
+        if pool[p_first + i] != src[s_first + i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn append_mbho_subtable(
+    mut b: ContentPackBuilder,
+    spans: Vec<StrSpan>,
+    pool_view: [u8],
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.block_held_outlines.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > BLOCK_HELD_OUTLINE_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let e: BlockHeldOutlineEntry = b.block_held_outlines[i]
+        if e.block_hash == 0u64 || e.box_count.to_u64() > BLOCK_HELD_OUTLINE_MAX_BOXES {
+            return .Err(.MalformedPacket)
+        }
+        let sp: StrSpan = resolve_span(spans, e.tag_sid)
+        let po: u64 = sp.off.to_u64()
+        let pl: u64 = sp.len.to_u64()
+        if po > pool_view.len() || pl > pool_view.len() - po {
+            return .Err(.PoolOutOfBounds)
+        }
+        if !is_strict_resource_id(pool_view[po..po + pl]) {
+            return .Err(.MalformedPacket)
+        }
+        b.block_held_outlines[i].tag_off = sp.off
+        b.block_held_outlines[i].tag_len = sp.len
+        i += 1u64
+    }
+    if n > 1u64 {
+        let sl = b.block_held_outlines.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: BlockHeldOutlineEntry, c: BlockHeldOutlineEntry| -> Ordering {
+            if a.block_hash < c.block_hash { .Less }
+            else if a.block_hash > c.block_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    let emit_pool: Vec<QuarterBox> = Vec.new<QuarterBox>()
+    let unique_spans: Vec<MbhoPoolSpan> = Vec.new<MbhoPoolSpan>()
+    let rec_first: Vec<u32> = Vec.with_capacity<u32>(n)
+    let staged: [QuarterBox] = b.block_held_outline_boxes.view_of()
+    i = 0u64
+    while i < n {
+        let e: BlockHeldOutlineEntry = b.block_held_outlines[i]
+        if i > 0u64 && b.block_held_outlines[i - 1u64].block_hash >= e.block_hash {
+            return .Err(.MalformedPacket)
+        }
+        let cnt: u64 = e.box_count.to_u64()
+        if cnt == 0u64 {
+            rec_first.push(0u32)
+        } else {
+            if e.first_box > staged.len() || cnt > staged.len() - e.first_box {
+                return .Err(.TableOutOfBounds)
+            }
+            let found: Option<u32> = .None
+            let ui: u64 = 0u64
+            while ui < unique_spans.len() {
+                let us: MbhoPoolSpan = unique_spans[ui]
+                if us.count == e.box_count && mbho_boxes_eq(emit_pool.view_of(), us.first.to_u64(), staged, e.first_box, cnt) {
+                    found = .Some(us.first)
+                    break
+                }
+                ui += 1u64
+            }
+            match found {
+                .Some(f) => rec_first.push(f),
+                .None => {
+                    if cnt > BLOCK_HELD_OUTLINE_MAX_BOXES_TOTAL - emit_pool.len() {
+                        return .Err(.TableOutOfBounds)
+                    }
+                    let f: u32 = emit_pool.len().to_u32()
+                    let k: u64 = 0u64
+                    while k < cnt {
+                        let qb: QuarterBox = staged[e.first_box + k]
+                        if !QuarterBox.is_in_range(qb) {
+                            return .Err(.MalformedPacket)
+                        }
+                        emit_pool.push(qb)
+                        k += 1u64
+                    }
+                    unique_spans.push(MbhoPoolSpan { first: f, count: e.box_count })
+                    rec_first.push(f)
+                },
+            }
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(BLOCK_HELD_OUTLINE_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_BLOCK_HELD_OUTLINE)
+    out.push_u32_le(BLOCK_HELD_OUTLINE_VERSION)
+    i = 0u64
+    while i < n {
+        let e: BlockHeldOutlineEntry = b.block_held_outlines[i]
+        out.push_u64_le(e.block_hash)
+        out.push_u32_le(e.tag_off)
+        out.push_u32_le(e.tag_len)
+        out.push_u32_le(rec_first[i])
+        out.push_u16_le(e.box_count)
+        out.push_u16_le(0u16)
+        i += 1u64
+    }
+    let bi: u64 = 0u64
+    while bi < emit_pool.len() {
+        let qb: QuarterBox = emit_pool[bi]
+        out.push_u16_le(qb.min_x.to_u16())
+        out.push_u16_le(qb.min_y.to_u16())
+        out.push_u16_le(qb.min_z.to_u16())
+        out.push_u16_le(qb.max_x.to_u16())
+        out.push_u16_le(qb.max_y.to_u16())
+        out.push_u16_le(qb.max_z.to_u16())
+        bi += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: BLOCK_HELD_OUTLINE_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: BLOCK_HELD_OUTLINE_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn validate_mbho_subtable_header(raw: [u8], e_off: u64, e_len: u64) -> Result<(TableSpan, TableSpan), ContentError> {
+    if e_len < 16u64 || e_off > raw.len() || e_len > raw.len() - e_off {
+        return .Err(.TableOutOfBounds)
+    }
+    if wire.get_u32_le(raw, e_off) != BLOCK_HELD_OUTLINE_MAGIC { return .Err(.BadMagic) }
+    let cnt: u64 = wire.get_u32_le(raw, e_off + 4u64).to_u64()
+    let stride: u32 = wire.get_u32_le(raw, e_off + 8u64)
+    let ver: u32 = wire.get_u32_le(raw, e_off + 12u64)
+    if ver != BLOCK_HELD_OUTLINE_VERSION { return .Err(.BadVersion) }
+    if stride != STRIDE_BLOCK_HELD_OUTLINE { return .Err(.BadStride) }
+    let rem: u64 = e_len - 16u64
+    if cnt > BLOCK_HELD_OUTLINE_MAX_COUNT || cnt > rem / STRIDE_BLOCK_HELD_OUTLINE.to_u64() {
+        return .Err(.TableOutOfBounds)
+    }
+    let hdr_bytes: u64 = cnt * STRIDE_BLOCK_HELD_OUTLINE.to_u64()
+    let box_bytes: u64 = rem - hdr_bytes
+    if (box_bytes % MSH2_BOX_BYTES) != 0u64 {
+        return .Err(.MalformedPacket)
+    }
+    let box_cnt: u64 = box_bytes / MSH2_BOX_BYTES
+    if box_cnt > BLOCK_HELD_OUTLINE_MAX_BOXES_TOTAL || box_cnt > cnt * BLOCK_HELD_OUTLINE_MAX_BOXES {
+        return .Err(.TableOutOfBounds)
+    }
+    let r_span: TableSpan = TableSpan { off: e_off + 16u64, count: cnt, stride: STRIDE_BLOCK_HELD_OUTLINE.to_u64() }
+    let b_span: TableSpan = TableSpan { off: e_off + 16u64 + hdr_bytes, count: box_cnt, stride: MSH2_BOX_BYTES }
+    .Ok((r_span, b_span))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mbho_at(raw: [u8], at: u64) -> BlockHeldOutlineDef {
+    BlockHeldOutlineDef {
+        block_hash: wire.get_u64_le(raw, at)
+        tag_off: wire.get_u32_le(raw, at + 8u64)
+        tag_len: wire.get_u32_le(raw, at + 12u64)
+        first_box: wire.get_u32_le(raw, at + 16u64)
+        box_count: wire.get_u16_le(raw, at + 20u64)
+        flags: wire.get_u16_le(raw, at + 22u64)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn validate_mext_block_held_outlines_body(
+    raw: [u8],
+    po: u64,
+    pl: u64,
+    spans: MextSpans,
+) -> Result<(), ContentError> {
+    if !spans.has_mbho {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    let box_total: u64 = spans.mbho_boxes.count
+    while i < spans.mbho.count {
+        let d: BlockHeldOutlineDef = read_mbho_at(raw, spans.mbho.off + i * spans.mbho.stride)
+        if d.block_hash == 0u64 || (i > 0u64 && d.block_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if d.flags != 0u16 || d.box_count.to_u64() > BLOCK_HELD_OUTLINE_MAX_BOXES {
+            return .Err(.MalformedPacket)
+        }
+        let to: u64 = d.tag_off.to_u64()
+        let tl: u64 = d.tag_len.to_u64()
+        if to > pl || tl > pl - to {
+            return .Err(.PoolOutOfBounds)
+        }
+        if !is_strict_resource_id(raw[po + to..po + to + tl]) {
+            return .Err(.MalformedPacket)
+        }
+        let fb: u64 = d.first_box.to_u64()
+        let bc: u64 = d.box_count.to_u64()
+        if bc == 0u64 {
+            if fb != 0u64 {
+                return .Err(.MalformedPacket)
+            }
+        } else if fb > box_total || bc > box_total - fb {
+            return .Err(.TableOutOfBounds)
+        }
+        prev_h = d.block_hash
+        i += 1u64
+    }
+    let bi: u64 = 0u64
+    while bi < box_total {
+        let qb: QuarterBox = mm2_decode_box(raw, spans.mbho_boxes.off + bi * MSH2_BOX_BYTES)
+        if qb.min_x > qb.max_x || qb.min_y > qb.max_y || qb.min_z > qb.max_z || !QuarterBox.is_in_range(qb) {
+            return .Err(.MalformedPacket)
+        }
+        bi += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_block_held_outlines_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut counted_texts: u64,
+    mut text_bytes: u64,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.block_held_outline_count()
+    let tmp_boxes: Vec<QuarterBox> = Vec.new<QuarterBox>()
+    let i: u32 = 0u32
+    while i < n {
+        if view.block_held_outline_at(raw, i) is .Some(d) {
+            if strict {
+                let j: u64 = 0u64
+                while j < b.block_held_outlines.len() {
+                    if b.block_held_outlines[j].block_hash == d.block_hash {
+                        return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TBL_BLOCK.to_u32(), id_hash: d.block_hash })
+                    }
+                    j += 1u64
+                }
+            }
+            let tb: [u8] = view.read_str(raw, d.tag_off, d.tag_len)
+            let tag_str: str = try { std.text.from_utf8_slice(tb)? } catch {
+                std.Malformed { .. } => return .Err(.InvalidInput { slot_idx: slot_idx, error: .MalformedPacket }),
+            }
+            tmp_boxes.clear()
+            let k: u16 = 0u16
+            while k < d.box_count {
+                let .Some(qb) = view.block_held_outline_box(raw, d, k) else {
+                    return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+                }
+                tmp_boxes.push(qb)
+                k += 1u16
+            }
+            if !upsert_block_held_outline_entry(mut b, d.block_hash, tag_str, tmp_boxes.view_of(), true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+            while counted_texts < b.pool_strs.len() {
+                text_bytes += b.pool_strs[counted_texts].len()
+                counted_texts += 1u64
+            }
+            if text_bytes > view.str_pool_len.to_u64() {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .PoolOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of `BlockHeldOutlineDef` records in this view's `MEXT`/`MBHO` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_held_outline_count(v: ContentPackView) -> u32 {
+    v.block_held_outlines.count.to_u32()
+}
+
+/// Returns the `BlockHeldOutlineDef` at sorted index `idx` from this view's `MEXT`/`MBHO` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_held_outline_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<BlockHeldOutlineDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.block_held_outlines.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mbho_at(raw, v.block_held_outlines.off + i * v.block_held_outlines.stride))
+}
+
+/// Looks up the `BlockHeldOutlineDef` for `block_hash` in this view's sorted `MEXT`/`MBHO` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_held_outline_for(v: ContentPackView, raw: [u8], block_hash: u64) -> Option<BlockHeldOutlineDef> {
+    if v.block_held_outlines.count == 0u64 || raw.len() < v.total_bytes || block_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = v.block_held_outlines.count
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        let at: u64 = v.block_held_outlines.off + mid * v.block_held_outlines.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == block_hash {
+            return .Some(read_mbho_at(raw, at))
+        }
+        if h < block_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+/// Reads the `box_idx`-th `QuarterBox` of `def` from this view's trailing `MEXT`/`MBHO` box pool.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_held_outline_box(
+    v: ContentPackView,
+    raw: [u8],
+    def: BlockHeldOutlineDef,
+    box_idx: u16,
+) -> Option<QuarterBox> {
+    if box_idx >= def.box_count || raw.len() < v.total_bytes {
+        return .None
+    }
+    let idx: u64 = def.first_box.to_u64() + box_idx.to_u64()
+    if idx >= v.block_held_outline_boxes.count {
+        return .None
+    }
+    .Some(mm2_decode_box(raw, v.block_held_outline_boxes.off + idx * MSH2_BOX_BYTES))
+}

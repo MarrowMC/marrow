@@ -327,6 +327,18 @@ public final class McntExtDir {
     public static final int STRIDE_BLOCK_SHAPE_ALIAS = 24;
     public static final int BLOCK_SHAPE_ALIAS_MAX_PER_MOD = 16_384;
     public static final int BLOCK_SHAPE_ALIAS_MAX_COUNT = 65_536;
+
+    /** Little-endian {@code "MBHO"} magic word ({@code 0x4F48424D}) for per-block held-item outline overrides. */
+    public static final int MBHO_MAGIC = 0x4F48_424D;
+    public static final int MBHO_VERSION = 1;
+    public static final int STRIDE_BLOCK_HELD_OUTLINE = 24;
+    public static final int BLOCK_HELD_OUTLINE_BOX_BYTES = 12;
+    public static final int BLOCK_HELD_OUTLINE_MAX_BOXES = 64;
+    public static final int BLOCK_HELD_OUTLINE_MAX_BOXES_TOTAL = 65_536;
+    public static final int BLOCK_HELD_OUTLINE_MAX_PER_MOD = 16_384;
+    public static final int BLOCK_HELD_OUTLINE_MAX_COUNT = 65_536;
+    public static final short BLOCK_HELD_OUTLINE_MIN_COORD = -32;
+    public static final short BLOCK_HELD_OUTLINE_MAX_COORD = 96;
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
@@ -994,7 +1006,8 @@ public final class McntExtDir {
         PlantSupportDef[] plantSupports,
         IntComponentDef[] intComponents,
         ItemIntCompDefaultDef[] itemIntCompDefaults,
-        BlockShapeAliasDef[] blockShapeAliases
+        BlockShapeAliasDef[] blockShapeAliases,
+        BlockHeldOutlineDef[] blockHeldOutlines
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -1004,7 +1017,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0], new BlockSignalPropDef[0], new PlantSupportDef[0], new IntComponentDef[0], new ItemIntCompDefaultDef[0], new BlockShapeAliasDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0], new BlockSignalPropDef[0], new PlantSupportDef[0], new IntComponentDef[0], new ItemIntCompDefaultDef[0], new BlockShapeAliasDef[0], new BlockHeldOutlineDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1039,6 +1052,21 @@ public final class McntExtDir {
 
     /** Decoded {@code MEXT}/{@code MBSA} v1 one-step shared {@code MSH2} block-shape alias. */
     public record BlockShapeAliasDef(long blockHash, long sourceHash) {}
+
+    /** Decoded {@code MEXT}/{@code MBHO} v1 per-block held-item outline override. */
+    public record BlockHeldOutlineDef(long blockHash, String itemTag, Msh2ShapeReader.QuarterBox[] boxes) {
+        public BlockHeldOutlineDef {
+            if (boxes == null || boxes.length > BLOCK_HELD_OUTLINE_MAX_BOXES) {
+                throw new IllegalArgumentException("MBHO boxes length out of bounds");
+            }
+            boxes = boxes.clone();
+        }
+
+        @Override
+        public Msh2ShapeReader.QuarterBox[] boxes() {
+            return boxes.clone();
+        }
+    }
 
     private record Range(long start, long end) {}
 
@@ -1275,10 +1303,14 @@ public final class McntExtDir {
         BlockShapeAliasDef[] blockShapeAliases = mbsa != null
             ? parseBlockShapeAliases(mcnt, mbsa)
             : new BlockShapeAliasDef[0];
+        DirEntry mbho = entries.get(Integer.valueOf(MBHO_MAGIC));
+        BlockHeldOutlineDef[] blockHeldOutlines = mbho != null
+            ? parseBlockHeldOutlines(mcnt, mbho, (int) poolOff, (int) poolLen)
+            : new BlockHeldOutlineDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons, blockSignalProps, plantSupports, intComponents, itemIntCompDefaults, blockShapeAliases);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons, blockSignalProps, plantSupports, intComponents, itemIntCompDefaults, blockShapeAliases, blockHeldOutlines);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1287,7 +1319,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC || tag == MBSP_MAGIC || tag == MPLS_MAGIC || tag == MDCI_MAGIC || tag == MIDC_MAGIC || tag == MBSA_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC || tag == MBSP_MAGIC || tag == MPLS_MAGIC || tag == MDCI_MAGIC || tag == MIDC_MAGIC || tag == MBSA_MAGIC || tag == MBHO_MAGIC;
     }
 
     /**
@@ -1457,6 +1489,94 @@ public final class McntExtDir {
                 }
                 if (cmp < 0) lo = mid + 1; else hi = mid;
             }
+        }
+        return out;
+    }
+
+    private static BlockHeldOutlineDef[] parseBlockHeldOutlines(byte[] mcnt, DirEntry e, int poolOff, int poolLen) {
+        if (e.version() != MBHO_VERSION) {
+            throw new IllegalArgumentException("unsupported MBHO version: " + e.version());
+        }
+        int off = e.offset();
+        int len = e.length();
+        if (len < 16 || off < 0 || len > mcnt.length - off) {
+            throw new IllegalArgumentException("MBHO header out of bounds");
+        }
+        if (Xxh64.le32(mcnt, off) != MBHO_MAGIC) {
+            throw new IllegalArgumentException("bad MBHO magic");
+        }
+        long cntL = Integer.toUnsignedLong(Xxh64.le32(mcnt, off + 4));
+        int stride = Xxh64.le32(mcnt, off + 8);
+        int ver = Xxh64.le32(mcnt, off + 12);
+        if (ver != MBHO_VERSION || stride != STRIDE_BLOCK_HELD_OUTLINE) {
+            throw new IllegalArgumentException("bad MBHO version/stride");
+        }
+        int rem = len - 16;
+        if (cntL > BLOCK_HELD_OUTLINE_MAX_COUNT || cntL > rem / STRIDE_BLOCK_HELD_OUTLINE) {
+            throw new IllegalArgumentException("MBHO count out of bounds: " + cntL);
+        }
+        int cnt = (int) cntL;
+        int hdrBytes = cnt * STRIDE_BLOCK_HELD_OUTLINE;
+        int boxBytes = rem - hdrBytes;
+        if ((boxBytes % BLOCK_HELD_OUTLINE_BOX_BYTES) != 0) {
+            throw new IllegalArgumentException("MBHO trailing box bytes unaligned");
+        }
+        int boxTotal = boxBytes / BLOCK_HELD_OUTLINE_BOX_BYTES;
+        if (boxTotal > BLOCK_HELD_OUTLINE_MAX_BOXES_TOTAL || boxTotal > cntL * BLOCK_HELD_OUTLINE_MAX_BOXES) {
+            throw new IllegalArgumentException("MBHO box count exceeds cap: " + boxTotal);
+        }
+        int boxBase = off + 16 + hdrBytes;
+        Msh2ShapeReader.QuarterBox[] pool = new Msh2ShapeReader.QuarterBox[boxTotal];
+        for (int bi = 0; bi < boxTotal; bi++) {
+            int at = boxBase + bi * BLOCK_HELD_OUTLINE_BOX_BYTES;
+            short minX = (short) le16u(mcnt, at);
+            short minY = (short) le16u(mcnt, at + 2);
+            short minZ = (short) le16u(mcnt, at + 4);
+            short maxX = (short) le16u(mcnt, at + 6);
+            short maxY = (short) le16u(mcnt, at + 8);
+            short maxZ = (short) le16u(mcnt, at + 10);
+            if (minX > maxX || minY > maxY || minZ > maxZ
+                || minX < BLOCK_HELD_OUTLINE_MIN_COORD || maxX > BLOCK_HELD_OUTLINE_MAX_COORD
+                || minY < BLOCK_HELD_OUTLINE_MIN_COORD || maxY > BLOCK_HELD_OUTLINE_MAX_COORD
+                || minZ < BLOCK_HELD_OUTLINE_MIN_COORD || maxZ > BLOCK_HELD_OUTLINE_MAX_COORD) {
+                throw new IllegalArgumentException("MBHO invalid QuarterBox at pool index " + bi);
+            }
+            pool[bi] = new Msh2ShapeReader.QuarterBox(minX, minY, minZ, maxX, maxY, maxZ);
+        }
+        BlockHeldOutlineDef[] out = new BlockHeldOutlineDef[cnt];
+        long prev = 0L;
+        int base = off + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_BLOCK_HELD_OUTLINE;
+            long blockHash = le64(mcnt, at);
+            int tOff = Xxh64.le32(mcnt, at + 8);
+            int tLen = Xxh64.le32(mcnt, at + 12);
+            long firstBox = Integer.toUnsignedLong(Xxh64.le32(mcnt, at + 16));
+            int boxCnt = le16u(mcnt, at + 20);
+            int flags = le16u(mcnt, at + 22);
+            if (blockHash == 0L || flags != 0 || boxCnt > BLOCK_HELD_OUTLINE_MAX_BOXES) {
+                throw new IllegalArgumentException("MBHO invalid record at " + i);
+            }
+            if (i > 0 && Long.compareUnsigned(prev, blockHash) >= 0) {
+                throw new IllegalArgumentException("MBHO block_hash unsorted or duplicate at " + i);
+            }
+            String tag = readUtf8(mcnt, poolOff, poolLen, tOff, tLen);
+            if (!isValidBlockOpenSoundId(tag)) {
+                throw new IllegalArgumentException("MBHO invalid item_tag at " + i + ": " + tag);
+            }
+            if (boxCnt == 0) {
+                if (firstBox != 0L) {
+                    throw new IllegalArgumentException("MBHO non-zero first_box for empty span at " + i);
+                }
+                out[i] = new BlockHeldOutlineDef(blockHash, tag, new Msh2ShapeReader.QuarterBox[0]);
+            } else {
+                if (firstBox > boxTotal || boxCnt > boxTotal - firstBox) {
+                    throw new IllegalArgumentException("MBHO box span out of bounds at " + i);
+                }
+                Msh2ShapeReader.QuarterBox[] slice = java.util.Arrays.copyOfRange(pool, (int) firstBox, (int) firstBox + boxCnt);
+                out[i] = new BlockHeldOutlineDef(blockHash, tag, slice);
+            }
+            prev = blockHash;
         }
         return out;
     }

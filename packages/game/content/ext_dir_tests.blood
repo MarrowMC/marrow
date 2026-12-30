@@ -3209,3 +3209,69 @@ test "issue_4083_mbsa_shared_block_shapes_roundtrip_validation_and_merge" {
     assert vm.block_shape_alias_for(merged.view_of(), id_hash("other", "wire_b")) == .Some(id_hash("other", "wire_a"))
     assert vm.block_shape_alias_for(merged.view_of(), h_sn) == .Some(h_cu)
 }
+
+@budget(max_heap_allocs: 0)
+priv fn open_mbho_zero_alloc(raw: [u8], block_hash: u64) -> Option<BlockHeldOutlineDef> {
+    let .Ok(v) = ContentPackView.open(raw) else { return .None }
+    v.block_held_outline_for(raw, block_hash)
+}
+
+test "issue_4084_mbho_held_outline_roundtrip_dedup_and_merge" {
+    assert BLOCK_HELD_OUTLINE_MAGIC == 0x4F48_424Du32
+    assert STRIDE_BLOCK_HELD_OUTLINE == 24u32
+    assert BLOCK_HELD_OUTLINE_VERSION == 1u32
+
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    b1.add_block("gt", "copper_pipe", bb_plain_def())
+    b1.add_block("gt", "tin_pipe", bb_plain_def())
+    b1.add_block("gt", "ghost_pipe", bb_plain_def())
+    let full: [QuarterBox; 1] = [QuarterBox.full_cube()]
+    let empty: [QuarterBox; 0] = []
+    let oob: [QuarterBox; 1] = [QuarterBox.new(0i16, 0i16, 0i16, 64i16, 97i16, 64i16)]
+    let too_many: Vec<QuarterBox> = Vec.filled<QuarterBox>(65u64, QuarterBox.full_cube())
+
+    assert !b1.set_block_held_outline("gt", "missing", "c:tools/wrench", full)
+    assert !b1.set_block_held_outline("gt", "copper_pipe", "#c:tools/wrench", full)
+    assert !b1.set_block_held_outline("gt", "copper_pipe", "Bad:tag", full)
+    assert !b1.set_block_held_outline("gt", "copper_pipe", "c:tools/wrench", oob)
+    assert !b1.set_block_held_outline("gt", "copper_pipe", "c:tools/wrench", too_many.view_of())
+
+    assert b1.set_block_held_outline("gt", "copper_pipe", "c:tools/wrench", full)
+    assert b1.set_block_held_outline("gt", "tin_pipe", "gt:pipe_tools", full)
+    assert b1.set_block_held_outline("gt", "ghost_pipe", "gt:hide_tools", empty)
+    // Last-write-wins replaces tag and boxes.
+    assert b1.set_block_held_outline("gt", "copper_pipe", "gt:pipe_tools", full)
+
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    let .Ok(canon1) = validate_data_only_mcnt(raw1.view_of(), ["gt"], true, false) else { assert false; return }
+    assert validate_data_only_mcnt(canon1.view_of(), ["gt"], true, true) is .Ok { .. }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.block_held_outline_count() == 3u32
+    // Both full-cube entries deduplicate to the single pool box at index 0.
+    let .Some(d_cu) = open_mbho_zero_alloc(raw1.view_of(), id_hash("gt", "copper_pipe")) else { assert false; return }
+    let .Some(d_sn) = open_mbho_zero_alloc(raw1.view_of(), id_hash("gt", "tin_pipe")) else { assert false; return }
+    let .Some(d_gh) = open_mbho_zero_alloc(raw1.view_of(), id_hash("gt", "ghost_pipe")) else { assert false; return }
+    assert d_cu.box_count == 1u16 && d_sn.box_count == 1u16 && d_cu.first_box == d_sn.first_box
+    assert d_gh.box_count == 0u16 && d_gh.first_box == 0u32
+    assert std.bytes.eq(v1.read_str(raw1.view_of(), d_cu.tag_off, d_cu.tag_len), "gt:pipe_tools")
+    assert v1.block_held_outline_box(raw1.view_of(), d_cu, 0u16) == .Some(QuarterBox.full_cube())
+    assert v1.block_held_outline_box(raw1.view_of(), d_gh, 0u16) is .None
+
+    // Multi-mod merge combines distinct packs and rejects duplicates in strict mode.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_block("other", "lamp", bb_plain_def())
+    let half: [QuarterBox; 1] = [QuarterBox.new(0i16, 0i16, 0i16, 64i16, 32i16, 64i16)]
+    assert b2.set_block_held_outline("other", "lamp", "minecraft:axes", half)
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(raw2.view_of(), ["other"], true, true) is .Ok { .. }
+    let parts: Vec<Vec<u8>> = [raw1.clone(), move raw2]
+    let .Ok(merged) = merge_content_packs_strict(parts.view_of()) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.block_held_outline_count() == 4u32
+    let .Some(dl) = vm.block_held_outline_for(merged.view_of(), id_hash("other", "lamp")) else { assert false; return }
+    assert std.bytes.eq(vm.read_str(merged.view_of(), dl.tag_off, dl.tag_len), "minecraft:axes")
+    assert vm.block_held_outline_box(merged.view_of(), dl, 0u16) == .Some(half[0u64])
+
+    let dup_parts: Vec<Vec<u8>> = [raw1.clone(), move raw1]
+    assert merge_content_packs_strict(dup_parts.view_of()) is .Err { .. }
+}

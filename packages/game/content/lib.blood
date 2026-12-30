@@ -870,6 +870,21 @@ pub const STRIDE_BLOCK_SHAPE_ALIAS: u32 = 24u32
 pub const BLOCK_SHAPE_ALIAS_MAX_PER_MOD: u64 = 16_384u64
 /// Maximum total distinct `MBSA` block-shape aliases in one merged sub-table (`65536`).
 pub const BLOCK_SHAPE_ALIAS_MAX_COUNT: u64 = 65_536u64
+
+/// Little-endian 4-byte magic word (`"MBHO"`, `0x4F48424D`) for per-block held-item outline overrides.
+pub const BLOCK_HELD_OUTLINE_MAGIC: u32 = 0x4F48_424Du32
+/// Binary format version of the `MBHO` sub-table (`1`).
+pub const BLOCK_HELD_OUTLINE_VERSION: u32 = 1u32
+/// Fixed byte stride of one `MBHO` record (`24` bytes, excluding trailing `QuarterBox` pool).
+pub const STRIDE_BLOCK_HELD_OUTLINE: u32 = 24u32
+/// Maximum `QuarterBox` entries allowed in one `MBHO` block outline (`64`).
+pub const BLOCK_HELD_OUTLINE_MAX_BOXES: u64 = 64u64
+/// Maximum total deduplicated `QuarterBox` entries in one `MBHO` trailing box pool (`65536`).
+pub const BLOCK_HELD_OUTLINE_MAX_BOXES_TOTAL: u64 = 65_536u64
+/// Maximum distinct `MBHO` held-outline entries declared by one mod (`16384`).
+pub const BLOCK_HELD_OUTLINE_MAX_PER_MOD: u64 = 16_384u64
+/// Maximum total distinct `MBHO` held-outline entries in one merged sub-table (`65536`).
+pub const BLOCK_HELD_OUTLINE_MAX_COUNT: u64 = 65_536u64
 /// Maximum UTF-8 byte length of a trim material `"ns:path"` ID in an `MTMI` record (`256`).
 pub const TRIM_MATERIAL_ICONS_MAX_ID_BYTES: u64 = 256u64
 /// Maximum UTF-8 byte length of a palette permutation suffix in an `MTMI` record (`64`).

@@ -87,6 +87,7 @@ public final class McntExtensionsTest {
         testMplsPlantSupports();
         testMdciMidcIntComponents();
         testMbsaBlockShapeAliases();
+        testMbhoBlockHeldOutlines();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3699,6 +3700,80 @@ public final class McntExtensionsTest {
         bb.putInt(eo, McntExtDir.MBSA_MAGIC); bb.putInt(eo + 4, mbsaOff);
         bb.putInt(eo + 8, mbsaLen); bb.putShort(eo + 12, (short) 1);
         return raw;
+    }
+
+
+    private static byte[] buildMbhoMcnt(long[] blocks, String[] tags, int[] firstBox, int[] boxCnt, int[] flags, short[][] pool) {
+        int n = blocks.length;
+        byte[][] tb = new byte[n][];
+        int poolLen = 0;
+        for (int i = 0; i < n; i++) {
+            tb[i] = tags[i].getBytes(StandardCharsets.UTF_8);
+            poolLen += tb[i].length;
+        }
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbhoOff = align8(poolOff + poolLen);
+        int mbhoLen = 16 + n * McntExtDir.STRIDE_BLOCK_HELD_OUTLINE + pool.length * McntExtDir.BLOCK_HELD_OUTLINE_BOX_BYTES;
+        int mextOff = align8(mbhoOff + mbhoLen);
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC); bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR); bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total); bb.putInt(24, poolOff); bb.putInt(28, poolLen);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(mbhoOff, McntExtDir.MBHO_MAGIC); bb.putInt(mbhoOff + 4, n);
+        bb.putInt(mbhoOff + 8, McntExtDir.STRIDE_BLOCK_HELD_OUTLINE); bb.putInt(mbhoOff + 12, McntExtDir.MBHO_VERSION);
+        int cur = 0;
+        for (int i = 0; i < n; i++) {
+            System.arraycopy(tb[i], 0, raw, poolOff + cur, tb[i].length);
+            int r = mbhoOff + 16 + i * McntExtDir.STRIDE_BLOCK_HELD_OUTLINE;
+            bb.putLong(r, blocks[i]);
+            bb.putInt(r + 8, cur);
+            bb.putInt(r + 12, tb[i].length);
+            bb.putInt(r + 16, firstBox[i]);
+            bb.putShort(r + 20, (short) boxCnt[i]);
+            bb.putShort(r + 22, (short) (flags != null ? flags[i] : 0));
+            cur += tb[i].length;
+        }
+        int bBase = mbhoOff + 16 + n * McntExtDir.STRIDE_BLOCK_HELD_OUTLINE;
+        for (int i = 0; i < pool.length; i++) {
+            int at = bBase + i * 12;
+            for (int k = 0; k < 6; k++) bb.putShort(at + k * 2, pool[i][k]);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC); bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        int eo = mextOff + 16;
+        bb.putInt(eo, McntExtDir.MBHO_MAGIC); bb.putInt(eo + 4, mbhoOff);
+        bb.putInt(eo + 8, mbhoLen); bb.putShort(eo + 12, (short) 1);
+        return raw;
+    }
+
+    private static void testMbhoBlockHeldOutlines() {
+        check(McntExtDir.MBHO_MAGIC == 0x4F48_424D && McntExtDir.STRIDE_BLOCK_HELD_OUTLINE == 24
+            && McntExtDir.MBHO_VERSION == 1 && McntExtDir.BLOCK_HELD_OUTLINE_MAX_BOXES == 64
+            && McntExtDir.BLOCK_HELD_OUTLINE_MAX_PER_MOD == 16_384
+            && McntExtDir.BLOCK_HELD_OUTLINE_MAX_COUNT == 65_536, "MBHO constants");
+        long hA = Xxh64.hash("gt:copper_pipe");
+        long hB = Xxh64.hash("gt:tin_pipe");
+        if (Long.compareUnsigned(hA, hB) > 0) { long t = hA; hA = hB; hB = t; }
+        short[][] full = { { 0, 0, 0, 64, 64, 64 } };
+        McntExtDir.Parsed ok = McntExtDir.parse(buildMbhoMcnt(
+            new long[] { hA, hB }, new String[] { "c:tools/wrench", "gt:hide" },
+            new int[] { 0, 0 }, new int[] { 1, 0 }, null, full));
+        check(ok.blockHeldOutlines().length == 2
+            && "c:tools/wrench".equals(ok.blockHeldOutlines()[0].itemTag())
+            && ok.blockHeldOutlines()[0].boxes().length == 1
+            && ok.blockHeldOutlines()[1].boxes().length == 0, "MBHO roundtrip + empty + dedup pool");
+        final long fA = hA, fB = hB;
+        checkThrows(() -> McntExtDir.parse(buildMbhoMcnt(new long[] { fB, fA }, new String[] { "c:a", "c:b" }, new int[] { 0, 0 }, new int[] { 1, 1 }, null, full)), "MBHO unsorted");
+        checkThrows(() -> McntExtDir.parse(buildMbhoMcnt(new long[] { 0L }, new String[] { "c:a" }, new int[] { 0 }, new int[] { 1 }, null, full)), "MBHO zero hash");
+        checkThrows(() -> McntExtDir.parse(buildMbhoMcnt(new long[] { fA }, new String[] { "#c:a" }, new int[] { 0 }, new int[] { 1 }, null, full)), "MBHO leading hash rejected");
+        checkThrows(() -> McntExtDir.parse(buildMbhoMcnt(new long[] { fA }, new String[] { "c:a" }, new int[] { 0 }, new int[] { 1 }, new int[] { 1 }, full)), "MBHO non-zero flags");
+        checkThrows(() -> McntExtDir.parse(buildMbhoMcnt(new long[] { fA }, new String[] { "c:a" }, new int[] { 1 }, new int[] { 0 }, null, full)), "MBHO non-zero first_box for empty");
+        checkThrows(() -> McntExtDir.parse(buildMbhoMcnt(new long[] { fA }, new String[] { "c:a" }, new int[] { 0 }, new int[] { 2 }, null, full)), "MBHO box span OOB");
+        checkThrows(() -> McntExtDir.parse(buildMbhoMcnt(new long[] { fA }, new String[] { "c:a" }, new int[] { 0 }, new int[] { 1 }, null, new short[][] { { 0, 0, 0, 64, 97, 64 } })), "MBHO coord > 96");
+        checkThrows(() -> McntExtDir.parse(buildMbhoMcnt(new long[] { fA }, new String[] { "c:a" }, new int[] { 0 }, new int[] { 1 }, null, new short[][] { { 32, 0, 0, 16, 64, 64 } })), "MBHO inverted box");
     }
 
     private static void testMbsaBlockShapeAliases() {

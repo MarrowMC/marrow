@@ -3041,7 +3041,7 @@ public final class Mc264PillarHPr3Test {
                     ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
                     ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
                     ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
-                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(), ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases()));
+                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(), ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases(), ep.blockHeldOutlines()));
 
                 var flowerPropDef = new McntDefs.StatePropDef(0, "lb_test:flower", "flower", Xxh64.hash("lb_test:flower"),
                     McntDefs.PROP_INT, 5, 26, 0, 0, List.of());
@@ -3112,7 +3112,7 @@ public final class Mc264PillarHPr3Test {
                         ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
                         ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
                         ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
-                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), cpDefs, ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases()));
+                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), cpDefs, ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases(), ep.blockHeldOutlines()));
                     var bitesPropDef = new McntDefs.StatePropDef(4, "lb_test:bites", "bites", Xxh64.hash("lb_test:bites"),
                         McntDefs.PROP_INT, 3, 7, 0, 0, List.of());
                     MarrowBlock cakeBlk = (MarrowBlock) adapter.registerBlockDef(
@@ -3218,7 +3218,7 @@ public final class Mc264PillarHPr3Test {
                         ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
                         ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
                         ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(),
-                        ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), spDefs, ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases()));
+                        ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), spDefs, ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases(), ep.blockHeldOutlines()));
                     MarrowBlock torchBlk = (MarrowBlock) adapter.registerBlockDef(
                         new McntDefs.BlockDef(673, torchId, hTorch, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0,
                             McntDefs.STATE_LIT | McntDefs.STATE_FACING, McntDefs.BLK_TICKLESS, 0, 0, 0,
@@ -3289,7 +3289,7 @@ public final class Mc264PillarHPr3Test {
                         ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
                         ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(),
                         ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(),
-                        ep.intComponents(), ep.itemIntCompDefaults(), aliases));
+                        ep.intComponents(), ep.itemIntCompDefaults(), aliases, ep.blockHeldOutlines()));
                     var cuDef = new McntDefs.BlockDef(676, cuId, hCu, 1.0f, 1.0f, 0, 0, McntDefs.RENDER_SOLID, 0,
                         McntDefs.STATE_LIT, McntDefs.BLK_TICKLESS, 0, 0, 0,
                         McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE);
@@ -3350,6 +3350,135 @@ public final class Mc264PillarHPr3Test {
                         "i4083: borrower is non-full-cube");
                     check(net.minecraft.world.level.block.Block.isShapeFullBlock(badBlk.defaultBlockState().getShape(eg, z, emptyCtx)),
                         "i4083: mismatched state_bits alias rejected on host");
+                }
+                {
+                    // #4084: MBHO alternate outline while a player holds a matching item tag in the main hand.
+                    String pipeId = "lb_test:mbho_thin_pipe";
+                    String hideId = "lb_test:mbho_hide_pipe";
+                    long hPipe = Xxh64.hash(pipeId);
+                    long hHide = Xxh64.hash(hideId);
+                    var fullQb = new Msh2ShapeReader.QuarterBox[] {
+                        new Msh2ShapeReader.QuarterBox((short) 0, (short) 0, (short) 0, (short) 64, (short) 64, (short) 64)
+                    };
+                    var heldDefs = new com.marrow.hostcore.McntExtDir.BlockHeldOutlineDef[] {
+                        new com.marrow.hostcore.McntExtDir.BlockHeldOutlineDef(hPipe, "lb_test:pipe_tools", fullQb),
+                        new com.marrow.hostcore.McntExtDir.BlockHeldOutlineDef(hHide, "lb_test:pipe_tools", new Msh2ShapeReader.QuarterBox[0]),
+                    };
+                    java.util.Arrays.sort(heldDefs, (a, b) -> Long.compareUnsigned(a.blockHash(), b.blockHash()));
+                    rt.mergeExtBlockDefs(new com.marrow.hostcore.McntExtDir.Parsed(
+                        ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
+                        ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
+                        ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
+                        ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
+                        ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
+                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(),
+                        ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(),
+                        ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases(), heldDefs));
+                    // Single thin 4..12 px default MSH2 shape for defId 679 and 680.
+                    int ec = 2, bc = 1;
+                    int pOff = Msh2ShapeReader.HEADER_BYTES + ec * Msh2ShapeReader.INDEX_ENTRY_BYTES;
+                    int cOff = pOff + bc * Msh2ShapeReader.BOX_BYTES;
+                    byte[] mbuf = new byte[cOff + Msh2ShapeReader.CRC_BYTES];
+                    java.nio.ByteBuffer mbb = java.nio.ByteBuffer.wrap(mbuf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    mbb.putInt(0, Msh2ShapeReader.MAGIC); mbb.putShort(4, (short) Msh2ShapeReader.VERSION);
+                    mbb.putInt(8, ec); mbb.putInt(12, bc);
+                    int r0 = Msh2ShapeReader.HEADER_BYTES;
+                    mbb.putInt(r0, 679); mbb.putShort(r0 + 4, (short) Msh2ShapeReader.STATE_DEFAULT); mbb.putInt(r0 + 12, 1);
+                    int r1 = r0 + 16;
+                    mbb.putInt(r1, 680); mbb.putShort(r1 + 4, (short) Msh2ShapeReader.STATE_DEFAULT); mbb.putInt(r1 + 12, 1);
+                    short[] thin = { 16, 16, 16, 48, 48, 48 };
+                    for (int k = 0; k < 6; k++) mbb.putShort(pOff + k * 2, thin[k]);
+                    java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+                    crc.update(mbuf, 0, cOff);
+                    mbb.putInt(cOff, (int) crc.getValue());
+                    Msh2ShapeReader thinShapes = Msh2ShapeReader.parse(mbuf);
+                    MarrowBlock pipeBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(679, pipeId, hPipe, 1.0f, 1.0f, 0, 0, McntDefs.RENDER_SOLID, 0,
+                            0, McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(pipeId), thinShapes, local);
+                    MarrowBlock hideBlk = (MarrowBlock) adapter.registerBlockDef(
+                        new McntDefs.BlockDef(680, hideId, hHide, 1.0f, 1.0f, 0, 0, McntDefs.RENDER_SOLID, 0,
+                            0, McntDefs.BLK_TICKLESS, 0, 0, 0, McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE),
+                        Identifier.parse(hideId), thinShapes, local);
+                    check(pipeBlk.hasHeldOutline() && hideBlk.hasHeldOutline(), "i4084: held outline configured");
+
+                    var toolTag = net.minecraft.tags.TagKey.create(
+                        net.minecraft.core.registries.Registries.ITEM, Identifier.parse("lb_test:pipe_tools"));
+                    var stick = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STICK);
+                    var stone = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE);
+                    // Unbound or non-matching tag never throws.
+                    check(!MarrowBlock.matchesHeldOutlineStack(stick, toolTag), "i4084: unbound/unmatched returns false");
+
+                    var stickHolder = (net.minecraft.core.Holder.Reference<?>) stick.typeHolder();
+                    java.lang.reflect.Method bindTags = net.minecraft.core.Holder.Reference.class
+                        .getDeclaredMethod("bindTags", java.util.Collection.class);
+                    bindTags.setAccessible(true);
+                    bindTags.invoke(stickHolder, List.of(toolTag));
+                    try {
+                        var eg = net.minecraft.world.level.EmptyBlockGetter.INSTANCE;
+                        var z = net.minecraft.core.BlockPos.ZERO;
+                        var ps = pipeBlk.defaultBlockState();
+                        var hs = hideBlk.defaultBlockState();
+                        var emptyCtx = net.minecraft.world.phys.shapes.CollisionContext.empty();
+                        var nonPlayerCtx = new net.minecraft.world.phys.shapes.EntityCollisionContext(
+                            false, false, 0.0, stick, false, null) {};
+                        check(!net.minecraft.world.level.block.Block.isShapeFullBlock(ps.getShape(eg, z, emptyCtx)),
+                            "i4084: empty context keeps thin outline");
+                        check(!net.minecraft.world.level.block.Block.isShapeFullBlock(ps.getShape(eg, z, nonPlayerCtx)),
+                            "i4084: non-player context keeps thin outline");
+
+                        var cdSelf = java.lang.constant.ClassDesc.of("com.marrow.mc264.MbhoStubPlayer4084");
+                        var cdSuper = java.lang.constant.ClassDesc.of("net.minecraft.server.level.ServerPlayer");
+                        var cdStack = java.lang.constant.ClassDesc.of("net.minecraft.world.item.ItemStack");
+                        var mtdGet = java.lang.constant.MethodTypeDesc.of(cdStack);
+                        int pub = java.lang.classfile.ClassFile.ACC_PUBLIC;
+                        byte[] stubBytes = java.lang.classfile.ClassFile.of().build(cdSelf, cb -> {
+                            cb.withFlags(pub | java.lang.classfile.ClassFile.ACC_FINAL);
+                            cb.withSuperclass(cdSuper);
+                            cb.withField("main", cdStack, pub);
+                            cb.withField("off", cdStack, pub);
+                            cb.withMethodBody("getMainHandItem", mtdGet, pub,
+                                code -> code.aload(0).getfield(cdSelf, "main", cdStack).areturn());
+                            cb.withMethodBody("getOffhandItem", mtdGet, pub,
+                                code -> code.aload(0).getfield(cdSelf, "off", cdStack).areturn());
+                        });
+                        Class<?> stubCls = java.lang.invoke.MethodHandles.lookup().defineClass(stubBytes);
+                        Class<?> uc = Class.forName("sun.misc.Unsafe");
+                        java.lang.reflect.Field uf = uc.getDeclaredField("theUnsafe");
+                        uf.setAccessible(true);
+                        Object unsafe = uf.get(null);
+                        var sp = (net.minecraft.server.level.ServerPlayer) uc.getMethod("allocateInstance", Class.class).invoke(unsafe, stubCls);
+                        java.lang.reflect.Field mainF = stubCls.getField("main");
+                        java.lang.reflect.Field offF = stubCls.getField("off");
+                        mainF.set(sp, stick);
+                        offF.set(sp, net.minecraft.world.item.ItemStack.EMPTY);
+                        var pCtx = new net.minecraft.world.phys.shapes.EntityCollisionContext(
+                            false, false, 0.0, stick, false, sp) {};
+                        check(ps.getShape(eg, z, pCtx) == net.minecraft.world.phys.shapes.Shapes.block(),
+                            "i4084: main-hand tagged item shows full-cube outline");
+                        check(hs.getShape(eg, z, pCtx).isEmpty(),
+                            "i4084: empty MBHO box list hides outline");
+                        // Collision, visual, occlusion, and interaction shapes remain unchanged (thin / empty).
+                        check(!net.minecraft.world.level.block.Block.isShapeFullBlock(ps.getCollisionShape(eg, z, pCtx)),
+                            "i4084: collision stays thin");
+                        check(!net.minecraft.world.level.block.Block.isShapeFullBlock(ps.getVisualShape(eg, z, pCtx)),
+                            "i4084: visual stays thin");
+                        check(!net.minecraft.world.level.block.Block.isShapeFullBlock(ps.getOcclusionShape()),
+                            "i4084: occlusion stays thin");
+                        check(ps.getInteractionShape(eg, z).isEmpty(),
+                            "i4084: interaction shape stays default empty");
+
+                        // Offhand-only or untagged main-hand keeps thin outline.
+                        mainF.set(sp, stone);
+                        offF.set(sp, stick);
+                        check(!net.minecraft.world.level.block.Block.isShapeFullBlock(ps.getShape(eg, z, pCtx)),
+                            "i4084: offhand-only tagged item keeps thin outline");
+                        mainF.set(sp, net.minecraft.world.item.ItemStack.EMPTY);
+                        check(!net.minecraft.world.level.block.Block.isShapeFullBlock(ps.getShape(eg, z, pCtx)),
+                            "i4084: empty main hand keeps thin outline");
+                    } finally {
+                        bindTags.invoke(stickHolder, List.of());
+                    }
                 }
                 var fp = (net.minecraft.world.level.block.state.properties.IntegerProperty) potBlk.getStateDefinition().getProperty("flower");
                 var lp = (net.minecraft.world.level.block.state.properties.IntegerProperty) shiftBlk.getStateDefinition().getProperty("level");

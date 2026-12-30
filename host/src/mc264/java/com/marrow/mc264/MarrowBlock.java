@@ -130,6 +130,8 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     private final VoxelShape collisionShape;
     private IdentityHashMap<BlockState, VoxelShape> outlineByState;
     private IdentityHashMap<BlockState, VoxelShape> collisionByState;
+    private TagKey<net.minecraft.world.item.Item> heldOutlineTag;
+    private VoxelShape heldOutlineShape;
     private final HostCoreRuntime runtime;
 
     /** String-backed {@link Property} for arbitrary {@code TBL_STATE_PROP} {@code PROP_ENUM} definitions. */
@@ -563,6 +565,58 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     }
 
     private net.minecraft.world.phys.Vec3 stuckSpeed;
+
+    /** Configures optional {@code MEXT}/{@code MBHO} main-hand held-item outline override. */
+    void configureHeldOutline(com.marrow.hostcore.McntExtDir.BlockHeldOutlineDef def) {
+        if (def == null || def.itemTag() == null) {
+            this.heldOutlineTag = null;
+            this.heldOutlineShape = null;
+            return;
+        }
+        Identifier id = Identifier.tryParse(def.itemTag());
+        if (id == null) {
+            this.heldOutlineTag = null;
+            this.heldOutlineShape = null;
+            return;
+        }
+        Msh2ShapeReader.QuarterBox[] qbs = def.boxes();
+        double[][] boxes = new double[qbs.length][];
+        for (int i = 0; i < qbs.length; i++) {
+            Msh2ShapeReader.QuarterBox q = qbs[i];
+            boxes[i] = new double[] {
+                q.minX / 64.0d, q.minY / 64.0d, q.minZ / 64.0d,
+                q.maxX / 64.0d, q.maxY / 64.0d, q.maxZ / 64.0d,
+            };
+        }
+        VoxelShape built = toVoxelShape(boxes);
+        this.heldOutlineShape = built != null ? built : Shapes.empty();
+        this.heldOutlineTag = TagKey.create(Registries.ITEM, id);
+    }
+
+    boolean hasHeldOutline() {
+        return this.heldOutlineTag != null;
+    }
+
+    static boolean matchesHeldOutline(CollisionContext ctx, TagKey<net.minecraft.world.item.Item> tag) {
+        if (tag == null || !(ctx instanceof net.minecraft.world.phys.shapes.EntityCollisionContext ecc)) {
+            return false;
+        }
+        if (!(ecc.getEntity() instanceof Player player)) {
+            return false;
+        }
+        return matchesHeldOutlineStack(player.getMainHandItem(), tag);
+    }
+
+    static boolean matchesHeldOutlineStack(ItemStack held, TagKey<net.minecraft.world.item.Item> tag) {
+        if (tag == null || held == null || held.isEmpty()) {
+            return false;
+        }
+        try {
+            return held.is(tag);
+        } catch (IllegalStateException unbound) {
+            return false;
+        }
+    }
 
     /** Configures optional {@code MBX2} {@code makeStuckInBlock} multiplier vector. */
     void configureStuckSpeed(float xz, float y) {
@@ -1323,6 +1377,9 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         if (Mc264DynamicShapes.hasAny() && this.extras != null && this.extras.hasFlag(McntDefs.MBLX_DYNAMIC_SHAPE)) {
             VoxelShape dyn = Mc264DynamicShapes.resolveOutline(level, pos);
             if (dyn != null) return dyn;
+        }
+        if (this.heldOutlineTag != null && matchesHeldOutline(ctx, this.heldOutlineTag)) {
+            return applyOffset(state, pos, this.heldOutlineShape);
         }
         VoxelShape ov = overrideShapeFor(state);
         return applyOffset(state, pos, ov != null ? ov : outlineFor(state));

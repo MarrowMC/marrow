@@ -216,6 +216,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == INT_COMPONENT_MAGIC
         || tag == ITEM_INT_COMP_DEFAULT_MAGIC
         || tag == BLOCK_SHAPE_ALIAS_MAGIC
+        || tag == BLOCK_HELD_OUTLINE_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -3313,6 +3314,45 @@ priv fn vd_check_mext_subtables(
         }
     }
     total_recs += mbsac.to_u64()
+
+    // MBHO (per-block held-item outline overrides; block owned in this pack's TBL_BLOCK).
+    let mbhoc: u32 = view.block_held_outline_count()
+    if mbhoc.to_u64() > BLOCK_HELD_OUTLINE_MAX_COUNT {
+        return .Err("MBHO record count ${mbhoc} exceeds limit of ${BLOCK_HELD_OUTLINE_MAX_COUNT}")
+    }
+    if check_ownership && mbhoc.to_u64() > BLOCK_HELD_OUTLINE_MAX_PER_MOD {
+        return .Err("MBHO record count ${mbhoc} exceeds per-mod limit of ${BLOCK_HELD_OUTLINE_MAX_PER_MOD}")
+    }
+    let prev_mbho: u64 = 0u64
+    i = 0u32
+    while i < mbhoc {
+        let .Some(d) = view.block_held_outline_at(raw, i) else { return .Err("MBHO[${i}]: unreadable") }
+        if d.block_hash == 0u64 || (i > 0u32 && d.block_hash <= prev_mbho) {
+            return .Err("MBHO[${i}]: duplicate, zero, or unsorted block_hash")
+        }
+        if d.flags != 0u16 || d.box_count.to_u64() > BLOCK_HELD_OUTLINE_MAX_BOXES {
+            return .Err("MBHO[${i}]: invalid box_count or non-zero reserved flags")
+        }
+        if !vd_table_has_hash(raw, view, TBL_BLOCK, d.block_hash) {
+            return .Err("MBHO[${i}]: block_hash must reference a block defined in this content.mcnt")
+        }
+        match vd_check_req_ref_id(raw, view, d.tag_off, d.tag_len, mut expanded, "MBHO[${i}].item_tag") {
+            .Ok { .. } => (), .Err { error } => return .Err(move error),
+        }
+        let k: u16 = 0u16
+        while k < d.box_count {
+            let .Some(qb) = view.block_held_outline_box(raw, d, k) else {
+                return .Err("MBHO[${i}]: box ${k} out of bounds")
+            }
+            if !QuarterBox.is_in_range(qb) {
+                return .Err("MBHO[${i}]: box ${k} is outside [${MSH2_MIN_COORD}, ${MSH2_MAX_COORD}] quarter pixels")
+            }
+            k += 1u16
+        }
+        prev_mbho = d.block_hash
+        i += 1u32
+    }
+    total_recs += mbhoc.to_u64()
     .Ok(())
 }
 
@@ -3956,6 +3996,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MRAD", "raiders", view.raiders.count, mut total)
     vd_push_ext_count(mut exts, "MVTH", "villager_threats", view.villager_threats.count, mut total)
     vd_push_ext_count(mut exts, "MBSA", "block_shape_aliases", view.block_shape_aliases.count, mut total)
+    vd_push_ext_count(mut exts, "MBHO", "block_held_outlines", view.block_held_outlines.count, mut total)
 
     nss.sort()
     .Ok(McntSummary {

@@ -2676,6 +2676,7 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.IntComponentDef[] intComponentDefs = new McntExtDir.IntComponentDef[0];
     private volatile Map<Long, List<McntExtDir.ItemIntCompDefaultDef>> itemIntCompDefaultsByItemHash = Collections.emptyMap();
     private volatile Map<Long, Long> blockShapeAliasesByHash = Collections.emptyMap();
+    private volatile Map<Long, McntExtDir.BlockHeldOutlineDef> blockHeldOutlinesByHash = Collections.emptyMap();
     private volatile boolean hasTrimMaterialIcons;
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
@@ -7097,6 +7098,7 @@ public final class HostCoreRuntime {
         this.intComponentDefs = new McntExtDir.IntComponentDef[0];
         this.itemIntCompDefaultsByItemHash = Collections.emptyMap();
         this.blockShapeAliasesByHash = Collections.emptyMap();
+        this.blockHeldOutlinesByHash = Collections.emptyMap();
         this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
@@ -7423,6 +7425,7 @@ public final class HostCoreRuntime {
         this.intComponentDefs = new McntExtDir.IntComponentDef[0];
         this.itemIntCompDefaultsByItemHash = Collections.emptyMap();
         this.blockShapeAliasesByHash = Collections.emptyMap();
+        this.blockHeldOutlinesByHash = Collections.emptyMap();
         this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
@@ -20547,6 +20550,10 @@ public final class HostCoreRuntime {
         Long src = blockShapeAliasesByHash.get(Long.valueOf(blockHash));
         return src != null ? src.longValue() : 0L;
     }
+    /** Returns the {@code MEXT}/{@code MBHO} held-item outline override for {@code blockHash}, or {@code null}. */
+    public McntExtDir.BlockHeldOutlineDef blockHeldOutline(long blockHash) {
+        return blockHeldOutlinesByHash.get(Long.valueOf(blockHash));
+    }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the {@code MEXT}/{@code MIMD} declarative item-model template for {@code itemHash}, or {@code null}. */
@@ -21420,6 +21427,26 @@ public final class HostCoreRuntime {
                 m.put(bk, sk);
             }
             this.blockShapeAliasesByHash = Collections.unmodifiableMap(m);
+        }
+        McntExtDir.BlockHeldOutlineDef[] addMbho = ext.blockHeldOutlines();
+        if (addMbho != null && addMbho.length > 0) {
+            HashMap<Long, McntExtDir.BlockHeldOutlineDef> m = new HashMap<>(this.blockHeldOutlinesByHash);
+            for (McntExtDir.BlockHeldOutlineDef d : addMbho) {
+                if (d == null || d.blockHash() == 0L || !McntExtDir.isValidBlockOpenSoundId(d.itemTag())) {
+                    continue;
+                }
+                Long bk = Long.valueOf(d.blockHash());
+                if (m.containsKey(bk)) {
+                    continue;
+                }
+                if (m.size() >= McntExtDir.BLOCK_HELD_OUTLINE_MAX_COUNT) {
+                    diagRing.warn("MBHO_LIMIT", "Ignoring MBHO held-outline override: exceeds cap of "
+                        + McntExtDir.BLOCK_HELD_OUTLINE_MAX_COUNT);
+                    continue;
+                }
+                m.put(bk, d);
+            }
+            this.blockHeldOutlinesByHash = Collections.unmodifiableMap(m);
         }
         McntExtDir.BlockModelDef[] addMbmd = ext.blockModels();
         if (addMbmd.length > 0) {

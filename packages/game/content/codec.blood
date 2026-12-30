@@ -255,6 +255,8 @@ pub struct ContentPackBuilder {
     priv int_components: Vec<IntComponentEntry>
     priv item_int_comp_defaults: Vec<ItemIntCompDefaultEntry>
     priv block_shape_aliases: Vec<BlockShapeAliasEntry>
+    priv block_held_outlines: Vec<BlockHeldOutlineEntry>
+    priv block_held_outline_boxes: Vec<QuarterBox>
     priv stack_clicks: Vec<StackClickEntry>
     priv tool_changes: Vec<ToolChangeEntry>
     priv raiders: Vec<RaiderEntry>
@@ -329,6 +331,8 @@ pub struct ContentPackView {
     priv int_components: TableSpan
     priv item_int_comp_defaults: TableSpan
     priv block_shape_aliases: TableSpan
+    priv block_held_outlines: TableSpan
+    priv block_held_outline_boxes: TableSpan
     priv stack_clicks: TableSpan
     priv tool_changes: TableSpan
     priv raiders: TableSpan
@@ -595,6 +599,8 @@ pub fn ContentPackBuilder.new() -> ContentPackBuilder {
         int_components: Vec.new<IntComponentEntry>()
         item_int_comp_defaults: Vec.new<ItemIntCompDefaultEntry>()
         block_shape_aliases: Vec.new<BlockShapeAliasEntry>()
+        block_held_outlines: Vec.new<BlockHeldOutlineEntry>()
+        block_held_outline_boxes: Vec.new<QuarterBox>()
         stack_clicks: Vec.new<StackClickEntry>()
         tool_changes: Vec.new<ToolChangeEntry>()
         raiders: Vec.new<RaiderEntry>()
@@ -5498,6 +5504,8 @@ priv fn populate_view(raw: [u8], trailing: TrailingSpans) -> ContentPackView {
         int_components: trailing.mext.mdci
         item_int_comp_defaults: trailing.mext.midc
         block_shape_aliases: trailing.mext.mbsa
+        block_held_outlines: trailing.mext.mbho
+        block_held_outline_boxes: trailing.mext.mbho_boxes
         stack_clicks: trailing.mext.msck
         tool_changes: trailing.mext.mbtc
         raiders: trailing.mext.mrad
