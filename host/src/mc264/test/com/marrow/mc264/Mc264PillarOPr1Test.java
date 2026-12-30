@@ -963,6 +963,77 @@ public final class Mc264PillarOPr1Test {
                 Mc264ServerPolicy.onBeforeServerStop(null, null);
                 check(!Mc264ServerPolicy.hasCustomSleeperForTest(u1), "i4029: onBeforeServerStop clears all");
             }
+            // #4031: SYNC_OP_WEAPON_AMMO_RULE framing, merge, unsigned tie-break, dupe-free Infinity, MBS1 sync, cleanup.
+            {
+                Mc264WeaponAmmoRules.reset();
+                int opWa = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE;
+                byte[] waOut = new byte[1];
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264ServerPolicy.handleSyncCall(null, opWa, new byte[23], 23, waOut, 1), "i4031: short req");
+                byte[] waReq = new byte[24];
+                checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                    Mc264ServerPolicy.handleSyncCall(null, opWa, waReq, 24, waOut, 0), "i4031: small out");
+                HostCallCodec.putLe32(waReq, 0, 1);
+                HostCallCodec.putLe32(waReq, 4, com.marrow.hostcore.ServerPolicyCodec.AMMO_RULE_PREFER);
+                HostCallCodec.putLe64(waReq, 8, 0x10L);
+                HostCallCodec.putLe64(waReq, 16, 0x20L);
+                waOut[0] = 9;
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opWa, waReq, 24, waOut, 1), "i4031: null ad rc=1");
+                checkEq(0, waOut[0], "i4031: null ad -> false");
+
+                long bow = 0x100L;
+                long arrowLo = 0x0000_0000_0000_0020L;
+                long arrowHi = 0xFFFF_0000_0000_0010L; // negative signed, larger unsigned
+                int PREFER = com.marrow.hostcore.ServerPolicyCodec.AMMO_RULE_PREFER;
+                int INF = com.marrow.hostcore.ServerPolicyCodec.AMMO_RULE_INFINITY;
+                int INF_NO = com.marrow.hostcore.ServerPolicyCodec.AMMO_RULE_INFINITY_WITHOUT_AMMO;
+
+                check(!Mc264WeaponAmmoRules.setServerRule(0, 0L, arrowLo, PREFER), "i4031: weapon 0 rejected");
+                check(!Mc264WeaponAmmoRules.setServerRule(0, bow, 0L, PREFER), "i4031: ammo 0 rejected");
+                check(!Mc264WeaponAmmoRules.setServerRule(0, bow, arrowLo, 8), "i4031: bad flag rejected");
+                check(!Mc264WeaponAmmoRules.setServerRule(1024, bow, arrowLo, PREFER), "i4031: bad slot rejected");
+
+                check(Mc264WeaponAmmoRules.setServerRule(1, bow, arrowHi, INF_NO), "i4031: slot 1 set");
+                check(Mc264WeaponAmmoRules.setServerRule(2, bow, arrowLo, PREFER | INF_NO), "i4031: slot 2 set");
+                check(Mc264WeaponAmmoRules.setServerRule(3, bow, arrowLo, INF), "i4031: slot 3 set");
+                checkEq(PREFER | INF | INF_NO, Mc264WeaponAmmoRules.mergedFlagsForTest(false, bow, arrowLo), "i4031: merged OR");
+                long[] order = Mc264WeaponAmmoRules.infNoAmmoOrderForTest(false, bow);
+                check(order.length == 2 && order[0] == arrowLo && order[1] == arrowHi, "i4031: unsigned tie-break order");
+
+                // Dupe guard: INFINITY_WITHOUT_AMMO alone also forces ammo use to 0 when weapon has Infinity.
+                checkEq(0, Mc264WeaponAmmoRules.computeFilteredAmmoUse(1, bow, arrowHi, true), "i4031: INF_NO forces 0");
+                checkEq(1, Mc264WeaponAmmoRules.computeFilteredAmmoUse(1, bow, arrowHi, false), "i4031: no Infinity keeps 1");
+                checkEq(0, Mc264WeaponAmmoRules.computeFilteredAmmoUse(1, bow, arrowLo, true), "i4031: INF forces 0");
+                checkEq(1, Mc264WeaponAmmoRules.computeFilteredAmmoUse(1, bow, 0x999L, true), "i4031: unrelated ammo keeps 1");
+
+                // MBS1 snapshot + delta sync to remote table.
+                java.util.List<byte[]> full = Mc264WeaponAmmoRules.encodeFullSnapshotFrames();
+                checkEq(1, full.size(), "i4031: 1 snapshot frame");
+                check(Mc264WeaponAmmoRules.applyRemoteFrame(null, full.get(0)), "i4031: apply remote snapshot");
+                checkEq(PREFER | INF | INF_NO, Mc264WeaponAmmoRules.mergedFlagsForTest(true, bow, arrowLo), "i4031: remote merged");
+                checkEq(INF_NO, Mc264WeaponAmmoRules.mergedFlagsForTest(true, bow, arrowHi), "i4031: remote hi");
+                Mc264WeaponAmmoRules.drainPendingSyncFrames();
+
+                // Malformed MBS1 frame rejected atomically.
+                byte[] bad = full.get(0).clone();
+                HostCallCodec.putLe32(bad, HostCallCodec.MBS1_WEAPON_AMMO_HDR_BYTES + 16, 0x80);
+                check(!Mc264WeaponAmmoRules.applyRemoteFrame(null, bad), "i4031: bad remote flags rejected");
+
+                // clearSlot(2) keeps slot 3's INF and sends delta.
+                Mc264WeaponAmmoRules.clearSlot(2);
+                checkEq(INF, Mc264WeaponAmmoRules.mergedFlagsForTest(false, bow, arrowLo), "i4031: clearSlot keeps slot 3");
+                java.util.List<byte[]> delta = Mc264WeaponAmmoRules.drainPendingSyncFrames();
+                checkEq(1, delta.size(), "i4031: 1 delta frame");
+                check(Mc264WeaponAmmoRules.applyRemoteFrame(null, delta.get(0)), "i4031: apply delta");
+                checkEq(INF, Mc264WeaponAmmoRules.mergedFlagsForTest(true, bow, arrowLo), "i4031: remote updated by delta");
+
+                // Disconnect clears remote only; reset clears both.
+                Mc264WeaponAmmoRules.resetRemoteClient();
+                checkEq(0, Mc264WeaponAmmoRules.mergedFlagsForTest(true, bow, arrowLo), "i4031: remote cleared");
+                checkEq(INF, Mc264WeaponAmmoRules.mergedFlagsForTest(false, bow, arrowLo), "i4031: server kept");
+                Mc264WeaponAmmoRules.reset();
+                check(!Mc264WeaponAmmoRules.hasAnyRules(), "i4031: reset clears all");
+            }
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

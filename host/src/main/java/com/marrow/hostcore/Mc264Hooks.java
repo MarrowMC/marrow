@@ -122,6 +122,7 @@ public final class Mc264Hooks {
     public static final String IFACE_ZOMBIE_VILLAGER_ACCESS = "com/marrow/bridge/MarrowZombieVillagerAccess";
     public static final String IFACE_MOB_EFFECT_INSTANCE_ACCESS = "com/marrow/bridge/MarrowMobEffectInstanceAccess";
     public static final String ITEM_COMPONENTS = "com/marrow/mc264/Mc264ItemComponents";
+    public static final String WEAPON_AMMO_RULES = "com/marrow/mc264/Mc264WeaponAmmoRules";
     public static final String XP_ORB_BRIDGE = "com/marrow/mc264/Mc264XpOrbBridge";
     public static final String IFACE_XP_ORB_ACCESS = "com/marrow/bridge/MarrowXpOrbAccess";
     public static final String IFACE_FISHING_HOOK_ACCESS = "com/marrow/bridge/MarrowFishingHookAccess";
@@ -1602,6 +1603,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/entity/LivingEntity;)I")
         )),
         Map.entry(CLS_ENCHANTMENT_HELPER, List.of(
+            // #4031: WorldWrite.weapon_ammo_rule Infinity ammo-saving (marks shot intangible in useAmmo).
+            Hook.tailFilterReturn(
+                "processAmmoUse",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;I)I",
+                WEAPON_AMMO_RULES, "filterProcessAmmoUse",
+                "(ILnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/ItemStack;)I",
+                Arg.aload(1), Arg.aload(2)),
             Hook.tailFilterReturn(
                 "getFishingLuckBonus",
                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/entity/Entity;)I",
@@ -3195,6 +3203,13 @@ public final class Mc264Hooks {
                 Arg.aload(1))
         )),
         Map.entry(CLS_PLAYER, List.of(
+            // #4031: WorldWrite.weapon_ammo_rule preference and Infinity-without-ammo (client and server).
+            Hook.headOverrideRef(
+                "getProjectile",
+                "(Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/world/item/ItemStack;",
+                WEAPON_AMMO_RULES, "overrideGetProjectile",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/item/ItemStack;)Lnet/minecraft/world/item/ItemStack;",
+                Arg.THIS, Arg.aload(1)),
             // #1821: WorldWrite.set_player_display_name (server-side ServerPlayer only).
             Hook.tailFilterReturn(
                 "getDisplayName", "()Lnet/minecraft/network/chat/Component;",

@@ -14952,6 +14952,12 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if n != 1u64 || resp[0u64] > SLEEP_RESULT_OTHER { return SLEEP_RESULT_OTHER }
         resp[0u64]
     }
+    fn weapon_ammo_rule(weapon: u64, ammo: u64, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_weapon_ammo_rule_req(mut req, weapon, ammo, flags) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WEAPON_AMMO_RULE, req)
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !command_send_success_json_valid(component_json) {
             return false

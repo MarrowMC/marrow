@@ -10855,6 +10855,14 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
         rtw_player_sleep_at(mut b_sl[0u64], slot, player_id, x, y, z, height)
     }
+    fn weapon_ammo_rule(weapon: u64, ammo: u64, flags: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = if b_sl[0u64].active_mod_slot < MAX_MOD_SLOTS { b_sl[0u64].active_mod_slot } else { 0u32 }
+        rtw_weapon_ammo_rule(mut b_sl[0u64], slot, weapon, ammo, flags)
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if h == 0u64 { return false }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

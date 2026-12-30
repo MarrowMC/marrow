@@ -1353,6 +1353,14 @@ public final class HostCallCodec {
     public static final int MBS1_PLAYER_SPRINT_BLOCKED_BYTES = 9;
     /** S2C chunked frame syncing merged {@code WorldWrite.enchantment_deny_pair} rules (same layout as {@link #MBS1_ENCHANT_PAIRS_SET}). */
     public static final int MBS1_ENCHANT_DENY_PAIRS_SET = 19;
+    /** S2C chunked frame syncing merged {@code WorldWrite.weapon_ammo_rule} entries ({@code 12 B} header + {@code count * 20 B}). */
+    public static final int MBS1_WEAPON_AMMO_RULES_SET = 20;
+    /** Fixed header byte size of {@link #MBS1_WEAPON_AMMO_RULES_SET}. */
+    public static final int MBS1_WEAPON_AMMO_HDR_BYTES = 12;
+    /** Fixed record byte size of {@link #MBS1_WEAPON_AMMO_RULES_SET} ({@code weapon:u64, ammo:u64, flags:u32}). */
+    public static final int MBS1_WEAPON_AMMO_REC_BYTES = 20;
+    /** Maximum records per {@link #MBS1_WEAPON_AMMO_RULES_SET} frame. */
+    public static final int MBS1_WEAPON_AMMO_SYNC_CHUNK = 1024;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

@@ -23468,6 +23468,7 @@ public final class HostCoreRuntimeTest {
         checkEq(937, ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY, "i1783: sync op");
         checkEq(936, ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR, "i1778: sync op");
         checkEq(19, HostCallCodec.MBS1_ENCHANT_DENY_PAIRS_SET, "i1778: MBS1_ENCHANT_DENY_PAIRS_SET");
+        checkEq(20, HostCallCodec.MBS1_WEAPON_AMMO_RULES_SET, "i4031: MBS1_WEAPON_AMMO_RULES_SET");
         checkEq(555, CombatEntityCodec.SYNC_OP_ENTITY_FUSE, "i1753: SYNC_OP_ENTITY_FUSE == 555");
         checkEq(456, ClientVfxCodec.SYNC_OP_SET_NAME_TAG_STYLE, "i1752: SYNC_OP_SET_NAME_TAG_STYLE == 456");
         check(ClientVfxCodec.isClientSyncOp(456) && !ClientVfxCodec.isCommonSyncOp(456), "i1752: client-only 456");
@@ -23512,6 +23513,10 @@ public final class HostCoreRuntimeTest {
         checkEq(972, ServerPolicyCodec.SYNC_OP_FISHING_SET_BITE, "i4026: SYNC_OP_FISHING_SET_BITE == 972");
         checkEq(973, ServerPolicyCodec.SYNC_OP_DISPENSE_ITEM, "i4025: SYNC_OP_DISPENSE_ITEM == 973");
         checkEq(974, ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT, "i4029: SYNC_OP_PLAYER_SLEEP_AT == 974");
+        checkEq(975, ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE, "i4031: SYNC_OP_WEAPON_AMMO_RULE == 975");
+        check(VersionPolicy.checkClotCompat("prev-1042.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC4063BDC756DCC64L, 0L, 5141, "0.3.25"),
+            HostAbi.MC_26_4_1, true).ok(), "i4031: prior 1042-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1041.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xED1D8066E783B451L, 0L, 5141, "0.3.25"),
             HostAbi.MC_26_4_1, true).ok(), "i4029: prior 1041-op SDK_SCHEMA_HASH stays compatible");

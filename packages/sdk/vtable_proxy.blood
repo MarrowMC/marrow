@@ -14487,6 +14487,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_player_sleep_at_locked(mut st, player_id, x, y, z, height)
         })
     }
+    fn weapon_ammo_rule(weapon: u64, ammo: u64, flags: u32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return false
+            }
+            sim_weapon_ammo_rule_locked(mut st, 0u32, weapon, ammo, flags)
+        })
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !command_send_success_json_valid(component_json) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

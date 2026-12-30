@@ -10324,6 +10324,25 @@ pub shareable service WorldWrite {
     /// `sim_set_next_player_sleep_result`, `sim_player_sleep_at_entry`, and
     /// `sim_clear_player_sleep_at`. Server-only.
     fn player_sleep_at(player_id: u32, x: i32, y: i32, z: i32, height: f32) -> u8
+    /// Sets or removes (`flags == 0`) a per-mod-slot ammunition rule for `(weapon, ammo)`
+    /// (`xxh64` item ID hashes), returning `true` when accepted.
+    ///
+    /// `flags` is a bitmask of `AMMO_RULE_PREFER` (`1`, take `ammo` from the inventory before
+    /// other supported ammo; held items in offhand/mainhand still win), `AMMO_RULE_INFINITY`
+    /// (`2`, `minecraft:infinity` on `weapon` saves `ammo` and marks the shot intangible), and
+    /// `AMMO_RULE_INFINITY_WITHOUT_AMMO` (`4`, with `minecraft:infinity`, shoot `ammo` even when
+    /// none is in the inventory; also marks the shot intangible and treats ammo use as `0` so
+    /// arrows cannot be duplicated). Rules from multiple mods merge with bitwise OR, sync
+    /// automatically to remote clients over `marrow:block_sync` (`MBS1_WEAPON_AMMO_RULES_SET`)
+    /// so client-side bow/crossbow draw prediction matches the server, and clear when the owning
+    /// mod slot is unloaded or the server stops. Ties across multiple `AMMO_RULE_INFINITY_WITHOUT_AMMO`
+    /// rules break by lowest unsigned `ammo` hash.
+    ///
+    /// Rejects `weapon == 0`, `ammo == 0`, unknown flag bits, non-`ProjectileWeaponItem` weapons,
+    /// unknown or `minecraft:air` ammo (when `flags != 0`), UI-only render keys, and calls past
+    /// `WEAPON_AMMO_RULE_MAX_PER_SLOT` (`1024`) or `WEAPON_AMMO_RULE_MAX_TOTAL` (`4096`). Test
+    /// offline with `sim_weapon_ammo_rule_flags` and `sim_clear_weapon_ammo_rules`. Server-only.
+    fn weapon_ammo_rule(weapon: u64, ammo: u64, flags: u32) -> bool
     /// Server-only (active `CommandExec` callback only): parses `component_json` (`1..=16384` UTF-8
     /// bytes, same strict component rules as `chat_message_set`: allows `text`/`translatable`/`keybind`
     /// and `hover_event`, rejects `click_event`, `nbt`/`selector`/`score`/`object`, and NUL) and

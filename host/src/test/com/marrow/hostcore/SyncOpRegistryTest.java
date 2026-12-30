@@ -483,6 +483,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_FISHING_SET_BITE), "fishing_set_bite routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DISPENSE_ITEM), "dispense_item routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT), "player_sleep_at routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE), "weapon_ammo_rule routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT), "player_has_advancement routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE), "dragon_killed_before routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WEATHER_TIMERS), "weather_timers routed to serverPolicy");
@@ -773,6 +774,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_FISHING_SET_BITE"), "fishing_set_bite must be mutating");
         check(mutatingOps.contains("SYNC_OP_DISPENSE_ITEM"), "dispense_item must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SLEEP_AT"), "player_sleep_at must be mutating");
+        check(mutatingOps.contains("SYNC_OP_WEAPON_AMMO_RULE"), "weapon_ammo_rule must be mutating");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_FLAGS"), "dimension_flags must be read-only");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_IS_DAY"), "dimension_is_day must be read-only");
         check(readOnlyOps.contains("SYNC_OP_MAP_INFO"), "map_info must be read-only");

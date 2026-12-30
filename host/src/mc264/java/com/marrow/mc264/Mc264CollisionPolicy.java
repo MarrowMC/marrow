@@ -279,6 +279,7 @@ public final class Mc264CollisionPolicy {
         Mc264EntityCarrier.reset();
         Mc264ChunkTickets.reset();
         Mc264EnchantRules.reset();
+        Mc264WeaponAmmoRules.reset();
         Mc264ServerPolicy.reset();
         Mc264Projectiles.resetWatches();
         Mc264PickupAnvil.reset();
@@ -818,6 +819,7 @@ public final class Mc264CollisionPolicy {
         Mc264VirtualRedstone.clearSlot(ad, slot);
         Mc264ChunkTickets.clearSlot(ad, slot);
         Mc264EnchantRules.clearSlot(slot);
+        Mc264WeaponAmmoRules.clearSlot(slot);
         Mc264ServerPolicy.clearSlot(ad, slot);
         Mc264Projectiles.clearWatchSlot(slot);
         Mc264DetachedContainers.clearSlot(ad, slot);
@@ -1629,6 +1631,7 @@ public final class Mc264CollisionPolicy {
         }
         Mc264DynamicShapes.syncAllToPlayer(player);
         Mc264EnchantRules.syncAllToPlayer(player);
+        Mc264WeaponAmmoRules.syncAllToPlayer(player);
         Mc264WorldOps.syncItemDefaultsToPlayer(player);
         Mc264ServerPolicy.syncFoodMaxToPlayer(player);
         Mc264ServerPolicy.syncSprintBlockedToPlayer(player);
@@ -1918,6 +1921,9 @@ public final class Mc264CollisionPolicy {
             }
             case HostCallCodec.MBS1_ENCHANT_DENY_PAIRS_SET -> {
                 return Mc264EnchantRules.applyRemoteDenyPairsFrame(ad, data);
+            }
+            case HostCallCodec.MBS1_WEAPON_AMMO_RULES_SET -> {
+                return Mc264WeaponAmmoRules.applyRemoteFrame(ad, data);
             }
             case HostCallCodec.MBS1_OPEN_LARGE_MENU -> {
                 return Mc264LargeContainers.onClientOpenFrame(data);

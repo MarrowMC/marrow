@@ -396,6 +396,8 @@ pub struct SimBlockPolicyState {
     pub custom_sleepers: Vec<SimCustomSleeper>
     /// Optional programmed next `SLEEP_RESULT_*` for `WorldWrite.player_sleep_at` (consumed once).
     pub next_player_sleep_result: Option<u8>
+    /// Active simulated per-slot `WorldWrite.weapon_ammo_rule` entries in `SimHost`.
+    pub weapon_ammo_rules: Vec<SimWeaponAmmoRule>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -849,6 +851,7 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         next_dispense_result: .None,
         custom_sleepers: Vec.new<SimCustomSleeper>(),
         next_player_sleep_result: .None,
+        weapon_ammo_rules: Vec.new<SimWeaponAmmoRule>(),
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -11072,4 +11075,129 @@ pub fn sim_player_sleep_at_locked(
     st.players[idx].pos = Vec3d { x: cx, y: cy + height.to_f64() + 0.125f64, z: cz }
     st.block_policy.custom_sleepers.push(SimCustomSleeper { player_id, dim, x, y, z, height })
     SLEEP_RESULT_OK
+}
+
+// ---------------------------------------------------------------------------
+// WorldWrite.weapon_ammo_rule (#4031)
+// ---------------------------------------------------------------------------
+
+/// `WorldWrite.weapon_ammo_rule` flag: prefer this ammunition in the player's inventory (held items still win).
+pub const AMMO_RULE_PREFER: u32 = 1u32
+/// `WorldWrite.weapon_ammo_rule` flag: `minecraft:infinity` on the weapon saves this ammunition (marks shot intangible).
+pub const AMMO_RULE_INFINITY: u32 = 2u32
+/// `WorldWrite.weapon_ammo_rule` flag: with `minecraft:infinity`, shoot this ammunition with none in inventory
+/// (also marks the shot intangible and treats ammo use as `0` so arrows cannot be duplicated).
+pub const AMMO_RULE_INFINITY_WITHOUT_AMMO: u32 = 4u32
+/// Bitmask of all valid `WorldWrite.weapon_ammo_rule` flags.
+pub const AMMO_RULE_FLAGS_MASK: u32 = 7u32
+/// Maximum `WorldWrite.weapon_ammo_rule` entries per mod slot.
+pub const WEAPON_AMMO_RULE_MAX_PER_SLOT: u64 = 1024u64
+/// Maximum `WorldWrite.weapon_ammo_rule` entries across all mod slots.
+pub const WEAPON_AMMO_RULE_MAX_TOTAL: u64 = 4096u64
+/// Fixed little-endian vtable request size of `OP_WW_WEAPON_AMMO_RULE`
+/// (`20` bytes: `weapon: u64, ammo: u64, flags: u32`).
+pub const WEAPON_AMMO_RULE_REQ_WIRE_BYTES: u64 = 20u64
+/// Fixed little-endian host sync-call request size of `SYNC_OP_WEAPON_AMMO_RULE`
+/// (`24` bytes: `owner_slot: u32, flags: u32, weapon: u64, ammo: u64`).
+pub const WEAPON_AMMO_RULE_SYNC_REQ_WIRE_BYTES: u64 = 24u64
+
+/// Simulated per-slot `WorldWrite.weapon_ammo_rule` entry in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimWeaponAmmoRule {
+    /// Owning mod slot index.
+    pub slot: u32
+    /// Weapon item `xxh64` hash.
+    pub weapon: u64
+    /// Ammunition item `xxh64` hash.
+    pub ammo: u64
+    /// Non-zero `AMMO_RULE_*` bitmask.
+    pub flags: u32
+}
+
+/// Returns `true` when `weapon`, `ammo`, and `flags` are valid for `WorldWrite.weapon_ammo_rule`.
+@budget(max_heap_allocs: 0)
+pub fn weapon_ammo_rule_args_valid(weapon: u64, ammo: u64, flags: u32) -> bool {
+    weapon != 0u64 && ammo != 0u64 && (flags & (~AMMO_RULE_FLAGS_MASK)) == 0u32
+}
+
+/// Encodes an `OP_WW_WEAPON_AMMO_RULE` vtable request (`20` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_weapon_ammo_rule_req(mut dst: [u8], weapon: u64, ammo: u64, flags: u32) -> bool {
+    if dst.len() < WEAPON_AMMO_RULE_REQ_WIRE_BYTES || !weapon_ammo_rule_args_valid(weapon, ammo, flags) {
+        return false
+    }
+    wire.put_u64_le(mut dst, 0u64, weapon)
+    wire.put_u64_le(mut dst, 8u64, ammo)
+    wire.put_u32_le(mut dst, 16u64, flags)
+    true
+}
+
+/// Encodes a `SYNC_OP_WEAPON_AMMO_RULE` host sync-call request (`24` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_weapon_ammo_rule_sync_req(mut dst: [u8], owner_slot: u32, weapon: u64, ammo: u64, flags: u32) -> bool {
+    if dst.len() < WEAPON_AMMO_RULE_SYNC_REQ_WIRE_BYTES || !weapon_ammo_rule_args_valid(weapon, ammo, flags) {
+        return false
+    }
+    wire.put_u32_le(mut dst, 0u64, owner_slot)
+    wire.put_u32_le(mut dst, 4u64, flags)
+    wire.put_u64_le(mut dst, 8u64, weapon)
+    wire.put_u64_le(mut dst, 16u64, ammo)
+    true
+}
+
+/// Returns the merged `AMMO_RULE_*` flags across all slots for `(weapon, ammo)` in `SimHost`.
+pub fn sim_weapon_ammo_rule_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>, weapon: u64, ammo: u64) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        let merged: u32 = 0u32
+        let i: u64 = 0u64
+        while i < st.block_policy.weapon_ammo_rules.len() {
+            let r: SimWeaponAmmoRule = st.block_policy.weapon_ammo_rules[i]
+            if r.weapon == weapon && r.ammo == ammo {
+                merged = merged | r.flags
+            }
+            i += 1u64
+        }
+        merged
+    })
+}
+
+/// Clears all simulated `WorldWrite.weapon_ammo_rule` entries in `SimHost`.
+pub fn sim_clear_weapon_ammo_rules(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.weapon_ammo_rules.clear()
+    })
+}
+
+/// `SimHost` implementation of `WorldWrite.weapon_ammo_rule`.
+pub fn sim_weapon_ammo_rule_locked(mut st: SimState, slot: u32, weapon: u64, ammo: u64, flags: u32) -> bool {
+    if !weapon_ammo_rule_args_valid(weapon, ammo, flags) {
+        return false
+    }
+    let slot_count: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.block_policy.weapon_ammo_rules.len() {
+        let r: SimWeaponAmmoRule = st.block_policy.weapon_ammo_rules[i]
+        if r.slot == slot {
+            if r.weapon == weapon && r.ammo == ammo {
+                if flags == 0u32 {
+                    try { let _ = st.block_policy.weapon_ammo_rules.remove(i)? } catch { std.NotFound { .. } => {} }
+                } else {
+                    st.block_policy.weapon_ammo_rules[i].flags = flags
+                }
+                return true
+            }
+            slot_count += 1u64
+        }
+        i += 1u64
+    }
+    if flags == 0u32 {
+        return true
+    }
+    if slot_count >= WEAPON_AMMO_RULE_MAX_PER_SLOT
+        || st.block_policy.weapon_ammo_rules.len() >= WEAPON_AMMO_RULE_MAX_TOTAL
+    {
+        return false
+    }
+    st.block_policy.weapon_ammo_rules.push(SimWeaponAmmoRule { slot, weapon, ammo, flags })
+    true
 }

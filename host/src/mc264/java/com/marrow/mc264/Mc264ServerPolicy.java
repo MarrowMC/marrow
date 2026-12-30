@@ -1704,6 +1704,8 @@ public final class Mc264ServerPolicy {
                 hcDispenseItem(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT ->
                 hcPlayerSleepAt(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE ->
+                Mc264WeaponAmmoRules.hcWeaponAmmoRule(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->
@@ -6454,6 +6456,7 @@ public final class Mc264ServerPolicy {
         clearAllMobTargetRules();
         clearAllBlockPickItems();
         clearAllCustomSleepers();
+        Mc264WeaponAmmoRules.resetServer();
         clearAllWaypoints();
         clearAllPlayerDisplayNames();
         Set<UUID> hadSprintBlocked;

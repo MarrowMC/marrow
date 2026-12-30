@@ -4318,3 +4318,54 @@ test "issue_4029_player_sleep_at_codec_and_sim" {
     assert sim_player_sleep_at_entry(s, 7u32).is_none()
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4031_weapon_ammo_rule_codec_and_sim" {
+    assert OP_WW_WEAPON_AMMO_RULE == 0x010812u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+    assert AMMO_RULE_PREFER == 1u32
+    assert AMMO_RULE_INFINITY == 2u32
+    assert AMMO_RULE_INFINITY_WITHOUT_AMMO == 4u32
+    assert AMMO_RULE_FLAGS_MASK == 7u32
+
+    let bow: u64 = 0x1111_2222_3333_4444u64
+    let arrow: u64 = 0x5555_6666_7777_8888u64
+    let req: [u8; 20] = [0u8; 20]
+    assert !encode_weapon_ammo_rule_req(mut req, 0u64, arrow, AMMO_RULE_PREFER)
+    assert !encode_weapon_ammo_rule_req(mut req, bow, 0u64, AMMO_RULE_PREFER)
+    assert !encode_weapon_ammo_rule_req(mut req, bow, arrow, 8u32)
+    assert encode_weapon_ammo_rule_req(mut req, bow, arrow, AMMO_RULE_PREFER | AMMO_RULE_INFINITY_WITHOUT_AMMO)
+    assert wire.get_u64_le(req, 0u64) == bow
+    assert wire.get_u64_le(req, 8u64) == arrow
+    assert wire.get_u32_le(req, 16u64) == 5u32
+
+    let sreq: [u8; 24] = [0u8; 24]
+    assert encode_weapon_ammo_rule_sync_req(mut sreq, 4u32, bow, arrow, AMMO_RULE_INFINITY)
+    assert wire.get_u32_le(sreq, 0u64) == 4u32
+    assert wire.get_u32_le(sreq, 4u64) == 2u32
+    assert wire.get_u64_le(sreq, 8u64) == bow
+    assert wire.get_u64_le(sreq, 16u64) == arrow
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        assert !WorldWrite.weapon_ammo_rule(0u64, arrow, AMMO_RULE_PREFER)
+        assert !WorldWrite.weapon_ammo_rule(bow, arrow, 16u32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !WorldWrite.weapon_ammo_rule(bow, arrow, AMMO_RULE_PREFER)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert WorldWrite.weapon_ammo_rule(bow, arrow, AMMO_RULE_PREFER)
+        assert sim_weapon_ammo_rule_flags(s, bow, arrow) == AMMO_RULE_PREFER
+        assert WorldWrite.weapon_ammo_rule(bow, arrow, AMMO_RULE_INFINITY | AMMO_RULE_INFINITY_WITHOUT_AMMO)
+        assert sim_weapon_ammo_rule_flags(s, bow, arrow) == 6u32
+        assert WorldWrite.weapon_ammo_rule(bow, arrow, 0u32)
+        assert sim_weapon_ammo_rule_flags(s, bow, arrow) == 0u32
+    }
+    // Multi-slot merge check.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert sim_weapon_ammo_rule_locked(mut st, 1u32, bow, arrow, AMMO_RULE_PREFER)
+        assert sim_weapon_ammo_rule_locked(mut st, 2u32, bow, arrow, AMMO_RULE_INFINITY)
+    })
+    assert sim_weapon_ammo_rule_flags(s, bow, arrow) == 3u32
+    sim_clear_weapon_ammo_rules(s)
+    assert sim_weapon_ammo_rule_flags(s, bow, arrow) == 0u32
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

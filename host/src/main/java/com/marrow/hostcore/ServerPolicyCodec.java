@@ -949,6 +949,22 @@ public final class ServerPolicyCodec {
     public static final int PLAYER_SLEEP_AT_REQ_BYTES = 24;
     /** Maximum allowed surface {@code height} for {@link #SYNC_OP_PLAYER_SLEEP_AT}. */
     public static final float PLAYER_SLEEP_AT_MAX_HEIGHT = 2.0f;
+    /** {@code WorldWrite.weapon_ammo_rule} (server-only, mutating; {@code 24 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_WEAPON_AMMO_RULE = 975;
+    /** Request byte size for {@link #SYNC_OP_WEAPON_AMMO_RULE} ({@code owner_slot:u32, flags:u32, weapon:u64, ammo:u64}). */
+    public static final int WEAPON_AMMO_RULE_REQ_BYTES = 24;
+    /** {@code WorldWrite.weapon_ammo_rule} flag: prefer this ammo in inventory (held items still win). */
+    public static final int AMMO_RULE_PREFER = 1;
+    /** {@code WorldWrite.weapon_ammo_rule} flag: Infinity saves this ammo. */
+    public static final int AMMO_RULE_INFINITY = 2;
+    /** {@code WorldWrite.weapon_ammo_rule} flag: with Infinity, shoot this ammo with none in inventory. */
+    public static final int AMMO_RULE_INFINITY_WITHOUT_AMMO = 4;
+    /** Bitmask of all valid {@code WorldWrite.weapon_ammo_rule} flags. */
+    public static final int AMMO_RULE_FLAGS_MASK = 7;
+    /** Maximum {@code WorldWrite.weapon_ammo_rule} entries per mod slot. */
+    public static final int WEAPON_AMMO_RULE_MAX_PER_SLOT = 1024;
+    /** Maximum {@code WorldWrite.weapon_ammo_rule} entries across all mod slots. */
+    public static final int WEAPON_AMMO_RULE_MAX_TOTAL = 4096;
     /** Request byte size for {@link #SYNC_OP_DISPENSE_ITEM}. */
     public static final int DISPENSE_ITEM_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_DISPENSE_ITEM}. */

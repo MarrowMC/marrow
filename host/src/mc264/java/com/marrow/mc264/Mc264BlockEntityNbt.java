@@ -167,6 +167,7 @@ public final class Mc264BlockEntityNbt {
         cachedClientEnchantIndex = null;
         ENCHANT_KEY_HASH_CACHE.clear();
         Mc264EnchantRules.reset();
+        Mc264WeaponAmmoRules.reset();
         readSnapBytes = null;
         readSnapGen++;
         clearWriteBuf();
@@ -177,6 +178,7 @@ public final class Mc264BlockEntityNbt {
         cachedClientEnchantIndex = null;
         ENCHANT_KEY_HASH_CACHE.clear();
         Mc264EnchantRules.resetRemoteClient();
+        Mc264WeaponAmmoRules.resetRemoteClient();
     }
 
     /** Package-private test helper to seed the enchantment identity index without a live adapter. */
