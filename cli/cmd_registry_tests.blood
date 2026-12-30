@@ -3500,3 +3500,102 @@ test "issue_3658_pack_and_inspect_reject_missing_local_path_deps" {
         assert tj.contains("vendor/signal/package.blood:") && tj.contains("vendor/signal/wave/package.blood")
     }
 }
+
+test "pack_mod_layers skips unreferenced standalone tools and host packages and fails closed otherwise" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let root: str = match cs_create_exclusive_subdir(std.sys.temp_dir(), "marrow-pack-tools") {
+            .Ok(d) => move d,
+            .Err(_) => "",
+        }
+        assert root.len() > 0u64
+        defer { fs_remove_tree_quiet(root) }
+
+        let src: str = pjoin_os(root, "garden")
+        let man_txt: str = "Mod { id: \"garden\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n"
+        let root_pkg: str = "Package {\n    name: \"garden\"\n    caps: []\n    deps: [Dep { name: \"marrow\", caps: [] }]\n}\n"
+        assert fs_write_text(pjoin_os(src, "marrow.blood"), man_txt)
+        assert fs_write_text(pjoin_os(src, "package.blood"), root_pkg)
+        assert fs_write_text(pjoin_os(src, "src/lib.blood"), "namespace garden\n")
+
+        // 1. Standalone host/ (with workspace.blood + entry + caps) and tools/ (package.blood only,
+        //    with entry + caps) are skipped and absent from the packed .marrow archive.
+        assert fs_write_text(pjoin_os(src, "host/workspace.blood"), "Workspace { members: [\".\"] }\n")
+        assert fs_write_text(pjoin_os(src, "host/package.blood"), "Package {\n    name: \"packtools\"\n    entry: \"packtools.main\"\n    caps: [.Fs, .Env, .Stdio]\n}\n")
+        assert fs_write_text(pjoin_os(src, "host/main.blood"), "namespace packtools\npub fn main() -> u8 { 0u8 }\n")
+        assert fs_write_text(pjoin_os(src, "tools/package.blood"), "Package {\n    name: \"gen_tools\"\n    entry: \"gen_tools.main\"\n    caps: [.Fs]\n}\n")
+        assert fs_write_text(pjoin_os(src, "tools/main.blood"), "namespace gen_tools\npub fn main() -> u8 { 0u8 }\n")
+
+        let out_ok: str = pjoin_os(root, "out-ok")
+        let .Ok(layers) = pack_mod_layers(src, out_ok) else { assert false; return }
+        assert layers.len() == 1u64
+        let .Some(raw) = fs_read_bytes(layers[0u64].path) else { assert false; return }
+        let .Ok(arch) = (try zip.open_zip(raw.view_of(), 64u32, 1_048_576u64)) else { assert false; return }
+        let saw_lib: bool = false
+        for e in arch.entries {
+            let nm: str = std.text.from_utf8_lossy(zip.entry_name(raw.view_of(), e))
+            assert !nm.starts_with("host/") && !nm.starts_with("tools/")
+            if nm == "src/lib.blood" { saw_lib = true }
+        }
+        assert saw_lib
+
+        // 2. Plain tools/ source folder without package.blood/workspace.blood stays packed.
+        fs_remove_quiet(pjoin_os(src, "tools/package.blood"))
+        let out_plain: str = pjoin_os(root, "out-plain")
+        let .Ok(pl) = pack_mod_layers(src, out_plain) else { assert false; return }
+        let .Some(praw) = fs_read_bytes(pl[0u64].path) else { assert false; return }
+        let .Ok(parch) = (try zip.open_zip(praw.view_of(), 64u32, 1_048_576u64)) else { assert false; return }
+        let saw_tools_src: bool = false
+        for e in parch.entries {
+            let nm: str = std.text.from_utf8_lossy(zip.entry_name(praw.view_of(), e))
+            if nm == "tools/main.blood" { saw_tools_src = true }
+        }
+        assert saw_tools_src
+        assert fs_write_text(pjoin_os(src, "tools/package.blood"), "Package {\n    name: \"gen_tools\"\n    entry: \"gen_tools.main\"\n    caps: [.Fs]\n}\n")
+
+        // 3. Nested marrow.blood inside tools/ is NOT skipped (fails closed on policy).
+        assert fs_write_text(pjoin_os(src, "tools/marrow.blood"), "Mod { id: \"subtool\", version: \"0.1.0\", mc: [\"26.4.1\"] }\n")
+        assert pack_mod_layers(src, pjoin_os(root, "out-submod")) is .Err
+        fs_remove_quiet(pjoin_os(src, "tools/marrow.blood"))
+
+        // 4. Forbidden package.blood in src/, sub/, or root is STILL refused.
+        for bad_rel in ["src/package.blood", "sub/package.blood"] {
+            let bp: str = pjoin_os(src, bad_rel)
+            assert fs_write_text(bp, "Package { name: \"bad\" entry: \"bad.main\" caps: [.Fs] }\n")
+            match pack_mod_layers(src, pjoin_os(root, "out-bad")) {
+                .Ok { .. } => assert false,
+                .Err { error } => assert error.contains("entry:"),
+            }
+            fs_remove_quiet(bp)
+        }
+        assert fs_write_text(pjoin_os(src, "package.blood"), "Package { name: \"garden\" entry: \"garden.main\" caps: [] }\n")
+        match pack_mod_layers(src, pjoin_os(root, "out-root")) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("entry:"),
+        }
+
+        // 5. Referencing tools/ or host/ via path: from root (or transitively) STILL fails closed.
+        for dep_dir in ["tools", "host"] {
+            assert fs_write_text(
+                pjoin_os(src, "package.blood"),
+                "Package {\n    name: \"garden\"\n    caps: []\n    deps: [Dep { name: \"marrow\", caps: [] }, Dep { name: \"t\", source: .Path { path: \"${dep_dir}\" }, caps: [] }]\n}\n",
+            )
+            match pack_mod_layers(src, pjoin_os(root, "out-ref-${dep_dir}")) {
+                .Ok { .. } => assert false,
+                .Err { error } => assert error.contains("entry:"),
+            }
+        }
+        // Transitive: root -> clean tools/ -> forbidden host/.
+        assert fs_write_text(
+            pjoin_os(src, "tools/package.blood"),
+            "Package {\n    name: \"gen_tools\"\n    caps: []\n    deps: [Dep { name: \"packtools\", source: .Path { path: \"../host\" }, caps: [] }]\n}\n",
+        )
+        assert fs_write_text(
+            pjoin_os(src, "package.blood"),
+            "Package {\n    name: \"garden\"\n    caps: []\n    deps: [Dep { name: \"marrow\", caps: [] }, Dep { name: \"gen_tools\", source: .Path { path: \"tools\" }, caps: [] }]\n}\n",
+        )
+        match pack_mod_layers(src, pjoin_os(root, "out-ref-trans")) {
+            .Ok { .. } => assert false,
+            .Err { error } => assert error.contains("entry:"),
+        }
+    }
+}

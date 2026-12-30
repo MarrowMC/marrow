@@ -3556,6 +3556,72 @@ priv fn is_pack_asset_file(rel: str) -> bool {
     rel.starts_with("assets/") || rel.starts_with("data/") || rel.starts_with("resourcepacks/")
 }
 
+/// Returns `(skip_tools, skip_host)` for top-level `tools/` and `host/` directories that hold
+/// an unreferenced standalone Blood package or workspace (such as offline repo tooling with
+/// `entry:` or host `caps:`). A directory is skipped only when it has its own `package.blood`
+/// or `workspace.blood`, contains no `marrow.blood` anywhere inside it, and is not reachable
+/// via `path:` / `.Path` dependencies from any included `package.blood`. Referenced directories
+/// stay in the pack pass so `package_blood_policy_error` still rejects forbidden fields.
+priv fn pack_standalone_tool_dirs(mod_dir: str, all: [str]) -> (bool, bool) needs { std.sys.Fs } {
+    let tools_pkg: bool = false
+    let tools_mod: bool = false
+    let host_pkg: bool = false
+    let host_mod: bool = false
+    let pkg_paths: Vec<str> = Vec.new<str>()
+    for raw in all {
+        let rel: str = raw.replace("\\", "/")
+        if rel.starts_with("build/") || rel.starts_with("dist/") {
+            continue
+        }
+        let low: str = prim.ascii_to_lower(rel)
+        if low == "tools/package.blood" || low == "tools/workspace.blood" {
+            tools_pkg = true
+        } else if low == "host/package.blood" || low == "host/workspace.blood" {
+            host_pkg = true
+        }
+        let base_low: str = prim.ascii_to_lower(pbase(rel))
+        if base_low == "marrow.blood" {
+            if low.starts_with("tools/") { tools_mod = true }
+            if low.starts_with("host/") { host_mod = true }
+        } else if base_low == "package.blood" {
+            pkg_paths.push(move rel)
+        }
+    }
+    let skip_tools: bool = tools_pkg && !tools_mod
+    let skip_host: bool = host_pkg && !host_mod
+    if !skip_tools && !skip_host {
+        return (false, false)
+    }
+    // Fixed point (at most 2 transitions) so root -> tools -> host keeps both checked.
+    let changed: bool = true
+    while changed && (skip_tools || skip_host) {
+        changed = false
+        for rel in pkg_paths {
+            if (skip_tools && rel.starts_with("tools/")) || (skip_host && rel.starts_with("host/")) {
+                continue
+            }
+            let .Some(src) = fs_read_text(pjoin(mod_dir, rel)) else {
+                return (false, false)
+            }
+            let parsed: ParsedPkg = parse_package_blood(src)
+            for raw_dep in parsed.path_deps {
+                if resolve_code_layer_path_dep(rel, raw_dep) is .Ok { value: target } {
+                    let tlow: str = prim.ascii_to_lower(target)
+                    if skip_tools && tlow.starts_with("tools/") {
+                        skip_tools = false
+                        changed = true
+                    }
+                    if skip_host && tlow.starts_with("host/") {
+                        skip_host = false
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+    (skip_tools, skip_host)
+}
+
 priv fn pkg_skip_single_line_str(src: str, mut pos: u64) -> Option<str> {
     let n: u64 = src.len()
     if pos + 2u64 < n && src.byte(pos + 1u64) == '"' && src.byte(pos + 2u64) == '"' {
@@ -4526,6 +4592,7 @@ priv fn pack_mod_layers_with_exports(
     let all: Vec<str> = Vec.new<str>()
     collect_files_rec(mod_dir, "", mut all)
     all.sort()
+    let (skip_tools, skip_host): (bool, bool) = pack_standalone_tool_dirs(mod_dir, all.view_of())
 
     let code_files: Vec<str> = Vec.new<str>()
     let asset_files: Vec<str> = Vec.new<str>()
@@ -4534,7 +4601,10 @@ priv fn pack_mod_layers_with_exports(
     let i: u64 = 0u64
     while i < all.len() {
         let rel: str = all[i].replace("\\", "/")
-        if rel.starts_with("build/") || rel.starts_with("dist/") {
+        if rel.starts_with("build/") || rel.starts_with("dist/")
+            || (skip_tools && rel.starts_with("tools/"))
+            || (skip_host && rel.starts_with("host/"))
+        {
             i += 1u64
             continue
         }
