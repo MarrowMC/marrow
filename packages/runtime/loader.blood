@@ -10370,6 +10370,8 @@ priv fn svc_dispatch_decoded(
     } else if svc_id == abi_vtable.SVC_ADMIN {
         if op == marrow.OP_ADMIN_EXEC_CMD_REQ || op == marrow.OP_ADMIN_EXEC_CMD_TAKE {
             svc_dispatch_admin_cmd_result(bh, mod_slot, op, in_bytes, out_ptr, out_cap)
+        } else if op == marrow.OP_ADMIN_WORLD_BACKUP_START || op == marrow.OP_ADMIN_WORLD_BACKUP_STATUS {
+            svc_dispatch_admin_world_backup(bh, op, in_bytes, out_ptr, out_cap)
         } else {
             svc_dispatch_admin(bh, op, in_bytes)
         }

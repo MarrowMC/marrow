@@ -15,6 +15,9 @@ pub const CTL_KEY_PREFIX: str = "marrow.ctl."
 /// Host-only control key that immediately flushes pending dirty mod `Save` blobs (empty payload).
 pub const CTL_SAVE_FLUSH: str = "marrow.ctl.save.flush"
 
+/// Host-only control key that pauses (`"1"`) or resumes (`"0"`) async mod `Save` blob autosaves.
+pub const CTL_SAVE_PAUSE: str = "marrow.ctl.save.pause"
+
 /// Byte length of `CTL_KEY_PREFIX` (`"marrow.ctl."`).
 priv const CTL_KEY_PREFIX_LEN: u64 = 11u64
 
@@ -434,6 +437,22 @@ priv fn ctl_handle_save_flush(
     CTL_OK
 }
 
+/// Handles `marrow.ctl.save.pause`: pauses (`"1"`, draining in-flight async saves) or resumes (`"0"`).
+priv fn ctl_handle_save_pause(
+    mut core: RuntimeCore,
+    payload: [u8],
+) -> i32 needs { sys.SysC, RtC, std.sys.Fs } {
+    if payload.len() != 1u64 || (payload[0u64] != 0x30u8 && payload[0u64] != 0x31u8) {
+        return CTL_ERR_INVALID
+    }
+    let pause: bool = payload[0u64] == 0x31u8
+    if pause && core.initialized {
+        let _reaped: u32 = wsave_async_drain_and_reap(mut core)
+    }
+    core.save_autosave_paused = pause
+    CTL_OK
+}
+
 /// Dispatches a validated `marrow.ctl.*` key and raw binary payload with `SLOT_CORE` held.
 priv fn rt_dispatch_ctl(
     mut core: RuntimeCore,
@@ -474,6 +493,9 @@ priv fn rt_dispatch_ctl(
     }
     if key == CTL_SAVE_FLUSH {
         return ctl_handle_save_flush(mut core, payload)
+    }
+    if key == CTL_SAVE_PAUSE {
+        return ctl_handle_save_pause(mut core, payload)
     }
 
     // =========================================================================

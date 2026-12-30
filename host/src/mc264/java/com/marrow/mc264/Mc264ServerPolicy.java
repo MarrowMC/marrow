@@ -1706,6 +1706,10 @@ public final class Mc264ServerPolicy {
                 hcPlayerSleepAt(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE ->
                 Mc264WeaponAmmoRules.hcWeaponAmmoRule(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_START ->
+                Mc264WorldBackup.hcWorldBackupStart(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_STATUS ->
+                Mc264WorldBackup.hcWorldBackupStatus(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->

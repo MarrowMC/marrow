@@ -1034,6 +1034,134 @@ public final class Mc264PillarOPr1Test {
                 Mc264WeaponAmmoRules.reset();
                 check(!Mc264WeaponAmmoRules.hasAnyRules(), "i4031: reset clears all");
             }
+            // #4032: Admin.world_backup_start / world_backup_status framing, safety guards, zip, keep, cap, space, timeout, cancel.
+            {
+                Mc264WorldBackup.resetForTest();
+                int opBs = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_START;
+                int opBt = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_STATUS;
+                byte[] bOut = new byte[1];
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264ServerPolicy.handleSyncCall(null, opBs, new byte[39], 39, bOut, 1), "i4032: short start req");
+                byte[] bReq = new byte[40];
+                HostCallCodec.putLe32(bReq, 0, 2);
+                HostCallCodec.putLe32(bReq, 4, 2);
+                bReq[8] = 'o'; bReq[9] = 'k'; bReq[10] = 1; // non-zero trailing pad
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264ServerPolicy.handleSyncCall(null, opBs, bReq, 40, bOut, 1), "i4032: dirty pad rejected");
+                bReq[10] = 0;
+                checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                    Mc264ServerPolicy.handleSyncCall(null, opBs, bReq, 40, bOut, 0), "i4032: small start out");
+                checkEq(1, Mc264ServerPolicy.handleSyncCall(null, opBs, bReq, 40, bOut, 1), "i4032: null ad start rc=1");
+                checkEq(0, bOut[0], "i4032: null ad start -> false");
+
+                byte[] stOut = new byte[48];
+                checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                    Mc264ServerPolicy.handleSyncCall(null, opBt, new byte[1], 1, stOut, 48), "i4032: status non-empty req");
+                checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                    Mc264ServerPolicy.handleSyncCall(null, opBt, new byte[0], 0, stOut, 47), "i4032: status small out");
+                checkEq(48, Mc264ServerPolicy.handleSyncCall(null, opBt, new byte[0], 0, stOut, 48), "i4032: status rc=48");
+                checkEq(com.marrow.hostcore.ServerPolicyCodec.BACKUP_STATE_IDLE, stOut[0] & 0xFF, "i4032: status idle");
+
+                // Real temp-dir backup checks (zero MC <clinit>).
+                try {
+                java.nio.file.Path root = java.nio.file.Files.createTempDirectory("marrow-i4032-");
+                try {
+                    java.nio.file.Path gameDir = java.nio.file.Files.createDirectories(root.resolve("game"));
+                    java.nio.file.Path worldDir = java.nio.file.Files.createDirectories(gameDir.resolve("saves").resolve("My World!"));
+                    java.nio.file.Files.writeString(worldDir.resolve("level.dat"), "hello-world");
+                    java.nio.file.Files.writeString(worldDir.resolve("session.lock"), "LOCKED");
+                    java.nio.file.Files.writeString(worldDir.resolve("foo.msav.tmp"), "TEMP");
+                    java.nio.file.Path sub = java.nio.file.Files.createDirectories(worldDir.resolve("data").resolve("marrow"));
+                    java.nio.file.Files.writeString(sub.resolve("demo.msav"), "MSAVDATA");
+
+                    // Unsafe path: gameDir == worldDir (backups would live inside worldDir).
+                    var unsafe = Mc264WorldBackup.runBackupSync(worldDir, worldDir, "hourly", 2,
+                        new java.util.concurrent.atomic.AtomicBoolean(false), () -> 0L, 1_000_000L,
+                        () -> 10L * 1024 * 1024 * 1024, java.time.Instant.parse("2026-12-30T00:00:00Z"));
+                    checkEq(com.marrow.hostcore.ServerPolicyCodec.BACKUP_ERR_UNSAFE_PATH, unsafe.error(), "i4032: overlap rejected");
+
+                    // Insufficient disk space.
+                    var noSpace = Mc264WorldBackup.runBackupSync(gameDir, worldDir, "hourly", 2,
+                        new java.util.concurrent.atomic.AtomicBoolean(false), () -> 0L, 1_000_000L,
+                        () -> 100L * 1024 * 1024, java.time.Instant.parse("2026-12-30T00:00:00Z"));
+                    checkEq(com.marrow.hostcore.ServerPolicyCodec.BACKUP_ERR_NO_SPACE, noSpace.error(), "i4032: low space rejected");
+
+                    // Timeout & cancel leave zero .tmp files.
+                    var timedOut = Mc264WorldBackup.runBackupSync(gameDir, worldDir, "hourly", 2,
+                        new java.util.concurrent.atomic.AtomicBoolean(false), () -> 2_000_000L, 1_000_000L,
+                        () -> 10L * 1024 * 1024 * 1024, java.time.Instant.parse("2026-12-30T00:00:00Z"));
+                    checkEq(com.marrow.hostcore.ServerPolicyCodec.BACKUP_ERR_TIMEOUT, timedOut.error(), "i4032: timeout");
+                    var cancelled = Mc264WorldBackup.runBackupSync(gameDir, worldDir, "hourly", 2,
+                        new java.util.concurrent.atomic.AtomicBoolean(true), () -> 0L, 1_000_000L,
+                        () -> 10L * 1024 * 1024 * 1024, java.time.Instant.parse("2026-12-30T00:00:00Z"));
+                    checkEq(com.marrow.hostcore.ServerPolicyCodec.BACKUP_STATE_CANCELLED, cancelled.state(), "i4032: cancelled");
+
+                    // Seed a vanilla backup and a different-label backup; verify keep=2 never touches them.
+                    java.nio.file.Path bDir = gameDir.resolve("backups");
+                    java.nio.file.Path vanillaZip = bDir.resolve("2026-12-29_00-00-00_My World!.zip");
+                    java.nio.file.Files.writeString(vanillaZip, "vanilla");
+                    var other = Mc264WorldBackup.runBackupSync(gameDir, worldDir, "daily", 2,
+                        new java.util.concurrent.atomic.AtomicBoolean(false), () -> 0L, 1_000_000L,
+                        () -> 10L * 1024 * 1024 * 1024, java.time.Instant.parse("2026-12-30T00:00:01Z"));
+                    checkEq(com.marrow.hostcore.ServerPolicyCodec.BACKUP_STATE_OK, other.state(), "i4032: daily ok");
+                    checkEq(2L, other.filesDone(), "i4032: 2 regular files (skipped session.lock & .tmp)");
+                    check(other.zipBytes() > 0L, "i4032: zipBytes > 0");
+
+                    for (int i = 2; i <= 4; i++) {
+                        var r = Mc264WorldBackup.runBackupSync(gameDir, worldDir, "hourly", 2,
+                            new java.util.concurrent.atomic.AtomicBoolean(false), () -> 0L, 1_000_000L,
+                            () -> 10L * 1024 * 1024 * 1024, java.time.Instant.parse("2026-12-30T00:00:0" + i + "Z"));
+                        checkEq(com.marrow.hostcore.ServerPolicyCodec.BACKUP_STATE_OK, r.state(), "i4032: hourly " + i + " ok");
+                    }
+                    check(java.nio.file.Files.exists(vanillaZip), "i4032: vanilla zip untouched");
+                    int hourlyCnt = 0, dailyCnt = 0, tmpCnt = 0;
+                    java.nio.file.Path sampleZip = null;
+                    try (var ds = java.nio.file.Files.newDirectoryStream(bDir)) {
+                        for (var p : ds) {
+                            String fn = p.getFileName().toString();
+                            if (fn.endsWith(".tmp")) tmpCnt++;
+                            else if (fn.contains("-hourly-")) { hourlyCnt++; sampleZip = p; }
+                            else if (fn.contains("-daily-")) dailyCnt++;
+                        }
+                    }
+                    checkEq(2, hourlyCnt, "i4032: keep=2 pruned oldest hourly");
+                    checkEq(1, dailyCnt, "i4032: daily untouched");
+                    checkEq(0, tmpCnt, "i4032: zero leftover .tmp");
+                    // Verify zip entries exclude session.lock and .tmp.
+                    java.util.Set<String> entries = new java.util.HashSet<>();
+                    try (var zf = new java.util.zip.ZipFile(sampleZip.toFile())) {
+                        var en = zf.entries();
+                        while (en.hasMoreElements()) entries.add(en.nextElement().getName());
+                    }
+                    check(entries.contains("my_world_/level.dat") && entries.contains("my_world_/data/marrow/demo.msav")
+                        && entries.size() == 2, "i4032: exact zip entries " + entries);
+
+                    // Per-world 64 cap blocks label-rotation DoS (currently 3 Marrow zips exist; add 61 more).
+                    String wp = Mc264WorldBackup.worldPrefix(worldDir.toRealPath());
+                    for (int i = 0; i < 61; i++) {
+                        java.nio.file.Files.writeString(bDir.resolve(wp + "rot" + i + "-2026-12-30_01-00-00-0001.zip"), "x");
+                    }
+                    var capped = Mc264WorldBackup.runBackupSync(gameDir, worldDir, "fresh", 1,
+                        new java.util.concurrent.atomic.AtomicBoolean(false), () -> 0L, 1_000_000L,
+                        () -> 10L * 1024 * 1024 * 1024, java.time.Instant.parse("2026-12-30T02:00:00Z"));
+                    checkEq(com.marrow.hostcore.ServerPolicyCodec.BACKUP_ERR_CAP_REACHED, capped.error(), "i4032: per-world 64 cap");
+                    // Same-label hourly with keep=2 prunes 1 so total stays 64 -> allowed!
+                    var stillOk = Mc264WorldBackup.runBackupSync(gameDir, worldDir, "hourly", 2,
+                        new java.util.concurrent.atomic.AtomicBoolean(false), () -> 0L, 1_000_000L,
+                        () -> 10L * 1024 * 1024 * 1024, java.time.Instant.parse("2026-12-30T02:00:01Z"));
+                    checkEq(com.marrow.hostcore.ServerPolicyCodec.BACKUP_STATE_OK, stillOk.state(), "i4032: hourly within cap ok");
+                } finally {
+                    try (var walk = java.nio.file.Files.walk(root)) {
+                        for (var p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) {
+                            java.nio.file.Files.deleteIfExists(p);
+                        }
+                    }
+                    Mc264WorldBackup.resetForTest();
+                }
+                } catch (java.io.IOException ioe) {
+                    throw new RuntimeException("i4032 temp-dir IO failed", ioe);
+                }
+            }
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

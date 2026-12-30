@@ -4327,6 +4327,27 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_exec_cmd_take_locked(mut st, owner, id)
         })
     }
+    fn world_backup_start(label: str, keep: u32) -> bool {
+        let raw: [u8] = label
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_ADMIN) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return false
+            }
+            sim_world_backup_start_locked(mut st, raw, keep)
+        })
+    }
+    fn world_backup_status() -> WorldBackupStatus {
+        std.sync.Shared.with_mutex<SimState, WorldBackupStatus>(s, |mut st: SimState| -> WorldBackupStatus {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_ADMIN) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return world_backup_status_idle()
+            }
+            st.block_policy.world_backup_status
+        })
+    }
     fn set_weather(dim: i32, rain: f32, thunder: f32) {
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
             let r: f32 = if std.f32.is_finite(rain) { std.num.clamp(rain, 0.0f32, 1.0f32) } else { 0.0f32 }

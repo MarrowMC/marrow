@@ -23514,6 +23514,11 @@ public final class HostCoreRuntimeTest {
         checkEq(973, ServerPolicyCodec.SYNC_OP_DISPENSE_ITEM, "i4025: SYNC_OP_DISPENSE_ITEM == 973");
         checkEq(974, ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT, "i4029: SYNC_OP_PLAYER_SLEEP_AT == 974");
         checkEq(975, ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE, "i4031: SYNC_OP_WEAPON_AMMO_RULE == 975");
+        checkEq(976, ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_START, "i4032: SYNC_OP_WORLD_BACKUP_START == 976");
+        checkEq(977, ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_STATUS, "i4032: SYNC_OP_WORLD_BACKUP_STATUS == 977");
+        check(VersionPolicy.checkClotCompat("prev-1043.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x1DD1708343816B56L, 0L, 5141, "0.3.25"),
+            HostAbi.MC_26_4_1, true).ok(), "i4032: prior 1043-op SDK_SCHEMA_HASH stays compatible");
         check(VersionPolicy.checkClotCompat("prev-1042.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xC4063BDC756DCC64L, 0L, 5141, "0.3.25"),
             HostAbi.MC_26_4_1, true).ok(), "i4031: prior 1042-op SDK_SCHEMA_HASH stays compatible");

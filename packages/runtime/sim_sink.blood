@@ -1403,6 +1403,7 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_DIMENSION_IS_DAY
         || op == SYNC_OP_MAP_INFO
         || op == SYNC_OP_POI_FIND
+        || op == SYNC_OP_WORLD_BACKUP_STATUS
         || op == SYNC_OP_PLAYER_HAS_ADVANCEMENT
         || op == SYNC_OP_DRAGON_KILLED_BEFORE
         || op == SYNC_OP_WEATHER_TIMERS
@@ -1813,6 +1814,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_DISPENSE_ITEM
         || op == SYNC_OP_PLAYER_SLEEP_AT
         || op == SYNC_OP_WEAPON_AMMO_RULE
+        || op == SYNC_OP_WORLD_BACKUP_START
         || op == SYNC_OP_ENCHANTMENT_DENY_PAIR
         || op == SYNC_OP_ENCHANTMENT_DENY
         || op == SYNC_OP_RECIPE_FILTER

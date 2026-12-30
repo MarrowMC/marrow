@@ -950,7 +950,7 @@ pub fn rt_maybe_autosave_world_blobs_async(
         commit_bridge_live_world(mut core)
     }
     let reaped: u32 = wsave_async_reap_completed(mut core, now_ns)
-    if rt_timeline_has_active_job() || wsave_async_is_in_flight() {
+    if core.save_autosave_paused || rt_timeline_has_active_job() || wsave_async_is_in_flight() {
         return reaped
     }
     if !rt_has_pending_dirty_saves(core) {

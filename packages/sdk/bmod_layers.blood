@@ -3174,6 +3174,20 @@ pub layer BmodAdminLayer(ctx: VtableCallCtx): Admin needs { VtableInvoker } {
         }
         decode_cmd_result(out[0u64..n]) ?? cmd_result_status(CMD_RESULT_MISSING)
     }
+    fn world_backup_start(label: str, keep: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_ADMIN) { return false }
+        let req: [u8; 40] = [0u8; 40]
+        if !encode_world_backup_start_req(mut req, label, keep) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_ADMIN, OP_ADMIN_WORLD_BACKUP_START, req)
+    }
+    fn world_backup_status() -> WorldBackupStatus {
+        if !bmod_can_call(ctx, abi_vtable.SVC_ADMIN) { return world_backup_status_idle() }
+        let out: [u8; 48] = [0u8; 48]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_ADMIN, OP_ADMIN_WORLD_BACKUP_STATUS, "", mut out) else {
+            return world_backup_status_idle()
+        }
+        decode_world_backup_status(out[0u64..n]) ?? world_backup_status_idle()
+    }
     fn set_weather(dim: i32, rain: f32, thunder: f32) {
         if !bmod_can_call(ctx, abi_vtable.SVC_ADMIN) {
             return

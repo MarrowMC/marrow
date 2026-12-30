@@ -4369,3 +4369,60 @@ test "issue_4031_weapon_ammo_rule_codec_and_sim" {
     assert sim_weapon_ammo_rule_flags(s, bow, arrow) == 0u32
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4032_world_backup_codec_and_sim" {
+    assert OP_ADMIN_WORLD_BACKUP_START == 0x0407u32
+    assert OP_ADMIN_WORLD_BACKUP_STATUS == 0x0408u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    assert world_backup_args_valid("hourly", 1u32)
+    assert world_backup_args_valid("pre_update-01", 64u32)
+    assert !world_backup_args_valid("", 1u32)
+    assert !world_backup_args_valid("Upper", 1u32)
+    assert !world_backup_args_valid("../evil", 1u32)
+    assert !world_backup_args_valid("a/b", 1u32)
+    assert !world_backup_args_valid("a.b", 1u32)
+    assert !world_backup_args_valid("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1u32)
+    assert !world_backup_args_valid("ok", 0u32)
+    assert !world_backup_args_valid("ok", 65u32)
+
+    let req: [u8; 40] = [0xFFu8; 40]
+    assert encode_world_backup_start_req(mut req, "hourly", 5u32)
+    assert wire.get_u32_le(req, 0u64) == 5u32
+    assert wire.get_u32_le(req, 4u64) == 6u32
+    assert req[8u64] == 0x68u8 && req[13u64] == 0x79u8 && req[14u64] == 0u8 && req[39u64] == 0u8
+
+    let sample: WorldBackupStatus = WorldBackupStatus {
+        state: BACKUP_STATE_OK,
+        error: BACKUP_ERR_NONE,
+        files_done: 12u64,
+        files_total: 12u64,
+        bytes_done: 4096u64,
+        bytes_total: 4096u64,
+        zip_bytes: 1024u64,
+    }
+    let raw: [u8; 48] = [0u8; 48]
+    assert encode_world_backup_status(mut raw, sample)
+    assert decode_world_backup_status(raw) == .Some(sample)
+    raw[2u64] = 1u8
+    assert decode_world_backup_status(raw).is_none()
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        assert Admin.world_backup_status() == world_backup_status_idle()
+        assert !Admin.world_backup_start("Bad", 3u32)
+        assert !Admin.world_backup_start("hourly", 0u32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert !Admin.world_backup_start("hourly", 3u32)
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+        assert Admin.world_backup_start("hourly", 3u32)
+        assert Admin.world_backup_status().state == BACKUP_STATE_QUEUED
+        // Single-in-flight rejects second start while queued.
+        assert !Admin.world_backup_start("hourly", 3u32)
+        sim_set_world_backup_status(s, sample)
+        assert Admin.world_backup_status() == sample
+        assert Admin.world_backup_start("daily", 7u32)
+    }
+    assert sim_world_backup_start_count(s) == 2u64
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

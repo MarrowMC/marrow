@@ -158,6 +158,10 @@ pub const SYNC_OP_DISPENSE_ITEM: u32 = 973u32
 pub const SYNC_OP_PLAYER_SLEEP_AT: u32 = 974u32
 /// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `WorldWrite.weapon_ammo_rule`.
 pub const SYNC_OP_WEAPON_AMMO_RULE: u32 = 975u32
+/// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `Admin.world_backup_start`.
+pub const SYNC_OP_WORLD_BACKUP_START: u32 = 976u32
+/// `CFG_HOST_SYNC_CALL` opcode for server-only, read-only `Admin.world_backup_status`.
+pub const SYNC_OP_WORLD_BACKUP_STATUS: u32 = 977u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).

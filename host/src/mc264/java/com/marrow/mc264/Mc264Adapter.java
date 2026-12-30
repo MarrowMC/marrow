@@ -16866,7 +16866,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.playerOps.drainDeferredBreakBlocks(srv, ad);
             Mc264FakePlayer.drainDeferredSyntheticActs(srv, ad);
             Mc264StagedChunkGen.flushPendingBiomeResends(ad, srv);
-            if (!ad.timelineSidecar.isJobActive() && !ad.timelineSidecar.isFlushPending()) {
+            Mc264WorldBackup.onServerTickAfter(ad, srv);
+            if (!ad.timelineSidecar.isJobActive() && !ad.timelineSidecar.isFlushPending()
+                && !Mc264WorldBackup.isSavePaused()) {
                 ad.playerOps.flushPendingPlayerSaves(srv, ad);
             }
             ad.syncServerWorldProbes(srv.getTickCount());
@@ -16892,7 +16894,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad.serverStopping && (ad.serverSavedDuringStop || ad.runtime.isDrainingServerCommands())) {
             return;
         }
-        if (!ad.serverStopping && (ad.timelineSidecar.isJobActive() || ad.timelineSidecar.isFlushPending())) {
+        if (!ad.serverStopping && (ad.timelineSidecar.isJobActive() || ad.timelineSidecar.isFlushPending()
+            || Mc264WorldBackup.isSavePaused())) {
             return;
         }
         ad.publishedContainers.flushAll();
@@ -16938,6 +16941,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.runtime.drainAllNativeDiag();
             }
         }
+        Mc264WorldBackup.onBeforeServerStop(ad, srv);
         Mc264DetachedContainers.onBeforeServerStop(ad, srv);
         Mc264ChunkTickets.onBeforeServerStop(ad, srv);
         Mc264ServerPolicy.onBeforeServerStop(ad, srv);

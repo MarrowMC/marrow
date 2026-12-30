@@ -1559,6 +1559,33 @@ pub shareable service Admin {
     /// poll or take it. Entries are cleared on mod unload, reload, disable, quarantine, and world
     /// close, and untaken entries expire after `CMD_RESULT_TTL_TICKS` (`6000` ticks).
     fn exec_cmd_take(id: u64) -> CmdResult
+    /// Queues a bounded background `.zip` backup of the running world into `<game>/backups/`,
+    /// returning `true` when accepted.
+    ///
+    /// At the end of the server tick (outside native dispatch), the host runs
+    /// `MinecraftServer.saveEverything(true, true, true)` (flushing players, chunks, and mod
+    /// `.msav` blobs), preserves and sets `ServerLevel.noSave = true` on each level, pauses
+    /// Marrow's async `.msav` autosave, writes
+    /// `marrow-<worldSlug>-<worldHash8>-<label>-<yyyy-MM-dd_HH-mm-ss>-<seq>.zip` via an atomic
+    /// `.zip.tmp` rename on a background thread, and always restores prior `noSave` and `.msav`
+    /// autosave on the server thread (including on error, timeout, or server stop).
+    ///
+    /// Safety bounds: `label` must match ASCII `[a-z0-9_-]{1,32}`; `keep` must be in `1..=64` and
+    /// prunes only older Marrow-owned backup zips matching the same world and `label` (never
+    /// vanilla backups or other files); at most `64` Marrow-owned backup zips may exist per world
+    /// across all labels; symlinks are never followed; `session.lock` and `*.tmp` are skipped;
+    /// `<game>/backups` must not be a symlink or overlap the world folder; usable disk space must
+    /// be at least `max(512 MiB, totalBytes * 1.1)` before and during writing; only one backup may
+    /// run at a time with a `60 s` cooldown and a `10 min` hard wall-clock timeout. Rejected on
+    /// client hooks, remote sessions, forecast/coalesce simulation, while saving or stopping, or
+    /// while a timeline job is active. Server-only (`.Host`).
+    fn world_backup_start(label: str, keep: u32) -> bool
+    /// Returns the current `WorldBackupStatus` for `Admin.world_backup_start` without waiting.
+    ///
+    /// Contains no host filesystem paths. Returns an idle status on client hooks, remote sessions,
+    /// or forecast/coalesce simulation. Test offline with `sim_set_world_backup_status` and
+    /// `sim_world_backup_start_count`. Server-only (`.Host`).
+    fn world_backup_status() -> WorldBackupStatus
 }
 
 /// Service `5` (`abi_vtable.SVC_UI`): unified capability-safe 2D UI service containing

@@ -2086,6 +2086,8 @@ public final class HostCoreRuntime {
     public static final String CTL_CFG_RELOAD_LOCAL = "marrow.ctl.cfg.reload_local";
     /** Host-only control key that immediately flushes pending dirty mod {@code Save} blobs. */
     public static final String CTL_SAVE_FLUSH = "marrow.ctl.save.flush";
+    /** Host-only control key that pauses ({@code "1"}) or resumes ({@code "0"}) async mod {@code Save} blob autosaves. */
+    public static final String CTL_SAVE_PAUSE = "marrow.ctl.save.pause";
     /** Read-only control key returning a mod-scoped {@code <mod_id>.<subkey>} boolean scalar status. */
     public static final String CTL_CFG_GET_BOOL = "marrow.ctl.cfg.get_bool";
     /** {@link #CTL_CFG_GET_BOOL} return code when the key is unset or not a valid {@code bcfg} boolean. */
@@ -8720,6 +8722,18 @@ public final class HostCoreRuntime {
             return false;
         }
         return setControl(CTL_SAVE_FLUSH, "") >= 0;
+    }
+
+    /**
+     * Pauses ({@code true}, draining any in-flight async save first) or resumes ({@code false})
+     * Marrow's 2-second async mod {@code Save} blob autosave via {@value #CTL_SAVE_PAUSE}.
+     * Refuses re-entrant calls from inside native dispatch or a synchronous host upcall.
+     */
+    public boolean setSaveAutosavePaused(boolean paused) {
+        if (shutdownDone || !initialized || !backend.isBound() || isInNativeDispatch() || isInHostCall()) {
+            return false;
+        }
+        return setControl(CTL_SAVE_PAUSE, paused ? "1" : "0") >= 0;
     }
 
     /** Returns {@code true} while a resource-reload deduplication window is currently open. */

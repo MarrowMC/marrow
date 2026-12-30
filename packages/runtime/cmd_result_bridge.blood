@@ -389,3 +389,101 @@ priv fn svc_dispatch_admin_cmd_result(
     let _enc: bool = marrow.encode_cmd_result(mut resp, r)
     svc_reply_bytes(out_ptr, out_cap, resp)
 }
+
+/// Vtable dispatcher for server-only `OP_ADMIN_WORLD_BACKUP_START` and `OP_ADMIN_WORLD_BACKUP_STATUS`.
+priv fn svc_dispatch_admin_world_backup(
+    bh: u64,
+    op: u32,
+    in_bytes: [u8],
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if out_cap > 0u32 && out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if op == marrow.OP_ADMIN_WORLD_BACKUP_START {
+        if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_bytes.len() != marrow.WORLD_BACKUP_START_REQ_WIRE_BYTES {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let keep: u32 = wire.get_u32_le(in_bytes, 0u64)
+        let llen: u32 = wire.get_u32_le(in_bytes, 4u64)
+        if llen.to_u64() > marrow.WORLD_BACKUP_LABEL_MAX_BYTES {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let ti: u64 = llen.to_u64()
+        while ti < marrow.WORLD_BACKUP_LABEL_MAX_BYTES {
+            if in_bytes[8u64 + ti] != 0u8 { return abi_vtable.SVC_ERR_BAD_ARG }
+            ti += 1u64
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let ok: bool = if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b_sl[0u64].sim_sink_handle)
+            false
+        } else if keep < 1u32 || keep > marrow.WORLD_BACKUP_MAX_KEEP
+            || !marrow.world_backup_label_bytes_valid(in_bytes[8u64..(8u64 + llen.to_u64())])
+        {
+            false
+        } else if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) {
+                false
+            } else {
+                marrow.sim_world_backup_start_locked(mut b_sl[0u64].sim, in_bytes[8u64..(8u64 + llen.to_u64())], keep)
+            }
+        } else if !rt_host_sync_mut_allowed(b_sl[0u64]) {
+            false
+        } else {
+            let out: [u8; 1] = [0u8; 1]
+            rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WORLD_BACKUP_START, in_bytes, mut out) == 1i32 && out[0u64] == 1u8
+        }
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_ADMIN_WORLD_BACKUP_STATUS {
+        if out_cap.to_u64() < marrow.WORLD_BACKUP_STATUS_WIRE_BYTES {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if in_bytes.len() != 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].mod_cfg.remote_session
+            || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let st: marrow.WorldBackupStatus = if b_sl[0u64].sim_cmd_mode != SIM_CMD_LIVE {
+            marrow.world_backup_status_idle()
+        } else if b_sl[0u64].host_sync_call_fn == 0u64 {
+            if rt_bridge_uses_live_world(b_sl[0u64]) {
+                marrow.world_backup_status_idle()
+            } else {
+                b_sl[0u64].sim.block_policy.world_backup_status
+            }
+        } else {
+            let empty_in: [u8; 0] = []
+            let raw: [u8; 48] = [0u8; 48]
+            let rc: i32 = rt_host_sync_call_read(b_sl[0u64], SYNC_OP_WORLD_BACKUP_STATUS, empty_in, mut raw)
+            if rc == 48i32 {
+                marrow.decode_world_backup_status(raw) ?? marrow.world_backup_status_idle()
+            } else {
+                marrow.world_backup_status_idle()
+            }
+        }
+        let resp: [u8; 48] = [0u8; 48]
+        let _enc: bool = marrow.encode_world_backup_status(mut resp, st)
+        return svc_reply_bytes(out_ptr, out_cap, resp)
+    }
+    abi_vtable.SVC_ERR_UNKNOWN_OP
+}

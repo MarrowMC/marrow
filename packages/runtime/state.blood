@@ -2102,6 +2102,8 @@ pub struct RuntimeCore {
     pub dirty_saves: save.DirtySaveTracker
     /// Monotonic nanosecond timestamp when pending dirty world saves were first observed (`0` when clean or idle).
     pub dirty_save_since_ns: u64
+    /// `true` while a host-driven world backup pauses the 2-second async `.msav` autosave.
+    pub save_autosave_paused: bool
     /// 256-slot in-memory world blob store persisted under `<world_dir>/data/marrow/`.
     pub save_blobs: WorldSaveBlobs
     /// Generic 1024-slot `abi_vtable` dynamic `.bmod` loader.
@@ -4243,6 +4245,7 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         components: component.ComponentInternTable.new(),
         dirty_saves: save.DirtySaveTracker.new(),
         dirty_save_since_ns: 0u64,
+        save_autosave_paused: false,
         save_blobs: WorldSaveBlobs.new(),
         loader: BmodLoader.new(),
         active_dyn_slots: Vec.new<u32>(),

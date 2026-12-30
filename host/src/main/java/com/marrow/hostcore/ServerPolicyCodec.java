@@ -965,6 +965,34 @@ public final class ServerPolicyCodec {
     public static final int WEAPON_AMMO_RULE_MAX_PER_SLOT = 1024;
     /** Maximum {@code WorldWrite.weapon_ammo_rule} entries across all mod slots. */
     public static final int WEAPON_AMMO_RULE_MAX_TOTAL = 4096;
+    /** {@code Admin.world_backup_start} (server-only, mutating; {@code 40 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_WORLD_BACKUP_START = 976;
+    /** {@code Admin.world_backup_status} (server-only, read-only; {@code 0 B} -> {@code 48 B} status). */
+    public static final int SYNC_OP_WORLD_BACKUP_STATUS = 977;
+    /** Request byte size for {@link #SYNC_OP_WORLD_BACKUP_START} ({@code keep:u32, label_len:u32, label:[u8;32]}). */
+    public static final int WORLD_BACKUP_START_REQ_BYTES = 40;
+    /** Response byte size for {@link #SYNC_OP_WORLD_BACKUP_STATUS}. */
+    public static final int WORLD_BACKUP_STATUS_RESP_BYTES = 48;
+    /** Maximum byte length of a backup label ({@code [a-z0-9_-]{1,32}}). */
+    public static final int WORLD_BACKUP_LABEL_MAX_BYTES = 32;
+    /** Maximum {@code keep} retention count ({@code 1..=64}). */
+    public static final int WORLD_BACKUP_MAX_KEEP = 64;
+    /** Maximum total Marrow-owned backup zips per world across all labels. */
+    public static final int WORLD_BACKUP_MAX_PER_WORLD = 64;
+    public static final int BACKUP_STATE_IDLE = 0;
+    public static final int BACKUP_STATE_QUEUED = 1;
+    public static final int BACKUP_STATE_RUNNING = 2;
+    public static final int BACKUP_STATE_OK = 3;
+    public static final int BACKUP_STATE_FAILED = 4;
+    public static final int BACKUP_STATE_CANCELLED = 5;
+    public static final int BACKUP_ERR_NONE = 0;
+    public static final int BACKUP_ERR_IO = 1;
+    public static final int BACKUP_ERR_NO_SPACE = 2;
+    public static final int BACKUP_ERR_TIMEOUT = 3;
+    public static final int BACKUP_ERR_UNSAFE_PATH = 4;
+    public static final int BACKUP_ERR_SAVE_FAILED = 5;
+    public static final int BACKUP_ERR_CANCELLED = 6;
+    public static final int BACKUP_ERR_CAP_REACHED = 7;
     /** Request byte size for {@link #SYNC_OP_DISPENSE_ITEM}. */
     public static final int DISPENSE_ITEM_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_DISPENSE_ITEM}. */

@@ -398,6 +398,10 @@ pub struct SimBlockPolicyState {
     pub next_player_sleep_result: Option<u8>
     /// Active simulated per-slot `WorldWrite.weapon_ammo_rule` entries in `SimHost`.
     pub weapon_ammo_rules: Vec<SimWeaponAmmoRule>
+    /// Simulated `Admin.world_backup_status` snapshot in `SimHost`.
+    pub world_backup_status: WorldBackupStatus
+    /// Number of accepted `Admin.world_backup_start` calls in `SimHost`.
+    pub world_backup_starts: u64
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -852,6 +856,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         custom_sleepers: Vec.new<SimCustomSleeper>(),
         next_player_sleep_result: .None,
         weapon_ammo_rules: Vec.new<SimWeaponAmmoRule>(),
+        world_backup_status: world_backup_status_idle(),
+        world_backup_starts: 0u64,
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -11199,5 +11205,213 @@ pub fn sim_weapon_ammo_rule_locked(mut st: SimState, slot: u32, weapon: u64, amm
         return false
     }
     st.block_policy.weapon_ammo_rules.push(SimWeaponAmmoRule { slot, weapon, ammo, flags })
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Admin.world_backup_start / Admin.world_backup_status (#4032)
+// ---------------------------------------------------------------------------
+
+/// Maximum byte length of an `Admin.world_backup_start` `label` (`[a-z0-9_-]{1,32}`).
+pub const WORLD_BACKUP_LABEL_MAX_BYTES: u64 = 32u64
+/// Maximum `keep` retention count for `Admin.world_backup_start` (`1..=64`).
+pub const WORLD_BACKUP_MAX_KEEP: u32 = 64u32
+/// Maximum total Marrow-owned backup zips kept per world across all labels (`64`).
+pub const WORLD_BACKUP_MAX_PER_WORLD: u32 = 64u32
+/// Fixed little-endian request size of `OP_ADMIN_WORLD_BACKUP_START` / `SYNC_OP_WORLD_BACKUP_START`
+/// (`40` bytes: `keep: u32, label_len: u32, label: [u8; 32]` zero-padded).
+pub const WORLD_BACKUP_START_REQ_WIRE_BYTES: u64 = 40u64
+/// Fixed little-endian response size of `OP_ADMIN_WORLD_BACKUP_STATUS` / `SYNC_OP_WORLD_BACKUP_STATUS` (`48` bytes).
+pub const WORLD_BACKUP_STATUS_WIRE_BYTES: u64 = 48u64
+
+/// `WorldBackupStatus.state`: no backup has been started in this session.
+pub const BACKUP_STATE_IDLE: u8 = 0u8
+/// `WorldBackupStatus.state`: backup is queued to flush and start at the end of the server tick.
+pub const BACKUP_STATE_QUEUED: u8 = 1u8
+/// `WorldBackupStatus.state`: background zip writer is running while world saving is paused.
+pub const BACKUP_STATE_RUNNING: u8 = 2u8
+/// `WorldBackupStatus.state`: last backup completed and moved atomically into `<game>/backups/`.
+pub const BACKUP_STATE_OK: u8 = 3u8
+/// `WorldBackupStatus.state`: last backup failed (see `error`); saving has been resumed.
+pub const BACKUP_STATE_FAILED: u8 = 4u8
+/// `WorldBackupStatus.state`: last backup was cancelled (for example on server stop); saving has been resumed.
+pub const BACKUP_STATE_CANCELLED: u8 = 5u8
+
+/// `WorldBackupStatus.error`: no error.
+pub const BACKUP_ERR_NONE: u8 = 0u8
+/// `WorldBackupStatus.error`: filesystem or zip I/O failure.
+pub const BACKUP_ERR_IO: u8 = 1u8
+/// `WorldBackupStatus.error`: insufficient usable disk space (`max(512 MiB, total * 1.1)`).
+pub const BACKUP_ERR_NO_SPACE: u8 = 2u8
+/// `WorldBackupStatus.error`: exceeded the 10-minute hard wall-clock timeout.
+pub const BACKUP_ERR_TIMEOUT: u8 = 3u8
+/// `WorldBackupStatus.error`: backup directory was a symlink, missing, or overlapped the world directory.
+pub const BACKUP_ERR_UNSAFE_PATH: u8 = 4u8
+/// `WorldBackupStatus.error`: pre-backup `saveEverything` or native save pause failed.
+pub const BACKUP_ERR_SAVE_FAILED: u8 = 5u8
+/// `WorldBackupStatus.error`: cancelled before completion.
+pub const BACKUP_ERR_CANCELLED: u8 = 6u8
+/// `WorldBackupStatus.error`: per-world total Marrow backup cap (`64`) would be exceeded.
+pub const BACKUP_ERR_CAP_REACHED: u8 = 7u8
+
+/// Progress snapshot returned by `Admin.world_backup_status` (contains no host filesystem paths).
+@derive(Copy, Eq)
+pub struct WorldBackupStatus {
+    /// Current lifecycle state (`BACKUP_STATE_*`).
+    pub state: u8
+    /// Last failure or cancellation reason (`BACKUP_ERR_*`).
+    pub error: u8
+    /// Number of world files written into the zip so far.
+    pub files_done: u64
+    /// Total regular world files discovered during the pre-scan.
+    pub files_total: u64
+    /// Uncompressed bytes streamed into the zip so far.
+    pub bytes_done: u64
+    /// Total uncompressed bytes discovered during the pre-scan.
+    pub bytes_total: u64
+    /// Final `.zip` size in bytes once `state == BACKUP_STATE_OK` (`0` otherwise).
+    pub zip_bytes: u64
+}
+
+/// Returns an idle, zeroed `WorldBackupStatus`.
+@budget(max_heap_allocs: 0)
+pub fn world_backup_status_idle() -> WorldBackupStatus {
+    WorldBackupStatus {
+        state: BACKUP_STATE_IDLE,
+        error: BACKUP_ERR_NONE,
+        files_done: 0u64,
+        files_total: 0u64,
+        bytes_done: 0u64,
+        bytes_total: 0u64,
+        zip_bytes: 0u64,
+    }
+}
+
+/// Returns `true` when `raw` matches strict ASCII `[a-z0-9_-]{1,32}`.
+@budget(max_heap_allocs: 0)
+pub fn world_backup_label_bytes_valid(raw: [u8]) -> bool {
+    if raw.len() == 0u64 || raw.len() > WORLD_BACKUP_LABEL_MAX_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        let ok: bool = (c >= 0x61u8 && c <= 0x7Au8)
+            || (c >= 0x30u8 && c <= 0x39u8)
+            || c == 0x5Fu8
+            || c == 0x2Du8
+        if !ok { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `label` matches `[a-z0-9_-]{1,32}` and `keep` is in `1..=WORLD_BACKUP_MAX_KEEP`.
+@budget(max_heap_allocs: 0)
+pub fn world_backup_args_valid(label: str, keep: u32) -> bool {
+    let raw: [u8] = label
+    keep >= 1u32 && keep <= WORLD_BACKUP_MAX_KEEP && world_backup_label_bytes_valid(raw)
+}
+
+/// Encodes an `OP_ADMIN_WORLD_BACKUP_START` request (`40` bytes, zero-padded).
+@budget(max_heap_allocs: 0)
+pub fn encode_world_backup_start_req(mut dst: [u8], label: str, keep: u32) -> bool {
+    if dst.len() < WORLD_BACKUP_START_REQ_WIRE_BYTES || !world_backup_args_valid(label, keep) {
+        return false
+    }
+    let z: u64 = 0u64
+    while z < WORLD_BACKUP_START_REQ_WIRE_BYTES {
+        dst[z] = 0u8
+        z += 1u64
+    }
+    let raw: [u8] = label
+    wire.put_u32_le(mut dst, 0u64, keep)
+    wire.put_u32_le(mut dst, 4u64, raw.len().to_u32())
+    let i: u64 = 0u64
+    while i < raw.len() {
+        dst[8u64 + i] = raw[i]
+        i += 1u64
+    }
+    true
+}
+
+/// Encodes a `WorldBackupStatus` into `48` little-endian bytes.
+@budget(max_heap_allocs: 0)
+pub fn encode_world_backup_status(mut dst: [u8], st: WorldBackupStatus) -> bool {
+    if dst.len() < WORLD_BACKUP_STATUS_WIRE_BYTES {
+        return false
+    }
+    dst[0u64] = st.state
+    dst[1u64] = st.error
+    dst[2u64] = 0u8
+    dst[3u64] = 0u8
+    wire.put_u32_le(mut dst, 4u64, 0u32)
+    wire.put_u64_le(mut dst, 8u64, st.files_done)
+    wire.put_u64_le(mut dst, 16u64, st.files_total)
+    wire.put_u64_le(mut dst, 24u64, st.bytes_done)
+    wire.put_u64_le(mut dst, 32u64, st.bytes_total)
+    wire.put_u64_le(mut dst, 40u64, st.zip_bytes)
+    true
+}
+
+/// Decodes a `48`-byte `WorldBackupStatus` response, returning `.None` if truncated or invalid.
+@budget(max_heap_allocs: 0)
+pub fn decode_world_backup_status(src: [u8]) -> Option<WorldBackupStatus> {
+    if src.len() != WORLD_BACKUP_STATUS_WIRE_BYTES {
+        return .None
+    }
+    let state: u8 = src[0u64]
+    let error: u8 = src[1u64]
+    if state > BACKUP_STATE_CANCELLED || error > BACKUP_ERR_CAP_REACHED {
+        return .None
+    }
+    if src[2u64] != 0u8 || src[3u64] != 0u8 || wire.get_u32_le(src, 4u64) != 0u32 {
+        return .None
+    }
+    .Some(WorldBackupStatus {
+        state,
+        error,
+        files_done: wire.get_u64_le(src, 8u64),
+        files_total: wire.get_u64_le(src, 16u64),
+        bytes_done: wire.get_u64_le(src, 24u64),
+        bytes_total: wire.get_u64_le(src, 32u64),
+        zip_bytes: wire.get_u64_le(src, 40u64),
+    })
+}
+
+/// Sets the simulated `WorldBackupStatus` returned by `Admin.world_backup_status` in `SimHost`.
+pub fn sim_set_world_backup_status(s: std.sync.Shared<std.sync.Mutex<SimState>>, status: WorldBackupStatus) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.world_backup_status = status
+    })
+}
+
+/// Returns the number of accepted `Admin.world_backup_start` calls recorded in `SimHost`.
+pub fn sim_world_backup_start_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.block_policy.world_backup_starts
+    })
+}
+
+/// `SimHost` implementation of `Admin.world_backup_start`.
+@budget(max_heap_allocs: 0)
+pub fn sim_world_backup_start_locked(mut st: SimState, label_bytes: [u8], keep: u32) -> bool {
+    if keep < 1u32 || keep > WORLD_BACKUP_MAX_KEEP || !world_backup_label_bytes_valid(label_bytes) {
+        return false
+    }
+    let cur: u8 = st.block_policy.world_backup_status.state
+    if cur == BACKUP_STATE_QUEUED || cur == BACKUP_STATE_RUNNING {
+        return false
+    }
+    st.block_policy.world_backup_starts += 1u64
+    st.block_policy.world_backup_status = WorldBackupStatus {
+        state: BACKUP_STATE_QUEUED,
+        error: BACKUP_ERR_NONE,
+        files_done: 0u64,
+        files_total: 0u64,
+        bytes_done: 0u64,
+        bytes_total: 0u64,
+        zip_bytes: 0u64,
+    }
     true
 }
