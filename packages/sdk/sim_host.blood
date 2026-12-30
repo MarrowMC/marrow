@@ -8183,6 +8183,7 @@ pub fn sim_advance_frame(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.screen_meta.host_screen_acked = st.gui_screen_open || st.gui_screen_id != 0u32
         st.action_clicks = 0u32
         st.client_media.use_block_used_this_tick = false
+        st.client_media.dig_block_used_this_tick = false
         st.pending_turn_yaw = 0.0f32
         st.pending_turn_pitch = 0.0f32
         st.ui_focused_id = 0u64

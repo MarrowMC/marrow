@@ -132,7 +132,7 @@ public final class Mc264PillarNPr3Test {
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_CANVAS_TEX_DESTROYED), "626 client");
-        check(!ClientMediaCodec.isClientSyncOp(627), "627 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(628), "628 unassigned");
         check(!ClientMediaCodec.isClientSyncOp(650), "650 not client");
         check(ClientMediaCodec.isCommonSyncOp(ClientMediaCodec.SYNC_OP_LECTERN_GET), "650 common");
         check(ClientMediaCodec.isCommonSyncOp(ClientMediaCodec.SYNC_OP_LECTERN_SET), "651 common");

@@ -2362,6 +2362,7 @@ priv fn ps_teardown_for_full_swap(mut core: RuntimeCore) needs { sys.SysC, RtC, 
         rt_world_meta_clear_local(mut b_sl[0u64])
         b_sl[0u64].sim.block_acks_sent = 0u32
         b_sl[0u64].sim.block_acks_confirmed = 0u32
+        b_sl[0u64].sim.client_media.dig_block_used_this_tick = false
         b_sl[0u64].sim.world_identity = marrow.world_identity_empty()
         b_sl[0u64].sim.dim_names.clear()
         rt_appearance_reset_sim(mut b_sl[0u64])

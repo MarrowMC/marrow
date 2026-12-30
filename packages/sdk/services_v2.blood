@@ -11529,6 +11529,33 @@ pub shareable service InputWrite {
     /// a player input hook (`.Input` or `.ScreenMouse`). Strictly denied on `.Server` hooks,
     /// dedicated servers, and remote server-pushed mods. Client-only.
     fn editor_insert(text: str) -> bool
+    /// Sends one normal client block-dig action for block `(x, y, z)` and `face` (`0..=5`, `prim.FACE_*`):
+    /// `DIG_START` (`0`), `DIG_STOP` (`1`), or `DIG_ABORT` (`2`). The block does not have to be under
+    /// the crosshair, and each action may name a different block in reach.
+    ///
+    /// Returns `.Some(sequence)` with the non-zero prediction sequence sent with the action, or
+    /// `.None` when nothing was sent. `.Some` does not mean that the block broke: the server
+    /// checks every action and may refuse it. Compare `sequence` with the `confirmed` value of
+    /// `WorldRead.block_acks()` to see when the server has processed it, then read the block.
+    ///
+    /// Runs synchronously on the client thread. At most one action is sent per client tick across
+    /// all mods, and a refused call does not use up the tick. Never changes the held slot, the
+    /// block vanilla is mining, or the world.
+    ///
+    /// Returns `.None` while paused, while a screen, overlay, or `MarrowScreen` is open, while the
+    /// player is dead, removed, or a spectator, while the attack or use key is held, while vanilla
+    /// is mining a block or using an item, while the player's hands are busy (rowing a boat), when
+    /// a feature flag disables the held item, and when the block is outside the world bounds, world
+    /// border, loaded chunks, or strict vanilla reach. `DIG_START` and `DIG_STOP` also need a
+    /// non-air block that the player's game mode and held item may break, and `DIG_START` needs the
+    /// held item's minimum attack charge. `DIG_ABORT` skips these, because the block may already be
+    /// gone. A refused `DIG_ABORT` leaves the server's dig active, so retry it on a later tick.
+    ///
+    /// Client-only and gated on `.InputWrite`. Denied with `SVC_ERR_DENIED` on `.Server` hooks,
+    /// dedicated servers, unregistered, disabled, or quarantined slots, and remote server-pushed
+    /// mods not also installed locally. `face > 5` or `action > 2` returns `.None`
+    /// (`SVC_ERR_BAD_ARG` on the wire).
+    fn dig_block(x: i32, y: i32, z: i32, face: u8, action: u8) -> Option<u32>
 }
 
 /// Service `12` (`abi_vtable.SVC_MENU_WRITE`, client-only, `.MenuWrite`): queued player-like

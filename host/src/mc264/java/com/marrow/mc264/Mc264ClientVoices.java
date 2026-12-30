@@ -8,6 +8,9 @@ import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.PlayerOpsCodec;
 import com.mojang.serialization.DynamicOps;
 import com.mojang.serialization.JsonOps;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
@@ -30,7 +33,9 @@ import net.minecraft.client.gui.components.toasts.ToastManager;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.client.multiplayer.prediction.BlockStatePredictionHandler;
 import net.minecraft.client.player.KeyboardInput;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.resources.sounds.AbstractTickableSoundInstance;
@@ -42,7 +47,9 @@ import net.minecraft.client.sounds.SoundEngine;
 import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.core.Holder;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.Music;
@@ -57,6 +64,7 @@ import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.SwingAnimation;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.BlockHitResult;
@@ -186,6 +194,8 @@ public final class Mc264ClientVoices {
     private static long useBlockGeneration;
     /** {@code true} once a {@code use_block} request was queued or run in the current client tick; guarded by {@link #LOCK}. */
     private static boolean useBlockUsedThisTick;
+    /** {@code true} once a {@code dig_block} action was sent in the current client tick; guarded by {@link #LOCK}. */
+    private static boolean digBlockUsedThisTick;
 
     /** Bounded per-slot {@code Audio.set_music_delay} rule table (SoA, guarded by {@link #LOCK}). */
     private static final int[] MUSIC_RULE_SLOT = new int[ClientMediaCodec.MUSIC_DELAY_MAX_RULES];
@@ -517,6 +527,8 @@ public final class Mc264ClientVoices {
                 syncClientVoiceState(ad.clientInstance(), in, inLen, out, outCap);
             case ClientMediaCodec.SYNC_OP_CANVAS_TEX_DESTROYED ->
                 Mc264HeldCanvas.handleSyncCanvasTexDestroyed(in, inLen, out, outCap);
+            case ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_DIG_BLOCK ->
+                syncLocalPlayerDigBlock(ad, ad.clientInstance(), in, inLen, out, outCap);
             default -> -1;
         };
     }
@@ -1458,6 +1470,164 @@ public final class Mc264ClientVoices {
         return executeUseBlock(mc.player, mc.gameMode, req.x(), req.y(), req.z(), req.face(), req.hand());
     }
 
+    /** Opens the once-per-client-tick {@code InputWrite.dig_block} gate on a new client tick or level. */
+    static void resetDigBlockGate() {
+        synchronized (LOCK) {
+            digBlockUsedThisTick = false;
+        }
+    }
+
+    /** Claims the single {@code InputWrite.dig_block} action of this client tick, shared by every mod slot. */
+    static boolean tryAcquireDigBlockGate() {
+        synchronized (LOCK) {
+            if (digBlockUsedThisTick) {
+                return false;
+            }
+            digBlockUsedThisTick = true;
+            return true;
+        }
+    }
+
+    /**
+     * Pure dig-only gate applied on top of {@link #isUseBlockAllowedNow}. Manual input always wins.
+     * {@code DIG_ABORT} only cancels, so it skips the block and held-item rules: the block may
+     * already be gone, or the player may have switched items since {@code DIG_START}.
+     */
+    static boolean canDigBlockState(
+        int action,
+        boolean connected,
+        boolean clientLoaded,
+        boolean attackHeld,
+        boolean useHeld,
+        boolean usingItem,
+        boolean air,
+        boolean blockRestricted,
+        boolean itemCanDestroy,
+        boolean piercingWeapon,
+        boolean attackCharging
+    ) {
+        if (!connected || !clientLoaded || attackHeld || useHeld || usingItem) {
+            return false;
+        }
+        return switch (action) {
+            case ClientMediaCodec.DIG_START ->
+                !air && !blockRestricted && itemCanDestroy && !piercingWeapon && !attackCharging;
+            case ClientMediaCodec.DIG_STOP -> !air && !blockRestricted && itemCanDestroy && !piercingWeapon;
+            case ClientMediaCodec.DIG_ABORT -> true;
+            default -> false;
+        };
+    }
+
+    /** Evaluates the shared {@code use_block} checks plus vanilla's client-side mining restrictions. */
+    static boolean isDigBlockAllowedNow(Mc264Adapter ad, Minecraft mc, int x, int y, int z, int face, int action) {
+        if (!isUseBlockAllowedNow(ad, mc, x, y, z, face, 0)) {
+            return false;
+        }
+        LocalPlayer player = mc.player;
+        ClientPacketListener connection = mc.getConnection();
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState state = mc.level.getBlockState(pos);
+        ItemStack stack = player.getMainHandItem();
+        return canDigBlockState(
+            action,
+            connection.getConnection().isConnected(),
+            connection.hasClientLoaded(),
+            mc.options.keyAttack.isDown(),
+            mc.options.keyUse.isDown(),
+            player.isUsingItem(),
+            state.isAir(),
+            player.blockActionRestricted(mc.level, pos, mc.gameMode.getPlayerMode()),
+            stack.canDestroyBlock(state, mc.level, pos, player),
+            stack.has(DataComponents.PIERCING_WEAPON),
+            player.cannotAttackWithItem(stack, 0)
+        );
+    }
+
+    /** Resolves vanilla's package-private prediction handler getter on first use, so no prior block action is needed. */
+    static final class PredictionAccess {
+        static final MethodHandle GET_HANDLER;
+
+        static {
+            try {
+                GET_HANDLER = MethodHandles.privateLookupIn(ClientLevel.class, MethodHandles.lookup()).findVirtual(
+                    ClientLevel.class,
+                    "getBlockStatePredictionHandler",
+                    MethodType.methodType(BlockStatePredictionHandler.class)
+                );
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
+        private PredictionAccess() {}
+
+        static BlockStatePredictionHandler handler(ClientLevel level) {
+            try {
+                return (BlockStatePredictionHandler) GET_HANDLER.invokeExact(level);
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Throwable e) {
+                throw new AssertionError(e);
+            }
+        }
+    }
+
+    /**
+     * Sends one dig packet inside vanilla's own prediction scope, like
+     * {@code MultiPlayerGameMode.startPrediction}, and returns its sequence, or {@code 0} when a
+     * prediction is already open or this tick's action is spent. The local level and vanilla's
+     * destroy target stay untouched; the server decides the result.
+     */
+    private static int sendDigBlock(Minecraft mc, int x, int y, int z, int face, int action) {
+        ServerboundPlayerActionPacket.Action packetAction = switch (action) {
+            case ClientMediaCodec.DIG_START -> ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK;
+            case ClientMediaCodec.DIG_STOP -> ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK;
+            case ClientMediaCodec.DIG_ABORT -> ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK;
+            default -> throw new IllegalArgumentException("dig action " + action);
+        };
+        BlockStatePredictionHandler handler = PredictionAccess.handler(mc.level);
+        if (handler.isPredicting() || handler.currentSequence() == Integer.MAX_VALUE || !tryAcquireDigBlockGate()) {
+            return 0;
+        }
+        try (BlockStatePredictionHandler prediction = handler.startPredicting()) {
+            int sequence = prediction.currentSequence();
+            mc.getConnection().send(new ServerboundPlayerActionPacket(
+                packetAction, new BlockPos(x, y, z), Direction.from3DDataValue(face), sequence
+            ));
+            return sequence;
+        }
+    }
+
+    /**
+     * Handles {@link ClientMediaCodec#SYNC_OP_LOCAL_PLAYER_DIG_BLOCK}
+     * ({@code 18 B}: {@code mod_slot, x, y, z, face, action}). Runs inline because sending the
+     * packet never re-enters native dispatch. Refused calls do not spend the tick's action.
+     */
+    static int syncLocalPlayerDigBlock(Mc264Adapter ad, Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientMediaCodec.DIG_BLOCK_REQ_BYTES
+            || in.length < ClientMediaCodec.DIG_BLOCK_REQ_BYTES
+            || out == null || outCap < ClientMediaCodec.DIG_BLOCK_RESP_BYTES
+            || out.length < ClientMediaCodec.DIG_BLOCK_RESP_BYTES) {
+            return -1;
+        }
+        int slot = PlayerOpsCodec.le32(in, 0);
+        int x = PlayerOpsCodec.le32(in, 4);
+        int y = PlayerOpsCodec.le32(in, 8);
+        int z = PlayerOpsCodec.le32(in, 12);
+        int face = in[16] & 0xFF;
+        int action = in[17] & 0xFF;
+        if (slot < 0 || slot >= ClientMediaCodec.MAX_MOD_SLOTS
+            || face > ClientMediaCodec.DIG_BLOCK_MAX_FACE
+            || action > ClientMediaCodec.DIG_ABORT) {
+            return -1;
+        }
+        int sequence = isDigBlockAllowedNow(ad, mc, x, y, z, face, action)
+            ? sendDigBlock(mc, x, y, z, face, action)
+            : 0;
+        PlayerOpsCodec.putLe32(out, 0, sequence);
+        return ClientMediaCodec.DIG_BLOCK_RESP_BYTES;
+    }
+
     /** Returns {@code true} when at least one {@code Audio.set_music_delay} rule is installed. */
     static boolean hasMusicDelayRules() {
         return hasMusicDelayRules;
@@ -1951,6 +2121,7 @@ public final class Mc264ClientVoices {
             return;
         }
         beginUseBlockTick(mc.level != null);
+        resetDigBlockGate();
         Mc264FrameReadback.onClientTick(mc);
         Mc264HeldCanvas.onClientTick(mc);
         if (!PENDING_TOAST_HIDE.isEmpty() && mc.gui != null && mc.gui.toastManager() != null) {
@@ -2443,6 +2614,7 @@ public final class Mc264ClientVoices {
     static void reset() {
         resetMovementHeld();
         resetUseBlock();
+        resetDigBlockGate();
         resetMusicHolds();
         clearJukeboxSongs();
         Mc264WorldOps.clearAllKeepBreakProgress();

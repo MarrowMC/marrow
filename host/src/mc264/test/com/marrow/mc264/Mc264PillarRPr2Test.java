@@ -80,7 +80,7 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(627), "627 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(628), "628 unassigned");
         check(!ClientMediaCodec.isCommonSyncOp(610), "610 not common");
 
         // Narrate payload validation & rate limit helper (pure, no MC classes).
@@ -478,7 +478,7 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(627), "627 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(628), "628 unassigned");
 
         // Pure player eligibility predicate.
         check(Mc264ClientVoices.canPlayerDropHeld(false, true, false, false), "eligible player can drop");
@@ -599,7 +599,7 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(627), "627 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(628), "628 unassigned");
 
         // All 20 safety flags are individually required.
         check(evalUseBlockGate(-1), "all 20 use_block gates green");
@@ -789,6 +789,75 @@ public final class Mc264PillarRPr2Test {
             "26.4.1 BlockableEventLoop.schedule present");
     }
 
+    private static boolean evalDigBlockGate(int action, int flipIdx) {
+        return Mc264ClientVoices.canDigBlockState(
+            action,
+            flipIdx != 0, // connected
+            flipIdx != 1, // clientLoaded
+            flipIdx == 2, // attackHeld
+            flipIdx == 3, // useHeld
+            flipIdx == 4, // usingItem
+            flipIdx == 5, // air
+            flipIdx == 6, // blockRestricted
+            flipIdx != 7, // itemCanDestroy
+            flipIdx == 8, // piercingWeapon
+            flipIdx == 9  // attackCharging
+        );
+    }
+
+    private static void testDigBlock() {
+        // Manual input and connection rules bind every action; block and item rules never block a cancel.
+        for (int action = ClientMediaCodec.DIG_START; action <= ClientMediaCodec.DIG_ABORT; action++) {
+            check(evalDigBlockGate(action, -1), "dig action " + action + " allowed");
+            for (int i = 0; i < 10; i++) {
+                boolean binds = switch (action) {
+                    case ClientMediaCodec.DIG_START -> true;
+                    case ClientMediaCodec.DIG_STOP -> i < 9;
+                    default -> i < 5;
+                };
+                check(evalDigBlockGate(action, i) == !binds, "dig action " + action + " gate " + i);
+            }
+        }
+        check(!evalDigBlockGate(3, -1), "unknown dig action refused");
+
+        Mc264ClientVoices.resetDigBlockGate();
+        try {
+            byte[] valid = encodeUseBlockSyncReq(3, 10, 64, -5, 5, ClientMediaCodec.DIG_ABORT);
+            byte[] out = new byte[4];
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, null, 18, out, 4), "dig null in");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 17, out, 4), "dig short inLen");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, new byte[19], 19, out, 4), "dig long inLen");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, new byte[17], 18, out, 4), "dig short backing in");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 18, null, 4), "dig null out");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 18, out, 3), "dig short outCap");
+            checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 18, new byte[3], 4), "dig short backing out");
+            for (int[] bad : new int[][] { { -1, 0, 0 }, { 1024, 0, 0 }, { 0, 6, 0 }, { 0, 255, 0 }, { 0, 0, 3 }, { 0, 0, 255 } }) {
+                byte[] req = encodeUseBlockSyncReq(bad[0], 0, 0, 0, bad[1], bad[2]);
+                checkEq(-1, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, req, 18, out, 4),
+                    "dig rejects slot " + bad[0] + " face " + bad[1] + " action " + bad[2]);
+            }
+
+            java.util.Arrays.fill(out, (byte) 9);
+            checkEq(4, Mc264ClientVoices.syncLocalPlayerDigBlock(null, null, valid, 18, out, 4), "dig without client returns 4 B");
+            checkEq(0, HostCallCodec.getLe32(out, 0), "dig without client sends nothing");
+
+            check(Mc264ClientVoices.tryAcquireDigBlockGate(), "refused dig does not spend the tick");
+            check(!Mc264ClientVoices.tryAcquireDigBlockGate(), "second dig in one tick refused");
+            byte[] cleared = new byte[1];
+            Mc264ClientVoices.handleSyncCall(
+                null, ClientMediaCodec.SYNC_OP_CLIENT_MEDIA_CLEAR_SLOT, new byte[] { 3, 0, 0, 0 }, 4, cleared, 1);
+            check(!Mc264ClientVoices.tryAcquireDigBlockGate(), "mod slot reload cannot regain the tick");
+            Mc264ClientVoices.reset();
+            check(Mc264ClientVoices.tryAcquireDigBlockGate(), "level reset reopens the gate");
+        } finally {
+            Mc264ClientVoices.resetDigBlockGate();
+        }
+
+        check(methodRefs("com/marrow/mc264/Mc264ClientVoices.class", "onClientTick").contains("resetDigBlockGate"),
+            "onClientTick reopens the dig gate");
+        check(Mc264ClientVoices.PredictionAccess.GET_HANDLER != null, "26.4.1 prediction handler getter resolves");
+    }
+
     private static byte[] encodeSetMusicDelayReq(int slot, long hash, int minTicks, int maxTicks) {
         byte[] b = new byte[ClientMediaCodec.SET_MUSIC_DELAY_REQ_BYTES];
         HostCallCodec.putLe32(b, 0, slot);
@@ -811,7 +880,7 @@ public final class Mc264PillarRPr2Test {
         check(ClientMediaCodec.isClientSyncOp(621), "621 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(622), "622 is client sync op");
         check(ClientMediaCodec.isClientSyncOp(623), "623 is client sync op");
-        check(!ClientMediaCodec.isClientSyncOp(627), "627 unassigned");
+        check(!ClientMediaCodec.isClientSyncOp(628), "628 unassigned");
 
 
         // Issue #1653: Audio.music_hold (622) & Audio.music_disc_playing (623).
@@ -1016,6 +1085,7 @@ public final class Mc264PillarRPr2Test {
         testConstantsAndValidation();
         testDropHeld();
         testUseBlock();
+        testDigBlock();
         testMusicDelayAndState();
         testBootstrapped();
         System.out.println("[Mc264PillarRPr2Test] PASS (" + checks + " checks)");

@@ -188,6 +188,23 @@ public final class ClientMediaCodec {
     public static final int SYNC_OP_CANVAS_TEX_DESTROYED = 626;
     /** Fixed request byte length of {@link #SYNC_OP_CANVAS_TEX_DESTROYED} ({@code tex_id: u32 LE}). */
     public static final int CANVAS_TEX_DESTROYED_REQ_BYTES = 4;
+    /** Submit one reach-checked local-player dig action with a vanilla prediction sequence ({@code InputWrite.dig_block}). */
+    public static final int SYNC_OP_LOCAL_PLAYER_DIG_BLOCK = 627;
+    /**
+     * Fixed request byte length of {@link #SYNC_OP_LOCAL_PLAYER_DIG_BLOCK}
+     * ({@code mod_slot: u32 LE, x: i32 LE, y: i32 LE, z: i32 LE, face: u8, action: u8}).
+     */
+    public static final int DIG_BLOCK_REQ_BYTES = 18;
+    /** Fixed reply byte length of {@link #SYNC_OP_LOCAL_PLAYER_DIG_BLOCK} ({@code sequence: u32 LE}, {@code 0} when nothing was sent). */
+    public static final int DIG_BLOCK_RESP_BYTES = 4;
+    /** Maximum valid {@code face} ordinal for {@link #SYNC_OP_LOCAL_PLAYER_DIG_BLOCK} ({@code 0..5}). */
+    public static final int DIG_BLOCK_MAX_FACE = 5;
+    /** {@link #SYNC_OP_LOCAL_PLAYER_DIG_BLOCK} action: start digging. */
+    public static final int DIG_START = 0;
+    /** {@link #SYNC_OP_LOCAL_PLAYER_DIG_BLOCK} action: finish digging. */
+    public static final int DIG_STOP = 1;
+    /** {@link #SYNC_OP_LOCAL_PLAYER_DIG_BLOCK} action: cancel digging. */
+    public static final int DIG_ABORT = 2;
     /** {@code Ui.client_voice_state}: never started, unknown, ended, stopped, off-thread, or unloaded engine. */
     public static final int VOICE_NONE = 0;
     /** {@code Ui.client_voice_state}: queued or asynchronously loading before the channel begins playing. */
@@ -537,7 +554,7 @@ public final class ClientMediaCodec {
 
     /** Returns {@code true} when {@code op} is a client-only {@link ClientMediaCodec} sync op. */
     public static boolean isClientSyncOp(int op) {
-        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_CANVAS_TEX_DESTROYED;
+        return op >= SYNC_OP_CREATIVE_TAB_SET_STACKS && op <= SYNC_OP_LOCAL_PLAYER_DIG_BLOCK;
     }
 
     /** Returns {@code true} when an {@code ItemMark} record satisfies all field, flag, and bound invariants. */

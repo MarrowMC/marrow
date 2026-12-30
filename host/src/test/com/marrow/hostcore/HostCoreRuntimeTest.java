@@ -4435,6 +4435,8 @@ public final class HostCoreRuntimeTest {
                 "i1812: dedicated server denies CLIENT_VOICE_STATE");
             checkEq(-1, h.onHostSyncCall(ClientMediaCodec.SYNC_OP_CANVAS_TEX_DESTROYED, new byte[] { 1, 0, 0, 0 }, 4, new byte[1], 1),
                 "i2933: dedicated server denies CANVAS_TEX_DESTROYED");
+            checkEq(-1, h.onHostSyncCall(ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_DIG_BLOCK, new byte[18], 18, new byte[4], 4),
+                "dedicated server denies LOCAL_PLAYER_DIG_BLOCK");
             checkEq(-1, h.onHostSyncCall(ClientVfxCodec.SYNC_OP_SET_HOTBAR_SELECTION_OFFSET, new byte[8], 8, new byte[1], 1),
                 "i1682: dedicated server denies SET_HOTBAR_SELECTION_OFFSET");
             checkEq(-1, h.onHostSyncCall(DebugScreenCodec.SYNC_OP_CHAT_HISTORY_GET, new byte[4], 4, new byte[16], 16),
@@ -20305,7 +20307,11 @@ public final class HostCoreRuntimeTest {
         check(ClientMediaCodec.isClientSyncOp(625) && !ClientMediaCodec.isCommonSyncOp(625), "i1812: client-only 625");
         checkEq(626, ClientMediaCodec.SYNC_OP_CANVAS_TEX_DESTROYED, "i2933: SYNC_OP_CANVAS_TEX_DESTROYED == 626");
         check(ClientMediaCodec.isClientSyncOp(626) && !ClientMediaCodec.isCommonSyncOp(626), "i2933: client-only 626");
-        check(!ClientMediaCodec.isClientSyncOp(627) && !ClientMediaCodec.isCommonSyncOp(627), "i2933: 627 unassigned");
+        checkEq(627, ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_DIG_BLOCK, "SYNC_OP_LOCAL_PLAYER_DIG_BLOCK == 627");
+        checkEq(18, ClientMediaCodec.DIG_BLOCK_REQ_BYTES, "DIG_BLOCK_REQ_BYTES == 18");
+        checkEq(4, ClientMediaCodec.DIG_BLOCK_RESP_BYTES, "DIG_BLOCK_RESP_BYTES == 4");
+        check(ClientMediaCodec.isClientSyncOp(627) && !ClientMediaCodec.isCommonSyncOp(627), "client-only 627");
+        check(!ClientMediaCodec.isClientSyncOp(628) && !ClientMediaCodec.isCommonSyncOp(628), "628 unassigned");
         checkEq(0x40, ClientMediaCodec.SOUND_PAUSE, "i1812: SOUND_PAUSE == 1<<6");
         checkEq(0x80, ClientMediaCodec.SOUND_RESUME, "i1812: SOUND_RESUME == 1<<7");
         check(ClientMediaCodec.isValidClientVoiceFlags(ClientMediaCodec.SOUND_PAUSE), "i1812: SOUND_PAUSE valid");

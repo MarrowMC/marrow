@@ -812,6 +812,208 @@ test "issue_1494_keep_break_progress_dispatch_gates_and_clear" {
     }
 }
 
+priv fn dig_test_seq(out_addr: u64) -> u32 needs { sys.SysC } {
+    let out: [u8; 4] = [0u8; 4]
+    sys.SysC.msys_mem_copy(out_addr, mut out)
+    wire.get_u32_le(out, 0u64)
+}
+
+test "input_write_dig_block_dispatch_gates_and_live_reply" {
+    assert rt_host_sync_op_is_mutating(SYNC_OP_LOCAL_PLAYER_DIG_BLOCK)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_LOCAL_PLAYER_DIG_BLOCK)
+    assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_INPUT_WRITE, marrow.OP_INPUT_WRITE_DIG_BLOCK)
+    assert !rt_job_worker_svc_op_allowed(abi_vtable.SVC_INPUT_WRITE, marrow.OP_INPUT_WRITE_DIG_BLOCK)
+
+    provide { sys.SysC, RtC, TltSyncSpySym } {
+        rt_sim_sink_reset()
+        defer rt_sim_sink_reset()
+
+        let in_addr: u64 = RtC.mrt_alloc_zero(32u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(16u64)
+        let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let spy_mem: u64 = RtC.mrt_alloc_zero(16u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+        defer RtC.mrt_free(frame_addr)
+        defer RtC.mrt_free(spy_mem)
+
+        let saved_slot: u64 = RtC.mrt_slot_get(TLT_SYNC_SPY_SLOT)
+        RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, spy_mem)
+        defer RtC.mrt_slot_set(TLT_SYNC_SPY_SLOT, saved_slot)
+
+        let slot_a: u32 = 1u32
+        let slot_b: u32 = 2u32
+        let slot_dis: u32 = 3u32
+        let slot_quar: u32 = 4u32
+        let slot_push: u32 = 5u32
+        let slot_unreg: u32 = 6u32
+
+        let b: HostBridge = HostBridge.new()
+        b.mods.push(cst_make_mod_meta(slot_a, "digger"))
+        b.mods.push(cst_make_mod_meta(slot_b, "helper"))
+        let m_dis = cst_make_mod_meta(slot_dis, "disabledmod")
+        m_dis.enabled = false
+        b.mods.push(move m_dis)
+        let m_quar = cst_make_mod_meta(slot_quar, "quarmod")
+        m_quar.quarantined = true
+        b.mods.push(move m_quar)
+        b.mods.push(cst_make_mod_meta(slot_push, "servermod"))
+        let _ins_s: bool = b.mod_cfg.server_mod_ids.insert("servermod")
+        // The spy is attached first so every rejection below also proves that nothing was sent.
+        b.frame_addr = frame_addr
+        b.host_sync_call_fn = std.ffi.CFn.raw(TltSyncSpySym.entry())
+
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+        let iw: u32 = abi_vtable.SVC_INPUT_WRITE
+        let iw_bit: u64 = abi_vtable.SVC_BIT_INPUT_WRITE
+        let op: u32 = marrow.OP_INPUT_WRITE_DIG_BLOCK
+        let req: [u8; 14] = [0u8; 14]
+        wire.put_i32_le(mut req, 0u64, 10i32)
+        wire.put_i32_le(mut req, 4u64, 64i32)
+        wire.put_i32_le(mut req, 8u64, -5i32)
+        req[12u64] = prim.FACE_SOUTH
+        req[13u64] = marrow.DIG_START
+        sys.SysC.msys_mem_write(in_addr, req)
+
+        // Missing capability, unregistered, disabled, quarantined, and server-pushed slots.
+        assert svc_dispatch_with_handles(iw, 0u64, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        assert svc_dispatch_with_handles(iw, abi_vtable.SVC_BIT_INPUT, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        for bad_slot in [slot_unreg, slot_dis, slot_quar, slot_push] {
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, bad_slot, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        }
+
+        // Output buffer, request length, face, and action bounds.
+        assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, 0u64, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        for short_cap in [0u32, 1u32, 3u32] {
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, short_cap, 0u64, bh) == abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        for bad_len in [0u32, 13u32, 15u32] {
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, bad_len, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        }
+        for bad_face in [6u8, 128u8, 255u8] {
+            req[12u64] = bad_face
+            sys.SysC.msys_mem_write(in_addr, req)
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        }
+        req[12u64] = prim.FACE_SOUTH
+        for bad_action in [3u8, 128u8, 255u8] {
+            req[13u64] = bad_action
+            sys.SysC.msys_mem_write(in_addr, req)
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        }
+        req[13u64] = marrow.DIG_START
+        sys.SysC.msys_mem_write(in_addr, req)
+
+        // Dedicated server (HostFrame and HostBridge) and .Server hook.
+        raw_write_u32(frame_addr + wire.HF_HOST_FLAGS, wire.HOST_FLAG_SERVER)
+        assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        raw_write_u32(frame_addr + wire.HF_HOST_FLAGS, 0u32)
+        for as_hook in [false, true] {
+            if true {
+                let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+                sl[0u64].host_flags = if as_hook { 0u32 } else { wire.HOST_FLAG_SERVER }
+                sl[0u64].is_server_hook = as_hook
+                rt_box_put<HostBridge>(bh, move bx)
+            }
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
+        }
+        assert tlt_spy_read(spy_mem).0 == 0u64
+
+        // Forecast and Coalesce reply 0, count one suppression each, and never reach the host.
+        for mode in [SIM_CMD_FORECAST, SIM_CMD_COALESCE] {
+            rt_sim_sink_begin()
+            if true {
+                let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+                sl[0u64].is_server_hook = false
+                rt_sim_sink_enter(mut sl[0u64], mode)
+                rt_box_put<HostBridge>(bh, move bx)
+            }
+            raw_write_u32(out_addr, 0xFFFF_FFFFu32)
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == 4i32
+            assert dig_test_seq(out_addr) == 0u32
+            assert rt_sim_sink_stats().suppressed == 1u64
+            if true {
+                let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+                rt_sim_sink_leave(mut sl[0u64])
+                rt_box_put<HostBridge>(bh, move bx)
+            }
+        }
+        assert tlt_spy_read(spy_mem).0 == 0u64
+
+        // Live: one host call per action, and the host sequence comes back unchanged.
+        for action in [marrow.DIG_START, marrow.DIG_STOP, marrow.DIG_ABORT] {
+            req[13u64] = action
+            sys.SysC.msys_mem_write(in_addr, req)
+            tlt_spy_reset(spy_mem)
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == 4i32
+            assert dig_test_seq(out_addr) == 0x0102_0300u32 + action.to_u32()
+            assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_LOCAL_PLAYER_DIG_BLOCK)
+        }
+        // A host refusal (11), short reply (12), or error (13) reads as "nothing sent".
+        for refused_x in [11i32, 12i32, 13i32] {
+            wire.put_i32_le(mut req, 0u64, refused_x)
+            sys.SysC.msys_mem_write(in_addr, req)
+            raw_write_u32(out_addr, 0xFFFF_FFFFu32)
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == 4i32
+            assert dig_test_seq(out_addr) == 0u32
+        }
+
+        // A live frame without a sync callback never falls back to the simulator.
+        wire.put_i32_le(mut req, 0u64, 10i32)
+        req[13u64] = marrow.DIG_START
+        sys.SysC.msys_mem_write(in_addr, req)
+        if true {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            marrow.sim_set_chunk_loaded_locked(mut sl[0u64].sim, 0i32, 0i32, -1i32, true)
+            sl[0u64].sim.dims[0u64].blocks.insert(marrow.pack_block_pos(10i32, 64i32, -5i32), 1u32)
+            sl[0u64].host_sync_call_fn = 0u64
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == 4i32
+        assert dig_test_seq(out_addr) == 0u32
+
+        // Offline: suppressed modes leave the tick budget untouched, then one action wins across slots.
+        for mode in [SIM_CMD_FORECAST, SIM_CMD_COALESCE, SIM_CMD_LIVE] {
+            if true {
+                let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+                sl[0u64].frame_addr = 0u64
+                sl[0u64].sim_cmd_mode = mode
+                rt_box_put<HostBridge>(bh, move bx)
+            }
+            assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_a, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == 4i32
+            assert (dig_test_seq(out_addr) != 0u32) == (mode == SIM_CMD_LIVE)
+        }
+        assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_b, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == 4i32
+        assert dig_test_seq(out_addr) == 0u32
+
+        // Only the live action was recorded. The same mod ID is allowed once it is also installed locally.
+        if true {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert sl[0u64].sim.client_media.dig_block_calls.len() == 1u64
+            assert sl[0u64].sim.client_media.dig_block_calls[0u64] == marrow.SimClientDigBlock {
+                owner_slot: slot_a, sequence: 1u32, x: 10i32, y: 64i32, z: -5i32,
+                face: prim.FACE_SOUTH, action: marrow.DIG_START,
+            }
+            sl[0u64].sim.client_media.dig_block_used_this_tick = false
+            let _ins_l: bool = sl[0u64].mod_cfg.local_mod_ids.insert("servermod")
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_dispatch_with_handles(iw, iw_bit, fl, 0u64, slot_push, op, in_addr, 14u32, out_addr, 4u32, 0u64, bh) == 4i32
+        assert dig_test_seq(out_addr) == 2u32
+    }
+}
+
 test "issue_1653_audio_music_hold_and_disc_playing_dispatch_and_gates" {
     assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_AUDIO, marrow.OP_AUDIO_MUSIC_HOLD)
     assert !rt_audio_tick_svc_op_allowed(abi_vtable.SVC_AUDIO, marrow.OP_AUDIO_MUSIC_DISC_PLAYING)

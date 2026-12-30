@@ -1690,6 +1690,231 @@ test "issue_2822_sim_host_rejects_local_velocity_and_movement_after_world_exit" 
     }
 }
 
+@budget(max_heap_allocs: 0)
+priv fn dig_block_codec_zero_alloc_check() -> bool {
+    let buf: [u8; 14] = [0xAAu8; 14]
+    for face in 0u8..6u8 {
+        for action in [DIG_START, DIG_STOP, DIG_ABORT] {
+            if !encode_dig_block_req(mut buf, -30000000i32, -64i32, 29999999i32, face, action) { return false }
+            let .Some((x, y, z, side, phase)) = decode_dig_block_req(buf) else { return false }
+            if x != -30000000i32 || y != -64i32 || z != 29999999i32 || side != face || phase != action { return false }
+        }
+    }
+    true
+}
+
+test "dig_block_codec_round_trip_and_rejection" {
+    assert OP_INPUT_WRITE_DIG_BLOCK == 0x0B17u32
+    assert dig_block_codec_zero_alloc_check()
+
+    let buf: [u8; 14] = [0x55u8; 14]
+    let short_buf: [u8; 13] = [0u8; 13]
+    let long_buf: [u8; 15] = [0u8; 15]
+    assert !encode_dig_block_req(mut short_buf, 0i32, 0i32, 0i32, prim.FACE_DOWN, DIG_START)
+    assert !encode_dig_block_req(mut buf, 1i32, 2i32, 3i32, 6u8, DIG_START)
+    assert !encode_dig_block_req(mut buf, 1i32, 2i32, 3i32, prim.FACE_DOWN, 3u8)
+    for b in buf { assert b == 0x55u8 }
+    assert decode_dig_block_req(short_buf) is .None
+    assert decode_dig_block_req(long_buf) is .None
+    for bad in [6u8, 128u8, 255u8] {
+        buf[12u64] = bad
+        buf[13u64] = DIG_START
+        assert decode_dig_block_req(buf) is .None
+    }
+    for bad in [3u8, 128u8, 255u8] {
+        buf[12u64] = prim.FACE_UP
+        buf[13u64] = bad
+        assert decode_dig_block_req(buf) is .None
+    }
+}
+
+// Local player at (0.5, 64, 0.5) in loaded chunk (0, 0), with stone (state 1) at x = 1..=6, y = 65, z = 0.
+priv fn dig_block_sim_new() -> std.sync.Shared<std.sync.Mutex<SimState>> {
+    let s = sim_new()
+    let id: ai.EntityId = sim_add_player(s, LOCAL_PLAYER_ID, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 })
+    sim_set_local_player_entity(s, id)
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        for x in 1i32..7i32 { set_block_locked(mut st, 0i32, x, 65i32, 0i32, 1u32) }
+    })
+    move s
+}
+
+priv fn dig_block_set_vitals(s: std.sync.Shared<std.sync.Mutex<SimState>>, game_mode: u8, flags: u32) {
+    let v: PlayerVitals = player_vitals_empty()
+    v.health = 20.0f32
+    v.game_mode = game_mode
+    v.flags = flags
+    sim_set_player_vitals(s, LOCAL_PLAYER_ID, .Some(v))
+}
+
+priv fn dig_block_try(s: std.sync.Shared<std.sync.Mutex<SimState>>, x: i32, action: u8) -> Option<u32> {
+    provide { SimHost(s) } { InputWrite.dig_block(x, 65i32, 0i32, prim.FACE_WEST, action) }
+}
+
+test "sim_dig_block_sends_one_sequence_per_tick_without_breaking_or_confirming" {
+    let s = dig_block_sim_new()
+    defer sim_close(move s)
+    sim_set_block_acks(s, 41u32, 40u32)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 3u16 })
+    assert dig_block_try(s, 1i32, DIG_START) == .Some(42u32)
+    // The gate is shared by all slots and actions.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.active_mod_slot = 4u16 })
+    assert dig_block_try(s, 2i32, DIG_ABORT) is .None
+    provide { SimHost(s) } {
+        assert WorldRead.block_acks() == (42u32, 40u32)
+        assert WorldRead.get_block(0i32, 1i32, 65i32, 0i32) == 1u32
+    }
+
+    // Each action may target a different block.
+    sim_advance_frame(s)
+    assert dig_block_try(s, 2i32, DIG_STOP) == .Some(43u32)
+    sim_advance_frame(s)
+    assert dig_block_try(s, 3i32, DIG_ABORT) == .Some(44u32)
+    provide { SimHost(s) } {
+        assert WorldRead.block_acks() == (44u32, 40u32)
+        assert WorldRead.get_block(0i32, 2i32, 65i32, 0i32) == 1u32
+    }
+
+    let calls: Vec<SimClientDigBlock> = sim_dig_block_calls(s)
+    assert calls.len() == 3u64
+    assert calls[0u64] == SimClientDigBlock {
+        owner_slot: 3u32, sequence: 42u32, x: 1i32, y: 65i32, z: 0i32, face: prim.FACE_WEST, action: DIG_START,
+    }
+    assert calls[1u64].owner_slot == 4u32 && calls[1u64].x == 2i32 && calls[1u64].action == DIG_STOP
+    assert calls[2u64].x == 3i32 && calls[2u64].action == DIG_ABORT
+
+    // The last positive Java sequence is sent, then the counter never wraps to zero or a negative value.
+    sim_advance_frame(s)
+    sim_set_block_acks(s, 0x7FFF_FFFEu32, 0u32)
+    assert dig_block_try(s, 1i32, DIG_START) == .Some(0x7FFF_FFFFu32)
+    sim_advance_frame(s)
+    assert dig_block_try(s, 1i32, DIG_START) is .None
+}
+
+test "sim_dig_block_refusals_do_not_spend_tick_or_sequence" {
+    let s = dig_block_sim_new()
+    defer sim_close(move s)
+
+    provide { SimHost(s) } {
+        assert InputWrite.dig_block(1i32, 65i32, 0i32, 6u8, DIG_START) is .None
+        assert InputWrite.dig_block(1i32, 65i32, 0i32, prim.FACE_WEST, 3u8) is .None
+        assert InputWrite.dig_block(30000000i32, 65i32, 0i32, prim.FACE_WEST, DIG_ABORT) is .None
+        // (0, 65, -1) is in reach, but its chunk (0, -1) is not loaded.
+        assert InputWrite.dig_block(0i32, 65i32, -1i32, prim.FACE_SOUTH, DIG_ABORT) is .None
+    }
+    // The eye is 4.5 blocks from x = 5, and survival reach is strict.
+    assert dig_block_try(s, 5i32, DIG_START) is .None
+
+    // Held attack or use, from the player or from a mod.
+    for key in [ACTION_ATTACK, ACTION_USE] {
+        sim_set_raw_action(s, key, true)
+        for action in [DIG_START, DIG_STOP, DIG_ABORT] { assert dig_block_try(s, 1i32, action) is .None }
+        sim_set_raw_action(s, key, false)
+        provide { SimHost(s) } {
+            InputWrite.action_set_held(key, true)
+            assert InputWrite.dig_block(1i32, 65i32, 0i32, prim.FACE_WEST, DIG_START) is .None
+            InputWrite.action_set_held(key, false)
+        }
+    }
+
+    sim_set_break_progress(s, .Some((2i32, 65i32, 0i32, 0.5f32)))
+    assert dig_block_try(s, 1i32, DIG_ABORT) is .None
+    sim_set_break_progress(s, .None)
+    let using: PlayerUseState = player_use_state_empty()
+    using.is_using = true
+    sim_set_local_player_use_state(s, using)
+    assert dig_block_try(s, 1i32, DIG_START) is .None
+    sim_set_local_player_use_state(s, player_use_state_empty())
+
+    for flags in [PLAYER_FLAG_DEAD, PLAYER_FLAG_USING_ITEM] {
+        dig_block_set_vitals(s, GAME_MODE_SURVIVAL, flags)
+        assert dig_block_try(s, 1i32, DIG_START) is .None
+    }
+    dig_block_set_vitals(s, GAME_MODE_SPECTATOR, 0u32)
+    assert dig_block_try(s, 1i32, DIG_ABORT) is .None
+    dig_block_set_vitals(s, GAME_MODE_SURVIVAL, 0u32)
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.gui_screen_open = true })
+    assert dig_block_try(s, 1i32, DIG_START) is .None
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.gui_screen_open = false
+        st.client_media.paused = true
+    })
+    assert dig_block_try(s, 1i32, DIG_START) is .None
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.client_media.paused = false
+        st.host_caps_mask = st.host_caps_mask & (~abi_vtable.SVC_BIT_INPUT_WRITE)
+    })
+    assert dig_block_try(s, 1i32, DIG_START) is .None
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_INPUT_WRITE
+    })
+
+    let wb: WorldBorderInfo = world_border_default()
+    wb.max_x = 1.0f64
+    sim_set_world_border(s, 0i32, wb)
+    assert dig_block_try(s, 1i32, DIG_START) is .None
+    sim_set_world_border(s, 0i32, world_border_default())
+
+    // None of the refusals above used the tick or a sequence number.
+    assert sim_dig_block_calls(s).is_empty()
+    assert dig_block_try(s, 1i32, DIG_START) == .Some(1u32)
+
+    // Creative reach is 5.0.
+    sim_advance_frame(s)
+    dig_block_set_vitals(s, GAME_MODE_CREATIVE, 0u32)
+    assert dig_block_try(s, 6i32, DIG_START) is .None
+    assert dig_block_try(s, 5i32, DIG_START) == .Some(2u32)
+}
+
+test "sim_dig_block_checks_air_build_height_and_game_mode_restrictions" {
+    let s = dig_block_sim_new()
+    defer sim_close(move s)
+
+    // x = 0 is air: nothing to start or finish, but a stale dig can still be cancelled.
+    assert dig_block_try(s, 0i32, DIG_START) is .None
+    assert dig_block_try(s, 0i32, DIG_STOP) is .None
+    assert dig_block_try(s, 0i32, DIG_ABORT) == .Some(1u32)
+
+    // Cave air has a non-zero state ID.
+    sim_advance_frame(s)
+    let cave_air: BlockFacts = block_facts_empty()
+    cave_air.flags = BLOCK_KNOWN | BLOCK_AIR
+    sim_set_block_facts(s, 9u32, cave_air)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { set_block_locked(mut st, 0i32, 2i32, 65i32, 0i32, 9u32) })
+    assert dig_block_try(s, 2i32, DIG_START) is .None
+
+    // Adventure mode needs an unrestricted destroy-info entry. `restricted` also wins in survival.
+    dig_block_set_vitals(s, GAME_MODE_ADVENTURE, 0u32)
+    assert dig_block_try(s, 1i32, DIG_START) is .None
+    assert dig_block_try(s, 1i32, DIG_STOP) is .None
+    sim_set_block_destroy_info(s, LOCAL_PLAYER_ID, 0i32, 1i32, 65i32, 0i32, block_destroy_info_new(1u32, 0.1f32, false))
+    assert dig_block_try(s, 1i32, DIG_START) == .Some(2u32)
+    sim_advance_frame(s)
+    dig_block_set_vitals(s, GAME_MODE_SURVIVAL, 0u32)
+    sim_set_block_destroy_info(s, LOCAL_PLAYER_ID, 0i32, 1i32, 65i32, 0i32, block_destroy_info_new(1u32, 0.1f32, true))
+    assert dig_block_try(s, 1i32, DIG_START) is .None
+
+    // The client sends into spawn protection, and only the server refuses it.
+    sim_set_protected_box(s, 0i32, 3i32, 65i32, 0i32, 3i32, 65i32, 0i32, false)
+    assert dig_block_try(s, 3i32, DIG_START) == .Some(3u32)
+
+    // Y = 320 is above the default build height, even for an abort in reach.
+    sim_advance_frame(s)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.players[0u64].pos.y = 318.0f64 })
+    provide { SimHost(s) } {
+        assert InputWrite.dig_block(0i32, 320i32, 0i32, prim.FACE_DOWN, DIG_ABORT) is .None
+        assert InputWrite.dig_block(0i32, 319i32, 0i32, prim.FACE_DOWN, DIG_ABORT) == .Some(4u32)
+    }
+
+    sim_set_local_player_entity(s, ai.ENTITY_NULL)
+    sim_advance_frame(s)
+    provide { SimHost(s) } {
+        assert InputWrite.dig_block(0i32, 319i32, 0i32, prim.FACE_DOWN, DIG_ABORT) is .None
+    }
+}
+
 test "issue_2824_sim_host_use_block_rejects_unloaded_chunk_without_spending_click" {
     let s = sim_new()
     defer sim_close(move s)

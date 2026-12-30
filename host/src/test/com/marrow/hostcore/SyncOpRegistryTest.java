@@ -329,6 +329,7 @@ public final class SyncOpRegistryTest {
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_SET_DEATH_SCREEN), "set_death_screen routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_CLIENT_VOICE_STATE), "client_voice_state routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_CANVAS_TEX_DESTROYED), "canvas_tex_destroyed routed to clientMedia");
+        check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_DIG_BLOCK), "local_player_dig_block routed to clientMedia");
         check(ClientMediaCodec.isClientSyncOp(ClientMediaCodec.SYNC_OP_KEEP_BREAK_PROGRESS), "keep_break_progress routed to clientMedia");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_ENTITY_EYE_HEIGHT), "entity_eye_height routed to playerOps");
         check(WorldGenCodec.isWorldGenSyncOp(WorldGenCodec.SYNC_OP_STRUCTURES_AT), "structures_at routed to worldGen");
@@ -695,6 +696,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_MUSIC_DISC_PLAYING"), "music_disc_playing must be read-only");
         check(readOnlyOps.contains("SYNC_OP_CLIENT_VOICE_STATE"), "client_voice_state must be read-only");
         check(mutatingOps.contains("SYNC_OP_CANVAS_TEX_DESTROYED"), "canvas_tex_destroyed must be mutating");
+        check(mutatingOps.contains("SYNC_OP_LOCAL_PLAYER_DIG_BLOCK"), "local_player_dig_block must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_USE_BLOCK"), "player_use_block must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_BREAK_BLOCK_LATER"), "player_break_block_later must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SAVE"), "player_save must be mutating");

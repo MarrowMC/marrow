@@ -695,7 +695,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
                     b_unreg.active_hook_id = prev_hook
                     rt_slot_put<HostBridge>(bh, move b_unreg)
                     src
-                } else if op == marrow.OP_UI_CLIENT_SESSION || op == marrow.OP_UI_HIDE_SIDEBAR_CHARS || op == marrow.OP_UI_SET_TAB_PING_TEXT || op == marrow.OP_UI_SET_CROSSHAIR_OFFSET || op == marrow.OP_UI_SHOW_TOAST || op == marrow.OP_UI_DEBUG_HIDE_LINES || op == marrow.OP_UI_OPEN_CHAT || op == marrow.OP_UI_CAPTURE_MOUSE || op == marrow.OP_UI_SET_SCREEN_OFFSET || op == marrow.OP_UI_SET_SCREEN_BACKDROP || op == marrow.OP_UI_SET_DEATH_SCREEN || op == marrow.OP_UI_SET_HOTBAR_SELECTION_OFFSET || op == marrow.OP_UI_SET_HEART_BLINK || op == marrow.OP_UI_CLIPBOARD_SET_SCREENSHOT || op == marrow.OP_UI_CHAT_HISTORY || op == marrow.OP_UI_CHAT_HISTORY_ADD || op == marrow.OP_UI_SET_CHAT_HISTORY_LIMIT || op == marrow.OP_UI_SET_CHAT_KEEP || op == marrow.OP_UI_SET_CHAT_LINE_STYLE || op == marrow.OP_UI_CHAT_LINE_DECORATE || op == marrow.OP_UI_CHAT_LINE_HIDE || op == marrow.OP_UI_SET_TOAST_SUPPRESS || op == marrow.OP_UI_SCREEN_BUTTON_HIDE || op == marrow.OP_UI_SET_CREATE_WORLD_SEED || op == marrow.OP_INPUT_WRITE_MOVEMENT_SET_HELD || op == marrow.OP_INPUT_WRITE_USE_BLOCK || op == marrow.OP_INPUT_WRITE_KEEP_BREAK_PROGRESS || op == marrow.OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE || op == marrow.OP_INPUT_WRITE_EDITOR_INSERT || op == marrow.OP_AUDIO_SET_MUSIC_DELAY || op == marrow.OP_AUDIO_MUSIC_HOLD {
+                } else if op == marrow.OP_UI_CLIENT_SESSION || op == marrow.OP_UI_HIDE_SIDEBAR_CHARS || op == marrow.OP_UI_SET_TAB_PING_TEXT || op == marrow.OP_UI_SET_CROSSHAIR_OFFSET || op == marrow.OP_UI_SHOW_TOAST || op == marrow.OP_UI_DEBUG_HIDE_LINES || op == marrow.OP_UI_OPEN_CHAT || op == marrow.OP_UI_CAPTURE_MOUSE || op == marrow.OP_UI_SET_SCREEN_OFFSET || op == marrow.OP_UI_SET_SCREEN_BACKDROP || op == marrow.OP_UI_SET_DEATH_SCREEN || op == marrow.OP_UI_SET_HOTBAR_SELECTION_OFFSET || op == marrow.OP_UI_SET_HEART_BLINK || op == marrow.OP_UI_CLIPBOARD_SET_SCREENSHOT || op == marrow.OP_UI_CHAT_HISTORY || op == marrow.OP_UI_CHAT_HISTORY_ADD || op == marrow.OP_UI_SET_CHAT_HISTORY_LIMIT || op == marrow.OP_UI_SET_CHAT_KEEP || op == marrow.OP_UI_SET_CHAT_LINE_STYLE || op == marrow.OP_UI_CHAT_LINE_DECORATE || op == marrow.OP_UI_CHAT_LINE_HIDE || op == marrow.OP_UI_SET_TOAST_SUPPRESS || op == marrow.OP_UI_SCREEN_BUTTON_HIDE || op == marrow.OP_UI_SET_CREATE_WORLD_SEED || op == marrow.OP_INPUT_WRITE_MOVEMENT_SET_HELD || op == marrow.OP_INPUT_WRITE_USE_BLOCK || op == marrow.OP_INPUT_WRITE_KEEP_BREAK_PROGRESS || op == marrow.OP_INPUT_WRITE_DIG_BLOCK || op == marrow.OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE || op == marrow.OP_INPUT_WRITE_EDITOR_INSERT || op == marrow.OP_AUDIO_SET_MUSIC_DELAY || op == marrow.OP_AUDIO_MUSIC_HOLD {
                     // Strictly denied for unregistered slots even outside remote_session.
                     RtC.mrt_slot_caps_set(slot, grant_mask, BMOD_SLOT_FLAG_ACTIVE)
                     assert mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32) == abi_vtable.SVC_ERR_DENIED
@@ -737,7 +737,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 1053u32
+        assert total_ops == 1054u32
+        assert marrow.op_count_for_service(abi_vtable.SVC_INPUT_WRITE) == 23u32
         let adm_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_ADMIN)
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_START) == adm_bit
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_STATUS) == adm_bit
@@ -818,7 +819,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_INPUT_WRITE, marrow.OP_INPUT_WRITE_KEEP_BREAK_PROGRESS) == abi_vtable.SVC_BIT_INPUT_WRITE
         assert required_cap_for_op(abi_vtable.SVC_INPUT_WRITE, marrow.OP_INPUT_WRITE_BLOCK_SCENE_COLLIDE) == abi_vtable.SVC_BIT_INPUT_WRITE
         assert required_cap_for_op(abi_vtable.SVC_INPUT_WRITE, marrow.OP_INPUT_WRITE_EDITOR_INSERT) == abi_vtable.SVC_BIT_INPUT_WRITE
-        assert required_cap_for_op(abi_vtable.SVC_INPUT_WRITE, 0x0B17u32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_INPUT_WRITE, marrow.OP_INPUT_WRITE_DIG_BLOCK) == abi_vtable.SVC_BIT_INPUT_WRITE
+        assert required_cap_for_op(abi_vtable.SVC_INPUT_WRITE, 0x0B18u32) == 0u64
 
         // Contiguous Input opcodes through OP_INPUT_GAMEPAD_STATE (0x011D) and bounds check at 0x011E.
         let in_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_INPUT)
@@ -18642,12 +18644,13 @@ test "issue_351_block_acks_reset_on_world_load_disconnect_and_shutdown" {
         assert test_set_cfg(0u64, "world_dir", "") == 0i32
         assert (provide { RuntimeWorldRead(bh) } { marrow.WorldRead.block_acks() }) == (0u32, 0u32)
 
-        // rt_shutdown resets both mirrored and sim block_acks to (0, 0).
+        // rt_shutdown resets both mirrored and sim block_acks to (0, 0) and reopens the dig_block tick gate.
         {
             let b3: HostBridge = rt_slot_take<HostBridge>(bh)
             assert rt_world_meta_apply_record(mut b3.world_meta, rec)
             b3.sim.block_acks_sent = 99u32
             b3.sim.block_acks_confirmed = 77u32
+            b3.sim.client_media.dig_block_used_this_tick = true
             rt_slot_put<HostBridge>(bh, move b3)
         }
         rt_shutdown()
@@ -18656,6 +18659,7 @@ test "issue_351_block_acks_reset_on_world_load_disconnect_and_shutdown" {
             let b4: HostBridge = rt_slot_take<HostBridge>(bh_after)
             assert rt_world_meta_block_acks(b4.world_meta) == (0u32, 0u32)
             assert b4.sim.block_acks_sent == 0u32 && b4.sim.block_acks_confirmed == 0u32
+            assert !b4.sim.client_media.dig_block_used_this_tick
             rt_slot_put<HostBridge>(bh_after, move b4)
         }
     }
