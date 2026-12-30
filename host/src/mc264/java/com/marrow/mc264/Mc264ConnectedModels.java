@@ -8,6 +8,7 @@ import com.marrow.hostcore.LayeredModelCodec;
 import com.marrow.hostcore.LayeredModelCodec.CtmMode;
 import com.marrow.hostcore.LayeredModelCodec.CtmNaming;
 import com.marrow.hostcore.MimicCodec;
+import com.mojang.blaze3d.vertex.QuadInstance;
 import java.io.IOException;
 import java.io.Reader;
 import java.util.ArrayList;
@@ -44,6 +45,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BooleanProperty;
+import net.minecraft.util.LightCoordsUtil;
+import org.joml.Vector3f;
 import org.joml.Vector3fc;
 
 /**
@@ -77,9 +80,12 @@ public final class Mc264ConnectedModels {
     private static volatile Map<Block, BlockCtmSpec> rulesByBlock = Collections.emptyMap();
     private static volatile TextureAtlas cachedBlockAtlas;
     private static final ConcurrentHashMap<QuadRemapKey, BakedQuad> QUAD_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<QuadRemapKey, QuarterSplit> QUARTER_CACHE = new ConcurrentHashMap<>();
     private static final Set<Identifier> WARNED_MISSING = ConcurrentHashMap.newKeySet();
     private static final ThreadLocal<BlockPos.MutableBlockPos> SCRATCH_POS =
         ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
+    private static final ThreadLocal<QuadInstance> SCRATCH_QI =
+        ThreadLocal.withInitial(QuadInstance::new);
 
     /** Neighbor-matching predicate kind. */
     public enum PredicateKind {
@@ -139,6 +145,7 @@ public final class Mc264ConnectedModels {
         final CtmMode mode;
         final CtmNaming naming;
         final String prefix; // null -> "<srcSprite>/"
+        final Identifier sheet; // QUARTERS mode: null -> "<srcSprite>_ctm"
         final ConnectMatcher connect;
         final PredicateKind predicate;
         final int facesMask;
@@ -146,6 +153,7 @@ public final class Mc264ConnectedModels {
         final Map<String, Identifier> explicitSprites;
         final Identifier[] spriteIdByMask = new Identifier[256];
         final TextureAtlasSprite[] resolvedByMask = new TextureAtlasSprite[256];
+        volatile TextureAtlasSprite resolvedSheet;
         volatile TextureAtlas resolvedForAtlas;
 
         SpriteRule(
@@ -153,6 +161,7 @@ public final class Mc264ConnectedModels {
             CtmMode mode,
             CtmNaming naming,
             String prefix,
+            Identifier sheet,
             ConnectMatcher connect,
             PredicateKind predicate,
             int facesMask,
@@ -163,11 +172,54 @@ public final class Mc264ConnectedModels {
             this.mode = mode;
             this.naming = naming;
             this.prefix = prefix;
+            this.sheet = sheet;
             this.connect = connect;
             this.predicate = predicate;
             this.facesMask = facesMask;
             this.checkOcclusion = checkOcclusion;
             this.explicitSprites = explicitSprites;
+        }
+
+        Identifier sheetSpriteId(Identifier srcSprite) {
+            if (this.sheet != null) return this.sheet;
+            return srcSprite != null ? Identifier.tryParse(srcSprite.toString() + "_ctm") : null;
+        }
+
+        TextureAtlasSprite resolveSheet(TextureAtlas atlas, Identifier srcSprite) {
+            boolean cacheable = this.sheet != null || this.matchSprite != null;
+            if (cacheable) {
+                if (this.resolvedForAtlas != atlas) {
+                    synchronized (this) {
+                        if (this.resolvedForAtlas != atlas) {
+                            java.util.Arrays.fill(this.resolvedByMask, null);
+                            java.util.Arrays.fill(this.spriteIdByMask, null);
+                            this.resolvedSheet = null;
+                            this.resolvedForAtlas = atlas;
+                        }
+                    }
+                }
+                TextureAtlasSprite hit = this.resolvedSheet;
+                if (hit != null) {
+                    return hit == atlas.missingSprite() ? null : hit;
+                }
+            }
+            Identifier sheetId = sheetSpriteId(srcSprite);
+            if (sheetId == null) return null;
+            TextureAtlasSprite sp = atlas.getSprite(sheetId);
+            if (sp == null || sp == atlas.missingSprite()) {
+                warnMissingOnce(sheetId);
+                if (cacheable) this.resolvedSheet = atlas.missingSprite();
+                return null;
+            }
+            int w = sp.contents() != null ? sp.contents().width() : 0;
+            int h = sp.contents() != null ? sp.contents().height() : 0;
+            if (!LayeredModelCodec.isValidQuarterSheetSize(w, h)) {
+                warnInvalidSheetOnce(sheetId, w, h);
+                if (cacheable) this.resolvedSheet = atlas.missingSprite();
+                return null;
+            }
+            if (cacheable) this.resolvedSheet = sp;
+            return sp;
         }
 
         Identifier targetSpriteId(Identifier srcSprite, int canonMask) {
@@ -245,12 +297,14 @@ public final class Mc264ConnectedModels {
     private static final class QuadRemapKey {
         private final BakedQuad src;
         private final TextureAtlasSprite dst;
+        private final int variant;
         private final int hash;
 
-        QuadRemapKey(BakedQuad src, TextureAtlasSprite dst) {
+        QuadRemapKey(BakedQuad src, TextureAtlasSprite dst, int variant) {
             this.src = src;
             this.dst = dst;
-            this.hash = System.identityHashCode(src) * 31 + System.identityHashCode(dst);
+            this.variant = variant;
+            this.hash = (System.identityHashCode(src) * 31 + System.identityHashCode(dst)) * 31 + variant;
         }
 
         @Override
@@ -262,7 +316,7 @@ public final class Mc264ConnectedModels {
         public boolean equals(Object o) {
             if (this == o) return true;
             if (!(o instanceof QuadRemapKey other)) return false;
-            return this.src == other.src && this.dst == other.dst;
+            return this.src == other.src && this.dst == other.dst && this.variant == other.variant;
         }
     }
 
@@ -290,6 +344,7 @@ public final class Mc264ConnectedModels {
     /** Clears caches and reloads all {@code assets/<ns>/marrow_ctm/*.json} definitions. */
     public static void onModelsReloaded() {
         QUAD_CACHE.clear();
+        QUARTER_CACHE.clear();
         WARNED_MISSING.clear();
         cachedBlockAtlas = null;
         Minecraft mc = Minecraft.getInstance();
@@ -305,6 +360,7 @@ public final class Mc264ConnectedModels {
     /** Refreshes the cached {@code blocks} atlas pointer after all reload listeners complete. */
     public static void onResourceLoadFinished(Minecraft mc) {
         QUAD_CACHE.clear();
+        QUARTER_CACHE.clear();
         if (mc != null) {
             refreshAtlas(mc);
         }
@@ -313,6 +369,7 @@ public final class Mc264ConnectedModels {
     /** Clears all loaded rules and cached quads on client registry reset or shutdown. */
     public static void reset() {
         QUAD_CACHE.clear();
+        QUARTER_CACHE.clear();
         WARNED_MISSING.clear();
         cachedBlockAtlas = null;
         rulesByBlock = Collections.emptyMap();
@@ -384,7 +441,7 @@ public final class Mc264ConnectedModels {
                     for (SpriteRule r : parsed.rules()) {
                         if (list.size() >= MAX_RULES_PER_BLOCK) break;
                         list.add(new SpriteRule(
-                            r.matchSprite, r.mode, r.naming, r.prefix,
+                            r.matchSprite, r.mode, r.naming, r.prefix, r.sheet,
                             r.connect.resolveBlocks(), r.predicate,
                             r.facesMask, r.checkOcclusion, r.explicitSprites
                         ));
@@ -480,7 +537,7 @@ public final class Mc264ConnectedModels {
                     }
                     String pfx = matchSprite != null ? (matchSprite.toString() + "/") : null;
                     rules.add(new SpriteRule(
-                        matchSprite, mode, defaultNaming, pfx,
+                        matchSprite, mode, defaultNaming, pfx, null,
                         defaultConnect, defaultPred, defaultFaces, defaultOcc, defaultExplicit
                     ));
                 } else if (val.isJsonObject()) {
@@ -547,9 +604,21 @@ public final class Mc264ConnectedModels {
         } else if (matchSprite != null) {
             prefix = matchSprite.toString() + "/";
         }
+        Identifier sheet = null;
+        if (obj.has("sheet") && !obj.get("sheet").isJsonNull()) {
+            JsonElement se = obj.get("sheet");
+            if (!se.isJsonPrimitive() || !se.getAsJsonPrimitive().isString()) {
+                throw new IllegalArgumentException("Invalid CTM sheet: " + se);
+            }
+            String rawSheet = se.getAsString().trim();
+            sheet = rawSheet.isEmpty() ? null : Identifier.tryParse(rawSheet);
+            if (sheet == null) {
+                throw new IllegalArgumentException("Invalid CTM sheet: " + rawSheet);
+            }
+        }
         Map<String, Identifier> explicit = obj.has("sprites")
             ? parseExplicitSprites(obj.get("sprites")) : defExplicit;
-        return new SpriteRule(matchSprite, mode, naming, prefix, connect, pred, faces, occ, explicit);
+        return new SpriteRule(matchSprite, mode, naming, prefix, sheet, connect, pred, faces, occ, explicit);
     }
 
     private static ConnectMatcher parseConnect(JsonElement el, ConnectMatcher fallback) {
@@ -636,37 +705,63 @@ public final class Mc264ConnectedModels {
         final int px = pos.getX();
         final int py = pos.getY();
         final int pz = pos.getZ();
-        return (qx, qy, qz, quad, qi) -> {
-            BakedQuad mapped = remapQuadIfConnected(spec, atlas, getter, px, py, pz, state, quad);
-            out.put(qx, qy, qz, mapped, qi);
-        };
+        return (qx, qy, qz, quad, qi) ->
+            emitQuadIfConnected(out, qx, qy, qz, spec, atlas, getter, px, py, pz, state, quad, qi);
     }
 
-    private static BakedQuad remapQuadIfConnected(
+    private static void emitQuadIfConnected(
+        BlockQuadOutput out,
+        float qx, float qy, float qz,
         BlockCtmSpec spec,
         TextureAtlas atlas,
         BlockAndTintGetter getter,
         int px, int py, int pz,
         BlockState state,
-        BakedQuad quad
+        BakedQuad quad,
+        QuadInstance qi
     ) {
         Direction face = quad.direction();
-        if (face == null) return quad;
+        if (face == null) { out.put(qx, qy, qz, quad, qi); return; }
         BakedQuad.MaterialInfo smi = quad.materialInfo();
         TextureAtlasSprite srcSp = smi.sprite();
-        if (srcSp == null || srcSp.contents() == null) return quad;
+        if (srcSp == null || srcSp.contents() == null) { out.put(qx, qy, qz, quad, qi); return; }
         Identifier srcName = srcSp.contents().name();
         SpriteRule rule = spec.find(srcName, face);
-        if (rule == null) return quad;
+        if (rule == null) { out.put(qx, qy, qz, quad, qi); return; }
 
         BlockPos.MutableBlockPos scratch = SCRATCH_POS.get();
         int axes = detectUvAxes(quad, face);
         int rawMask = computeFaceMask(rule, getter, px, py, pz, state, face, quad, axes, scratch);
         int oriented = LayeredModelCodec.remapCtmMaskForUvAxes(rawMask, axes & 3, (axes >>> 2) & 3);
         int canon = LayeredModelCodec.canonicalizeCtmMask(rule.mode, oriented);
+        if (rule.mode == CtmMode.QUARTERS) {
+            if (canon == 0) { out.put(qx, qy, qz, quad, qi); return; }
+            TextureAtlasSprite sheetSp = rule.resolveSheet(atlas, srcName);
+            if (sheetSp == null || !sheetSp.atlasLocation().equals(srcSp.atlasLocation())) {
+                out.put(qx, qy, qz, quad, qi);
+                return;
+            }
+            int packed = LayeredModelCodec.ctmQuarterTilesPacked(canon);
+            int uniform = LayeredModelCodec.ctmUniformQuarterTile(packed);
+            if (uniform == LayeredModelCodec.QUARTER_TILE_BASE) {
+                out.put(qx, qy, qz, quad, qi);
+                return;
+            }
+            if (uniform > 0) {
+                out.put(qx, qy, qz, getOrRemapQuadTile(quad, srcSp, sheetSp, uniform), qi);
+                return;
+            }
+            QuarterSplit split = getOrSplitQuarterQuad(quad, srcSp, sheetSp, packed);
+            if (split == null) {
+                out.put(qx, qy, qz, quad, qi);
+                return;
+            }
+            emitSplitQuads(out, qx, qy, qz, split, qi);
+            return;
+        }
         TextureAtlasSprite dstSp = rule.resolveSprite(atlas, srcName, canon);
-        if (dstSp == null || dstSp == srcSp) return quad;
-        return getOrRemapQuad(quad, srcSp, dstSp);
+        if (dstSp == null || dstSp == srcSp) { out.put(qx, qy, qz, quad, qi); return; }
+        out.put(qx, qy, qz, getOrRemapQuad(quad, srcSp, dstSp), qi);
     }
 
     private static int computeFaceMask(
@@ -680,7 +775,7 @@ public final class Mc264ConnectedModels {
         BlockPos.MutableBlockPos scratch
     ) {
         FaceBasis basis = FACE_BASIS[face.ordinal()];
-        boolean needDiag = rule.mode == CtmMode.FULL;
+        boolean needDiag = rule.mode == CtmMode.FULL || rule.mode == CtmMode.QUARTERS;
         boolean needVert = rule.mode != CtmMode.HORIZONTAL;
         boolean needHoriz = rule.mode != CtmMode.VERTICAL;
         // For rotated quads (e.g. UP/DOWN rotated 90 deg), compute all 4 cardinals when UV axes swap.
@@ -824,20 +919,21 @@ public final class Mc264ConnectedModels {
         return dd >= 0.0f ? 2 : 3;
     }
 
-    private static BakedQuad getOrRemapQuad(BakedQuad src, TextureAtlasSprite srcSp, TextureAtlasSprite dstSp) {
-        QuadRemapKey key = new QuadRemapKey(src, dstSp);
-        BakedQuad hit = QUAD_CACHE.get(key);
-        if (hit != null) return hit;
-        if (!dstSp.atlasLocation().equals(srcSp.atlasLocation())) return src;
+    private static final float SPLIT_EPS = 1.0e-4f;
 
-        float su0 = srcSp.getU0(), su1 = srcSp.getU1(), sv0 = srcSp.getV0(), sv1 = srcSp.getV1();
-        float du0 = dstSp.getU0(), du1 = dstSp.getU1(), dv0 = dstSp.getV0(), dv1 = dstSp.getV1();
-        long uv0 = remapUv(src.packedUV0(), su0, su1, sv0, sv1, du0, du1, dv0, dv1);
-        long uv1 = remapUv(src.packedUV1(), su0, su1, sv0, sv1, du0, du1, dv0, dv1);
-        long uv2 = remapUv(src.packedUV2(), su0, su1, sv0, sv1, du0, du1, dv0, dv1);
-        long uv3 = remapUv(src.packedUV3(), su0, su1, sv0, sv1, du0, du1, dv0, dv1);
+    /** Cached 1-, 2-, or 4-quad split of a single {@link BakedQuad} in {@link CtmMode#QUARTERS}. */
+    static final class QuarterSplit {
+        final BakedQuad[] quads;
+        /** Packed {@code (s0, s1, t0, t1)} bilinear bounds per entry in {@link #quads}. */
+        final float[] st;
 
-        BakedQuad.MaterialInfo smi = src.materialInfo();
+        QuarterSplit(BakedQuad[] quads, float[] st) {
+            this.quads = quads;
+            this.st = st;
+        }
+    }
+
+    private static BakedQuad.MaterialInfo buildRemappedMaterial(BakedQuad.MaterialInfo smi, TextureAtlasSprite dstSp) {
         ChunkSectionLayer layer = smi.layer();
         ChunkSectionLayer dstLayer = ChunkSectionLayer.byTransparency(dstSp.transparency());
         if (dstLayer == ChunkSectionLayer.TRANSLUCENT) {
@@ -845,20 +941,278 @@ public final class Mc264ConnectedModels {
         } else if (dstLayer == ChunkSectionLayer.CUTOUT && layer == ChunkSectionLayer.SOLID) {
             layer = ChunkSectionLayer.CUTOUT;
         }
-        BakedQuad.MaterialInfo newMi = new BakedQuad.MaterialInfo(
+        return new BakedQuad.MaterialInfo(
             dstSp, layer,
             smi.itemRenderType(), smi.itemGlintRenderType(), smi.itemGlintSpecialRenderType(),
             smi.tintIndex(), smi.shadeDirectionOverride(), smi.lightEmission()
         );
-        BakedQuad remapped = new BakedQuad(
-            src.position0(), src.position1(), src.position2(), src.position3(),
-            uv0, uv1, uv2, uv3, src.direction(), newMi
+    }
+
+    private static BakedQuad getOrRemapQuad(BakedQuad src, TextureAtlasSprite srcSp, TextureAtlasSprite dstSp) {
+        return getOrRemapQuadTile(src, srcSp, dstSp, 0);
+    }
+
+    private static BakedQuad getOrRemapQuadTile(
+        BakedQuad src, TextureAtlasSprite srcSp, TextureAtlasSprite dstSp, int tile
+    ) {
+        QuadRemapKey key = new QuadRemapKey(src, dstSp, tile);
+        BakedQuad hit = QUAD_CACHE.get(key);
+        if (hit != null) return hit;
+        if (!dstSp.atlasLocation().equals(srcSp.atlasLocation())) return src;
+
+        float du0 = dstSp.getU0(), du1 = dstSp.getU1(), dv0 = dstSp.getV0(), dv1 = dstSp.getV1();
+        if (tile > 0) {
+            float duMid = 0.5f * (du0 + du1);
+            float dvMid = 0.5f * (dv0 + dv1);
+            if (LayeredModelCodec.ctmQuarterSheetCol(tile) == 0) du1 = duMid; else du0 = duMid;
+            if (LayeredModelCodec.ctmQuarterSheetRow(tile) == 0) dv1 = dvMid; else dv0 = dvMid;
+        }
+        BakedQuad.MaterialInfo newMi = buildRemappedMaterial(src.materialInfo(), dstSp);
+        BakedQuad remapped = remapQuadToBounds(
+            src, srcSp.getU0(), srcSp.getU1(), srcSp.getV0(), srcSp.getV1(),
+            du0, du1, dv0, dv1, newMi
         );
         if (QUAD_CACHE.size() >= MAX_QUAD_CACHE) {
             QUAD_CACHE.clear();
         }
         QUAD_CACHE.put(key, remapped);
         return remapped;
+    }
+
+    static BakedQuad remapQuadToBounds(
+        BakedQuad src,
+        float su0, float su1, float sv0, float sv1,
+        float du0, float du1, float dv0, float dv1,
+        BakedQuad.MaterialInfo dstMi
+    ) {
+        long uv0 = remapUv(src.packedUV0(), su0, su1, sv0, sv1, du0, du1, dv0, dv1);
+        long uv1 = remapUv(src.packedUV1(), su0, su1, sv0, sv1, du0, du1, dv0, dv1);
+        long uv2 = remapUv(src.packedUV2(), su0, su1, sv0, sv1, du0, du1, dv0, dv1);
+        long uv3 = remapUv(src.packedUV3(), su0, su1, sv0, sv1, du0, du1, dv0, dv1);
+        return new BakedQuad(
+            src.position0(), src.position1(), src.position2(), src.position3(),
+            uv0, uv1, uv2, uv3, src.direction(), dstMi
+        );
+    }
+
+    private static QuarterSplit getOrSplitQuarterQuad(
+        BakedQuad src, TextureAtlasSprite srcSp, TextureAtlasSprite sheetSp, int packedTiles
+    ) {
+        QuadRemapKey key = new QuadRemapKey(src, sheetSp, packedTiles);
+        QuarterSplit hit = QUARTER_CACHE.get(key);
+        if (hit != null) return hit;
+        BakedQuad.MaterialInfo sheetMi = buildRemappedMaterial(src.materialInfo(), sheetSp);
+        QuarterSplit built = buildQuarterSplit(
+            src,
+            srcSp.getU0(), srcSp.getU1(), srcSp.getV0(), srcSp.getV1(),
+            sheetSp.getU0(), sheetSp.getU1(), sheetSp.getV0(), sheetSp.getV1(),
+            sheetMi, packedTiles
+        );
+        if (built == null) return null;
+        if (QUARTER_CACHE.size() >= MAX_QUAD_CACHE) {
+            QUARTER_CACHE.clear();
+        }
+        QUARTER_CACHE.put(key, built);
+        return built;
+    }
+
+    /**
+     * Splits {@code src} along its normalized sprite-UV midlines ({@code nu = 0.5}, {@code nv = 0.5})
+     * and maps each resulting sub-quad to the matching quarter of the tile chosen in
+     * {@code packedTiles}. Preserves vertex winding for all faces, UV rotations, and UV mirrors,
+     * and emits only 1 or 2 sub-quads for partial-face quads (such as slabs or pane arms) that do
+     * not cross both midlines. Returns {@code null} for degenerate source sprite UV bounds.
+     */
+    static QuarterSplit buildQuarterSplit(
+        BakedQuad src,
+        float su0, float su1, float sv0, float sv1,
+        float du0, float du1, float dv0, float dv1,
+        BakedQuad.MaterialInfo sheetMi,
+        int packedTiles
+    ) {
+        float suSpan = su1 - su0;
+        float svSpan = sv1 - sv0;
+        if (!(Math.abs(suSpan) > 1.0e-7f) || !(Math.abs(svSpan) > 1.0e-7f)) {
+            return null;
+        }
+        float nu0 = normUv(UVPair.unpackU(src.packedUV0()), su0, suSpan);
+        float nv0 = normUv(UVPair.unpackV(src.packedUV0()), sv0, svSpan);
+        float nu1 = normUv(UVPair.unpackU(src.packedUV1()), su0, suSpan);
+        float nv1 = normUv(UVPair.unpackV(src.packedUV1()), sv0, svSpan);
+        float nu2 = normUv(UVPair.unpackU(src.packedUV2()), su0, suSpan);
+        float nv2 = normUv(UVPair.unpackV(src.packedUV2()), sv0, svSpan);
+        float nu3 = normUv(UVPair.unpackU(src.packedUV3()), su0, suSpan);
+        float nv3 = normUv(UVPair.unpackV(src.packedUV3()), sv0, svSpan);
+
+        // Quad parameterization: v(0,0)=v0, v(0,1)=v1 (+t), v(1,1)=v2, v(1,0)=v3 (+s).
+        float duS = nu3 - nu0;
+        float dvS = nv3 - nv0;
+        float sSplit;
+        float tSplit;
+        if (Math.abs(duS) >= Math.abs(dvS)) {
+            sSplit = splitAtHalf(nu0, nu3);
+            tSplit = splitAtHalf(nv0, nv1);
+        } else {
+            sSplit = splitAtHalf(nv0, nv3);
+            tSplit = splitAtHalf(nu0, nu1);
+        }
+
+        int sCount = sSplit > 0.0f ? 2 : 1;
+        int tCount = tSplit > 0.0f ? 2 : 1;
+        int total = sCount * tCount;
+        BakedQuad[] quads = new BakedQuad[total];
+        float[] st = new float[total * 4];
+
+        Vector3fc p0 = src.position0(), p1 = src.position1(), p2 = src.position2(), p3 = src.position3();
+        float duMid = 0.5f * (du0 + du1);
+        float dvMid = 0.5f * (dv0 + dv1);
+        BakedQuad.MaterialInfo baseMi = src.materialInfo();
+        Direction dir = src.direction();
+
+        int idx = 0;
+        for (int si = 0; si < sCount; si++) {
+            float s0 = si == 0 ? 0.0f : sSplit;
+            float s1 = (sCount == 2 && si == 0) ? sSplit : 1.0f;
+            float sm = 0.5f * (s0 + s1);
+            for (int ti = 0; ti < tCount; ti++) {
+                float t0 = ti == 0 ? 0.0f : tSplit;
+                float t1 = (tCount == 2 && ti == 0) ? tSplit : 1.0f;
+                float tm = 0.5f * (t0 + t1);
+
+                float midNu = bilerp(nu0, nu1, nu2, nu3, sm, tm);
+                float midNv = bilerp(nv0, nv1, nv2, nv3, sm, tm);
+                int corner = (midNu >= 0.5f ? 1 : 0) | (midNv >= 0.5f ? 2 : 0);
+                int tile = (packedTiles >>> (corner * 3)) & 7;
+
+                float tu0, tu1, tv0, tv1;
+                BakedQuad.MaterialInfo mi;
+                if (tile == LayeredModelCodec.QUARTER_TILE_BASE) {
+                    tu0 = su0;
+                    tu1 = su1;
+                    tv0 = sv0;
+                    tv1 = sv1;
+                    mi = baseMi;
+                } else {
+                    int col = LayeredModelCodec.ctmQuarterSheetCol(tile);
+                    int row = LayeredModelCodec.ctmQuarterSheetRow(tile);
+                    tu0 = col == 0 ? du0 : duMid;
+                    tu1 = col == 0 ? duMid : du1;
+                    tv0 = row == 0 ? dv0 : dvMid;
+                    tv1 = row == 0 ? dvMid : dv1;
+                    mi = sheetMi;
+                }
+
+                Vector3fc q0 = bilerpPos(p0, p1, p2, p3, s0, t0);
+                Vector3fc q1 = bilerpPos(p0, p1, p2, p3, s0, t1);
+                Vector3fc q2 = bilerpPos(p0, p1, p2, p3, s1, t1);
+                Vector3fc q3 = bilerpPos(p0, p1, p2, p3, s1, t0);
+                long uv0 = packTileUv(nu0, nu1, nu2, nu3, nv0, nv1, nv2, nv3, s0, t0, tu0, tu1, tv0, tv1);
+                long uv1 = packTileUv(nu0, nu1, nu2, nu3, nv0, nv1, nv2, nv3, s0, t1, tu0, tu1, tv0, tv1);
+                long uv2 = packTileUv(nu0, nu1, nu2, nu3, nv0, nv1, nv2, nv3, s1, t1, tu0, tu1, tv0, tv1);
+                long uv3 = packTileUv(nu0, nu1, nu2, nu3, nv0, nv1, nv2, nv3, s1, t0, tu0, tu1, tv0, tv1);
+                quads[idx] = new BakedQuad(q0, q1, q2, q3, uv0, uv1, uv2, uv3, dir, mi);
+                int off = idx * 4;
+                st[off] = s0;
+                st[off + 1] = s1;
+                st[off + 2] = t0;
+                st[off + 3] = t1;
+                idx++;
+            }
+        }
+        return new QuarterSplit(quads, st);
+    }
+
+    static void emitSplitQuads(
+        BlockQuadOutput out, float qx, float qy, float qz, QuarterSplit split, QuadInstance qi
+    ) {
+        BakedQuad[] quads = split.quads;
+        if (quads.length == 1) {
+            out.put(qx, qy, qz, quads[0], qi);
+            return;
+        }
+        final int color = qi.getColor();
+        final int overlay = qi.overlayCoords();
+        final int b0 = qi.getBrightness(0) & 0xFFFF;
+        final int b1 = qi.getBrightness(1) & 0xFFFF;
+        final int b2 = qi.getBrightness(2) & 0xFFFF;
+        final int b3 = qi.getBrightness(3) & 0xFFFF;
+        final int l0 = qi.getLightCoords(0);
+        final int l1 = qi.getLightCoords(1);
+        final int l2 = qi.getLightCoords(2);
+        final int l3 = qi.getLightCoords(3);
+        final boolean flat = b0 == b1 && b0 == b2 && b0 == b3 && l0 == l1 && l0 == l2 && l0 == l3;
+        QuadInstance sub = SCRATCH_QI.get();
+        float[] st = split.st;
+        for (int i = 0; i < quads.length; i++) {
+            // Reset color and overlay before every put: downstream tint wrappers mutate qi.setColor.
+            sub.setColor(color);
+            sub.setOverlayCoords(overlay);
+            if (flat) {
+                sub.setBrightness((short) b0);
+                sub.setLightCoords(l0);
+            } else {
+                int off = i * 4;
+                float s0 = st[off], s1 = st[off + 1], t0 = st[off + 2], t1 = st[off + 3];
+                setInterpVertex(sub, 0, b0, b1, b2, b3, l0, l1, l2, l3, s0, t0);
+                setInterpVertex(sub, 1, b0, b1, b2, b3, l0, l1, l2, l3, s0, t1);
+                setInterpVertex(sub, 2, b0, b1, b2, b3, l0, l1, l2, l3, s1, t1);
+                setInterpVertex(sub, 3, b0, b1, b2, b3, l0, l1, l2, l3, s1, t0);
+            }
+            out.put(qx, qy, qz, quads[i], sub);
+        }
+    }
+
+    private static void setInterpVertex(
+        QuadInstance dst, int vi,
+        int b0, int b1, int b2, int b3,
+        int l0, int l1, int l2, int l3,
+        float s, float t
+    ) {
+        float w0 = (1.0f - s) * (1.0f - t);
+        float w1 = (1.0f - s) * t;
+        float w2 = s * t;
+        float w3 = s * (1.0f - t);
+        int b = Math.clamp(Math.round(b0 * w0 + b1 * w1 + b2 * w2 + b3 * w3), 0, 255);
+        dst.setBrightness(vi, (short) b);
+        dst.setLightCoords(vi, LightCoordsUtil.smoothWeightedBlend(l0, l1, l2, l3, w0, w1, w2, w3));
+    }
+
+    private static float normUv(float uv, float src0, float span) {
+        float t = (uv - src0) / span;
+        if (t < 0.0f) return 0.0f;
+        return Math.min(t, 1.0f);
+    }
+
+    private static float splitAtHalf(float a, float b) {
+        float d = b - a;
+        if (Math.abs(d) < SPLIT_EPS) return -1.0f;
+        float p = (0.5f - a) / d;
+        return (p > SPLIT_EPS && p < 1.0f - SPLIT_EPS) ? p : -1.0f;
+    }
+
+    private static float bilerp(float a0, float a1, float a2, float a3, float s, float t) {
+        float left = a0 + (a1 - a0) * t;
+        float right = a3 + (a2 - a3) * t;
+        return left + (right - left) * s;
+    }
+
+    private static Vector3fc bilerpPos(Vector3fc p0, Vector3fc p1, Vector3fc p2, Vector3fc p3, float s, float t) {
+        return new Vector3f(
+            bilerp(p0.x(), p1.x(), p2.x(), p3.x(), s, t),
+            bilerp(p0.y(), p1.y(), p2.y(), p3.y(), s, t),
+            bilerp(p0.z(), p1.z(), p2.z(), p3.z(), s, t)
+        );
+    }
+
+    private static long packTileUv(
+        float nu0, float nu1, float nu2, float nu3,
+        float nv0, float nv1, float nv2, float nv3,
+        float s, float t,
+        float tu0, float tu1, float tv0, float tv1
+    ) {
+        float nu = bilerp(nu0, nu1, nu2, nu3, s, t);
+        float nv = bilerp(nv0, nv1, nv2, nv3, s, t);
+        return UVPair.pack(tu0 + nu * (tu1 - tu0), tv0 + nv * (tv1 - tv0));
     }
 
     private static long remapUv(
@@ -873,6 +1227,13 @@ public final class Mc264ConnectedModels {
     private static void warnMissingOnce(Identifier id) {
         if (WARNED_MISSING.size() < MAX_WARNED_MISSING && WARNED_MISSING.add(id)) {
             System.err.println("[marrow-ctm] missing connected sprite in blocks atlas: " + id);
+        }
+    }
+
+    private static void warnInvalidSheetOnce(Identifier id, int width, int height) {
+        if (WARNED_MISSING.size() < MAX_WARNED_MISSING && WARNED_MISSING.add(id)) {
+            System.err.println("[marrow-ctm] invalid quarters sheet size for " + id + ": " + width + "x" + height
+                + " (expected square frame >= 4x4 divisible by 4; check .mcmeta for animated strips)");
         }
     }
 }

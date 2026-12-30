@@ -37,6 +37,10 @@ public final class Mc264PillarQPr1Test {
         if (!cond) throw new AssertionError("[Mc264PillarQPr1Test] FAIL: " + msg);
     }
 
+    private static boolean near(float a, float b) {
+        return Math.abs(a - b) < 1.0e-5f;
+    }
+
     private static boolean hasRuntimeCp() {
         try {
             Class.forName("io.netty.handler.codec.DecoderException");
@@ -52,6 +56,7 @@ public final class Mc264PillarQPr1Test {
         testItemLayerParsingPure();
         testArmorLayerParsingPure();
         testCtmMasksAnd47Bijection();
+        testCtmQuartersPure();
         testHookRegistration();
         boolean rt = hasRuntimeCp();
         if (rt) {
@@ -457,6 +462,87 @@ public final class Mc264PillarQPr1Test {
         check(rot == (LayeredModelCodec.CTM_R | LayeredModelCodec.CTM_U), "rotate 90");
     }
 
+    private static void testCtmQuartersPure() {
+        check(CtmMode.parse("quarters") == CtmMode.QUARTERS, "parse quarters");
+        check(CtmMode.parse("  QUARTERS ") == CtmMode.QUARTERS, "parse QUARTERS trimmed");
+
+        // Sheet frame size validation (square, >= 4, divisible by 4).
+        check(LayeredModelCodec.isValidQuarterSheetSize(4, 4), "4x4 valid");
+        check(LayeredModelCodec.isValidQuarterSheetSize(16, 16), "16x16 valid");
+        check(LayeredModelCodec.isValidQuarterSheetSize(24, 24), "24x24 valid");
+        check(LayeredModelCodec.isValidQuarterSheetSize(32, 32), "32x32 valid");
+        check(LayeredModelCodec.isValidQuarterSheetSize(64, 64), "64x64 valid");
+        check(!LayeredModelCodec.isValidQuarterSheetSize(0, 0), "0x0 invalid");
+        check(!LayeredModelCodec.isValidQuarterSheetSize(-32, -32), "negative invalid");
+        check(!LayeredModelCodec.isValidQuarterSheetSize(2, 2), "2x2 invalid");
+        check(!LayeredModelCodec.isValidQuarterSheetSize(30, 30), "30x30 invalid");
+        check(!LayeredModelCodec.isValidQuarterSheetSize(32, 256), "32x256 missing mcmeta invalid");
+        check(!LayeredModelCodec.isValidQuarterSheetSize(32, 16), "non-square invalid");
+
+        // Exact 5-row truth table for (vert, horiz, diag).
+        check(LayeredModelCodec.ctmQuarterTile(false, false, false) == LayeredModelCodec.QUARTER_TILE_BASE, "000 -> base");
+        check(LayeredModelCodec.ctmQuarterTile(false, false, true) == LayeredModelCodec.QUARTER_TILE_BASE, "001 -> base");
+        check(LayeredModelCodec.ctmQuarterTile(true, false, false) == LayeredModelCodec.QUARTER_TILE_VERTICAL, "100 -> vert");
+        check(LayeredModelCodec.ctmQuarterTile(true, false, true) == LayeredModelCodec.QUARTER_TILE_VERTICAL, "101 -> vert");
+        check(LayeredModelCodec.ctmQuarterTile(false, true, false) == LayeredModelCodec.QUARTER_TILE_HORIZONTAL, "010 -> horiz");
+        check(LayeredModelCodec.ctmQuarterTile(false, true, true) == LayeredModelCodec.QUARTER_TILE_HORIZONTAL, "011 -> horiz");
+        check(LayeredModelCodec.ctmQuarterTile(true, true, false) == LayeredModelCodec.QUARTER_TILE_INNER_CORNER, "110 -> inner");
+        check(LayeredModelCodec.ctmQuarterTile(true, true, true) == LayeredModelCodec.QUARTER_TILE_EMPTY, "111 -> empty");
+
+        // 2x2 sheet (col, row) positions.
+        check(LayeredModelCodec.ctmQuarterSheetCol(LayeredModelCodec.QUARTER_TILE_EMPTY) == 0
+            && LayeredModelCodec.ctmQuarterSheetRow(LayeredModelCodec.QUARTER_TILE_EMPTY) == 0, "empty = top-left");
+        check(LayeredModelCodec.ctmQuarterSheetCol(LayeredModelCodec.QUARTER_TILE_VERTICAL) == 1
+            && LayeredModelCodec.ctmQuarterSheetRow(LayeredModelCodec.QUARTER_TILE_VERTICAL) == 0, "vert = top-right");
+        check(LayeredModelCodec.ctmQuarterSheetCol(LayeredModelCodec.QUARTER_TILE_HORIZONTAL) == 0
+            && LayeredModelCodec.ctmQuarterSheetRow(LayeredModelCodec.QUARTER_TILE_HORIZONTAL) == 1, "horiz = bottom-left");
+        check(LayeredModelCodec.ctmQuarterSheetCol(LayeredModelCodec.QUARTER_TILE_INNER_CORNER) == 1
+            && LayeredModelCodec.ctmQuarterSheetRow(LayeredModelCodec.QUARTER_TILE_INNER_CORNER) == 1, "inner = bottom-right");
+
+        // All 256 raw masks: QUARTERS canonicalizes identically to FULL, and packed 4-tuples form
+        // an exact bijection with the 47 canonical states (with exactly 5 uniform single-quad states).
+        Set<Integer> distinctPacked = new HashSet<>();
+        Set<Integer> uniformMasks = new HashSet<>();
+        for (int raw = 0; raw < 256; raw++) {
+            int cf = LayeredModelCodec.canonicalizeCtmMask(CtmMode.FULL, raw);
+            int cq = LayeredModelCodec.canonicalizeCtmMask(CtmMode.QUARTERS, raw);
+            check(cf == cq, "canon matches FULL for raw " + raw);
+            int pr = LayeredModelCodec.ctmQuarterTilesPacked(raw);
+            int pc = LayeredModelCodec.ctmQuarterTilesPacked(cq);
+            check(pr == pc, "packed ignores stray diagonals for raw " + raw);
+            for (int c = 0; c < 4; c++) {
+                check(((pc >>> (c * 3)) & 7) == LayeredModelCodec.ctmQuarterTileForCorner(cq, c),
+                    "corner " + c + " matches packed for " + raw);
+            }
+            distinctPacked.add(pc);
+            if (LayeredModelCodec.ctmUniformQuarterTile(pc) >= 0) {
+                uniformMasks.add(cq);
+            }
+        }
+        check(distinctPacked.size() == 47, "47 distinct quarter 4-tuples (got " + distinctPacked.size() + ")");
+        check(uniformMasks.size() == 5, "5 uniform single-quad masks (got " + uniformMasks.size() + ")");
+        check(LayeredModelCodec.ctmUniformQuarterTile(LayeredModelCodec.ctmQuarterTilesPacked(0))
+            == LayeredModelCodec.QUARTER_TILE_BASE, "mask 0 uniform base");
+        check(LayeredModelCodec.ctmUniformQuarterTile(LayeredModelCodec.ctmQuarterTilesPacked(0xFF))
+            == LayeredModelCodec.QUARTER_TILE_EMPTY, "mask 255 uniform empty");
+        check(LayeredModelCodec.ctmUniformQuarterTile(LayeredModelCodec.ctmQuarterTilesPacked(
+            LayeredModelCodec.CTM_U | LayeredModelCodec.CTM_D))
+            == LayeredModelCodec.QUARTER_TILE_VERTICAL, "UD uniform vertical");
+        check(LayeredModelCodec.ctmUniformQuarterTile(LayeredModelCodec.ctmQuarterTilesPacked(
+            LayeredModelCodec.CTM_L | LayeredModelCodec.CTM_R))
+            == LayeredModelCodec.QUARTER_TILE_HORIZONTAL, "LR uniform horizontal");
+        check(LayeredModelCodec.ctmUniformQuarterTile(LayeredModelCodec.ctmQuarterTilesPacked(
+            LayeredModelCodec.CTM_U | LayeredModelCodec.CTM_D | LayeredModelCodec.CTM_L | LayeredModelCodec.CTM_R))
+            == LayeredModelCodec.QUARTER_TILE_INNER_CORNER, "UDLR uniform inner corner");
+        check("26".equals(LayeredModelCodec.ctmSuffix(CtmMode.QUARTERS, CtmNaming.INDEX, 0xFF)), "quarters suffix index");
+        boolean threw = false;
+        try {
+            LayeredModelCodec.ctmQuarterTileForCorner(0, 4);
+        } catch (IllegalArgumentException expected) {
+            threw = true;
+        }
+        check(threw, "corner 4 throws");
+    }
     private static void testCtmJsonAndUvAxes() {
         JsonObject single = JsonParser.parseString("""
             {
@@ -511,7 +597,171 @@ public final class Mc264PillarQPr1Test {
             new Vector3f(0, 0, 1), new Vector3f(0, 0, 0), new Vector3f(1, 0, 1),
             0f, 0f, 0f, 1f, 1f, 0f, Direction.DOWN);
         check(downAxes == (0 | (2 << 2)), "DOWN canonical UV axes");
-    }
+
+        // Issue #4092: quarters mode JSON parsing, default/explicit sheet, invalid sheet, and quad splitting.
+        JsonObject qExplicit = JsonParser.parseString("""
+            {
+              "blocks": ["mymod:copper_coil"],
+              "textures": {
+                "mymod:block/copper_coil": { "mode": "quarters", "sheet": "mymod:block/custom_ctm" },
+                "mymod:block/iron_coil": "quarters"
+              }
+            }
+            """).getAsJsonObject();
+        var pq = Mc264ConnectedModels.parseJson(Identifier.fromNamespaceAndPath("mymod", "copper_coil"), qExplicit);
+        check(pq != null && pq.rules().size() == 2, "quarters rules parsed");
+        var rq0 = pq.rules().get(0);
+        var rq1 = pq.rules().get(1);
+        check(rq0.mode == CtmMode.QUARTERS && rq1.mode == CtmMode.QUARTERS, "quarters mode set");
+        check(Identifier.fromNamespaceAndPath("mymod", "block/custom_ctm")
+            .equals(rq0.sheetSpriteId(Identifier.fromNamespaceAndPath("mymod", "block/copper_coil"))), "explicit sheet");
+        check(Identifier.fromNamespaceAndPath("mymod", "block/iron_coil_ctm")
+            .equals(rq1.sheetSpriteId(Identifier.fromNamespaceAndPath("mymod", "block/iron_coil"))), "default _ctm sheet");
+
+        for (String badSheet : new String[] { "\"\"", "\"BAD:UPPER\"", "123", "[]" }) {
+            JsonObject bad = JsonParser.parseString("{\"mode\":\"quarters\",\"sheet\":" + badSheet + "}").getAsJsonObject();
+            boolean rejected = false;
+            try {
+                Mc264ConnectedModels.parseJson(Identifier.fromNamespaceAndPath("mymod", "x"), bad);
+            } catch (IllegalArgumentException expected) {
+                rejected = true;
+            }
+            check(rejected, "invalid sheet rejected: " + badSheet);
+        }
+
+        // Split a canonical SOUTH full-face quad with mask = U | L | UL:
+        //   UL -> EMPTY (sheet col 0, row 0), UR -> VERTICAL (col 1, row 0),
+        //   DL -> HORIZONTAL (col 0, row 1), DR -> BASE.
+        // Base sprite atlas [0, 1] x [0, 1]; sheet sprite atlas [0, 2] x [0, 2] (each tile is 1x1, each quarter 0.5x0.5).
+        var baseMi = new net.minecraft.client.resources.model.geometry.BakedQuad.MaterialInfo(
+            null, net.minecraft.client.renderer.chunk.ChunkSectionLayer.SOLID, null, null, null, 0, null, 0);
+        var sheetMi = new net.minecraft.client.resources.model.geometry.BakedQuad.MaterialInfo(
+            null, net.minecraft.client.renderer.chunk.ChunkSectionLayer.CUTOUT, null, null, null, 0, null, 0);
+        var southQuad = new net.minecraft.client.resources.model.geometry.BakedQuad(
+            new Vector3f(0, 1, 1), new Vector3f(0, 0, 1), new Vector3f(1, 0, 1), new Vector3f(1, 1, 1),
+            net.minecraft.client.model.geom.builders.UVPair.pack(0f, 0f),
+            net.minecraft.client.model.geom.builders.UVPair.pack(0f, 1f),
+            net.minecraft.client.model.geom.builders.UVPair.pack(1f, 1f),
+            net.minecraft.client.model.geom.builders.UVPair.pack(1f, 0f),
+            Direction.SOUTH, baseMi);
+        int maskUl = LayeredModelCodec.CTM_U | LayeredModelCodec.CTM_L | LayeredModelCodec.CTM_UL;
+        var split = Mc264ConnectedModels.buildQuarterSplit(
+            southQuad, 0f, 1f, 0f, 1f, 0f, 2f, 0f, 2f, sheetMi, LayeredModelCodec.ctmQuarterTilesPacked(maskUl));
+        check(split != null && split.quads.length == 4, "full face splits into 4");
+        // Order: (s=0,t=0)=UL, (s=0,t=1)=DL, (s=1,t=0)=UR, (s=1,t=1)=DR.
+        check(split.quads[0].materialInfo() == sheetMi
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(split.quads[0].packedUV0()), 0.0f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(split.quads[0].packedUV0()), 0.0f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(split.quads[0].packedUV2()), 0.5f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(split.quads[0].packedUV2()), 0.5f),
+            "UL uses top-left quarter of EMPTY tile (0,0)");
+        check(split.quads[1].materialInfo() == sheetMi
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(split.quads[1].packedUV0()), 0.0f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(split.quads[1].packedUV0()), 1.5f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(split.quads[1].packedUV2()), 0.5f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(split.quads[1].packedUV2()), 2.0f),
+            "DL uses bottom-left quarter of HORIZONTAL tile (0,1)");
+        check(split.quads[2].materialInfo() == sheetMi
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(split.quads[2].packedUV0()), 1.5f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(split.quads[2].packedUV0()), 0.0f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(split.quads[2].packedUV2()), 2.0f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(split.quads[2].packedUV2()), 0.5f),
+            "UR uses top-right quarter of VERTICAL tile (1,0)");
+        check(split.quads[3].materialInfo() == baseMi
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(split.quads[3].packedUV0()), 0.5f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(split.quads[3].packedUV0()), 0.5f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(split.quads[3].packedUV2()), 1.0f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(split.quads[3].packedUV2()), 1.0f),
+            "DR uses bottom-right quarter of BASE sprite");
+        // Verify outward +Z winding preserved on all 4 sub-quads.
+        for (int i = 0; i < 4; i++) {
+            var q = split.quads[i];
+            Vector3f e1 = new Vector3f(q.position1()).sub(q.position0());
+            Vector3f e2 = new Vector3f(q.position3()).sub(q.position0());
+            check(e1.cross(e2).z() > 0.0f, "sub-quad " + i + " preserves +Z winding");
+        }
+
+        // Inner corner (U | L without UL): UL picks bottom-right tile (1,1) -> [1.0, 1.5] x [1.0, 1.5].
+        var splitInner = Mc264ConnectedModels.buildQuarterSplit(
+            southQuad, 0f, 1f, 0f, 1f, 0f, 2f, 0f, 2f, sheetMi,
+            LayeredModelCodec.ctmQuarterTilesPacked(LayeredModelCodec.CTM_U | LayeredModelCodec.CTM_L));
+        check(splitInner != null
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(splitInner.quads[0].packedUV0()), 1.0f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(splitInner.quads[0].packedUV0()), 1.0f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackU(splitInner.quads[0].packedUV2()), 1.5f)
+            && near(net.minecraft.client.model.geom.builders.UVPair.unpackV(splitInner.quads[0].packedUV2()), 1.5f),
+            "UL inner corner uses top-left quarter of INNER_CORNER tile (1,1)");
+
+        // 90-degree rotated UV quad still splits into 4 and preserves winding.
+        var rotQuad = new net.minecraft.client.resources.model.geometry.BakedQuad(
+            new Vector3f(0, 1, 1), new Vector3f(0, 0, 1), new Vector3f(1, 0, 1), new Vector3f(1, 1, 1),
+            net.minecraft.client.model.geom.builders.UVPair.pack(0f, 1f),
+            net.minecraft.client.model.geom.builders.UVPair.pack(1f, 1f),
+            net.minecraft.client.model.geom.builders.UVPair.pack(1f, 0f),
+            net.minecraft.client.model.geom.builders.UVPair.pack(0f, 0f),
+            Direction.SOUTH, baseMi);
+        var splitRot = Mc264ConnectedModels.buildQuarterSplit(
+            rotQuad, 0f, 1f, 0f, 1f, 0f, 2f, 0f, 2f, sheetMi, LayeredModelCodec.ctmQuarterTilesPacked(maskUl));
+        check(splitRot != null && splitRot.quads.length == 4, "rotated UV splits into 4");
+        // (s=0,t=0) has nu in [0,0.5], nv in [0.5,1] -> DL (HORIZONTAL tile, sheetMi).
+        // (s=0,t=1) has nu in [0.5,1], nv in [0.5,1] -> DR (BASE, baseMi).
+        check(splitRot.quads[0].materialInfo() == sheetMi && splitRot.quads[1].materialInfo() == baseMi,
+            "rotated UV selects corner from normalized UV midpoint");
+
+        // Partial quad (bottom slab: v in [0.5, 1.0]) emits only 2 sub-quads (no degenerate slices).
+        var slabQuad = new net.minecraft.client.resources.model.geometry.BakedQuad(
+            new Vector3f(0, 0.5f, 1), new Vector3f(0, 0, 1), new Vector3f(1, 0, 1), new Vector3f(1, 0.5f, 1),
+            net.minecraft.client.model.geom.builders.UVPair.pack(0f, 0.5f),
+            net.minecraft.client.model.geom.builders.UVPair.pack(0f, 1f),
+            net.minecraft.client.model.geom.builders.UVPair.pack(1f, 1f),
+            net.minecraft.client.model.geom.builders.UVPair.pack(1f, 0.5f),
+            Direction.SOUTH, baseMi);
+        var splitSlab = Mc264ConnectedModels.buildQuarterSplit(
+            slabQuad, 0f, 1f, 0f, 1f, 0f, 2f, 0f, 2f, sheetMi, LayeredModelCodec.ctmQuarterTilesPacked(maskUl));
+        check(splitSlab != null && splitSlab.quads.length == 2
+            && splitSlab.quads[0].materialInfo() == sheetMi && splitSlab.quads[1].materialInfo() == baseMi,
+            "bottom slab emits 2 sub-quads (DL sheet, DR base)");
+
+        // Degenerate zero-span source UV returns null cleanly.
+        check(Mc264ConnectedModels.buildQuarterSplit(
+            southQuad, 0.5f, 0.5f, 0f, 1f, 0f, 2f, 0f, 2f, sheetMi, 1) == null, "zero-span UV returns null");
+
+        // emitSplitQuads interpolates AO brightness/light and resets color even if downstream mutates qi.
+        var qi = new com.mojang.blaze3d.vertex.QuadInstance();
+        qi.setColor(0xFF808080);
+        qi.setBrightness(0, (short) 100);
+        qi.setBrightness(1, (short) 200);
+        qi.setBrightness(2, (short) 200);
+        qi.setBrightness(3, (short) 100);
+        qi.setLightCoords(0, LightCoordsUtil.pack(0, 0));
+        qi.setLightCoords(1, LightCoordsUtil.pack(12, 12));
+        qi.setLightCoords(2, LightCoordsUtil.pack(12, 12));
+        qi.setLightCoords(3, LightCoordsUtil.pack(0, 0));
+        int[] seen = new int[1];
+        int[] seenColors = new int[4];
+        int[] ulBright = new int[4];
+        int[] ulLight = new int[4];
+        Mc264ConnectedModels.emitSplitQuads((qx, qy, qz, q, sqi) -> {
+            int k = seen[0]++;
+            seenColors[k] = sqi.getColor();
+            if (k == 0) {
+                for (int v = 0; v < 4; v++) {
+                    ulBright[v] = sqi.getBrightness(v);
+                    ulLight[v] = sqi.getLightCoords(v);
+                }
+            }
+            sqi.setColor(0xFF010101); // simulate mutating tint wrapper
+        }, 0f, 0f, 0f, split, qi);
+        check(seen[0] == 4, "emitted 4 sub-quads");
+        for (int k = 0; k < 4; k++) {
+            check(seenColors[k] == 0xFF808080, "color reset before sub-quad " + k);
+        }
+        check(qi.getColor() == 0xFF808080, "caller QuadInstance not mutated");
+        check(ulBright[0] == 100 && ulBright[1] == 150 && ulBright[2] == 150 && ulBright[3] == 100,
+            "UL AO brightness bilinearly interpolated");
+        check(LightCoordsUtil.block(ulLight[0]) == 0 && LightCoordsUtil.block(ulLight[1]) == 6
+            && LightCoordsUtil.sky(ulLight[2]) == 6 && LightCoordsUtil.sky(ulLight[3]) == 0,
+            "UL lightCoords bilinearly interpolated");    }
 
     private static void testHookRegistration() {
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_EQUIPMENT_LAYER_RENDERER, true), "server skips EquipmentLayerRenderer");

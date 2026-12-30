@@ -117,7 +117,9 @@ public final class LayeredModelCodec {
         /** 2-bit vertical connections (4 variants: base, {@code u}, {@code d}, {@code ud}). */
         VERTICAL,
         /** 8-bit cardinal + corner connections (47 canonical variants). */
-        FULL;
+        FULL,
+        /** 8-bit cardinal + corner connections built from the base sprite plus one 2x2 tile sheet. */
+        QUARTERS;
 
         /** Parses a mode name (or {@code null} if unknown). */
         public static CtmMode parse(String raw) {
@@ -127,6 +129,7 @@ public final class LayeredModelCodec {
                 case "horizontal", "horiz_4", "horiz" -> HORIZONTAL;
                 case "vertical", "vert_4", "vert" -> VERTICAL;
                 case "full", "full_47" -> FULL;
+                case "quarters" -> QUARTERS;
                 default -> null;
             };
         }
@@ -446,7 +449,7 @@ public final class LayeredModelCodec {
             case HORIZONTAL -> rawMask & (CTM_L | CTM_R);
             case VERTICAL -> rawMask & (CTM_U | CTM_D);
             case CORNERLESS_FULL -> rawMask & (CTM_U | CTM_D | CTM_L | CTM_R);
-            case FULL -> {
+            case FULL, QUARTERS -> {
                 int m = rawMask & (CTM_U | CTM_D | CTM_L | CTM_R);
                 if ((m & (CTM_U | CTM_L)) == (CTM_U | CTM_L) && (rawMask & CTM_UL) != 0) m |= CTM_UL;
                 if ((m & (CTM_U | CTM_R)) == (CTM_U | CTM_R) && (rawMask & CTM_UR) != 0) m |= CTM_UR;
@@ -455,6 +458,94 @@ public final class LayeredModelCodec {
                 yield m;
             }
         };
+    }
+
+    // `CtmMode.QUARTERS` 2x2-sheet tile selectors (base sprite + 4 tiles of `<sprite>_ctm`).
+    /** {@code quarters} tile: normal (base) texture ({@code !vert && !horiz}). */
+    public static final int QUARTER_TILE_BASE = 0;
+    /** {@code quarters} tile: sheet top-left {@code (0, 0)}, no border ({@code vert && horiz && diag}). */
+    public static final int QUARTER_TILE_EMPTY = 1;
+    /** {@code quarters} tile: sheet top-right {@code (1, 0)}, vertical connection ({@code vert && !horiz}). */
+    public static final int QUARTER_TILE_VERTICAL = 2;
+    /** {@code quarters} tile: sheet bottom-left {@code (0, 1)}, horizontal connection ({@code !vert && horiz}). */
+    public static final int QUARTER_TILE_HORIZONTAL = 3;
+    /** {@code quarters} tile: sheet bottom-right {@code (1, 1)}, inner corner ({@code vert && horiz && !diag}). */
+    public static final int QUARTER_TILE_INNER_CORNER = 4;
+
+    /** {@code quarters} corner index: upper-left ({@code u < 0.5, v < 0.5}). */
+    public static final int QUARTER_UL = 0;
+    /** {@code quarters} corner index: upper-right ({@code u >= 0.5, v < 0.5}). */
+    public static final int QUARTER_UR = 1;
+    /** {@code quarters} corner index: lower-left ({@code u < 0.5, v >= 0.5}). */
+    public static final int QUARTER_DL = 2;
+    /** {@code quarters} corner index: lower-right ({@code u >= 0.5, v >= 0.5}). */
+    public static final int QUARTER_DR = 3;
+
+    /**
+     * Returns {@code true} when a single-frame {@code quarters} 2x2 sheet sprite has valid
+     * dimensions: square, at least {@code 4x4}, and divisible by {@code 4} so every quarter of
+     * every tile falls on an exact integer pixel boundary. (Animated strips with {@code .mcmeta}
+     * report their single-frame size, e.g. {@code 32x32} for a {@code 32x256} 8-frame strip.)
+     */
+    public static boolean isValidQuarterSheetSize(int width, int height) {
+        return width >= 4 && width == height && (width & 3) == 0;
+    }
+
+    /** Selects the {@code QUARTER_TILE_*} ({@code 0..4}) for one face corner's three neighbor bits. */
+    public static int ctmQuarterTile(boolean vert, boolean horiz, boolean diag) {
+        if (!vert) {
+            return horiz ? QUARTER_TILE_HORIZONTAL : QUARTER_TILE_BASE;
+        }
+        if (!horiz) {
+            return QUARTER_TILE_VERTICAL;
+        }
+        return diag ? QUARTER_TILE_EMPTY : QUARTER_TILE_INNER_CORNER;
+    }
+
+    /**
+     * Selects the {@code QUARTER_TILE_*} ({@code 0..4}) for {@code corner}
+     * ({@link #QUARTER_UL}..{@link #QUARTER_DR}) of a UV-oriented 8-bit neighbor mask.
+     */
+    public static int ctmQuarterTileForCorner(int rawMask, int corner) {
+        return switch (corner) {
+            case QUARTER_UL -> ctmQuarterTile((rawMask & CTM_U) != 0, (rawMask & CTM_L) != 0, (rawMask & CTM_UL) != 0);
+            case QUARTER_UR -> ctmQuarterTile((rawMask & CTM_U) != 0, (rawMask & CTM_R) != 0, (rawMask & CTM_UR) != 0);
+            case QUARTER_DL -> ctmQuarterTile((rawMask & CTM_D) != 0, (rawMask & CTM_L) != 0, (rawMask & CTM_DL) != 0);
+            case QUARTER_DR -> ctmQuarterTile((rawMask & CTM_D) != 0, (rawMask & CTM_R) != 0, (rawMask & CTM_DR) != 0);
+            default -> throw new IllegalArgumentException("CTM quarter corner out of range: " + corner);
+        };
+    }
+
+    /**
+     * Packs all four {@code QUARTER_TILE_*} selectors for {@code rawMask} into 12 bits:
+     * {@code ul | (ur << 3) | (dl << 6) | (dr << 9)}.
+     */
+    public static int ctmQuarterTilesPacked(int rawMask) {
+        int ul = ctmQuarterTile((rawMask & CTM_U) != 0, (rawMask & CTM_L) != 0, (rawMask & CTM_UL) != 0);
+        int ur = ctmQuarterTile((rawMask & CTM_U) != 0, (rawMask & CTM_R) != 0, (rawMask & CTM_UR) != 0);
+        int dl = ctmQuarterTile((rawMask & CTM_D) != 0, (rawMask & CTM_L) != 0, (rawMask & CTM_DL) != 0);
+        int dr = ctmQuarterTile((rawMask & CTM_D) != 0, (rawMask & CTM_R) != 0, (rawMask & CTM_DR) != 0);
+        return ul | (ur << 3) | (dl << 6) | (dr << 9);
+    }
+
+    /**
+     * Returns the shared {@code QUARTER_TILE_*} ({@code 0..4}) when all four corners of
+     * {@code packedTiles} pick the same tile (so the face needs only one quad), or {@code -1} when
+     * the face must be split.
+     */
+    public static int ctmUniformQuarterTile(int packedTiles) {
+        int t = packedTiles & 7;
+        return packedTiles == (t | (t << 3) | (t << 6) | (t << 9)) ? t : -1;
+    }
+
+    /** Returns the 2x2 sheet column ({@code 0} or {@code 1}) for a non-base {@code QUARTER_TILE_*}. */
+    public static int ctmQuarterSheetCol(int tile) {
+        return (tile == QUARTER_TILE_VERTICAL || tile == QUARTER_TILE_INNER_CORNER) ? 1 : 0;
+    }
+
+    /** Returns the 2x2 sheet row ({@code 0} or {@code 1}) for a non-base {@code QUARTER_TILE_*}. */
+    public static int ctmQuarterSheetRow(int tile) {
+        return (tile == QUARTER_TILE_HORIZONTAL || tile == QUARTER_TILE_INNER_CORNER) ? 1 : 0;
     }
 
     /** Returns the dense {@code 0..46} index for a canonical {@link CtmMode#FULL} mask. */
@@ -484,7 +575,7 @@ public final class LayeredModelCodec {
                 case HORIZONTAL -> Integer.toString((m >>> 2) & 3);
                 case VERTICAL -> Integer.toString(m & 3);
                 case CORNERLESS_FULL -> Integer.toString(m & 15);
-                case FULL -> Integer.toString(MASK_TO_FULL_47[m]);
+                case FULL, QUARTERS -> Integer.toString(MASK_TO_FULL_47[m]);
             };
             case UDLR -> {
                 if (m == 0) yield "";
@@ -493,7 +584,7 @@ public final class LayeredModelCodec {
                 if ((m & CTM_D) != 0) sb.append('d');
                 if ((m & CTM_L) != 0) sb.append('l');
                 if ((m & CTM_R) != 0) sb.append('r');
-                if (mode == CtmMode.FULL) {
+                if (mode == CtmMode.FULL || mode == CtmMode.QUARTERS) {
                     if ((m & CTM_UL) != 0) sb.append("_ul");
                     if ((m & CTM_UR) != 0) sb.append("_ur");
                     if ((m & CTM_DL) != 0) sb.append("_dl");
