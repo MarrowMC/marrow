@@ -2717,6 +2717,143 @@ pub fn sim_raise_chat_line_added(s: std.sync.Shared<std.sync.Mutex<SimState>>, e
     })
 }
 
+/// Fixed little-endian byte size of an `MPX1` `.ClientProtocol` mailbox payload (`32` bytes).
+pub const CLIENT_PROTOCOL_BYTES: u64 = wire.CLIENT_PROTOCOL_BYTES
+/// `ClientProtocolEvent.kind`: outbound use on a block (`x/y/z`, `face`, `hand`, `sequence`).
+pub const PROTOCOL_USE_BLOCK: u8 = 1u8
+/// `ClientProtocolEvent.kind`: outbound item use (`hand`, `sequence`).
+pub const PROTOCOL_USE_ITEM: u8 = 2u8
+/// `ClientProtocolEvent.kind`: outbound dig start (`x/y/z`, `face`, `sequence`).
+pub const PROTOCOL_DIG_START: u8 = 3u8
+/// `ClientProtocolEvent.kind`: outbound dig finish (`x/y/z`, `face`, `sequence`).
+pub const PROTOCOL_DIG_STOP: u8 = 4u8
+/// `ClientProtocolEvent.kind`: outbound dig abort (`x/y/z`, `face`; `sequence` is always `0`).
+pub const PROTOCOL_DIG_ABORT: u8 = 5u8
+/// `ClientProtocolEvent.kind`: inbound cumulative acknowledgement of every action up to `sequence`.
+pub const PROTOCOL_BLOCK_ACK: u8 = 6u8
+/// `ClientProtocolEvent.kind`: outbound hotbar selection (`slot`).
+pub const PROTOCOL_SELECT_SLOT: u8 = 7u8
+/// `ClientProtocolEvent.kind`: inbound hotbar selection set by the server (`slot`).
+pub const PROTOCOL_SET_SLOT: u8 = 8u8
+
+/// Client-only, non-cancellable event passed to `on_client_protocol(ev: marrow.ClientProtocolEvent)`.
+/// Fields not listed for a `PROTOCOL_*` kind hold their absent value.
+@derive(Copy, Eq)
+pub struct ClientProtocolEvent {
+    /// One of the `PROTOCOL_*` kinds (`1..=8`).
+    pub kind: u8
+    /// Block face (`0..=5`), or `255` when absent.
+    pub face: u8
+    /// Prediction sequence (`0..=0x7FFF_FFFF`), `0` when absent.
+    pub sequence: u32
+    /// Block X coordinate, `0` when absent.
+    pub x: i32
+    /// Block Y coordinate, `0` when absent.
+    pub y: i32
+    /// Block Z coordinate, `0` when absent.
+    pub z: i32
+    /// Hand ordinal (`HAND_MAIN = 0` or `HAND_OFF = 1`), or `255` when absent.
+    pub hand: u8
+    /// Hotbar slot (`0..=8`), or `255` when absent.
+    pub slot: u8
+}
+
+/// Returns `true` when `ev.kind` is known, its fields are in range, and all others are absent.
+@budget(max_heap_allocs: 0)
+priv fn client_protocol_event_valid(ev: ClientProtocolEvent) -> bool {
+    if ev.kind < PROTOCOL_USE_BLOCK || ev.kind > PROTOCOL_SET_SLOT || ev.sequence > 0x7FFF_FFFFu32 {
+        return false
+    }
+    let has_slot: bool = ev.kind >= PROTOCOL_SELECT_SLOT
+    let has_hand: bool = ev.kind <= PROTOCOL_USE_ITEM
+    let has_block: bool = ev.kind == PROTOCOL_USE_BLOCK || (ev.kind >= PROTOCOL_DIG_START && ev.kind <= PROTOCOL_DIG_ABORT)
+    let block_ok: bool = if has_block {
+        ev.face <= prim.FACE_EAST
+    } else {
+        ev.face == prim.FACE_NONE && ev.x == 0i32 && ev.y == 0i32 && ev.z == 0i32
+    }
+    let hand_ok: bool = if has_hand { ev.hand <= HAND_OFF } else { ev.hand == 255u8 }
+    let slot_ok: bool = if has_slot { ev.slot.to_u32() <= PLAYER_MAX_HOTBAR_SLOT } else { ev.slot == 255u8 }
+    let sequence_ok: bool = ev.sequence == 0u32 || (!has_slot && ev.kind != PROTOCOL_DIG_ABORT)
+    block_ok && hand_ok && slot_ok && sequence_ok
+}
+
+/// Encodes `ev` into a 32-byte little-endian `MPX1` mailbox record.
+/// Returns `false` without writing when `out.len() < CLIENT_PROTOCOL_BYTES` or `ev` is not a valid `PROTOCOL_*` event.
+@budget(max_heap_allocs: 0)
+pub fn encode_client_protocol_event(mut out: [u8], ev: ClientProtocolEvent) -> bool {
+    if out.len() < CLIENT_PROTOCOL_BYTES || !client_protocol_event_valid(ev) {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, wire.CLIENT_PROTOCOL_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.CLIENT_PROTOCOL_VERSION)
+    out[6u64] = ev.kind
+    out[7u64] = ev.face
+    wire.put_u32_le(mut out, 8u64, ev.sequence)
+    wire.put_i32_le(mut out, 12u64, ev.x)
+    wire.put_i32_le(mut out, 16u64, ev.y)
+    wire.put_i32_le(mut out, 20u64, ev.z)
+    out[24u64] = ev.hand
+    out[25u64] = ev.slot
+    wire.put_u16_le(mut out, 26u64, 0u16)
+    wire.put_u32_le(mut out, 28u64, 0u32)
+    true
+}
+
+/// Decodes a 32-byte little-endian `MPX1` `.ClientProtocol` mailbox record.
+/// Returns `.None` on short buffers, wrong magic/version, non-zero reserved bytes, or an invalid `PROTOCOL_*` event.
+@budget(max_heap_allocs: 0)
+pub fn decode_client_protocol_event(src: [u8]) -> Option<ClientProtocolEvent> {
+    if src.len() < CLIENT_PROTOCOL_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.CLIENT_PROTOCOL_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.CLIENT_PROTOCOL_VERSION
+        || wire.get_u16_le(src, 26u64) != 0u16
+        || wire.get_u32_le(src, 28u64) != 0u32
+    {
+        return .None
+    }
+    let ev: ClientProtocolEvent = ClientProtocolEvent {
+        kind: src[6u64],
+        face: src[7u64],
+        sequence: wire.get_u32_le(src, 8u64),
+        x: wire.get_i32_le(src, 12u64),
+        y: wire.get_i32_le(src, 16u64),
+        z: wire.get_i32_le(src, 20u64),
+        hand: src[24u64],
+        slot: src[25u64],
+    }
+    if !client_protocol_event_valid(ev) {
+        return .None
+    }
+    .Some(ev)
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` during `.ClientProtocol` (`HOOK_ID_CLIENT_PROTOCOL = 1047`):
+/// `flags` is `kind`, and absent `face`/`hand` become `0`. `sequence` and `slot` are only on `ev`.
+@budget(max_heap_allocs: 0)
+pub fn client_protocol_event_context(ev: ClientProtocolEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_CLIENT_PROTOCOL
+    ctx.flags = ev.kind.to_u32()
+    ctx.face = if ev.face == prim.FACE_NONE { 0u8 } else { ev.face }
+    ctx.hand = if ev.hand == 255u8 { 0u8 } else { ev.hand }
+    ctx.x = ev.x
+    ctx.y = ev.y
+    ctx.z = ev.z
+    ctx
+}
+
+/// Stages a simulated `.ClientProtocol` `EventContext` on `SimHost` and resets `event_cancelled` to `false`.
+pub fn sim_raise_client_protocol(s: std.sync.Shared<std.sync.Mutex<SimState>>, ev: ClientProtocolEvent) {
+    let next_ev: EventContext = client_protocol_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}
+
 /// `Ui.screen_button_hide` flag: close the gap left by the hidden button (widen a surviving
 /// non-icon row sibling, re-center a surviving icon-only row, or shift lower widgets up by `height + 4`).
 pub const SCREEN_BUTTON_CLOSE_GAP: u32 = 1u32 << 0u32

@@ -1259,6 +1259,66 @@ test "issue_1679_chat_line_added_codec_and_sim_host" {
     assert !sim_event_cancelled(sim)
 }
 
+test "client_protocol_codec_and_sim_host" {
+    assert HOOK_ID_CLIENT_PROTOCOL == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CLIENT_PROTOCOL.to_u16()
+    let none: ClientProtocolEvent = ClientProtocolEvent {
+        kind: 0u8, face: 255u8, sequence: 0u32, x: 0i32, y: 0i32, z: 0i32, hand: 255u8, slot: 255u8,
+    }
+    let dig: ClientProtocolEvent = ClientProtocolEvent { kind: PROTOCOL_DIG_START, face: 5u8, sequence: 9u32, x: -30i32, y: -64i32, z: 17i32, ..none }
+    let use_block: ClientProtocolEvent = ClientProtocolEvent { kind: PROTOCOL_USE_BLOCK, hand: HAND_OFF, ..dig }
+    let use_item: ClientProtocolEvent = ClientProtocolEvent { kind: PROTOCOL_USE_ITEM, hand: HAND_MAIN, sequence: 0u32, ..none }
+    let abort: ClientProtocolEvent = ClientProtocolEvent { kind: PROTOCOL_DIG_ABORT, sequence: 0u32, ..dig }
+    let ack: ClientProtocolEvent = ClientProtocolEvent { kind: PROTOCOL_BLOCK_ACK, sequence: 0x7FFF_FFFFu32, ..none }
+    let select: ClientProtocolEvent = ClientProtocolEvent { kind: PROTOCOL_SELECT_SLOT, slot: 8u8, ..none }
+    let buf: [u8; 32] = [0xAAu8; 32]
+    for ev in [
+        use_block, use_item, dig, ClientProtocolEvent { kind: PROTOCOL_DIG_STOP, ..dig }, abort, ack, select,
+        ClientProtocolEvent { kind: PROTOCOL_SET_SLOT, slot: 0u8, ..none },
+    ] {
+        assert encode_client_protocol_event(mut buf, ev)
+        assert decode_client_protocol_event(buf) == .Some(ev)
+    }
+    for bad in [
+        none,
+        ClientProtocolEvent { kind: 9u8, ..select },
+        ClientProtocolEvent { face: 6u8, ..dig },
+        ClientProtocolEvent { hand: HAND_MAIN, ..dig },
+        ClientProtocolEvent { hand: 2u8, ..use_block },
+        ClientProtocolEvent { x: 1i32, ..use_item },
+        ClientProtocolEvent { sequence: 1u32, ..abort },
+        ClientProtocolEvent { sequence: 0x8000_0000u32, ..ack },
+        ClientProtocolEvent { face: 0u8, ..ack },
+        ClientProtocolEvent { slot: 9u8, ..select },
+        ClientProtocolEvent { sequence: 1u32, ..select },
+    ] {
+        assert !encode_client_protocol_event(mut buf, bad)
+    }
+
+    assert encode_client_protocol_event(mut buf, use_block)
+    assert buf[7u64] == 5u8 && wire.get_u32_le(buf, 8u64) == 9u32 && wire.get_i32_le(buf, 20u64) == 17i32 && buf[24u64] == HAND_OFF && buf[25u64] == 255u8
+    assert decode_client_protocol_event(buf[0u64..31u64]) is .None
+    // Magic, version, kind, face, sequence sign byte, hand, slot, and both reserved words.
+    for at in [0u64, 4u64, 6u64, 7u64, 11u64, 24u64, 25u64, 26u64, 31u64] {
+        let bad: [u8; 32] = buf
+        bad[at] = 0x80u8
+        assert decode_client_protocol_event(bad) is .None
+    }
+
+    let sim = sim_new()
+    defer sim_close(move sim)
+    sim_raise_client_protocol(sim, use_block)
+    provide { SimHost(sim) } {
+        let ctx: EventContext = Core.event_context()
+        assert ctx.hook_id == HOOK_ID_CLIENT_PROTOCOL && ctx.flags == PROTOCOL_USE_BLOCK.to_u32()
+        assert ctx.face == 5u8 && ctx.hand == HAND_OFF
+        assert ctx.x == -30i32 && ctx.y == -64i32 && ctx.z == 17i32
+        Core.cancel_event()
+    }
+    assert !sim_event_cancelled(sim)
+    let slot_ctx: EventContext = client_protocol_event_context(select)
+    assert slot_ctx.face == 0u8 && slot_ctx.hand == 0u8
+}
+
 test "issue_1713_ui_chat_line_decorate_and_hide_sim_host" {
     assert OP_UI_CHAT_LINE_DECORATE == 0x05ACu32
     assert OP_UI_CHAT_LINE_HIDE == 0x05ADu32

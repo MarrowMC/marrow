@@ -3391,7 +3391,7 @@ test "issue_2334_preflight_validates_typed_hook_signatures" {
         // Strip surrounding '[' and ']' for mpf_write_case.
         let all_caps: str = all_caps_raw[1u64..all_caps_raw.len() - 1u64].clone()
 
-        // 1. Exhaustively verify all 38 typed extended hooks accept the exact signature
+        // 1. Exhaustively verify all 40 typed extended hooks accept the exact signature
         //    and reject wrong param type (u32), 0-arg, 2-arg, mut passing mode, and unqualified type.
         let typed_seen: u32 = 0u32
         let ebit: u32 = 0u32
@@ -3433,7 +3433,7 @@ test "issue_2334_preflight_validates_typed_hook_signatures" {
             }
             ebit += 1u32
         }
-        assert typed_seen == 39u32
+        assert typed_seen == 40u32
 
         // 2. Formatting (multiline, comments, trailing comma), mut/move mode, unqualified type, and discarded return.
         let d_fmt: str = pjoin(base, "pd-fmt")

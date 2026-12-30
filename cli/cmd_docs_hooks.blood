@@ -559,13 +559,13 @@ priv fn run_docs_list_hooks(as_json: bool) -> u8 needs { std.sys.Stdio } {
 test "docs_hooks_catalog_matches_preflight_and_cli_issue_2322" {
     let catalog: Vec<HookDocEntry> = docs_build_hook_catalog()
     assert manifest.HOOK_COUNT == 57u32
-    assert manifest.EXT_HOOK_COUNT == 46u32
-    assert catalog.len() == 103u64
+    assert manifest.EXT_HOOK_COUNT == 47u32
+    assert catalog.len() == 104u64
 
     let all_svcs: Vec<str> = manifest.cap_service_names(manifest.CAP_ENGINE_MASK)
     assert all_svcs.len() == 17u64
 
-    // 1. Cross-check every (hook, service) pair (102 * 17 = 1,734) and every single-cap grant
+    // 1. Cross-check every (hook, service) pair (104 * 17 = 1,768) and every single-cap grant
     //    directly against `mpf_check_hook_needs` (the exact preflight function).
     let canon_seen: u64 = 0u64
     let ext_seen: u64 = 0u64
@@ -634,7 +634,7 @@ test "docs_hooks_catalog_matches_preflight_and_cli_issue_2322" {
         }
         hi += 1u64
     }
-    assert canon_seen == 57u64 && ext_seen == 46u64 && worker_seen == 4u64
+    assert canon_seen == 57u64 && ext_seen == 47u64 && worker_seen == 4u64
 
     // 2. Verify Save (via .WorldWrite or .Save) and Data (4 alternatives) and MonsterPreventsRest -> bool.
     let (save_always, save_alts) = dh_service_grant_caps(manifest.SVC_BIT_SAVE)
@@ -681,12 +681,14 @@ test "docs_hooks_catalog_matches_preflight_and_cli_issue_2322" {
         let lj: str = install_capture_take(out_cap)
         assert install_capture_take(err_cap).len() == 0u64
         assert_valid_json_str(lj)
-        assert lj.contains("\"canonical_count\":57") && lj.contains("\"extended_count\":46")
-        assert lj.contains("\"total_count\":103") && lj.contains("\"service_count\":17")
+        assert lj.contains("\"canonical_count\":${canon_seen}") && lj.contains("\"extended_count\":${ext_seen}")
+        assert lj.contains("\"total_count\":${catalog.len()}") && lj.contains("\"service_count\":17")
+        assert lj.contains("\"dot_name\":\".ClientProtocol\"")
 
         assert cmd_docs(["docs", "--list-hooks"]) == 0u8
         let lt: str = install_capture_take(out_cap)
-        assert lt.contains("57 canonical, 46 extended (103 total)") && lt.contains(".ChunkNoiseBiomes")
+        assert lt.contains("${canon_seen} canonical, ${ext_seen} extended (${catalog.len()} total)")
+        assert lt.contains(".ChunkNoiseBiomes") && lt.contains(".ClientProtocol")
 
         // Unknown hook (both leading and trailing --json) -> exit 1, single JSON error on stdout.
         assert cmd_docs(["docs", "--hook", "NoSuchHook", "--json"]) == 1u8

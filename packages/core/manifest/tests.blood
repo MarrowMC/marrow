@@ -2520,8 +2520,8 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert !has_unknown_ext_hooks(EXT_HOOK_EFFECT_APPLY)
     assert ext_hook_from_name("EffectApply") == .Some(EXT_HOOK_EFFECT_APPLY)
     assert !has_unknown_ext_hooks(EXT_HOOK_BLOCK_INTERACT_COMMITTED)
-    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_CLIENT_SOUND | EXT_HOOK_TRADE_PRICES | EXT_HOOK_BLOCK_BREAK_COMMITTED | EXT_HOOK_ITEM_LOST | EXT_HOOK_MONSTER_PREVENTS_REST | EXT_HOOK_BLOCK_RANDOM_TICK | EXT_HOOK_ANIMAL_BREED | EXT_HOOK_CHAT_MESSAGE | EXT_HOOK_SCREENSHOT_SAVED | EXT_HOOK_HIT_BLOCKED | EXT_HOOK_GRINDSTONE_EVAL | EXT_HOOK_MOB_GRIEF | EXT_HOOK_CHAT_LINE_ADDED | EXT_HOOK_ADVANCEMENT | EXT_HOOK_ENTITY_TELEPORT | EXT_HOOK_PLAYER_WAKE | EXT_HOOK_PLAYER_CRIT | EXT_HOOK_PRECIPITATION_PLACE | EXT_HOOK_PORTAL_TRAVEL | EXT_HOOK_CONTAINER_OPEN | EXT_HOOK_COMMAND_SUGGEST)
-    assert has_unknown_ext_hooks(1u64 << 46u64)
+    assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_CLIENT_SOUND | EXT_HOOK_TRADE_PRICES | EXT_HOOK_BLOCK_BREAK_COMMITTED | EXT_HOOK_ITEM_LOST | EXT_HOOK_MONSTER_PREVENTS_REST | EXT_HOOK_BLOCK_RANDOM_TICK | EXT_HOOK_ANIMAL_BREED | EXT_HOOK_CHAT_MESSAGE | EXT_HOOK_SCREENSHOT_SAVED | EXT_HOOK_HIT_BLOCKED | EXT_HOOK_GRINDSTONE_EVAL | EXT_HOOK_MOB_GRIEF | EXT_HOOK_CHAT_LINE_ADDED | EXT_HOOK_ADVANCEMENT | EXT_HOOK_ENTITY_TELEPORT | EXT_HOOK_PLAYER_WAKE | EXT_HOOK_PLAYER_CRIT | EXT_HOOK_PRECIPITATION_PLACE | EXT_HOOK_PORTAL_TRAVEL | EXT_HOOK_CONTAINER_OPEN | EXT_HOOK_COMMAND_SUGGEST | EXT_HOOK_CLIENT_PROTOCOL)
+    assert has_unknown_ext_hooks(1u64 << 47u64)
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_ENTITY_EVENT) & SVC_BIT_WORLD_WRITE) != 0u64
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_ENTITY_EVENT) & SVC_BIT_UI) == 0u64
     assert unwired_host_ext_hooks(EXT_HOOK_ENTITY_EVENT, wire.MC_26_4_1) == 0u64
@@ -2556,7 +2556,7 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert ext_hook_from_name(".WorldSpawn") == .Some(EXT_HOOK_WORLD_SPAWN)
     assert ext_hook_fn_name(16u32) == "on_world_spawn" && ext_hook_required_caps(16u32) == (CAP_WORLD_WRITE | CAP_GEN)
     assert ext_hook_fn_name(17u32) == "on_effect_apply" && ext_hook_param_sig(17u32) == "ev: marrow.EffectApplyEvent" && ext_hook_required_caps(17u32) == CAP_WORLD_WRITE
-    assert format_hooks_all(0u64, 1u64 << 46u64) == "[]"
+    assert format_hooks_all(0u64, 1u64 << 47u64) == "[]"
     assert ext_hook_from_name(".RedstoneWire") == .Some(EXT_HOOK_REDSTONE_WIRE)
     assert ext_hook_fn_name(9u32) == "on_redstone_wire" && ext_hook_param_sig(9u32) == "" && ext_hook_required_caps(9u32) == CAP_WORLD_WRITE
     assert (ext_hook_allowed_svc_mask(EXT_HOOK_REDSTONE_WIRE) & SVC_BIT_WORLD_WRITE) != 0u64
@@ -2605,7 +2605,7 @@ test "EntityEvent extended hook parses, requires WorldWrite, round-trips, and wi
     assert !fused.contains("BmodUiLayer")
 
     let unk: ModManifest = make_mod("unk", CAP_WORLD_WRITE, 0u64, [])
-    unk.ext_hooks_mask = 1u64 << 46u64
+    unk.ext_hooks_mask = 1u64 << 47u64
     assert topo_err_of([unk], true) == .Some(ManifestError.Syntax { line: 0u32 })
 }
 
@@ -4115,7 +4115,7 @@ test "PlayerDeath and PlayerRespawn parse, round-trip, gate .WorldRead, and wire
     assert ext_hook_from_name("EffectApply") == .Some(EXT_HOOK_EFFECT_APPLY)
     assert !has_unknown_ext_hooks(EXT_HOOK_BLOCK_INTERACT_COMMITTED)
     assert !has_unknown_ext_hooks(EXT_HOOK_ITEM_PICKUP_TAKEN | EXT_HOOK_CLIENT_ITEM_PICKUP | EXT_HOOK_CLIENT_ENTITY_INTERACT | EXT_HOOK_PLAYER_SLEEP | EXT_HOOK_INVENTORY_ADD | EXT_HOOK_FARMLAND_TRAMPLE | EXT_HOOK_CLIENT_SOUND | EXT_HOOK_TRADE_PRICES | EXT_HOOK_BLOCK_BREAK_COMMITTED | EXT_HOOK_ITEM_LOST | EXT_HOOK_MONSTER_PREVENTS_REST | EXT_HOOK_BLOCK_RANDOM_TICK | EXT_HOOK_ANIMAL_BREED | EXT_HOOK_CHAT_MESSAGE | EXT_HOOK_SCREENSHOT_SAVED | EXT_HOOK_HIT_BLOCKED | EXT_HOOK_GRINDSTONE_EVAL)
-    assert has_unknown_ext_hooks(1u64 << 46u64)
+    assert has_unknown_ext_hooks(1u64 << 47u64)
     assert has_unknown_hooks(1u64 << HOOK_COUNT.to_u64())
 
     let graves: ModManifest = parse_manifest(
@@ -4154,7 +4154,7 @@ test "PlayerDeath and PlayerRespawn parse, round-trip, gate .WorldRead, and wire
 
     // Unknown ext_hooks_mask rejected by solve_pack.
     let bad_ext: ModManifest = clone_manifest(graves)
-    bad_ext.ext_hooks_mask = 1u64 << 46u64
+    bad_ext.ext_hooks_mask = 1u64 << 47u64
     assert (try solve_topo_with_allow_caps([bad_ext], 0u64)).is_err()
 
     // Namespace collision catches ext-hook-only mods.
@@ -5109,6 +5109,30 @@ test "ChatLineAdded parses, gates Hud and client side, and wires BMOD_OP_EXT_HOO
     assert !fused.contains("BmodWorldWriteLayer")
 }
 
+test "ClientProtocol parses, gates WorldRead and client side, and wires BMOD_OP_EXT_HOOK" {
+    assert ext_hook_from_name(".ClientProtocol") == .Some(EXT_HOOK_CLIENT_PROTOCOL)
+    assert ext_hook_fn_name(46u32) == "on_client_protocol"
+    assert ext_hook_param_sig(46u32) == "ev: marrow.ClientProtocolEvent"
+    assert (EXT_HOOK_CLIENT_MASK & EXT_HOOK_CLIENT_PROTOCOL) != 0u64
+    assert (EXT_HOOK_SERVER_MASK & EXT_HOOK_CLIENT_PROTOCOL) == 0u64
+    assert unwired_host_ext_hooks(EXT_HOOK_CLIENT_PROTOCOL, wire.MC_26_4_1) == 0u64
+    let nocap: ModManifest = parse_manifest("Mod { id: \"cp_nc\", version: \"1.0.0\", side: .Client, caps: [.Hud], hooks: [.ClientProtocol] }")?
+    assert check_hook_caps(nocap) is .Err
+    assert emit_fused_bmod_shim_checked("fp", "fp", [nocap], [0u32], ["cp_nc"]) is .Err
+    let quiet: ModManifest = parse_manifest("Mod { id: \"quiet\", version: \"1.0.0\", side: .Client, caps: [.WorldRead], hooks: [.ClientTick] }")?
+    let probe: ModManifest = parse_manifest("Mod { id: \"probe\", version: \"1.0.0\", side: .Both, caps: [.WorldRead, .WorldWrite], hooks: [.ClientProtocol] }")?
+    assert check_hook_caps(probe) is .Ok
+    assert parse_manifest(format_manifest(probe))?.ext_hooks_mask == EXT_HOOK_CLIENT_PROTOCOL
+    let fused: str = emit_fused_bmod_shim("fp", "fp", [quiet, probe], [0u32, 1u32], ["quiet", "probe"])
+    assert fused.contains("1u64 => 0x0000000000004000u64,")
+    assert fused.contains("if ext_id == 47u64 {")
+    assert fused.contains("let raw: [u8; 32] = [0u8; 32]")
+    assert fused.contains("marrow.decode_client_protocol_event(raw)")
+    assert fused.contains("probe.on_client_protocol(ev)")
+    assert !fused.contains("quiet.on_client_protocol(")
+    assert !fused.contains("BmodWorldWriteLayer")
+}
+
 test "manifest item_breaks parse, clone, format round-trip, and enforce strict bounds" {
     assert explain_of("Mod { id: \"x\", version: \"1.0.0\", bogus: 1 }").contains("item_breaks")
     let src: str = "Mod {\n  id: \"pockets\"\n  version: \"1.0.0\"\n  side: .Both\n  item_breaks: [\"#pockets:has_pockets\", \"minecraft:golden_sword\", \"minecraft:elytra\"]\n}\n"
@@ -5461,7 +5485,7 @@ test "issue_2334_ext_hook_param_and_return_type_matches_codegen" {
         }
         ebit += 1u32
     }
-    assert typed_count == 39u32
+    assert typed_count == 40u32
     assert zero_count == 7u32
     assert ret_count == 1u32
     assert ext_hook_return_type(EXT_HOOK_COUNT) == ""

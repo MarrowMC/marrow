@@ -630,6 +630,9 @@ pub const HOOK_ID_CONTAINER_OPEN: u16 = 1045u16
 /// Extended hook identifier of `.CommandSuggest` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_COMMAND_SUGGEST`) stored in `EventContext.hook_id`.
 /// Fires on the server thread strictly for the mod owning a registered server command when an authorized sender requests tab completion; reply with `Core.command_suggest_reply`. `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_COMMAND_SUGGEST: u16 = 1046u16
+/// Extended hook identifier of `.ClientProtocol` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_CLIENT_PROTOCOL`) stored in `EventContext.hook_id`.
+/// Fires on the client for the vanilla play actions listed as `PROTOCOL_*`. Observation only: `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_CLIENT_PROTOCOL: u16 = 1047u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16

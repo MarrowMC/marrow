@@ -3087,6 +3087,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && hid != HOOK_ID_PLAYER_WAKE
                 && hid != HOOK_ID_CONTAINER_OPEN
                 && hid != HOOK_ID_COMMAND_SUGGEST
+                && hid != HOOK_ID_CLIENT_PROTOCOL
             {
                 st.event_cancelled = true
             }

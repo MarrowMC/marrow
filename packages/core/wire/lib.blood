@@ -1838,7 +1838,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 46u64
+pub const EXT_HOOK_COUNT: u64 = 47u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1971,6 +1971,8 @@ pub const EXT_HOOK_ID_PORTAL_TRAVEL: u32 = 44u32
 pub const EXT_HOOK_ID_CONTAINER_OPEN: u32 = 45u32
 /// 1-based extended hook ID for server-side non-cancellable `.CommandSuggest` (`on_command_suggest`).
 pub const EXT_HOOK_ID_COMMAND_SUGGEST: u32 = 46u32
+/// 1-based extended hook ID for client-side non-cancellable `.ClientProtocol` (`on_client_protocol`).
+pub const EXT_HOOK_ID_CLIENT_PROTOCOL: u32 = 47u32
 
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
@@ -2103,6 +2105,8 @@ pub const EXT_HOOK_PORTAL_TRAVEL: u64 = 1u64 << 43u64
 pub const EXT_HOOK_CONTAINER_OPEN: u64 = 1u64 << 44u64
 /// Extended hook subscription bit (`45`, `BMH1` word 1 bit `13`) for server-side non-cancellable `.CommandSuggest` (`on_command_suggest`).
 pub const EXT_HOOK_COMMAND_SUGGEST: u64 = 1u64 << 45u64
+/// Extended hook subscription bit (`46`, `BMH1` word 1 bit `14`) for client-side non-cancellable `.ClientProtocol` (`on_client_protocol`).
+pub const EXT_HOOK_CLIENT_PROTOCOL: u64 = 1u64 << 46u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2474,6 +2478,14 @@ pub const CHAT_LINE_ADDED_MAGIC: u32 = 0x314C_434Du32
 pub const CHAT_LINE_ADDED_VERSION: u16 = 1u16
 /// Fixed little-endian byte size of one `MCL1` payload (`<= PLAYER_LIFE_BYTES`).
 pub const CHAT_LINE_ADDED_BYTES: u64 = 24u64
+
+/// Little-endian FourCC magic (`"MPX1"`) for `.ClientProtocol` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
+pub const CLIENT_PROTOCOL_MAGIC: u32 = 0x3158_504Du32
+/// Wire format version for `MPX1` `.ClientProtocol` mailbox payloads.
+pub const CLIENT_PROTOCOL_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MPX1` payload (`<= PLAYER_LIFE_BYTES`): `magic: u32 @ 0, version: u16 @ 4,
+/// kind: u8 @ 6, face: u8 @ 7, sequence: u32 @ 8, x: i32 @ 12, y: i32 @ 16, z: i32 @ 20, hand: u8 @ 24, slot: u8 @ 25, zero @ 26..31`.
+pub const CLIENT_PROTOCOL_BYTES: u64 = 32u64
 
 /// Little-endian FourCC magic (`"MAD1"`) for `.Advancement` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const ADVANCEMENT_MAGIC: u32 = 0x3144_414Du32
