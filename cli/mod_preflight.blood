@@ -3433,7 +3433,7 @@ test "issue_2334_preflight_validates_typed_hook_signatures" {
             }
             ebit += 1u32
         }
-        assert typed_seen == 38u32
+        assert typed_seen == 39u32
 
         // 2. Formatting (multiline, comments, trailing comma), mut/move mode, unqualified type, and discarded return.
         let d_fmt: str = pjoin(base, "pd-fmt")
