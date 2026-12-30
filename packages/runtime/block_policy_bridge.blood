@@ -152,6 +152,8 @@ pub const SYNC_OP_POI_FIND: u32 = 970u32
 pub const SYNC_OP_OPEN_MERCHANT_MENU: u32 = 971u32
 /// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `WorldWrite.fishing_set_bite`.
 pub const SYNC_OP_FISHING_SET_BITE: u32 = 972u32
+/// `CFG_HOST_SYNC_CALL` opcode for server-only, mutating `WorldWrite.dispense_item`.
+pub const SYNC_OP_DISPENSE_ITEM: u32 = 973u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -3045,6 +3047,7 @@ pub fn rt_is_ww_block_policy_op(op: u32) -> bool {
         || op == marrow.OP_WW_PLAYER_RECIPE_CRAFTED
         || op == marrow.OP_WW_OPEN_MERCHANT_MENU
         || op == marrow.OP_WW_FISHING_SET_BITE
+        || op == marrow.OP_WW_DISPENSE_ITEM
         || op == marrow.OP_WW_PLAYER_SET_WEAR_SCALE
         || op == marrow.OP_WW_SET_BOAT_FRICTION
         || op == marrow.OP_WW_SET_MINECART_MAX_SPEED
@@ -4717,6 +4720,36 @@ pub fn rt_dispatch_ww_block_policy_raw(
         let ok: bool = rtw_waypoint_set(mut b_sl[0u64], mod_slot, pid, key, pos, color, style_h)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
+    if op == marrow.OP_WW_DISPENSE_ITEM {
+        if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap.to_u64() < marrow.DISPENSE_ITEM_RESP_WIRE_BYTES || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if in_ptr == 0u64 || il != marrow.DISPENSE_ITEM_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 40] = [0u8; 40]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let facing_w: u32 = wire.get_u32_le(req, 16u64)
+        if facing_w > 5u32 || wire.get_u32_le(req, 36u64) != 0u32 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let dim: i32 = wire.get_i32_le(req, 0u64)
+        let x: i32 = wire.get_i32_le(req, 4u64)
+        let y: i32 = wire.get_i32_le(req, 8u64)
+        let z: i32 = wire.get_i32_le(req, 12u64)
+        let cnt: u32 = wire.get_u32_le(req, 20u64)
+        let key_bits: u64 = wire.get_u64_le(req, 24u64)
+        let meta: u32 = wire.get_u32_le(req, 32u64)
+        let st_in: marrow.StackHandle = marrow.StackHandle {
+            key: resource.key_from_bits(key_bits),
+            amount: cnt.to_i64(),
+            aux_val: meta.to_u64(),
+        }
+        let res: Option<marrow.StackHandle> = rtw_dispense_item(mut b_sl[0u64], dim, x, y, z, facing_w.to_u8(), st_in)
+        let resp: [u8; 20] = [0u8; 20]
+        let _ = marrow.encode_dispense_item_resp(mut resp, res)
+        sys.SysC.msys_mem_write(out_ptr, resp)
+        return 20i32
+    }
     if op == marrow.OP_WW_FISHING_SET_BITE {
         if b_sl[0u64].mod_cfg.remote_session || ((rt_bridge_uses_live_world(b_sl[0u64]) || b_sl[0u64].host_sync_call_fn != 0u64) && !b_sl[0u64].is_server_hook) {
             return abi_vtable.SVC_ERR_DENIED
@@ -5604,4 +5637,28 @@ pub fn rtw_fishing_set_bite(mut b: HostBridge, bobber: ai.EntityId, ticks: i32) 
     if !rt_host_sync_mut_allowed(b) { return false }
     let out: [u8; 1] = [0u8; 1]
     rt_host_sync_call_mut(b, SYNC_OP_FISHING_SET_BITE, req, mut out) == 1i32 && out[0u64] == 1u8
+}
+
+/// Runtime implementation of server-only, mutating `WorldWrite.dispense_item`.
+pub fn rtw_dispense_item(
+    mut b: HostBridge,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    facing: u8,
+    stack: marrow.StackHandle,
+) -> Option<marrow.StackHandle> needs { sys.SysC } {
+    if b.mod_cfg.remote_session { return .None }
+    let req: [u8; 40] = [0u8; 40]
+    if !marrow.encode_dispense_item_req(mut req, dim, x, y, z, facing, stack) { return .None }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return .None }
+        return marrow.sim_dispense_item_locked(mut b.sim, dim, x, y, z, facing, stack)
+    }
+    if !rt_host_sync_mut_allowed(b) { return .None }
+    let out: [u8; 20] = [0u8; 20]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_DISPENSE_ITEM, req, mut out)
+    if rc != 20i32 { return .None }
+    marrow.decode_dispense_item_resp(out)
 }

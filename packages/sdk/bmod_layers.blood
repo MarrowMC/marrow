@@ -14935,6 +14935,14 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         if !encode_fishing_set_bite_req(mut req, bobber, ticks) { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_FISHING_SET_BITE, req)
     }
+    fn dispense_item(dim: i32, x: i32, y: i32, z: i32, facing: u8, stack: StackHandle) -> Option<StackHandle> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return .None }
+        let req: [u8; 40] = [0u8; 40]
+        if !encode_dispense_item_req(mut req, dim, x, y, z, facing, stack) { return .None }
+        let resp: [u8; 20] = [0u8; 20]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_DISPENSE_ITEM, req, mut resp) else { return .None }
+        decode_dispense_item_resp(resp[0u64..n])
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !command_send_success_json_valid(component_json) {
             return false

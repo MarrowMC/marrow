@@ -901,6 +901,128 @@ public final class Mc264ServerPolicy {
         return 1;
     }
 
+    /**
+     * Unplaced {@link net.minecraft.world.level.block.entity.DispenserBlockEntity} used by
+     * {@link #hcDispenseItem} so {@code BlockSource.blockEntity()} is never {@code null} and
+     * {@code DispenseBehavior.addToInventoryOrDispense} drops remainder stacks in front of the
+     * machine instead of storing them in a phantom inventory.
+     */
+    private static final class VirtualDispenserBlockEntity
+        extends net.minecraft.world.level.block.entity.DispenserBlockEntity {
+        VirtualDispenserBlockEntity(
+            net.minecraft.core.BlockPos pos,
+            net.minecraft.world.level.block.state.BlockState state
+        ) {
+            super(pos, state);
+        }
+
+        @Override
+        public ItemStack insertItem(ItemStack stack) {
+            return stack;
+        }
+    }
+
+    /** Pure encoder for {@link ServerPolicyCodec#SYNC_OP_DISPENSE_ITEM} (20 B, zero MC {@code <clinit>}). */
+    static int encodeDispenseItemResp(byte[] out, boolean present, long itemHash, int count, int metaId) {
+        java.util.Arrays.fill(out, 0, ServerPolicyCodec.DISPENSE_ITEM_RESP_BYTES, (byte) 0);
+        if (present) {
+            out[0] = 1;
+            if (itemHash != 0L && count > 0) {
+                HostCallCodec.putLe64(out, 4, itemHash);
+                HostCallCodec.putLe32(out, 12, Math.min(ServerPolicyCodec.DISPENSE_ITEM_MAX_COUNT, count));
+                HostCallCodec.putLe32(out, 16, metaId);
+            }
+        }
+        return ServerPolicyCodec.DISPENSE_ITEM_RESP_BYTES;
+    }
+
+    /** Server-only, mutating handler for {@link ServerPolicyCodec#SYNC_OP_DISPENSE_ITEM}. */
+    static int hcDispenseItem(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.DISPENSE_ITEM_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.DISPENSE_ITEM_RESP_BYTES
+            || out.length < ServerPolicyCodec.DISPENSE_ITEM_RESP_BYTES) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int facing = HostCallCodec.getLe32(in, 16);
+        int rsv2 = HostCallCodec.getLe32(in, 36);
+        if (facing < 0 || facing > 5 || rsv2 != 0) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        int x = HostCallCodec.getLe32(in, 4);
+        int y = HostCallCodec.getLe32(in, 8);
+        int z = HostCallCodec.getLe32(in, 12);
+        int count = HostCallCodec.getLe32(in, 20);
+        long keyBits = HostCallCodec.getLe64(in, 24);
+        int metaId = HostCallCodec.getLe32(in, 32);
+        if (keyBits == 0L || count <= 0 || count > ServerPolicyCodec.DISPENSE_ITEM_MAX_COUNT
+            || metaId == com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID
+            || ad == null || ad.isServerStoppingOrStopped() || Mc264StagedChunkGen.isInChunkGen(ad)) {
+            return encodeDispenseItemResp(out, false, 0L, 0, 0);
+        }
+        MinecraftServer srv = ad.server();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return encodeDispenseItemResp(out, false, 0L, 0, 0);
+        }
+        ServerLevel lvl = ad.levelForDim(dim);
+        if (lvl == null) {
+            return encodeDispenseItemResp(out, false, 0L, 0, 0);
+        }
+        net.minecraft.core.Direction dir = net.minecraft.core.Direction.from3DDataValue(facing);
+        net.minecraft.core.BlockPos pos = new net.minecraft.core.BlockPos(x, y, z);
+        net.minecraft.core.BlockPos front = pos.relative(dir);
+        if (!lvl.isInValidBounds(pos) || !Level.isInSpawnableBounds(front)) {
+            return encodeDispenseItemResp(out, false, 0L, 0, 0);
+        }
+        var cs = lvl.getChunkSource();
+        if (cs.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) == null
+            || cs.getChunkNow(front.getX() >> 4, front.getZ() >> 4) == null) {
+            return encodeDispenseItemResp(out, false, 0L, 0, 0);
+        }
+        net.minecraft.world.item.Item item = ad.resolveItemByHash(keyBits);
+        if (item == null || item == net.minecraft.world.item.Items.AIR || Mc264FakePlayer.isOperatorOnlyItem(item)) {
+            return encodeDispenseItemResp(out, false, 0L, 0, 0);
+        }
+        ItemStack built = ad.buildItemStack(item, keyBits, count, metaId, "DISPENSE_ITEM");
+        if (built == null || built.isEmpty()) {
+            return encodeDispenseItemResp(out, false, 0L, 0, 0);
+        }
+        ItemStack input = built.copy();
+        java.util.List<net.minecraft.core.dispenser.DispenseBehavior> behaviors;
+        if (!input.isItemEnabled(lvl.enabledFeatures())) {
+            behaviors = java.util.List.of(net.minecraft.core.dispenser.DropItemDispenseBehavior.INSTANCE);
+        } else {
+            var holder = input.get(DataComponents.DISPENSE_BEHAVIOR);
+            behaviors = holder != null ? holder.value() : java.util.List.of();
+        }
+        var fakeState = net.minecraft.world.level.block.Blocks.DISPENSER.defaultBlockState()
+            .setValue(net.minecraft.world.level.block.DispenserBlock.FACING, dir);
+        var fakeBe = new VirtualDispenserBlockEntity(pos, fakeState);
+        var source = new net.minecraft.core.dispenser.BlockSource(lvl, pos, fakeState, fakeBe);
+        // Calls DispenseBehavior.dispense directly (not DispenserBlock.dispenseFrom), so BEV_DISPENSE
+        // is not fired and native hooks are never re-entered.
+        ItemStack rem = net.minecraft.core.dispenser.DispenseBehavior.dispense(behaviors, source, input);
+        int sz = fakeBe.getContainerSize();
+        for (int i = 0; i < sz; i++) {
+            ItemStack extra = fakeBe.getItem(i);
+            if (extra != null && !extra.isEmpty()) {
+                net.minecraft.core.dispenser.DropItemDispenseBehavior.spawnItem(source, extra.copy());
+                fakeBe.setItem(i, ItemStack.EMPTY);
+            }
+        }
+        if (rem == null || rem.isEmpty()) {
+            return encodeDispenseItemResp(out, true, 0L, 0, 0);
+        }
+        net.minecraft.resources.Identifier rid = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(rem.getItem());
+        long rh = rid != null ? com.marrow.hostcore.Xxh64.hash(rid.toString()) : 0L;
+        int rmeta = rem.getComponentsPatch().isEmpty()
+            ? com.marrow.hostcore.ComponentInternBridge.META_ID_EMPTY
+            : ad.internItemStackMeta(rem);
+        return encodeDispenseItemResp(out, true, rh, rem.getCount(), rmeta);
+    }
+
     private static final Object MAP_CREATE_LOCK = new Object();
     private static int mapCreateTick = Integer.MIN_VALUE;
     private static int mapCreateCountInTick;
@@ -1348,6 +1470,8 @@ public final class Mc264ServerPolicy {
                 hcOpenMerchantMenu(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_FISHING_SET_BITE ->
                 hcFishingSetBite(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_DISPENSE_ITEM ->
+                hcDispenseItem(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY_PAIR ->
                 Mc264EnchantRules.hcEnchantmentDenyPair(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_ENCHANTMENT_DENY ->

@@ -889,6 +889,35 @@ public final class Mc264PillarOPr1Test {
             fhState[0] = 10;
             check(!Mc264ServerPolicy.applyFishingSetBite(fakeFh, 20), "i4026: already biting rejected");
 
+            // #4025: SYNC_OP_DISPENSE_ITEM framing, facing/reserved checks, null adapter, and pure encoder.
+            int opDi = com.marrow.hostcore.ServerPolicyCodec.SYNC_OP_DISPENSE_ITEM;
+            byte[] diOut = new byte[20];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDi, new byte[39], 39, diOut, 20), "i4025: short req");
+            byte[] diReq = new byte[40];
+            HostCallCodec.putLe32(diReq, 16, 6);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDi, diReq, 40, diOut, 20), "i4025: facing 6");
+            HostCallCodec.putLe32(diReq, 16, 2);
+            HostCallCodec.putLe32(diReq, 36, 1);
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+                Mc264ServerPolicy.handleSyncCall(null, opDi, diReq, 40, diOut, 20), "i4025: rsv2 != 0");
+            HostCallCodec.putLe32(diReq, 36, 0);
+            HostCallCodec.putLe32(diReq, 20, 4);
+            HostCallCodec.putLe64(diReq, 24, 0x1234L);
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+                Mc264ServerPolicy.handleSyncCall(null, opDi, diReq, 40, diOut, 19), "i4025: small out");
+            diOut[0] = 9;
+            checkEq(20, Mc264ServerPolicy.handleSyncCall(null, opDi, diReq, 40, diOut, 20), "i4025: null ad rc=20");
+            checkEq(0, diOut[0], "i4025: null ad -> None");
+            checkEq(20, Mc264ServerPolicy.encodeDispenseItemResp(diOut, true, 0L, 0, 0), "i4025: empty rem len");
+            check(diOut[0] == 1 && HostCallCodec.getLe64(diOut, 4) == 0L && HostCallCodec.getLe32(diOut, 12) == 0,
+                "i4025: Some(empty) encoded");
+            checkEq(20, Mc264ServerPolicy.encodeDispenseItemResp(diOut, true, 0xABCDL, 3, 7), "i4025: rem len");
+            check(diOut[0] == 1 && HostCallCodec.getLe64(diOut, 4) == 0xABCDL
+                && HostCallCodec.getLe32(diOut, 12) == 3 && HostCallCodec.getLe32(diOut, 16) == 7,
+                "i4025: Some(stack) encoded");
+
             // #4000: Mc264ClientText.encodeBreakingOverlays sorting, stage filter, truncation, and probe.
             {
                 var map = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<java.util.SortedSet<net.minecraft.server.level.BlockDestructionProgress>>();

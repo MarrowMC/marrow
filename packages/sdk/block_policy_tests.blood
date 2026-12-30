@@ -4216,3 +4216,47 @@ test "issue_4026_fishing_set_bite_codec_and_sim" {
     assert sim_fishing_bite_ticks(s, b1).is_none()
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "issue_4025_dispense_item_codec_and_sim" {
+    assert OP_WW_DISPENSE_ITEM == 0x010810u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let arrow_h: u64 = std.hash.xxh64("minecraft:arrow", 0u64)
+    let bucket_h: u64 = std.hash.xxh64("minecraft:bucket", 0u64)
+    let wbucket_h: u64 = std.hash.xxh64("minecraft:water_bucket", 0u64)
+    let arrows: StackHandle = StackHandle { key: resource.key_from_bits(arrow_h), amount: 4i64, aux_val: 0u64 }
+    let req: [u8; 40] = [0u8; 40]
+    assert !encode_dispense_item_req(mut req, 0i32, 1i32, 64i32, 2i32, 6u8, arrows)
+    assert !encode_dispense_item_req(mut req, 0i32, 1i32, 64i32, 2i32, 2u8, stack_handle_empty())
+    assert !encode_dispense_item_req(mut req, 0i32, 1i32, 64i32, 2i32, 2u8, StackHandle { key: resource.key_from_bits(arrow_h), amount: 100i64, aux_val: 0u64 })
+    assert encode_dispense_item_req(mut req, 0i32, 1i32, 64i32, 2i32, 3u8, arrows)
+
+    let resp: [u8; 20] = [0u8; 20]
+    assert encode_dispense_item_resp(mut resp, .None)
+    assert decode_dispense_item_resp(resp).is_none()
+    assert encode_dispense_item_resp(mut resp, .Some(stack_handle_empty()))
+    assert decode_dispense_item_resp(resp) == .Some(stack_handle_empty())
+    let rem_b: StackHandle = StackHandle { key: resource.key_from_bits(bucket_h), amount: 1i64, aux_val: 5u64 }
+    assert encode_dispense_item_resp(mut resp, .Some(rem_b))
+    assert decode_dispense_item_resp(resp) == .Some(rem_b)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        assert WorldWrite.dispense_item(99i32, 1i32, 64i32, 2i32, 3u8, arrows).is_none()
+        assert WorldWrite.dispense_item(0i32, 1i32, 64i32, 2i32, 6u8, arrows).is_none()
+        assert WorldWrite.dispense_item(0i32, 1i32, 64i32, 2i32, 3u8, arrows)
+            == .Some(StackHandle { key: resource.key_from_bits(arrow_h), amount: 3i64, aux_val: 0u64 })
+        assert WorldWrite.dispense_item(0i32, 1i32, 64i32, 2i32, 3u8, StackHandle { key: resource.key_from_bits(arrow_h), amount: 1i64, aux_val: 0u64 })
+            == .Some(stack_handle_empty())
+        sim_set_next_dispense_result(s, .Some(rem_b))
+        assert WorldWrite.dispense_item(0i32, 1i32, 64i32, 2i32, 1u8, StackHandle { key: resource.key_from_bits(wbucket_h), amount: 1i64, aux_val: 0u64 })
+            == .Some(rem_b)
+        sim_set_active_state_domain(s, STATE_DOMAIN_CLIENT)
+        assert WorldWrite.dispense_item(0i32, 1i32, 64i32, 2i32, 3u8, arrows).is_none()
+        sim_set_active_state_domain(s, STATE_DOMAIN_SERVER)
+    }
+    assert sim_dispense_item_calls(s).len() == 3u64
+    sim_clear_dispense_item_calls(s)
+    assert sim_dispense_item_calls(s).len() == 0u64
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

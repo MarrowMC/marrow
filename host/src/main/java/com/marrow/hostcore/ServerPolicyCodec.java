@@ -941,6 +941,14 @@ public final class ServerPolicyCodec {
     public static final int FISHING_SET_BITE_REQ_BYTES = 12;
     /** Sentinel {@code ticks} value disabling bites until the next call ({@code -1}). */
     public static final int FISHING_BITE_NEVER = -1;
+    /** {@code WorldWrite.dispense_item} (server-only, mutating; {@code 40 B} -> {@code 20 B} optional stack). */
+    public static final int SYNC_OP_DISPENSE_ITEM = 973;
+    /** Request byte size for {@link #SYNC_OP_DISPENSE_ITEM}. */
+    public static final int DISPENSE_ITEM_REQ_BYTES = 40;
+    /** Response byte size for {@link #SYNC_OP_DISPENSE_ITEM}. */
+    public static final int DISPENSE_ITEM_RESP_BYTES = 20;
+    /** Maximum stack count accepted by {@link #SYNC_OP_DISPENSE_ITEM}. */
+    public static final int DISPENSE_ITEM_MAX_COUNT = 99;
 
     /**
      * Returns the worst-case number of {@code ItemEntity} spawns produced by vanilla

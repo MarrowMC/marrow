@@ -10288,6 +10288,20 @@ pub shareable service WorldWrite {
     /// fish is already biting (`nibble > 0`). Test offline with `sim_set_fishing_bobber`,
     /// `sim_fishing_bite_ticks`, and `sim_clear_fishing_bobbers`. Server-only.
     fn fishing_set_bite(bobber: ai.EntityId, ticks: i32) -> bool
+    /// Runs vanilla's `minecraft:dispense_behavior` component (`DispenseBehavior.dispense`) for
+    /// `stack` (`1..=99` items) as if a dispenser stood at `(dim, x, y, z)` facing `facing`
+    /// (`0..=5`), including vanilla sounds and particles, without placing a dispenser block or
+    /// firing `BEV_DISPENSE` (so it never re-enters native hooks).
+    ///
+    /// Uses an unplaced `DispenserBlockEntity` whose `insertItem` rejects remainders so secondary
+    /// outputs (such as an empty bucket from a stacked bucket) drop in front of the machine via
+    /// `DropItemDispenseBehavior.spawnItem` and are never voided. Returns `.Some(remainder)`
+    /// (`.Some(stack_handle_empty())` when the last item was consumed), or `.None` when nothing
+    /// ran (invalid `facing`/count/meta, unknown/air/operator-only item, out-of-bounds position,
+    /// or unloaded chunk at either `pos` or `pos.relative(facing)`). Test offline with
+    /// `sim_set_next_dispense_result`, `sim_dispense_item_calls`, and
+    /// `sim_clear_dispense_item_calls`. Server-only.
+    fn dispense_item(dim: i32, x: i32, y: i32, z: i32, facing: u8, stack: StackHandle) -> Option<StackHandle>
     /// Server-only (active `CommandExec` callback only): parses `component_json` (`1..=16384` UTF-8
     /// bytes, same strict component rules as `chat_message_set`: allows `text`/`translatable`/`keybind`
     /// and `hover_event`, rejects `click_event`, `nbt`/`selector`/`score`/`object`, and NUL) and

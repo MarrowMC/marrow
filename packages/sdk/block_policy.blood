@@ -388,6 +388,10 @@ pub struct SimBlockPolicyState {
     pub opened_merchant_menus: Vec<(u32, u64)>
     /// Simulated fishing bobbers for `WorldWrite.fishing_set_bite`.
     pub fishing_bobbers: Vec<SimFishingBobber>
+    /// Recorded `WorldWrite.dispense_item` calls in `SimHost`.
+    pub dispense_item_calls: Vec<SimDispenseItemCall>
+    /// Optional programmed next remainder for `WorldWrite.dispense_item` (consumed once).
+    pub next_dispense_result: Option<StackHandle>
     /// Locked map images created via `WorldWrite.map_create_image`.
     pub map_images: Vec<SimMapImage>
     /// Next simulated `MapId` allocated by `WorldWrite.map_create_image`.
@@ -837,6 +841,8 @@ pub fn sim_block_policy_state_new() -> SimBlockPolicyState {
         openable_merchants: Vec.new<u64>(),
         opened_merchant_menus: Vec.new<(u32, u64)>(),
         fishing_bobbers: Vec.new<SimFishingBobber>(),
+        dispense_item_calls: Vec.new<SimDispenseItemCall>(),
+        next_dispense_result: .None,
         map_images: Vec.new<SimMapImage>(),
         next_map_id: 0i32,
         map_create_frame: 0u64,
@@ -10747,4 +10753,148 @@ pub fn sim_fishing_set_bite_locked(mut st: SimState, bobber: ai.EntityId, ticks:
         i += 1u64
     }
     false
+}
+
+// ---------------------------------------------------------------------------
+// WorldWrite.dispense_item (#4025)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian request size of `OP_WW_DISPENSE_ITEM` (`40` bytes).
+pub const DISPENSE_ITEM_REQ_WIRE_BYTES: u64 = 40u64
+/// Fixed little-endian response size of `OP_WW_DISPENSE_ITEM` (`20` bytes).
+pub const DISPENSE_ITEM_RESP_WIRE_BYTES: u64 = 20u64
+/// Maximum stack count accepted by `WorldWrite.dispense_item` (`99`, vanilla `ItemStack` cap).
+pub const DISPENSE_ITEM_MAX_COUNT: i64 = 99i64
+
+/// Recorded `WorldWrite.dispense_item` call in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimDispenseItemCall {
+    /// Dimension ID.
+    pub dim: i32
+    /// Dispenser X coordinate.
+    pub x: i32
+    /// Dispenser Y coordinate.
+    pub y: i32
+    /// Dispenser Z coordinate.
+    pub z: i32
+    /// Facing direction (`0..=5`).
+    pub facing: u8
+    /// Input stack passed to `dispense_item`.
+    pub stack: StackHandle
+}
+
+/// Encodes an `OP_WW_DISPENSE_ITEM` request (`40` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_dispense_item_req(
+    mut dst: [u8],
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    facing: u8,
+    stack: StackHandle,
+) -> bool {
+    if dst.len() < DISPENSE_ITEM_REQ_WIRE_BYTES { return false }
+    if facing > 5u8 || stack.key.bits == 0u64 || stack.amount <= 0i64 || stack.amount > DISPENSE_ITEM_MAX_COUNT
+        || stack.aux_val >= META_ID_INVALID.to_u64()
+    {
+        return false
+    }
+    wire.put_i32_le(mut dst, 0u64, dim)
+    wire.put_i32_le(mut dst, 4u64, x)
+    wire.put_i32_le(mut dst, 8u64, y)
+    wire.put_i32_le(mut dst, 12u64, z)
+    wire.put_u32_le(mut dst, 16u64, facing.to_u32())
+    wire.put_u32_le(mut dst, 20u64, stack.amount.to_u32())
+    wire.put_u64_le(mut dst, 24u64, stack.key.bits)
+    wire.put_u32_le(mut dst, 32u64, (stack.aux_val & 0xFFFF_FFFFu64).to_u32())
+    wire.put_u32_le(mut dst, 36u64, 0u32)
+    true
+}
+
+/// Encodes an `Option<StackHandle>` response for `OP_WW_DISPENSE_ITEM` (`20` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_dispense_item_resp(mut dst: [u8], res: Option<StackHandle>) -> bool {
+    if dst.len() < DISPENSE_ITEM_RESP_WIRE_BYTES { return false }
+    wire.put_u64_le(mut dst, 0u64, 0u64)
+    wire.put_u64_le(mut dst, 8u64, 0u64)
+    wire.put_u32_le(mut dst, 16u64, 0u32)
+    if res is .Some(s) {
+        dst[0u64] = 1u8
+        if s.key.bits != 0u64 && s.amount > 0i64 {
+            wire.put_u64_le(mut dst, 4u64, s.key.bits)
+            wire.put_u32_le(mut dst, 12u64, s.amount.to_u32())
+            wire.put_u32_le(mut dst, 16u64, (s.aux_val & 0xFFFF_FFFFu64).to_u32())
+        }
+    }
+    true
+}
+
+/// Decodes an `Option<StackHandle>` response for `OP_WW_DISPENSE_ITEM` (`20` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_dispense_item_resp(src: [u8]) -> Option<StackHandle> {
+    if src.len() != DISPENSE_ITEM_RESP_WIRE_BYTES { return .None }
+    if src[0u64] != 1u8 || src[1u64] != 0u8 || src[2u64] != 0u8 || src[3u64] != 0u8 { return .None }
+    let h: u64 = wire.get_u64_le(src, 4u64)
+    let cnt: u32 = wire.get_u32_le(src, 12u64)
+    let meta: u32 = wire.get_u32_le(src, 16u64)
+    if h == 0u64 || cnt == 0u32 {
+        return .Some(stack_handle_empty())
+    }
+    .Some(StackHandle { key: resource.key_from_bits(h), amount: cnt.to_i64(), aux_val: meta.to_u64() })
+}
+
+/// Programs the next `WorldWrite.dispense_item` remainder in `SimHost` (consumed once when `.Some`).
+pub fn sim_set_next_dispense_result(s: std.sync.Shared<std.sync.Mutex<SimState>>, next: Option<StackHandle>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.next_dispense_result = next
+    })
+}
+
+/// Returns a copy of all recorded `WorldWrite.dispense_item` calls in `SimHost`.
+pub fn sim_dispense_item_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimDispenseItemCall> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimDispenseItemCall>>(s, |mut st: SimState| -> Vec<SimDispenseItemCall> {
+        let out: Vec<SimDispenseItemCall> = Vec.with_capacity<SimDispenseItemCall>(st.block_policy.dispense_item_calls.len())
+        let i: u64 = 0u64
+        while i < st.block_policy.dispense_item_calls.len() {
+            out.push(st.block_policy.dispense_item_calls[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears recorded `WorldWrite.dispense_item` calls and any programmed next result in `SimHost`.
+pub fn sim_clear_dispense_item_calls(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.block_policy.dispense_item_calls.clear()
+        st.block_policy.next_dispense_result = .None
+    })
+}
+
+/// Applies `WorldWrite.dispense_item` against an already-locked `SimState`.
+pub fn sim_dispense_item_locked(
+    mut st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    facing: u8,
+    stack: StackHandle,
+) -> Option<StackHandle> {
+    if facing > 5u8 || stack.key.bits == 0u64 || stack.amount <= 0i64 || stack.amount > DISPENSE_ITEM_MAX_COUNT
+        || stack.aux_val >= META_ID_INVALID.to_u64()
+    {
+        return .None
+    }
+    if (sim_dimension_flags_locked(st, dim) & DIM_FLAG_LOADED) == 0u32 { return .None }
+    st.block_policy.dispense_item_calls.push(SimDispenseItemCall { dim, x, y, z, facing, stack })
+    if st.block_policy.next_dispense_result is .Some(rem) {
+        st.block_policy.next_dispense_result = .None
+        return .Some(rem)
+    }
+    if stack.amount <= 1i64 {
+        return .Some(stack_handle_empty())
+    }
+    .Some(StackHandle { key: stack.key, amount: stack.amount - 1i64, aux_val: stack.aux_val })
 }

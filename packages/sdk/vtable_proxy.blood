@@ -14467,6 +14467,16 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_fishing_set_bite_locked(mut st, bobber, ticks)
         })
     }
+    fn dispense_item(dim: i32, x: i32, y: i32, z: i32, facing: u8, stack: StackHandle) -> Option<StackHandle> {
+        std.sync.Shared.with_mutex<SimState, Option<StackHandle>>(s, |mut st: SimState| -> Option<StackHandle> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+            {
+                return .None
+            }
+            sim_dispense_item_locked(mut st, dim, x, y, z, facing, stack)
+        })
+    }
     fn command_send_success(component_json: str, broadcast_to_admins: bool) -> bool {
         if !command_send_success_json_valid(component_json) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
