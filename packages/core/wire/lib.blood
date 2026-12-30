@@ -1755,6 +1755,11 @@ pub const BMOD_OP_DESERIALIZE: u64 = 5u64
 /// Query the child mod's `HOOK_*` bitmask.
 pub const BMOD_OP_HOOKS_MASK: u64 = 6u64
 
+/// For `BMOD_OP_HOOKS_MASK`, pass this tag in `a0` and the fused slot offset in `a1`.
+/// The reply echoes the tag above the slot's canonical hook bits. Older shims ignore
+/// the arguments and return the untagged union, as does a query with `a0 = 0`.
+pub const BMOD_SLOT_HOOKS_TAG: u64 = 1u64 << 62u64
+
 /// Query the child mod's exported `@repr(C)` service vtable address.
 pub const BMOD_OP_EXPORT_VTBL: u64 = 7u64
 

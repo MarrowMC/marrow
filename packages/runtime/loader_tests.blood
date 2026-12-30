@@ -11766,6 +11766,7 @@ test "one mod's unread messages neither block nor fill the ring for the others" 
 priv struct MockPerSlotState {
     priv loaded: Vec<str>
     priv hdr_hooks: u64
+    priv slot_hooks: Vec<u64> = []
     priv hdr_caps: u64
     priv trap_offset: u32
     priv trap_enabled: bool
@@ -11805,6 +11806,12 @@ priv layer MockPerSlotDyn(h: u64): LoaderDyn needs { sys.SysC } {
         if op == wire.BMOD_OP_EXPORT_VTBL {
             sys.SysC.msys_mem_write(a0, mock_per_slot_header(st.hdr_hooks, st.hdr_caps, 0x5460_0001u64))
             return abi_vtable.BMOD_HEADER_BYTES.to_i64()
+        }
+        if op == wire.BMOD_OP_HOOKS_MASK {
+            if a0 == wire.BMOD_SLOT_HOOKS_TAG && a1 < st.slot_hooks.len() {
+                return (wire.BMOD_SLOT_HOOKS_TAG | st.slot_hooks[a1]).to_i64()
+            }
+            return st.hdr_hooks.to_i64()
         }
         if op == wire.BMOD_OP_INIT {
             if path == "bad.so" {
@@ -11881,6 +11888,84 @@ priv fn lt_agent_get(mut srv: agent.AgentServer, mut frame: wire.HostFrame, gpu_
         return ""
     }
     bytes_to_str(resp.view_of())
+}
+
+priv fn next_hook_set(h: u64, hooks: u64, move slots: Vec<u64>) {
+    let st: MockPerSlotState = std.hot.box_take<MockPerSlotState>(h)
+    st.hdr_hooks = hooks
+    st.slot_hooks = move slots
+    std.hot.box_put<MockPerSlotState>(h, move st)
+}
+
+test "dev reload adds and removes hooks without borrowing a sibling's capabilities" {
+    provide { sys.SysC, RtC } {
+        assert RtC.mrt_try_enter() == 1i32
+        defer RtC.mrt_leave()
+        ensure_slots()
+        rt_gl_aux_reset_offline()
+        RtC.mrt_slot_caps_reset_all()
+        defer {
+            RtC.mrt_slot_caps_reset_all()
+            rt_gl_aux_reset_offline()
+        }
+        let bh: u64 = bridge_handle()
+        let prev: HostBridge = rt_slot_take<HostBridge>(bh)
+        rt_slot_put<HostBridge>(bh, HostBridge.new())
+        defer {
+            let _mine: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev)
+        }
+
+        let hud: u64 = wire.HOOK_HUD_2D
+        let world: u64 = wire.HOOK_WORLD_RENDER_INSTANCED
+        let caps: u64 = manifest.CAP_HUD | manifest.CAP_RENDER
+        let all: u64 = abi_vtable.SVC_ALL_MASK
+        let h: u64 = std.hot.box_new<MockPerSlotState>(MockPerSlotState {
+            loaded: Vec.filled<str>(MAX_MOD_SLOTS.to_u64(), ""),
+            hdr_hooks: hud, hdr_caps: manifest.caps_to_svc_mask(caps),
+            trap_offset: 0u32, trap_enabled: false, trap_seq: 0u32,
+            dispatch_counts: [0u32; 4], dispatch_dyn_slots: [], serialized_offsets: [], retired_slots: [],
+        })
+        defer { let _st: MockPerSlotState = std.hot.box_take<MockPerSlotState>(h) }
+        let core: RuntimeCore = RuntimeCore.new()
+        core.initialized = true
+        let pack: [FusedSiblingEntry; 2] = [
+            FusedSiblingEntry { id: "map", caps_mask: caps, hooks_mask: hud },
+            FusedSiblingEntry { id: "clock", caps_mask: manifest.CAP_HUD, hooks_mask: 0u64 },
+        ]
+        provide { MockPerSlotDyn(h) } {
+            assert load_bmod_file_into_with_dyn(mut core.loader, 8u32, "hud.so", 0u64, all, all, wire.MC_26_4_1, pack[0u64..1u64]) == 8i32
+            next_hook_set(h, hud | world, [])
+            assert reload_slot_with_dyn(mut core, 8u32, "both.so") is .Ok
+            assert core.loader.active_hooks_mask == (hud | world)
+            let (first, end) = loader_hook_subscribers_range(core.loader, 27u64)
+            assert end == first + 1u64 && core.loader.hook_sub_slots[first] == 8u32
+            next_hook_set(h, hud, [])
+            assert reload_slot_with_dyn(mut core, 8u32, "hud.so") is .Ok
+            let (a, b) = loader_hook_subscribers_range(core.loader, 27u64)
+            assert a == b && core.loader.active_hooks_mask == hud
+            assert unload_bmod_slot(mut core.loader, 8u32)
+
+            assert load_bmod_file_into_with_dyn(mut core.loader, 8u32, "pack.so", 0u64, all, all, wire.MC_26_4_1, pack) == 8i32
+            next_hook_set(h, hud, [0u64, hud])
+            assert reload_slot_with_dyn(mut core, 9u32, "moved.so") is .Ok
+            let (start, stop) = loader_hook_subscribers_range(core.loader, 6u64)
+            assert stop == start + 1u64 && core.loader.hook_sub_slots[start] == 9u32
+            next_hook_set(h, hud | world, [world, hud])
+            assert reload_slot_with_dyn(mut core, 8u32, "split.so") is .Ok
+            let grants = RtC.mrt_slot_caps_get(9u32)
+            next_hook_set(h, hud | world, [hud, world])
+            assert reload_slot_with_dyn(mut core, 9u32, "denied.so") is .Err(err) && err.msg.contains("clock")
+            next_hook_set(h, hud | world, [hud, 0u64])
+            assert reload_slot_with_dyn(mut core, 8u32, "incomplete.so") is .Err
+            next_hook_set(h, hud, [])
+            assert reload_slot_with_dyn(mut core, 8u32, "legacy.so") is .Err
+            assert core.loader.slots[8u64].path == "split.so"
+            assert core.loader.slots[8u64].hooks_mask == world && core.loader.slots[9u64].hooks_mask == hud
+            assert RtC.mrt_slot_caps_get(9u32) == grants
+            assert unload_bmod_slot(mut core.loader, 8u32)
+        }
+    }
 }
 
 test "per_slot_fused_pack_isolates_trapping_child_and_reports_quarantine" {

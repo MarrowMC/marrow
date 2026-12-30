@@ -2453,6 +2453,7 @@ priv fn bmod_run_terrain_worker(desc_ptr: u64, slot_off: u64) -> i64 needs { Bmo
 priv fn push_bmod_entry_fn(
     mut b: std.bytes.Bytes,
     clean_hooks: u64,
+    slot_hooks: [u64],
     keeps_state: bool,
     has_jobs: bool,
     has_preview: bool,
@@ -2519,7 +2520,19 @@ priv fn push_bmod_entry_fn(
         b.push_str("            BMOD_ERR_OK.to_i64()\n")
         b.push_str("        },\n")
     }
-    b.push_str("        6u64 => BMOD_HOOKS_MASK.to_i64(),\n")
+    if slot_hooks.len() > 1u64 {
+        b.push_str("        6u64 => if a0 == ${wire.BMOD_SLOT_HOOKS_TAG}u64 {\n")
+        b.push_str("            match a1 {\n")
+        for i in 0u64..slot_hooks.len() {
+            let reply: u64 = wire.BMOD_SLOT_HOOKS_TAG | slot_hooks[i]
+            b.push_str("                ${i}u64 => ${reply}i64,\n")
+        }
+        b.push_str("                _ => BMOD_ERR_BAD_ARG.to_i64(),\n")
+        b.push_str("            }\n")
+        b.push_str("        } else { BMOD_HOOKS_MASK.to_i64() },\n")
+    } else {
+        b.push_str("        6u64 => BMOD_HOOKS_MASK.to_i64(),\n")
+    }
     b.push_str("        7u64 => {\n")
     b.push_str("            if a0 == 0u64 {\n")
     b.push_str("                return 0i64\n")
@@ -2650,7 +2663,8 @@ pub fn emit_bmod_entry_shim(mod_id: str, hooks_mask: u64, caps_mask: u64, hook_f
         b.push_str("}\n\n")
     }
 
-    push_bmod_entry_fn(mut b, clean_hooks, false, false, false, false, false, false, false, false, false)
+    let no_slots: [u64; 0] = []
+    push_bmod_entry_fn(mut b, clean_hooks, no_slots, false, false, false, false, false, false, false, false, false)
     finish_utf8(b)
 }
 
@@ -2892,6 +2906,10 @@ pub fn emit_fused_bmod_shim_with_exports(
     if has_parallel_terrain {
         push_bmod_terrain_worker_fn(mut b, mods, valid_slots, slot_ns)
     }
-    push_bmod_entry_fn(mut b, union_hooks, keeps_state, has_jobs, has_preview, has_ext_hooks, has_audio_tick, has_services, has_content_export, has_config_schema, has_parallel_terrain)
+    let slot_hooks: Vec<u64> = Vec.with_capacity<u64>(valid_slots.len())
+    for idx in valid_slots {
+        slot_hooks.push(mods[idx.to_u64()].hooks_mask & HOOK_VALID_MASK)
+    }
+    push_bmod_entry_fn(mut b, union_hooks, slot_hooks.view_of(), keeps_state, has_jobs, has_preview, has_ext_hooks, has_audio_tick, has_services, has_content_export, has_config_schema, has_parallel_terrain)
     .Ok(finish_utf8(b))
 }

@@ -2210,6 +2210,53 @@ priv fn check_staged_module(
     })
 }
 
+// A dev reload replaces only the library. Its header describes the whole pack, but
+// the original .clot still owns each slot's identity and capability grants.
+priv fn reloaded_hook_masks(next: StagedModule, mods: [FusedSiblingEntry]) -> Result<Vec<u64>, BmodLoadError> needs { LoaderDyn } {
+    let masks: Vec<u64> = Vec.with_capacity<u64>(mods.len())
+    let union: u64 = 0u64
+    let trap: [u8; 256] = [0u8; 256]
+    for k in 0u64..mods.len() {
+        let mask: u64 = next.hooks_mask
+        if mods.len() > 1u64 {
+            let rc: i64 = LoaderDyn.call(next.dyn_slot, wire.BMOD_OP_HOOKS_MASK, wire.BMOD_SLOT_HOOKS_TAG, k, mut trap)
+            if trap[0u64] != 0u8 || rc < 0i64 {
+                return .Err(BmodLoadError { code: LOADER_ERR_HEADER, msg: "could not read hooks for '${mods[k].id}'" })
+            }
+            let reply: u64 = rc.to_u64()
+            if (reply & wire.BMOD_SLOT_HOOKS_TAG) == 0u64 {
+                // An older shim only knows the union. Never assign it to every sibling.
+                if k == 0u64 {
+                    let old: u64 = 0u64
+                    for m in mods { old = old | m.hooks_mask }
+                    if old == next.hooks_mask { return .Ok(move masks) }
+                }
+                return .Err(BmodLoadError { code: LOADER_ERR_HEADER, msg: "rebuild the pack with a marrow CLI that reports per-mod hooks" })
+            }
+            mask = reply & (~wire.BMOD_SLOT_HOOKS_TAG)
+        }
+        if (mask & (~next.hooks_mask)) != 0u64 {
+            return .Err(BmodLoadError { code: LOADER_ERR_HEADER, msg: "hooks for '${mods[k].id}' are missing from the module header" })
+        }
+        for bit in 0u32..manifest.HOOK_COUNT {
+            if (mask & (1u64 << bit.to_u64())) == 0u64 { continue }
+            let req: u64 = manifest.hook_required_caps(bit)
+            if (mods[k].caps_mask & req) != req {
+                return .Err(BmodLoadError {
+                    code: LOADER_ERR_HEADER,
+                    msg: "'${mods[k].id}' cannot add .${manifest.hook_name(bit)} without its required capability",
+                })
+            }
+        }
+        union = union | mask
+        masks.push(mask)
+    }
+    if union != next.hooks_mask {
+        return .Err(BmodLoadError { code: LOADER_ERR_HEADER, msg: "per-mod hooks do not match the module header" })
+    }
+    .Ok(move masks)
+}
+
 priv fn fused_entries_label(mods: [FusedSiblingEntry]) -> str {
     if mods.len() == 0u64 {
         return "another mod"
@@ -2893,6 +2940,18 @@ priv fn install_module_ex(
         },
     }
 
+    let reload_hooks: Vec<u64> = if next.per_slot_dispatch && mods.len() > 0u64
+        && !update_manifest && (running || pack_any_q) {
+        match reloaded_hook_masks(next, mods) {
+            .Ok { value } => move value,
+            .Err { error } => {
+                let _trap: str = LoaderDyn.retire_slot(next.dyn_slot)
+                return .Err(move error)
+            },
+        }
+    } else {
+        Vec.new<u64>()
+    }
     let prev_saved: Vec<u8> = std.mem.take<Vec<u8>>(mut ldr.slots[idx].saved_state)
     let same_mod: bool = ldr.slots[idx].mod_id_hash == next.mod_id_hash
     let state: Vec<u8> = Vec.new<u8>()
@@ -3013,7 +3072,12 @@ priv fn install_module_ex(
             ldr.slots[su].active = true
             ldr.slots[su].quarantined = false
             ldr.slots[su].enabled = if !running || !was_k_active || was_k_q { true } else { was_k_en }
-            ldr.slots[su].hooks_mask = mods[k].hooks_mask & abi_vtable.VALID_HOOKS_MASK
+            if !reload_hooks.is_empty() {
+                ldr.slots[idx].mods[k].hooks_mask = reload_hooks[k]
+                ldr.slots[su].hooks_mask = reload_hooks[k]
+            } else {
+                ldr.slots[su].hooks_mask = mods[k].hooks_mask & abi_vtable.VALID_HOOKS_MASK
+            }
             ldr.slots[su].granted_caps = child_svc
             ldr.slots[su].trap_count = 0u32
             ldr.slots[su].last_us = 0u32
