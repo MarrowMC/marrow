@@ -2,6 +2,61 @@
 
 What changed in Marrow, newest first.
 
+## 2026-12-30 v0.3.27
+
+### Highlights
+
+- **Blood `0.0.27` Toolchain**: Marrow now builds and ships on Blood `0.0.27` (`#7bcb4607`, store vintage `#b6a0044a`, `CACHE_FORMAT` `47` / `f47/`, `hot_state_abi` `v14`) with zero compatibility source edits across all 68 workspace packages. Rebuild local stores and restart long-running hot-reload sessions after upgrading; `marrow doctor` now checks for Blood `0.0.27+`. ([#4076](https://github.com/MarrowMC/marrow/pull/4076))
+- **9 New SDK v3 Opcodes (`1,054` Total) and `.CommandSuggest`**: Mods can now queue client-side block mining actions (`InputWrite.dig_block`), render ephemeral `MCP1` item-icon and tooltip previews up to `1 MiB` (`Ui.component_preview_client`), reply to command tab-completion via `.CommandSuggest` and `Core.command_suggest_reply`, list saved blob keys (`Save.list_blob_keys`), retarget breaking overlays (`Gpu.retarget_breaking_overlay`), and use new `WorldRead`, `WorldWrite`, and `Ui` helpers. Existing ABI v4 `.clot` builds remain compatible (`387` prior hashes). ([#4077](https://github.com/MarrowMC/marrow/pull/4077), [#4071](https://github.com/MarrowMC/marrow/pull/4071), [#4070](https://github.com/MarrowMC/marrow/pull/4070), [#4068](https://github.com/MarrowMC/marrow/pull/4068), [#4066](https://github.com/MarrowMC/marrow/pull/4066))
+- **Integer Data Components (`MDCI` / `MIDC`)**: Mods can now declare and attach custom integer data components via the `MDCI` and `MIDC` `MEXT` tags (`37` total `MEXT` tags). ([#4065](https://github.com/MarrowMC/marrow/pull/4065))
+- **Live Hook Subscription Refresh on `marrow dev` Reload**: Added, removed, and moved primary hooks now take effect on `marrow dev` library reload without restarting Minecraft, with capability-grant validation and rollback before stopping the running build. ([#4075](https://github.com/MarrowMC/marrow/pull/4075))
+- **Dedicated Server Agent Polling and Faster `marrow fuse` / `pack`**: Dedicated servers now poll the agent control server on each server tick, `marrow fuse` skips tokenizing files without entry-point names, and `marrow pack` skips unreferenced standalone `tools/` and `host/` packages. ([#4074](https://github.com/MarrowMC/marrow/pull/4074), [#4069](https://github.com/MarrowMC/marrow/pull/4069), [#4067](https://github.com/MarrowMC/marrow/pull/4067))
+
+### Core & Runtime
+
+#### Improvements
+
+- Upgrade the pinned Blood toolchain from `0.0.26` to `0.0.27` (`#7bcb4607`, store vintage `#b6a0044a`, `CACHE_FORMAT` `47` / `f47/`, `hot_state_abi` `v14`) across CI, release, and site workflows, `marrow doctor`, templates, and docs, while preserving all historical release Blood pins (`0.3.23..0.3.26` stay on `0.0.26`). ([#4076](https://github.com/MarrowMC/marrow/pull/4076))
+- Add `MDCI` and `MIDC` integer data component `MEXT` tags (`37` total) across `content`, `component`, `host`, and `mc264`. Thanks [@dillyyss](https://github.com/dillyyss) for [#4058](https://github.com/MarrowMC/marrow/issues/4058). ([#4065](https://github.com/MarrowMC/marrow/pull/4065))
+
+#### Bug fixes
+
+- Refresh primary hook subscriptions on `marrow dev` library reload using the optional `wire.BMOD_SLOT_HOOKS_TAG` query on `BMOD_OP_HOOKS_MASK`, validating replacement masks against the new module header and original slot capability grants before stopping the running build (and refusing older multi-mod shims when the union changes). Thanks [@aksnnn](https://github.com/aksnnn). ([#4075](https://github.com/MarrowMC/marrow/pull/4075))
+
+### SDK
+
+#### Improvements
+
+- **Client mining**: Add client-only `InputWrite.dig_block` (`DIG_START`, `DIG_CONTINUE`, `DIG_ABORT`, gated on `.InputWrite`) to queue block mining actions through vanilla `MultiPlayerGameMode` with reach, screen, spectator, gamemode, and single-slot ownership checks plus `SimHost` parity. Thanks [@aksnnn](https://github.com/aksnnn). ([#4077](https://github.com/MarrowMC/marrow/pull/4077))
+- **Commands & events**: Add the `.CommandSuggest` extended hook (`EXT_HOOK_COUNT = 46`) and `Core.command_suggest_reply` ([#4070](https://github.com/MarrowMC/marrow/pull/4070)), plus the `BEV_PLACE_COMMITTED` block event ([#4059](https://github.com/MarrowMC/marrow/pull/4059)). Thanks [@dillyyss](https://github.com/dillyyss).
+- **UI & rendering**: Add `Ui.component_preview_client` for a bounded, ephemeral, client-only `MCP1` preview cache (up to `1 MiB` per entry, `16` entries / `8 MiB` total, isolated from server mint/mutate paths and cleared on screen close, world change, disconnect, or unload) ([#4071](https://github.com/MarrowMC/marrow/pull/4071)), `Ui.block_scene_camera` ([#4056](https://github.com/MarrowMC/marrow/pull/4056)), and `Gpu.retarget_breaking_overlay` ([#4066](https://github.com/MarrowMC/marrow/pull/4066)). Thanks [@dillyyss](https://github.com/dillyyss).
+- **World & persistence**: Add `Save.list_blob_keys` ([#4068](https://github.com/MarrowMC/marrow/pull/4068)), `WorldRead.dimension_sun_angle` ([#4061](https://github.com/MarrowMC/marrow/pull/4061)), `WorldRead.should_tick_blocks_at` ([#4053](https://github.com/MarrowMC/marrow/pull/4053)), and `WorldWrite.damage_stack` ([#4054](https://github.com/MarrowMC/marrow/pull/4054)). Thanks [@dillyyss](https://github.com/dillyyss).
+- **Schema compatibility**: SDK v3 advances from `1,045` to `1,054` opcodes (`SDK_SCHEMA_HASH = 0xE96ABDA453490C51`, `ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3` unchanged), keeping `387` prior ABI v4 schema hashes compatible (`388` total, including `v0.3.26` `0x0E7C79905CECE7B2`).
+
+### Host
+
+#### Bug fixes
+
+- Poll the agent control server on dedicated server ticks so headless dedicated servers respond to control requests without a client loop. Thanks [@AdityaVG13](https://github.com/AdityaVG13) for [#4072](https://github.com/MarrowMC/marrow/issues/4072). ([#4074](https://github.com/MarrowMC/marrow/pull/4074))
+
+### CLI & Installers
+
+#### Improvements
+
+- Skip tokenizing unrelated Blood source files during `marrow fuse` exporter and config-schema discovery when they lack `_clot`, `register_`, or `config_schema`. Thanks [@AdityaVG13](https://github.com/AdityaVG13). ([#4069](https://github.com/MarrowMC/marrow/pull/4069))
+
+#### Bug fixes
+
+- Skip unreferenced standalone `tools/` and `host/` packages in `marrow pack`. ([#4067](https://github.com/MarrowMC/marrow/pull/4067))
+
+### Site & Docs
+
+#### Improvements
+
+- Update `README.md`, `quickstart.md`, and `gen_registry.ts` `SEED_RUNTIME` to `v0.3.27` (Blood `0.0.27`, `host: "26.4.1+1"`, `1,054` SDK v3 opcodes, `SDK_SCHEMA_HASH = 0xE96ABDA453490C51`, `387` prior compatible ABI v4 hashes; all historical release pins preserved), alongside Blood `0.0.27` / `f47/` cache-path updates ([#4076](https://github.com/MarrowMC/marrow/pull/4076)) and docs for the new SDK v3 opcodes, `.CommandSuggest`, `MDCI`/`MIDC`, and dedicated-server agent polling.
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.26...v0.3.27
+
 ## 2026-12-30 v0.3.26
 
 ### Highlights
