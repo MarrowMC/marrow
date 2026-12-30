@@ -137,6 +137,21 @@ test "cli_mc_driver_arg_parsing_and_rejection" {
     assert parse_mc_driver_args(["--timeout-sec", "abc"]) is .Err(_)
     assert parse_mc_driver_args(["--width", "10"]) is .Err(_)
     assert parse_mc_driver_args(["--height", "99999"]) is .Err(_)
+    assert parse_mc_driver_args(["--max-fps", "0"]) is .Err(_)
+    assert parse_mc_driver_args(["--max-fps", "9"]) is .Err(_)
+    assert parse_mc_driver_args(["--max-fps", "261"]) is .Err(_)
+    assert parse_mc_driver_args(["--max-fps", "abc"]) is .Err(_)
+    assert parse_mc_driver_args(["--max-fps"]) is .Err(_)
+    match parse_mc_driver_args(["--mc", "26.4.1"]) {
+        .Ok(o) => assert o.max_fps is .None,
+        .Err(_) => assert false,
+    }
+    for fps_pair in [("10", 10u32), ("60", 60u32), ("120", 120u32), ("260", 260u32)] {
+        match parse_mc_driver_args(["--max-fps", fps_pair.0.clone()]) {
+            .Ok(o) => assert o.max_fps == .Some(fps_pair.1),
+            .Err(_) => assert false,
+        }
+    }
     assert parse_mc_driver_args(["--threshold", "1.5"]) is .Err(_)
     assert parse_mc_driver_args(["--threshold", "-0.1"]) is .Err(_)
     match parse_mc_driver_args(["--agent-port", "0"]) {
@@ -180,9 +195,26 @@ test "cli_mc_driver_defaults_options_audio_and_kill_cmd" {
     assert opts26.contains("soundCategory_master:0.0\n")
     assert opts26.contains("onboardAccessibility:false\n")
     assert opts26.contains("fboEnable:true\n")
+    assert opts26.contains("maxFps:120\n")
     assert opts26.contains("inactivityFpsLimit:\"minimized\"\n")
 
+    // Scenario options.maxFps overrides the 120 default, and explicit --max-fps overrides scenario options.
+    let fps_merged: Vec<McDriverOptionEntry> = Vec.new<McDriverOptionEntry>()
+    md_upsert_option(mut fps_merged, "maxFps", "60")
+    let fps_w1: Vec<str> = Vec.new<str>()
+    match mc_driver_render_options_txt_with_overrides("26.4.1", false, 1280u32, 720u32, fps_merged.view_of(), mut fps_w1) {
+        .Ok(t) => assert t.contains("maxFps:60\n") && md_test_count_option_key(t, "maxFps") == 1u64,
+        .Err(_) => assert false,
+    }
+    md_upsert_option(mut fps_merged, "maxFps", "260")
+    match mc_driver_render_options_txt_with_overrides("26.4.1", false, 1280u32, 720u32, fps_merged.view_of(), mut fps_w1) {
+        .Ok(t) => assert t.contains("maxFps:260\n") && md_test_count_option_key(t, "maxFps") == 1u64,
+        .Err(_) => assert false,
+    }
+    assert fps_w1.len() == 0u64
+
     let opts26_wav: str = mc_driver_render_options_txt("26.4.1", true, 1280u32, 720u32)
+    assert opts26_wav.contains("maxFps:120\n")
     assert opts26_wav.contains("soundCategory_master:1.0\n")
     assert opts26_wav.contains("soundCategory_music:0.0\n")
     assert opts26_wav.contains("onboardAccessibility:false\n")

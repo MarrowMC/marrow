@@ -185,7 +185,8 @@ pub struct OptionsConfig {
     pub gui_scale: u8,
 }
 
-/// Returns the default silent headless `options.txt` configuration (`soundCategory_master:0.0`).
+/// Returns the default silent headless `options.txt` configuration (`soundCategory_master:0.0`,
+/// `maxFps:120` matching vanilla Minecraft; pass `260` explicitly for uncapped throughput runs).
 pub fn OptionsConfig.silent_headless() -> OptionsConfig {
     OptionsConfig {
         master_volume_pct: 0u8,
@@ -196,7 +197,7 @@ pub fn OptionsConfig.silent_headless() -> OptionsConfig {
         pause_on_lost_focus: false,
         enable_vsync: false,
         skip_multiplayer_warning: true,
-        max_fps: 260u32,
+        max_fps: 120u32,
         render_distance: 8u8,
         gui_scale: 2u8,
     }

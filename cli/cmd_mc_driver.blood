@@ -48,7 +48,12 @@ pub const MC_DRIVER_DEFAULT_STACK_ARG: str = "-Xss8m"
 /// Grace window in milliseconds to wait for clean exit after sending `quit`.
 pub const MC_DRIVER_QUIT_WAIT_MS: u64 = 20_000u64
 
-priv const MC_DRIVER_USAGE: str = "usage: marrow mc-driver [--mc <26.4.1>] [--versions <list>] [--scenario <path>]... [--scenario-dir <dir>] [--prism <dir> | --marrow-games <dir>] [--world <dir>] [--clot <path>]... [--dll <path>] [--agent-jar <path>] [--agent-port <0..65535>] [--mvmap <path>] [--mcpt <path>] [--shaderpacks <dir>] [--audio-wav <path>] [--java <path>] [--out-dir <dir>] [--contact-sheet <path>] [--strict-input] [--strict-logs] [--fail-fast] [--width <u32>] [--height <u32>] [--timeout-sec <u32>] [--threshold <f64>] [--headless|--no-headless] [--update-snapshots] [--require-runtime] [--keep-gamedir] [--dry-run] [--json] [-h|--help]"
+/// Minimum `maxFps` accepted by `marrow mc-driver --max-fps` (matches vanilla `Options.framerateLimit`).
+pub const MC_DRIVER_MIN_MAX_FPS: u32 = 10u32
+/// Maximum `maxFps` accepted by `marrow mc-driver --max-fps` (`260` is vanilla's unlimited sentinel).
+pub const MC_DRIVER_MAX_MAX_FPS: u32 = 260u32
+
+priv const MC_DRIVER_USAGE: str = "usage: marrow mc-driver [--mc <26.4.1>] [--versions <list>] [--scenario <path>]... [--scenario-dir <dir>] [--prism <dir> | --marrow-games <dir>] [--world <dir>] [--clot <path>]... [--dll <path>] [--agent-jar <path>] [--agent-port <0..65535>] [--mvmap <path>] [--mcpt <path>] [--shaderpacks <dir>] [--audio-wav <path>] [--java <path>] [--out-dir <dir>] [--contact-sheet <path>] [--strict-input] [--strict-logs] [--fail-fast] [--width <u32>] [--height <u32>] [--max-fps <10..260>] [--timeout-sec <u32>] [--threshold <f64>] [--headless|--no-headless] [--update-snapshots] [--require-runtime] [--keep-gamedir] [--dry-run] [--json] [-h|--help]"
 
 priv const MC_DRIVER_HTTP_TEXT_MAX: u64 = 2_097_152u64
 priv const MC_DRIVER_HTTP_SHOT_MAX: u64 = CLI_SCREENSHOT_MAX_RESP_BYTES
@@ -101,6 +106,8 @@ pub struct McDriverOptions {
     pub agent_jar_explicit: bool
     /// Optional loopback agent HTTP port (`0..=65535`, `0` = ephemeral) passed via `-Dmarrow.agent.port=`.
     pub agent_port: Option<u32>
+    /// Optional `options.txt` `maxFps` override (`10..=260`; `260` = unlimited). Overrides scenario `options.maxFps` when set; defaults to `120` via `launcher.OptionsConfig.silent_headless()`.
+    pub max_fps: Option<u32>
     /// Optional version mapping table passed via `-Dmarrow.mvmap=`.
     pub mvmap_path: str
     /// Optional patch table passed via `-Dmarrow.mcpt=`.
@@ -325,6 +332,7 @@ pub fn mc_driver_default_options() -> McDriverOptions {
         agent_jar: MC_DRIVER_DEFAULT_AGENT_JAR
         agent_jar_explicit: false
         agent_port: .None
+        max_fps: .None
         mvmap_path: ""
         mcpt_path: ""
         shaderpacks_dir: ""
@@ -509,6 +517,9 @@ pub fn parse_mc_driver_args(args: [str]) -> Result<McDriverOptions, str> {
         } else if a == "--height" {
             let v: str = bab_next_arg(args, mut i, a)?
             opts.height = md_require_u32_range(v, MC_DRIVER_MIN_DIM, MC_DRIVER_MAX_DIM, a)?
+        } else if a == "--max-fps" {
+            let v: str = bab_next_arg(args, mut i, a)?
+            opts.max_fps = .Some(md_require_u32_range(v, MC_DRIVER_MIN_MAX_FPS, MC_DRIVER_MAX_MAX_FPS, a)?)
         } else if a == "--timeout-sec" || a == "--timeout" {
             let v: str = bab_next_arg(args, mut i, a)?
             opts.timeout_sec = md_require_u32_range(v, 1u32, MC_DRIVER_MAX_TIMEOUT_SEC, a)?
@@ -2338,7 +2349,17 @@ pub fn mc_driver_resolve_launch_plan(
     let audio_env: Vec<launcher.EnvVar> = mc_driver_audio_env_with_conf(audio_wav_resolved, alsoft_conf_resolved)?
     let capture_audio: bool = audio_wav_resolved.len() > 0u64
     let audio_mode: str = launcher.alsoft_driver_name(capture_audio)
-    let options_txt: str = mc_driver_render_options_txt(version, capture_audio, opts.width, opts.height)
+    let options_txt: str = match opts.max_fps {
+        .Some(fps) => {
+            let fps_warns: Vec<str> = Vec.new<str>()
+            mc_driver_render_options_txt_with_overrides(
+                version, capture_audio, opts.width, opts.height,
+                [McDriverOptionEntry { key: "maxFps", value: "${fps}" }],
+                mut fps_warns,
+            )?
+        },
+        .None => mc_driver_render_options_txt(version, capture_audio, opts.width, opts.height),
+    }
 
     let jdk_fixed_fs: bool = (os is .Windows)
         && java_found
@@ -5123,6 +5144,9 @@ priv fn md_run_single_version(
     if merged_env.len() > 0u64 {
         md_check_scenario_env(merged_env.view_of(), plan.audio_env.view_of(), mut scenario_warnings)
         plan.scenario_env = move merged_env
+    }
+    if opts.max_fps is .Some(fps) {
+        md_upsert_option(mut merged_options, "maxFps", "${fps}")
     }
     if merged_options.len() > 0u64 {
         let capture_audio: bool = opts.audio_wav.len() > 0u64

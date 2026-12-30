@@ -1103,11 +1103,11 @@ test "silent_audio_env_and_options_txt_generator" {
 
     assert SILENT_ARENA_OPTIONS_TXT == "soundCategory_master:0.0\nsoundCategory_music:0.0\nnarrator:0\ntutorialStep:none\nonboardAccessibility:false\npauseOnLostFocus:false\n"
 
-    let expected_silent: str = "pauseOnLostFocus:false\nenableVsync:false\nmaxFps:260\nsoundCategory_master:0.0\nsoundCategory_music:0.0\nnarrator:0\nskipMultiplayerWarning:true\nonboardAccessibility:false\ntutorialStep:none\nrenderDistance:8\nguiScale:2\n"
+    let expected_silent: str = "pauseOnLostFocus:false\nenableVsync:false\nmaxFps:120\nsoundCategory_master:0.0\nsoundCategory_music:0.0\nnarrator:0\nskipMultiplayerWarning:true\nonboardAccessibility:false\ntutorialStep:none\nrenderDistance:8\nguiScale:2\n"
     assert render_options_txt(OptionsConfig.silent_headless()) == expected_silent
     assert render_options_txt(OptionsConfig.for_audio_mode(.Null)) == expected_silent
 
-    let expected_wave: str = "pauseOnLostFocus:false\nenableVsync:false\nmaxFps:260\nsoundCategory_master:1.0\nsoundCategory_music:0.0\nnarrator:0\nskipMultiplayerWarning:true\nonboardAccessibility:false\ntutorialStep:none\nrenderDistance:8\nguiScale:2\n"
+    let expected_wave: str = "pauseOnLostFocus:false\nenableVsync:false\nmaxFps:120\nsoundCategory_master:1.0\nsoundCategory_music:0.0\nnarrator:0\nskipMultiplayerWarning:true\nonboardAccessibility:false\ntutorialStep:none\nrenderDistance:8\nguiScale:2\n"
     assert render_options_txt(OptionsConfig.wave_capture()) == expected_wave
     assert render_options_txt(OptionsConfig.for_audio_mode(.Wave("out.wav"))) == expected_wave
 
