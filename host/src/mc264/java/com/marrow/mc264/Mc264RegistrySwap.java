@@ -1702,6 +1702,18 @@ public final class Mc264RegistrySwap {
                 // 4a. Blocks: non-stairs first, then stairs (defIds already assigned in slot order).
                 HashMap<String, Block> localBlocksById = new HashMap<>(Math.max(16, pendingBlocks.size() * 2));
                 Msh2ShapeReader slotShapes = slot.shapes();
+                HostCoreRuntime rt = adapter.runtime();
+                HashMap<Long, Integer> slotLocalIdxByHash = null;
+                if (rt != null && rt.hasBlockShapeAliases() && slotBlocks.length > 0) {
+                    slotLocalIdxByHash = new HashMap<>(slotBlocks.length * 2);
+                    for (int bi = 0; bi < slotBlocks.length; bi++) {
+                        McntDefs.BlockDef sb = slotBlocks[bi];
+                        if (sb != null) {
+                            slotLocalIdxByHash.putIfAbsent(effectiveHash(sb.idHash(), sb.id()), Integer.valueOf(bi));
+                        }
+                    }
+                }
+                Mc264Adapter.BlockShapeBatch shapeBatch = new Mc264Adapter.BlockShapeBatch(null);
                 for (int pass = 0; pass < 2; pass++) {
                     boolean stairsPass = pass == 1;
                     for (PendingBlock pb : pendingBlocks) {
@@ -1710,9 +1722,23 @@ public final class Mc264RegistrySwap {
                         if (isStairs != stairsPass) {
                             continue;
                         }
-                        Msh2ShapeReader blockShapes = remapBlockShapes(
-                            slotShapes, pb.localIdx(), pb.rebased().defId());
-                        Block blk = adapter.registerBlockDef(pb.rebased(), pb.id(), blockShapes, localBlocksById);
+                        int shapeLocalIdx = pb.localIdx();
+                        if (slotLocalIdxByHash != null) {
+                            long srcHash = rt.blockShapeSourceHash(pb.hash());
+                            if (srcHash != 0L) {
+                                Integer srcIdx = slotLocalIdxByHash.get(Long.valueOf(srcHash));
+                                if (srcIdx != null && srcHash != pb.hash() && rt.blockShapeSourceHash(srcHash) == 0L
+                                    && Mc264Adapter.sameShapeStateLayout(pb.rebased(), slotBlocks[srcIdx.intValue()])
+                                    && (slotShapes == null || !slotShapes.hasAnyShape(pb.localIdx()))) {
+                                    shapeLocalIdx = srcIdx.intValue();
+                                } else if (rt.diagnostics() != null) {
+                                    rt.diagnostics().warn("MBSA_INVALID",
+                                        "Ignoring invalid MBSA block-shape alias on block " + pb.rebased().id());
+                                }
+                            }
+                        }
+                        Block blk = adapter.registerBlockDef(
+                            pb.rebased(), pb.id(), slotShapes, shapeLocalIdx, shapeBatch, localBlocksById);
                         localBlocksById.put(pb.rebased().id(), blk);
                         addedBlocks.add(blk);
                         newValues.add(blk);
@@ -2271,68 +2297,6 @@ public final class Mc264RegistrySwap {
             }
         }
         return List.copyOf(retained);
-    }
-
-    private static Msh2ShapeReader remapBlockShapes(Msh2ShapeReader slotShapes, int localIdx, int targetDefId) {
-        if (slotShapes == null || !slotShapes.hasAnyShape(localIdx)) {
-            return null;
-        }
-        if (targetDefId == localIdx) {
-            return slotShapes;
-        }
-        // Encode a minimal CRC-sealed MSH2 frame for this single block (avoids O(N^2) full-table copies).
-        int[] stateKeys = slotShapes.stateKeysForBlock(localIdx);
-        Arrays.sort(stateKeys);
-        record Entry(int stateKey, int channel, Msh2ShapeReader.QuarterBox[] boxes) {}
-        ArrayList<Entry> entries = new ArrayList<>();
-        int totalBoxes = 0;
-        for (int sk : stateKeys) {
-            for (int ch = 0; ch < Msh2ShapeReader.CHANNEL_COUNT; ch++) {
-                Msh2ShapeReader.QuarterBox[] boxes = slotShapes.lookupQuarterBoxes(localIdx, sk, ch);
-                if (boxes != null) {
-                    entries.add(new Entry(sk, ch, boxes));
-                    totalBoxes += boxes.length;
-                }
-            }
-        }
-        if (entries.isEmpty()) {
-            return null;
-        }
-        int poolOff = Msh2ShapeReader.HEADER_BYTES + entries.size() * Msh2ShapeReader.INDEX_ENTRY_BYTES;
-        int crcOff = poolOff + totalBoxes * Msh2ShapeReader.BOX_BYTES;
-        byte[] buf = new byte[crcOff + Msh2ShapeReader.CRC_BYTES];
-        ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
-        bb.putInt(0, Msh2ShapeReader.MAGIC);
-        bb.putShort(4, (short) Msh2ShapeReader.VERSION);
-        bb.putShort(6, (short) 0);
-        bb.putInt(8, entries.size());
-        bb.putInt(12, totalBoxes);
-        int boxCursor = 0;
-        for (int i = 0; i < entries.size(); i++) {
-            Entry e = entries.get(i);
-            int rec = Msh2ShapeReader.HEADER_BYTES + i * Msh2ShapeReader.INDEX_ENTRY_BYTES;
-            bb.putInt(rec, targetDefId);
-            bb.putShort(rec + 4, (short) e.stateKey());
-            bb.put(rec + 6, (byte) e.channel());
-            bb.put(rec + 7, (byte) 0);
-            int cnt = e.boxes().length;
-            bb.putInt(rec + 8, cnt == 0 ? 0 : boxCursor);
-            bb.putInt(rec + 12, cnt);
-            for (Msh2ShapeReader.QuarterBox qb : e.boxes()) {
-                int at = poolOff + boxCursor * Msh2ShapeReader.BOX_BYTES;
-                bb.putShort(at, qb.minX);
-                bb.putShort(at + 2, qb.minY);
-                bb.putShort(at + 4, qb.minZ);
-                bb.putShort(at + 6, qb.maxX);
-                bb.putShort(at + 8, qb.maxY);
-                bb.putShort(at + 10, qb.maxZ);
-                boxCursor++;
-            }
-        }
-        CRC32 crc = new CRC32();
-        crc.update(buf, 0, crcOff);
-        bb.putInt(crcOff, (int) crc.getValue());
-        return Msh2ShapeReader.parse(buf);
     }
 
     // -----------------------------------------------------------------------

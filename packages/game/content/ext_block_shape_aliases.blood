@@ -1,0 +1,494 @@
+namespace content
+
+// Optional `MEXT` v1 sub-table `MBSA` v1: declarative one-step `MSH2` block-shape aliases
+// (`ContentPackBuilder.set_block_shape_of`), letting many blocks with identical state layout
+// share one source block's `MSH2` entries and built host `VoxelShape` objects across all channels.
+//
+// Sub-table header (16 B, LE):
+//   0..4   magic    u32  "MBSA" (0x4153424D)
+//   4..8   count    u32  0..=65536 (BLOCK_SHAPE_ALIAS_MAX_COUNT; 16384 per mod)
+//   8..12  stride   u32  24 (STRIDE_BLOCK_SHAPE_ALIAS)
+//   12..16 version  u32  1 (BLOCK_SHAPE_ALIAS_VERSION)
+//
+// Record layout (24 B, LE, sorted strictly ascending by unsigned `block_hash`):
+//   0..8   block_hash   u64  xxh64("ns:path", 0), non-zero, borrower in this pack's `TBL_BLOCK`
+//   8..16  source_hash  u64  xxh64("of_ns:of_path", 0), non-zero, != block_hash, not itself in `MBSA`
+//   16..24 reserved     u64  must be 0
+
+/// Declarative one-step `MSH2` block-shape alias stored in `MEXT`/`MBSA` v1 (`24` bytes).
+@derive(Copy, Eq)
+pub struct BlockShapeAliasDef {
+    /// Borrower block `xxh64("ns:path", 0)` in this pack's `TBL_BLOCK`.
+    pub block_hash: u64
+    /// Source block `xxh64("of_ns:of_path", 0)` in this pack's `TBL_BLOCK` whose `MSH2` shapes are shared.
+    pub source_hash: u64
+    /// Reserved trailing word (must be `0`).
+    pub reserved: u64
+}
+
+@derive(Copy)
+priv struct BlockShapeAliasEntry {
+    pub seq: u64
+    pub def: BlockShapeAliasDef
+}
+
+priv fn upsert_block_shape_alias_entry(
+    mut b: ContentPackBuilder,
+    block_hash: u64,
+    source_hash: u64,
+    keep_first: bool,
+) -> bool {
+    if block_hash == 0u64 || source_hash == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < b.block_shape_aliases.len() {
+        if b.block_shape_aliases[i].def.block_hash == block_hash {
+            if !keep_first {
+                b.block_shape_aliases[i].def.source_hash = source_hash
+            }
+            return true
+        }
+        i += 1u64
+    }
+    if b.block_shape_aliases.len() >= BLOCK_SHAPE_ALIAS_MAX_COUNT {
+        return false
+    }
+    let seq: u64 = b.block_shape_aliases.len()
+    b.block_shape_aliases.push(BlockShapeAliasEntry {
+        seq: seq
+        def: BlockShapeAliasDef {
+            block_hash: block_hash
+            source_hash: source_hash
+            reserved: 0u64
+        }
+    })
+    true
+}
+
+/// Gives the most recently added block `ns:path` the `MSH2` shapes of `of_ns:of_path`, on all channels.
+///
+/// Stored in `MEXT`/`MBSA` v1 (`0x4153424D`). Both blocks must live in the same pack, share the exact
+/// same `state_bits`, and link the exact same `TBL_STATE_PROP` properties in the same order (including
+/// any `set_block_shape_props` mask). The source block must not be `ns:path` itself and must not
+/// itself borrow shapes, so every lookup is one step. A borrowing block must not also declare its own
+/// `MSH2` entries or non-full-cube `MSHP` shape. `finish_checked` validates these rules and returns
+/// `ContentError.InvalidRecord` with `CONTENT_FIELD_BLOCK_SHAPE_OF_SOURCE`,
+/// `CONTENT_FIELD_BLOCK_SHAPE_OF_CONFLICT`, or `CONTENT_FIELD_BLOCK_SHAPE_OF_LAYOUT` on failure.
+///
+/// Calling again for the same `ns:path` replaces the prior source (last-write-wins). Returns `false`
+/// and leaves `b` unchanged if any namespace/path is invalid, `ns:path` has not been added to `b`,
+/// or `BLOCK_SHAPE_ALIAS_MAX_COUNT` (`65536`) is full.
+pub fn ContentPackBuilder.set_block_shape_of(
+    mut b: ContentPackBuilder,
+    ns: str,
+    path: str,
+    of_ns: str,
+    of_path: str,
+) -> bool {
+    if !is_strict_resource_namespace(ns) || !is_strict_resource_path(path)
+        || !is_strict_resource_namespace(of_ns) || !is_strict_resource_path(of_path) {
+        return false
+    }
+    let .Some(_) = find_latest_block_seq(b, ns, path) else {
+        return false
+    }
+    upsert_block_shape_alias_entry(mut b, id_hash(ns, path), id_hash(of_ns, of_path), false)
+}
+
+priv fn mbsa_find_sorted_block_idx(b: ContentPackBuilder, target: u64) -> Option<u64> {
+    let lo: u64 = 0u64
+    let hi: u64 = b.blocks.len()
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        let h: u64 = b.blocks[mid].def.id_hash
+        if h == target {
+            return .Some(mid)
+        }
+        if h < target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+priv fn mbsa_find_sorted_alias(b: ContentPackBuilder, target: u64) -> bool {
+    let lo: u64 = 0u64
+    let hi: u64 = b.block_shape_aliases.len()
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        let h: u64 = b.block_shape_aliases[mid].def.block_hash
+        if h == target {
+            return true
+        }
+        if h < target {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+priv fn mbsa_resolve_prop_words(
+    b: ContentPackBuilder,
+    seq: u64,
+    latest_link: [u64],
+    latest_shape_link: [u64],
+    mut out: Vec<u32>,
+) {
+    out.clear()
+    let sp_len: u64 = b.state_props.len()
+    if sp_len == 0u64 || seq >= latest_link.len() {
+        return
+    }
+    let lslot: u64 = latest_link[seq]
+    if lslot == 0u64 {
+        return
+    }
+    let lnk: BlockPropLink = b.block_prop_links[lslot - 1u64]
+    let sslot: u64 = if seq < latest_shape_link.len() { latest_shape_link[seq] } else { 0u64 }
+    let hi: u64 = 0u64
+    while hi < lnk.hash_count {
+        let target_h: u64 = b.block_prop_hashes[lnk.first_hash + hi]
+        let lo: u64 = 0u64
+        let up: u64 = sp_len
+        while lo < up {
+            let mid: u64 = lo + ((up - lo) >> 1u64)
+            if b.state_props[mid].def.id_hash < target_h {
+                lo = mid + 1u64
+            } else {
+                up = mid
+            }
+        }
+        if lo < sp_len && b.state_props[lo].def.id_hash == target_h {
+            let pidx: u32 = lo.to_u32()
+            let dup: bool = false
+            let ri: u64 = 0u64
+            while ri < out.len() {
+                if (out[ri] & 0x7FFF_FFFFu32) == pidx {
+                    dup = true
+                    break
+                }
+                ri += 1u64
+            }
+            if !dup {
+                let word: u32 = if sslot > 0u64 {
+                    let slnk: BlockPropLink = b.block_shape_prop_links[sslot - 1u64]
+                    let keep: bool = false
+                    let shi: u64 = 0u64
+                    while shi < slnk.hash_count {
+                        if b.block_shape_prop_hashes[slnk.first_hash + shi] == target_h {
+                            keep = true
+                            break
+                        }
+                        shi += 1u64
+                    }
+                    if keep { pidx } else { pidx | MBSP_LINK_SHAPE_IGNORED }
+                } else {
+                    pidx
+                }
+                out.push(word)
+            }
+        }
+        hi += 1u64
+    }
+}
+
+priv fn append_mbsa_subtable(
+    mut b: ContentPackBuilder,
+    mut out: std.bytes.Bytes,
+) -> Result<Option<MextDirRec>, ContentError> {
+    let n: u64 = b.block_shape_aliases.len()
+    if n == 0u64 {
+        return .Ok(.None)
+    }
+    if n > BLOCK_SHAPE_ALIAS_MAX_COUNT {
+        return .Err(.TableOutOfBounds)
+    }
+    if n > 1u64 {
+        let sl = b.block_shape_aliases.items.slice_mut(0u64, n)
+        std.slice.sort_by(mut sl, |a: BlockShapeAliasEntry, c: BlockShapeAliasEntry| -> Ordering {
+            if a.def.block_hash < c.def.block_hash { .Less }
+            else if a.def.block_hash > c.def.block_hash { .Greater }
+            else if a.seq < c.seq { .Less }
+            else if a.seq > c.seq { .Greater }
+            else { .Equal }
+        })
+    }
+    // Index max insertion seq across sorted blocks for O(N + M) own-shape and prop-link checks.
+    let max_seq: u64 = 0u64
+    let bi: u64 = 0u64
+    while bi < b.blocks.len() {
+        if b.blocks[bi].seq + 1u64 > max_seq {
+            max_seq = b.blocks[bi].seq + 1u64
+        }
+        bi += 1u64
+    }
+    let has_msh2: Vec<bool> = Vec.filled<bool>(max_seq, false)
+    let mi: u64 = 0u64
+    while mi < b.msh2_entries.len() {
+        let s: u64 = b.msh2_entries[mi].block_seq
+        if s < max_seq {
+            has_msh2[s] = true
+        }
+        mi += 1u64
+    }
+    let latest_link: Vec<u64> = Vec.filled<u64>(max_seq, 0u64)
+    let li: u64 = 0u64
+    while li < b.block_prop_links.len() {
+        let s: u64 = b.block_prop_links[li].block_seq
+        if s < max_seq {
+            latest_link[s] = li + 1u64
+        }
+        li += 1u64
+    }
+    let latest_shape_link: Vec<u64> = Vec.filled<u64>(max_seq, 0u64)
+    let si: u64 = 0u64
+    while si < b.block_shape_prop_links.len() {
+        let s: u64 = b.block_shape_prop_links[si].block_seq
+        if s < max_seq {
+            latest_shape_link[s] = si + 1u64
+        }
+        si += 1u64
+    }
+    let full_packed: u64 = BlockShapeBox.pack_u48(BlockShapeBox.full_cube())
+    let btbl: u32 = TBL_BLOCK.to_u32()
+    let dst_props: Vec<u32> = Vec.new<u32>()
+    let src_props: Vec<u32> = Vec.new<u32>()
+    let i: u64 = 0u64
+    while i < n {
+        let d: BlockShapeAliasDef = b.block_shape_aliases[i].def
+        if d.block_hash == 0u64 || d.source_hash == 0u64 || d.reserved != 0u64 {
+            return .Err(.MalformedPacket)
+        }
+        if i > 0u64 && b.block_shape_aliases[i - 1u64].def.block_hash >= d.block_hash {
+            return .Err(.MalformedPacket)
+        }
+        if d.block_hash == d.source_hash || mbsa_find_sorted_alias(b, d.source_hash) {
+            return .Err(.InvalidRecord { table_idx: btbl, id_hash: d.block_hash, field: CONTENT_FIELD_BLOCK_SHAPE_OF_SOURCE })
+        }
+        let .Some(dst_i) = mbsa_find_sorted_block_idx(b, d.block_hash) else {
+            return .Err(.InvalidRecord { table_idx: btbl, id_hash: d.block_hash, field: CONTENT_FIELD_BLOCK_SHAPE_OF_SOURCE })
+        }
+        let .Some(src_i) = mbsa_find_sorted_block_idx(b, d.source_hash) else {
+            return .Err(.InvalidRecord { table_idx: btbl, id_hash: d.block_hash, field: CONTENT_FIELD_BLOCK_SHAPE_OF_SOURCE })
+        }
+        let dst_e: BlockEntry = b.blocks[dst_i]
+        let src_e: BlockEntry = b.blocks[src_i]
+        if dst_e.seq < max_seq && has_msh2[dst_e.seq] {
+            return .Err(.InvalidRecord { table_idx: btbl, id_hash: d.block_hash, field: CONTENT_FIELD_BLOCK_SHAPE_OF_CONFLICT })
+        }
+        if dst_e.seq < b.block_shapes.len() {
+            let pk: u64 = b.block_shapes[dst_e.seq]
+            if pk != 0u64 && pk != full_packed {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: d.block_hash, field: CONTENT_FIELD_BLOCK_SHAPE_OF_CONFLICT })
+            }
+        }
+        if dst_e.def.state_bits != src_e.def.state_bits {
+            return .Err(.InvalidRecord { table_idx: btbl, id_hash: d.block_hash, field: CONTENT_FIELD_BLOCK_SHAPE_OF_LAYOUT })
+        }
+        mbsa_resolve_prop_words(b, dst_e.seq, latest_link.view_of(), latest_shape_link.view_of(), mut dst_props)
+        mbsa_resolve_prop_words(b, src_e.seq, latest_link.view_of(), latest_shape_link.view_of(), mut src_props)
+        if dst_props.len() != src_props.len() {
+            return .Err(.InvalidRecord { table_idx: btbl, id_hash: d.block_hash, field: CONTENT_FIELD_BLOCK_SHAPE_OF_LAYOUT })
+        }
+        let pi: u64 = 0u64
+        while pi < dst_props.len() {
+            if dst_props[pi] != src_props[pi] {
+                return .Err(.InvalidRecord { table_idx: btbl, id_hash: d.block_hash, field: CONTENT_FIELD_BLOCK_SHAPE_OF_LAYOUT })
+            }
+            pi += 1u64
+        }
+        i += 1u64
+    }
+    pad_8(mut out)
+    let start: u64 = out.len()
+    if start > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    out.push_u32_le(BLOCK_SHAPE_ALIAS_MAGIC)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(STRIDE_BLOCK_SHAPE_ALIAS)
+    out.push_u32_le(BLOCK_SHAPE_ALIAS_VERSION)
+    i = 0u64
+    while i < n {
+        let d: BlockShapeAliasDef = b.block_shape_aliases[i].def
+        out.push_u64_le(d.block_hash)
+        out.push_u64_le(d.source_hash)
+        out.push_u64_le(0u64)
+        i += 1u64
+    }
+    let len: u64 = out.len() - start
+    if len > MCNT_U32_MAX_U64 {
+        return .Err(.TableOutOfBounds)
+    }
+    .Ok(.Some(MextDirRec {
+        tag_magic: BLOCK_SHAPE_ALIAS_MAGIC
+        off: start.to_u32()
+        len: len.to_u32()
+        version: BLOCK_SHAPE_ALIAS_VERSION.to_u16()
+        flags: 0u16
+    }))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn read_mbsa_at(raw: [u8], at: u64) -> BlockShapeAliasDef {
+    BlockShapeAliasDef {
+        block_hash: wire.get_u64_le(raw, at)
+        source_hash: wire.get_u64_le(raw, at + 8u64)
+        reserved: wire.get_u64_le(raw, at + 16u64)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbsa_lookup_span(raw: [u8], span: TableSpan, block_hash: u64) -> Option<u64> {
+    if span.count == 0u64 || block_hash == 0u64 {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = span.count
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        let at: u64 = span.off + mid * span.stride
+        let h: u64 = wire.get_u64_le(raw, at)
+        if h == block_hash {
+            return .Some(wire.get_u64_le(raw, at + 8u64))
+        }
+        if h < block_hash {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mbsa_resolve_in_raw(raw: [u8], layout: DirLayout, block_hash: u64) -> u64 {
+    if (layout.flags & CONTENT_FLAG_EXT_DIR) == 0u32 {
+        return block_hash
+    }
+    let .Ok(ms) = validate_mext_header(raw, layout) else {
+        return block_hash
+    }
+    if !ms.has_mbsa {
+        return block_hash
+    }
+    match mbsa_lookup_span(raw, ms.mbsa, block_hash) {
+        .Some(src) => if src != 0u64 && src != block_hash { src } else { block_hash },
+        .None => block_hash,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn msh2_slice_has_block(msh2: [u8], block_idx: u32) -> bool {
+    let ec: u64 = msh2_entry_count(msh2).to_u64()
+    if ec == 0u64 {
+        return false
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = ec
+    while lo < hi {
+        let mid: u64 = lo + ((hi - lo) >> 1u64)
+        let rec: u64 = MSH2_HEADER_BYTES + mid * MSH2_INDEX_ENTRY_BYTES
+        let cur: u32 = wire.get_u32_le(msh2, rec)
+        if cur == block_idx {
+            return true
+        }
+        if cur < block_idx {
+            lo = mid + 1u64
+        } else {
+            hi = mid
+        }
+    }
+    false
+}
+
+@budget(max_heap_allocs: 0)
+priv fn validate_mext_block_shape_aliases_body(raw: [u8], spans: MextSpans) -> Result<(), ContentError> {
+    if !spans.has_mbsa {
+        return .Ok(())
+    }
+    let prev_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < spans.mbsa.count {
+        let at: u64 = spans.mbsa.off + i * spans.mbsa.stride
+        let d: BlockShapeAliasDef = read_mbsa_at(raw, at)
+        if d.block_hash == 0u64 || (i > 0u64 && d.block_hash <= prev_h) {
+            return .Err(.TableOutOfBounds)
+        }
+        if d.source_hash == 0u64 || d.source_hash == d.block_hash || d.reserved != 0u64 {
+            return .Err(.MalformedPacket)
+        }
+        prev_h = d.block_hash
+        i += 1u64
+    }
+    // Reject chained aliases (source_hash must not itself appear as a borrower block_hash).
+    i = 0u64
+    while i < spans.mbsa.count {
+        let at: u64 = spans.mbsa.off + i * spans.mbsa.stride
+        let src: u64 = wire.get_u64_le(raw, at + 8u64)
+        if mbsa_lookup_span(raw, spans.mbsa, src) is .Some(_) {
+            return .Err(.MalformedPacket)
+        }
+        i += 1u64
+    }
+    .Ok(())
+}
+
+priv fn merge_mext_block_shape_aliases_table(
+    slot_idx: u32,
+    raw: [u8],
+    view: ContentPackView,
+    strict: bool,
+    mut b: ContentPackBuilder,
+) -> Result<(), ContentMergeError> {
+    let n: u32 = view.block_shape_alias_count()
+    let i: u32 = 0u32
+    while i < n {
+        if view.block_shape_alias_at(raw, i) is .Some(d) {
+            if strict {
+                let j: u64 = 0u64
+                while j < b.block_shape_aliases.len() {
+                    if b.block_shape_aliases[j].def.block_hash == d.block_hash {
+                        return .Err(.DuplicateId { slot_idx: slot_idx, table_idx: TBL_BLOCK.to_u32(), id_hash: d.block_hash })
+                    }
+                    j += 1u64
+                }
+            }
+            if !upsert_block_shape_alias_entry(mut b, d.block_hash, d.source_hash, true) {
+                return .Err(.InvalidInput { slot_idx: slot_idx, error: .TableOutOfBounds })
+            }
+        }
+        i += 1u32
+    }
+    .Ok(())
+}
+
+/// Returns the number of `BlockShapeAliasDef` records in this view's `MEXT`/`MBSA` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_shape_alias_count(v: ContentPackView) -> u32 {
+    v.block_shape_aliases.count.to_u32()
+}
+
+/// Returns the `BlockShapeAliasDef` at sorted index `idx` from this view's `MEXT`/`MBSA` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_shape_alias_at(v: ContentPackView, raw: [u8], idx: u32) -> Option<BlockShapeAliasDef> {
+    let i: u64 = idx.to_u64()
+    if i >= v.block_shape_aliases.count || raw.len() < v.total_bytes {
+        return .None
+    }
+    .Some(read_mbsa_at(raw, v.block_shape_aliases.off + i * v.block_shape_aliases.stride))
+}
+
+/// Looks up the source block `id_hash` for `block_hash` in this view's sorted `MEXT`/`MBSA` sub-table.
+@budget(max_heap_allocs: 0)
+pub fn ContentPackView.block_shape_alias_for(v: ContentPackView, raw: [u8], block_hash: u64) -> Option<u64> {
+    if raw.len() < v.total_bytes {
+        return .None
+    }
+    mbsa_lookup_span(raw, v.block_shape_aliases, block_hash)
+}

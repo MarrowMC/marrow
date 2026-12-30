@@ -215,6 +215,7 @@ pub fn is_known_mext_tag(tag: u32) -> bool {
         || tag == VILLAGER_THREATS_MAGIC
         || tag == INT_COMPONENT_MAGIC
         || tag == ITEM_INT_COMP_DEFAULT_MAGIC
+        || tag == BLOCK_SHAPE_ALIAS_MAGIC
 }
 
 /// Returns `true` when `ns` is a strict lowercase resource namespace (`1..=64` bytes,
@@ -3241,6 +3242,77 @@ priv fn vd_check_mext_subtables(
         i += 1u32
     }
     total_recs += midcc.to_u64()
+
+    // MBSA (one-step shared MSH2 block-shape aliases; both blocks owned in this pack's TBL_BLOCK).
+    let mbsac: u32 = view.block_shape_alias_count()
+    if mbsac.to_u64() > BLOCK_SHAPE_ALIAS_MAX_COUNT {
+        return .Err("MBSA record count ${mbsac} exceeds limit of ${BLOCK_SHAPE_ALIAS_MAX_COUNT}")
+    }
+    if check_ownership && mbsac.to_u64() > BLOCK_SHAPE_ALIAS_MAX_PER_MOD {
+        return .Err("MBSA record count ${mbsac} exceeds per-mod limit of ${BLOCK_SHAPE_ALIAS_MAX_PER_MOD}")
+    }
+    if mbsac > 0u32 {
+        let blk_span: TableSpan = TableSpan { off: view.tab_off[TBL_BLOCK].to_u64(), count: view.tab_count[TBL_BLOCK].to_u64(), stride: view.tab_stride[TBL_BLOCK].to_u64() }
+        let msh2_sl: [u8] = mcnt_msh2_slice(raw)
+        let prev_mbsa: u64 = 0u64
+        i = 0u32
+        while i < mbsac {
+            let .Some(d) = view.block_shape_alias_at(raw, i) else { return .Err("MBSA[${i}]: unreadable") }
+            if d.block_hash == 0u64 || (i > 0u32 && d.block_hash <= prev_mbsa) {
+                return .Err("MBSA[${i}]: duplicate, zero, or unsorted block_hash")
+            }
+            if d.source_hash == 0u64 || d.source_hash == d.block_hash || d.reserved != 0u64 {
+                return .Err("MBSA[${i}]: invalid source_hash or non-zero reserved field")
+            }
+            let .Some(b_idx) = lower_bound_hash(raw, blk_span, d.block_hash) else {
+                return .Err("MBSA[${i}]: block_hash must reference a block defined in this content.mcnt")
+            }
+            let .Some(s_idx) = lower_bound_hash(raw, blk_span, d.source_hash) else {
+                return .Err("MBSA[${i}]: source_hash must reference a block defined in this content.mcnt")
+            }
+            let .Some(bd) = block_at(raw, b_idx) else { return .Err("MBSA[${i}]: unreadable borrower block") }
+            let .Some(sd) = block_at(raw, s_idx) else { return .Err("MBSA[${i}]: unreadable source block") }
+            let b_nm: str = std.text.from_utf8_lossy(view.read_str(raw, bd.name_off, bd.name_len))
+            let s_nm: str = std.text.from_utf8_lossy(view.read_str(raw, sd.name_off, sd.name_len))
+            if view.block_shape_alias_for(raw, d.source_hash) is .Some(_) {
+                return .Err("MBSA[${i}]: block '${b_nm}' cannot borrow shapes from '${s_nm}' because '${s_nm}' also borrows shapes")
+            }
+            if msh2_slice_has_block(msh2_sl, b_idx) || !BlockShapeBox.is_full_cube(view.block_shape(raw, b_idx)) {
+                return .Err("MBSA[${i}]: block '${b_nm}' borrows shapes from '${s_nm}' and also declares its own shape")
+            }
+            if bd.state_bits != sd.state_bits {
+                return .Err("MBSA[${i}]: block '${b_nm}' and source '${s_nm}' have different state_bits (${bd.state_bits} vs ${sd.state_bits})")
+            }
+            let bp_opt: Option<BlockStatePropSpan> = view.block_state_props(raw, b_idx)
+            let sp_opt: Option<BlockStatePropSpan> = view.block_state_props(raw, s_idx)
+            match (bp_opt, sp_opt) {
+                (.None, .None) => (),
+                (.Some(bp), .Some(sp)) => {
+                    if bp.prop_count != sp.prop_count {
+                        return .Err("MBSA[${i}]: block '${b_nm}' and source '${s_nm}' have different linked state property counts")
+                    }
+                    let pi: u8 = 0u8
+                    while pi < bp.prop_count {
+                        let .Some(bl) = view.linked_state_prop(raw, bp, pi) else {
+                            return .Err("MBSA[${i}]: unreadable linked state property on '${b_nm}'")
+                        }
+                        let .Some(slp) = view.linked_state_prop(raw, sp, pi) else {
+                            return .Err("MBSA[${i}]: unreadable linked state property on '${s_nm}'")
+                        }
+                        if bl.id_hash != slp.id_hash
+                            || view.linked_state_prop_shape_ignored(raw, bp, pi) != view.linked_state_prop_shape_ignored(raw, sp, pi) {
+                            return .Err("MBSA[${i}]: block '${b_nm}' and source '${s_nm}' differ at linked state property index ${pi}")
+                        }
+                        pi += 1u8
+                    }
+                },
+                _ => return .Err("MBSA[${i}]: block '${b_nm}' and source '${s_nm}' have different linked state properties"),
+            }
+            prev_mbsa = d.block_hash
+            i += 1u32
+        }
+    }
+    total_recs += mbsac.to_u64()
     .Ok(())
 }
 
@@ -3883,6 +3955,7 @@ pub fn summarize_mcnt(raw: [u8]) -> Result<McntSummary, str> {
     vd_push_ext_count(mut exts, "MBTC", "tool_changes", view.tool_changes.count, mut total)
     vd_push_ext_count(mut exts, "MRAD", "raiders", view.raiders.count, mut total)
     vd_push_ext_count(mut exts, "MVTH", "villager_threats", view.villager_threats.count, mut total)
+    vd_push_ext_count(mut exts, "MBSA", "block_shape_aliases", view.block_shape_aliases.count, mut total)
 
     nss.sort()
     .Ok(McntSummary {

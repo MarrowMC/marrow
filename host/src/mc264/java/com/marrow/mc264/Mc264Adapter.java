@@ -52,6 +52,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -8533,6 +8534,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         // lazily) first so Stairs.of / WallSign.of / FlowerPot.of resolve in any declaration order.
         if (blocks.length > 0) {
             Msh2ShapeReader shapes = runtime.shapeReader();
+            Map<Long, McntDefs.BlockDef> defsByHash = null;
+            if (runtime.hasBlockShapeAliases()) {
+                defsByHash = new HashMap<>(blocks.length * 2);
+                for (McntDefs.BlockDef bd : blocks) {
+                    defsByHash.putIfAbsent(Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id()), bd);
+                }
+            }
+            BlockShapeBatch shapeBatch = new BlockShapeBatch(defsByHash);
             for (int pass = 0; pass < 2; pass++) {
                 boolean stairsPass = pass == 1;
                 for (McntDefs.BlockDef bd : blocks) {
@@ -8557,7 +8566,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         nextBlockDefId = Math.max(nextBlockDefId, bd.defId() + 1);
                         continue;
                     }
-                    Block blk = registerBlockDef(bd, parsed, shapes, byId);
+                    Block blk = registerBlockDef(bd, parsed, shapes, -1, shapeBatch, byId);
                     if (blk != null && (bd.flags() & McntDefs.BLK_ATTACK_INTERACT) != 0) {
                         attackInteractBlocks.add(blk);
                     }
@@ -8863,49 +8872,132 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return type;
     }
 
+    record BlockShapeSummary(VoxelShape outline, VoxelShape collision, boolean anyNonFull, boolean allColEmpty) {}
+
+    /** Per-registration-batch cache so {@code MEXT}/{@code MBSA} aliases share built {@link VoxelShape} instances. */
+    static final class BlockShapeBatch {
+        final IdentityHashMap<double[][], VoxelShape> voxelCache = new IdentityHashMap<>();
+        final HashMap<Integer, BlockShapeSummary> summaries = new HashMap<>();
+        final Map<Long, McntDefs.BlockDef> defsByHash;
+
+        BlockShapeBatch(Map<Long, McntDefs.BlockDef> defsByHash) {
+            this.defsByHash = defsByHash;
+        }
+    }
+
+    static boolean sameShapeStateLayout(McntDefs.BlockDef a, McntDefs.BlockDef b) {
+        if (a == null || b == null || a.stateBits() != b.stateBits()) {
+            return false;
+        }
+        List<McntDefs.StatePropDef> ap = a.stateProps();
+        List<McntDefs.StatePropDef> bp = b.stateProps();
+        if (ap.size() != bp.size()) {
+            return false;
+        }
+        for (int i = 0; i < ap.size(); i++) {
+            McntDefs.StatePropDef x = ap.get(i);
+            McntDefs.StatePropDef y = bp.get(i);
+            if (x.idHash() != y.idHash() || x.kind() != y.kind() || x.bitWidth() != y.bitWidth()
+                || x.valueCount() != y.valueCount() || x.shapeIgnored() != y.shapeIgnored()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static BlockShapeSummary computeShapeSummary(
+        Msh2ShapeReader shapes, int shapeDefId, IdentityHashMap<double[][], VoxelShape> voxelCache
+    ) {
+        double[][] defOut = shapes.lookupExact(shapeDefId, Msh2ShapeReader.STATE_DEFAULT, Msh2ShapeReader.OUTLINE);
+        double[][] defCol = shapes.lookupExact(shapeDefId, Msh2ShapeReader.STATE_DEFAULT, Msh2ShapeReader.COLLISION);
+        VoxelShape outline = defOut != null ? voxelCache.computeIfAbsent(defOut, MarrowBlock::toVoxelShape) : Shapes.block();
+        VoxelShape collision = defCol != null ? voxelCache.computeIfAbsent(defCol, MarrowBlock::toVoxelShape) : outline;
+        boolean anyNonFull = !Block.isShapeFullBlock(outline) || !Block.isShapeFullBlock(collision);
+        boolean allColEmpty = collision.isEmpty();
+        for (int sk : shapes.stateKeysForBlock(shapeDefId)) {
+            if (sk == Msh2ShapeReader.STATE_DEFAULT) {
+                continue;
+            }
+            double[][] skOut = shapes.lookup(shapeDefId, sk, Msh2ShapeReader.OUTLINE);
+            double[][] skCol = shapes.lookup(shapeDefId, sk, Msh2ShapeReader.COLLISION);
+            VoxelShape so = skOut != null ? voxelCache.computeIfAbsent(skOut, MarrowBlock::toVoxelShape) : outline;
+            VoxelShape sc = skCol != null ? voxelCache.computeIfAbsent(skCol, MarrowBlock::toVoxelShape) : so;
+            if (!Block.isShapeFullBlock(so) || !Block.isShapeFullBlock(sc)) {
+                anyNonFull = true;
+            }
+            if (!sc.isEmpty()) {
+                allColEmpty = false;
+            }
+        }
+        return new BlockShapeSummary(outline, collision, anyNonFull, allColEmpty);
+    }
+
     synchronized Block registerBlockDef(
         McntDefs.BlockDef bd,
         Identifier parsed,
         Msh2ShapeReader shapes,
         Map<String, Block> localById
     ) {
+        return registerBlockDef(bd, parsed, shapes, -1, null, localById);
+    }
+
+    synchronized Block registerBlockDef(
+        McntDefs.BlockDef bd,
+        Identifier parsed,
+        Msh2ShapeReader shapes,
+        int explicitShapeIdx,
+        BlockShapeBatch shapeBatch,
+        Map<String, Block> localById
+    ) {
         boolean isStairs = bd.base().kind() == McntDefs.BLOCK_BASE_STAIRS;
         Block blk;
         if (bd.base().isNone()) {
+            long blkHash = Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id());
+            int shapeDefId = explicitShapeIdx >= 0 ? explicitShapeIdx : bd.defId();
+            if (explicitShapeIdx < 0 && runtime != null && runtime.hasBlockShapeAliases()) {
+                long srcHash = runtime.blockShapeSourceHash(blkHash);
+                if (srcHash != 0L) {
+                    McntDefs.BlockDef srcDef = shapeBatch != null && shapeBatch.defsByHash != null
+                        ? shapeBatch.defsByHash.get(Long.valueOf(srcHash))
+                        : registeredBlockDefsByHash.get(Long.valueOf(srcHash));
+                    if (srcDef == null || srcHash == blkHash || runtime.blockShapeSourceHash(srcHash) != 0L
+                        || !sameShapeStateLayout(bd, srcDef)
+                        || (shapes != null && shapes.hasAnyShape(bd.defId()))) {
+                        if (runtime.diagnostics() != null) {
+                            runtime.diagnostics().warn("MBSA_INVALID",
+                                "Ignoring invalid MBSA block-shape alias on block " + bd.id());
+                        }
+                    } else {
+                        shapeDefId = srcDef.defId();
+                    }
+                }
+            }
             boolean signalSource = (bd.flags() & McntDefs.BLK_EMITS_REDSTONE) != 0;
             VoxelShape outline = Shapes.block();
             VoxelShape collision = Shapes.block();
             Msh2ShapeReader blockShapes = null;
             boolean anyNonFull = false;
             boolean allColEmpty = false;
-            if (shapes != null && shapes.hasAnyShape(bd.defId())) {
+            IdentityHashMap<double[][], VoxelShape> voxelCache = shapeBatch != null ? shapeBatch.voxelCache : null;
+            if (shapes != null && shapes.hasAnyShape(shapeDefId)) {
                 blockShapes = shapes;
-                double[][] defOut = shapes.lookupExact(
-                    bd.defId(), Msh2ShapeReader.STATE_DEFAULT, Msh2ShapeReader.OUTLINE);
-                double[][] defCol = shapes.lookupExact(
-                    bd.defId(), Msh2ShapeReader.STATE_DEFAULT, Msh2ShapeReader.COLLISION);
-                outline = defOut != null ? MarrowBlock.toVoxelShape(defOut) : Shapes.block();
-                collision = defCol != null ? MarrowBlock.toVoxelShape(defCol) : outline;
-                anyNonFull = !Block.isShapeFullBlock(outline) || !Block.isShapeFullBlock(collision);
-                allColEmpty = collision.isEmpty();
-                for (int sk : shapes.stateKeysForBlock(bd.defId())) {
-                    if (sk == Msh2ShapeReader.STATE_DEFAULT) {
-                        continue;
-                    }
-                    double[][] skOut = shapes.lookup(bd.defId(), sk, Msh2ShapeReader.OUTLINE);
-                    double[][] skCol = shapes.lookup(bd.defId(), sk, Msh2ShapeReader.COLLISION);
-                    VoxelShape so = skOut != null ? MarrowBlock.toVoxelShape(skOut) : outline;
-                    VoxelShape sc = skCol != null ? MarrowBlock.toVoxelShape(skCol) : so;
-                    if (!Block.isShapeFullBlock(so) || !Block.isShapeFullBlock(sc)) {
-                        anyNonFull = true;
-                    }
-                    if (!sc.isEmpty()) {
-                        allColEmpty = false;
-                    }
+                if (voxelCache == null) {
+                    voxelCache = new IdentityHashMap<>();
                 }
+                BlockShapeSummary sum;
+                if (shapeBatch != null) {
+                    final IdentityHashMap<double[][], VoxelShape> vc = voxelCache;
+                    sum = shapeBatch.summaries.computeIfAbsent(
+                        Integer.valueOf(shapeDefId), k -> computeShapeSummary(shapes, k.intValue(), vc));
+                } else {
+                    sum = computeShapeSummary(shapes, shapeDefId, voxelCache);
+                }
+                outline = sum.outline();
+                collision = sum.collision();
+                anyNonFull = sum.anyNonFull();
+                allColEmpty = sum.allColEmpty();
             }
             BlockBehaviour.Properties props = buildBlockProperties(bd, allColEmpty);
-            long blkHash = Mc264RegistrySwap.effectiveHash(bd.idHash(), bd.id());
             Mc264BlockPolish.applyProperties(runtime, blkHash, props);
             com.marrow.hostcore.McntExtDir.BlockExt2Def ext2 = runtime != null ? runtime.blockExt2(blkHash) : null;
             if (ext2 != null && ext2.stickyMode() != 0 && bd.extras().pushReaction() == McntDefs.PUSH_DEFAULT) {
@@ -8933,11 +9025,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             MarrowBlock mb = (ex2 != null && ex2.isBeaconBeam() && !bonemealable && (bd.stateBits() & McntDefs.STATE_WATERLOGGED) == 0)
                 ? MarrowBlock.createBeaconBeam(
                     bd.defId(), bd.stateBits(), faceClicked, doubleTall, airLike, bd.stateProps(),
-                    props.setId(key), signalSource, outline, collision, blockShapes, runtime,
+                    props.setId(key), signalSource, outline, collision, null, runtime,
                     ex2.beaconBeamArgb() != 0 ? ex2.beaconBeamArgb() : 0xFFFF_FFFF)
                 : MarrowBlock.create(
                     bd.defId(), bd.stateBits(), faceClicked, doubleTall, airLike, bonemealable, bd.stateProps(),
-                    props.setId(key), signalSource, outline, collision, blockShapes, runtime);
+                    props.setId(key), signalSource, outline, collision, null, runtime);
+            if (blockShapes != null) {
+                mb.initPerStateShapes(blockShapes, shapeDefId, voxelCache);
+            }
             mb.configureExtras(blkHash, bd.flags(), bd.extras());
             if (ex2 != null && ex2.stuckSpeedXz() > 0.0f) {
                 mb.configureStuckSpeed(ex2.stuckSpeedXz(), ex2.stuckSpeedY());
@@ -8999,6 +9094,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             && runtime.diagnostics() != null) {
             runtime.diagnostics().warn("MBSP_BASE",
                 "Ignoring MBSP signal_prop on block " + bd.id() + " (unsupported base kind " + bd.base().kind() + ")");
+        }
+        if (!(blk instanceof MarrowBlock) && runtime != null && runtime.blockShapeSourceHash(hash) != 0L
+            && runtime.diagnostics() != null) {
+            runtime.diagnostics().warn("MBSA_BASE",
+                "Ignoring MBSA shape alias on block " + bd.id() + " (unsupported base kind " + bd.base().kind() + ")");
         }
         Mc264CraftBlockOps.registerBlockCloneItems(blk, hash, bd.id(), runtime);
         Mc264BlockPolish.registerBlock(blk, hash, runtime);

@@ -3080,3 +3080,132 @@ test "issue_4058_mdci_midc_roundtrip_validation_merge_and_zero_alloc" {
     let dup_parts: Vec<Vec<u8>> = [raw1.clone(), move raw1]
     assert merge_content_packs_strict(dup_parts.view_of()) is .Err { .. }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn open_mbsa_zero_alloc(raw: [u8], block_hash: u64) -> Option<u64> {
+    let .Ok(v) = ContentPackView.open(raw) else { return .None }
+    v.block_shape_alias_for(raw, block_hash)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn find_mbsa_shape_zero_alloc(raw: [u8], block_hash: u64, state_key: u16, ch: u8) -> Option<(u64, u32)> {
+    find_block_shape_msh2_by_hash(raw, block_hash, state_key, ch)
+}
+
+test "issue_4083_mbsa_shared_block_shapes_roundtrip_validation_and_merge" {
+    assert BLOCK_SHAPE_ALIAS_MAGIC == 0x4153_424Du32
+    assert STRIDE_BLOCK_SHAPE_ALIAS == 24u32
+    assert BLOCK_SHAPE_ALIAS_VERSION == 1u32
+
+    let sp_bool: StatePropSpec = StatePropSpec {
+        id_hash: 0u64, name_off: 0u32, name_len: 0u32, values_off: 0u32, values_len: 0u32,
+        kind: PROP_BOOL, bit_width: 1u8, value_count: 2u16, min_val: 0i16, default_val: 0u16,
+    }
+    let b1: ContentPackBuilder = ContentPackBuilder.new()
+    b1.add_state_prop("gt", "north", "", sp_bool)
+    b1.add_state_prop("gt", "south", "", sp_bool)
+    let props_ns: [u64; 2] = [id_hash("gt", "north"), id_hash("gt", "south")]
+    b1.add_block_with_state_props("gt", "copper_pipe", bb_plain_def(), props_ns)
+    b1.add_block_with_state_props("gt", "tin_pipe", bb_plain_def(), props_ns)
+    b1.add_block_with_state_props("gt", "gold_pipe", bb_plain_def(), props_ns)
+    let core: [QuarterBox; 1] = [QuarterBox.new(16i16, 16i16, 16i16, 48i16, 48i16, 48i16)]
+    let arm_n: [QuarterBox; 2] = [
+        QuarterBox.new(16i16, 16i16, 16i16, 48i16, 48i16, 48i16),
+        QuarterBox.new(16i16, 16i16, 0i16, 48i16, 48i16, 16i16),
+    ]
+    assert b1.set_block_shape_msh2_channel("gt", "copper_pipe", 0u16, MSH2_CH_OUTLINE, core)
+    assert b1.set_block_shape_msh2_channel("gt", "copper_pipe", 1u16, MSH2_CH_OUTLINE, arm_n)
+    assert b1.set_block_shape_msh2_channel("gt", "copper_pipe", 1u16, MSH2_CH_COLLISION, core)
+    assert b1.set_block_shape_msh2_channel("gt", "copper_pipe", 1u16, MSH2_CH_RAYCAST, arm_n)
+    assert !b1.set_block_shape_of("gt", "missing", "gt", "copper_pipe")
+    assert !b1.set_block_shape_of("GT", "tin_pipe", "gt", "copper_pipe")
+    assert b1.set_block_shape_of("gt", "tin_pipe", "gt", "copper_pipe")
+    assert b1.set_block_shape_of("gt", "gold_pipe", "gt", "copper_pipe")
+
+    let .Ok(raw1) = b1.finish_checked() else { assert false; return }
+    assert validate_data_only_mcnt(raw1.view_of(), ["gt"], true, true) is .Ok { .. }
+    let .Ok(v1) = ContentPackView.open(raw1.view_of()) else { assert false; return }
+    assert v1.block_shape_alias_count() == 2u32
+    assert msh2_entry_count(mcnt_msh2_slice(raw1.view_of())) == 4u32
+    let h_cu: u64 = id_hash("gt", "copper_pipe")
+    let h_sn: u64 = id_hash("gt", "tin_pipe")
+    let h_au: u64 = id_hash("gt", "gold_pipe")
+    assert open_mbsa_zero_alloc(raw1.view_of(), h_sn) == .Some(h_cu)
+    assert open_mbsa_zero_alloc(raw1.view_of(), h_au) == .Some(h_cu)
+    assert open_mbsa_zero_alloc(raw1.view_of(), h_cu) is .None
+    // All 3 channels resolve transparently through one-step MBSA with zero allocations.
+    assert find_mbsa_shape_zero_alloc(raw1.view_of(), h_sn, 1u16, MSH2_CH_OUTLINE)
+        == find_mbsa_shape_zero_alloc(raw1.view_of(), h_cu, 1u16, MSH2_CH_OUTLINE)
+    assert find_mbsa_shape_zero_alloc(raw1.view_of(), h_sn, 1u16, MSH2_CH_COLLISION)
+        == find_mbsa_shape_zero_alloc(raw1.view_of(), h_cu, 1u16, MSH2_CH_COLLISION)
+    assert find_mbsa_shape_zero_alloc(raw1.view_of(), h_sn, 1u16, MSH2_CH_RAYCAST)
+        == find_mbsa_shape_zero_alloc(raw1.view_of(), h_cu, 1u16, MSH2_CH_RAYCAST)
+
+    // Self-alias, missing source, and chained alias fail finish_checked with CONTENT_FIELD_BLOCK_SHAPE_OF_SOURCE.
+    let bs: ContentPackBuilder = ContentPackBuilder.new()
+    bs.add_block("gt", "a", bb_plain_def())
+    assert bs.set_block_shape_of("gt", "a", "gt", "a")
+    assert bs.finish_checked() == .Err(.InvalidRecord { table_idx: TBL_BLOCK.to_u32(), id_hash: id_hash("gt", "a"), field: CONTENT_FIELD_BLOCK_SHAPE_OF_SOURCE })
+
+    let bm: ContentPackBuilder = ContentPackBuilder.new()
+    bm.add_block("gt", "a", bb_plain_def())
+    assert bm.set_block_shape_of("gt", "a", "gt", "nope")
+    assert bm.finish_checked() == .Err(.InvalidRecord { table_idx: TBL_BLOCK.to_u32(), id_hash: id_hash("gt", "a"), field: CONTENT_FIELD_BLOCK_SHAPE_OF_SOURCE })
+
+    let bc: ContentPackBuilder = ContentPackBuilder.new()
+    bc.add_block("gt", "a", bb_plain_def())
+    bc.add_block("gt", "b", bb_plain_def())
+    bc.add_block("gt", "c", bb_plain_def())
+    assert bc.set_block_shape_of("gt", "b", "gt", "a")
+    assert bc.set_block_shape_of("gt", "c", "gt", "b")
+    assert bc.finish_checked() == .Err(.InvalidRecord { table_idx: TBL_BLOCK.to_u32(), id_hash: id_hash("gt", "c"), field: CONTENT_FIELD_BLOCK_SHAPE_OF_SOURCE })
+
+    // Borrower with its own MSH2 shape fails with CONTENT_FIELD_BLOCK_SHAPE_OF_CONFLICT.
+    let bo: ContentPackBuilder = ContentPackBuilder.new()
+    bo.add_block("gt", "a", bb_plain_def())
+    bo.add_block("gt", "b", bb_plain_def())
+    assert bo.set_block_shape_msh2("gt", "a", MSH2_STATE_DEFAULT, core)
+    assert bo.set_block_shape_msh2("gt", "b", MSH2_STATE_DEFAULT, core)
+    assert bo.set_block_shape_of("gt", "b", "gt", "a")
+    assert bo.finish_checked() == .Err(.InvalidRecord { table_idx: TBL_BLOCK.to_u32(), id_hash: id_hash("gt", "b"), field: CONTENT_FIELD_BLOCK_SHAPE_OF_CONFLICT })
+
+    // Different state_bits, reordered linked props, or different set_block_shape_props mask fail with LAYOUT.
+    let bl1: ContentPackBuilder = ContentPackBuilder.new()
+    let lit_def: BlockDef = bb_plain_def()
+    lit_def.state_bits = STATE_LIT
+    bl1.add_block("gt", "a", bb_plain_def())
+    bl1.add_block("gt", "b", lit_def)
+    assert bl1.set_block_shape_of("gt", "b", "gt", "a")
+    assert bl1.finish_checked() == .Err(.InvalidRecord { table_idx: TBL_BLOCK.to_u32(), id_hash: id_hash("gt", "b"), field: CONTENT_FIELD_BLOCK_SHAPE_OF_LAYOUT })
+
+    let bl2: ContentPackBuilder = ContentPackBuilder.new()
+    bl2.add_state_prop("gt", "north", "", sp_bool)
+    bl2.add_state_prop("gt", "south", "", sp_bool)
+    bl2.add_block_with_state_props("gt", "a", bb_plain_def(), [id_hash("gt", "north"), id_hash("gt", "south")])
+    bl2.add_block_with_state_props("gt", "b", bb_plain_def(), [id_hash("gt", "south"), id_hash("gt", "north")])
+    assert bl2.set_block_shape_of("gt", "b", "gt", "a")
+    assert bl2.finish_checked() == .Err(.InvalidRecord { table_idx: TBL_BLOCK.to_u32(), id_hash: id_hash("gt", "b"), field: CONTENT_FIELD_BLOCK_SHAPE_OF_LAYOUT })
+
+    let bl3: ContentPackBuilder = ContentPackBuilder.new()
+    bl3.add_state_prop("gt", "north", "", sp_bool)
+    bl3.add_state_prop("gt", "south", "", sp_bool)
+    bl3.add_block_with_state_props("gt", "a", bb_plain_def(), props_ns)
+    bl3.add_block_with_state_props("gt", "b", bb_plain_def(), props_ns)
+    assert bl3.set_block_shape_props("gt", "a", [id_hash("gt", "north")])
+    assert bl3.set_block_shape_of("gt", "b", "gt", "a")
+    assert bl3.finish_checked() == .Err(.InvalidRecord { table_idx: TBL_BLOCK.to_u32(), id_hash: id_hash("gt", "b"), field: CONTENT_FIELD_BLOCK_SHAPE_OF_LAYOUT })
+
+    // Multi-mod merge succeeds for distinct packs and preserves aliases.
+    let b2: ContentPackBuilder = ContentPackBuilder.new()
+    b2.add_block("other", "wire_a", bb_plain_def())
+    b2.add_block("other", "wire_b", bb_plain_def())
+    assert b2.set_block_shape_msh2("other", "wire_a", MSH2_STATE_DEFAULT, core)
+    assert b2.set_block_shape_of("other", "wire_b", "other", "wire_a")
+    let .Ok(raw2) = b2.finish_checked() else { assert false; return }
+    let parts: Vec<Vec<u8>> = [raw1.clone(), move raw2]
+    let .Ok(merged) = merge_content_packs_strict(parts.view_of()) else { assert false; return }
+    let .Ok(vm) = ContentPackView.open(merged.view_of()) else { assert false; return }
+    assert vm.block_shape_alias_count() == 3u32
+    assert vm.block_shape_alias_for(merged.view_of(), id_hash("other", "wire_b")) == .Some(id_hash("other", "wire_a"))
+    assert vm.block_shape_alias_for(merged.view_of(), h_sn) == .Some(h_cu)
+}

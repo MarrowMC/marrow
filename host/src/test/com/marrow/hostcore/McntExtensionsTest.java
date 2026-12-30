@@ -86,6 +86,7 @@ public final class McntExtensionsTest {
         testMtmiTrimMaterialIcons();
         testMplsPlantSupports();
         testMdciMidcIntComponents();
+        testMbsaBlockShapeAliases();
         System.out.println("McntExtensionsTest: OK (" + checks + " checks)");
     }
 
@@ -3668,6 +3669,59 @@ public final class McntExtensionsTest {
             bb.putInt(eo + 8, mdciLen); bb.putShort(eo + 12, (short) 1);
         }
         return raw;
+    }
+
+
+    private static byte[] buildMbsaMcnt(long[] blocks, long[] sources, long[] reserved) {
+        int n = blocks.length;
+        int poolOff = ItemDef88.MCNT_HEADER_AND_DIR_BYTES;
+        int mbsaOff = align8(poolOff);
+        int mbsaLen = 16 + n * McntExtDir.STRIDE_BLOCK_SHAPE_ALIAS;
+        int mextOff = align8(mbsaOff + mbsaLen);
+        int total = mextOff + 32;
+        byte[] raw = new byte[total];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        bb.putInt(0, ItemDef88.MCNT_MAGIC); bb.putInt(4, ItemDef88.MCNT_VERSION);
+        bb.putInt(8, 1 | McntExtDir.MCNT_FLAG_EXT_DIR); bb.putInt(12, ItemDef88.MCNT_TABLE_COUNT);
+        bb.putLong(16, total); bb.putInt(24, poolOff); bb.putInt(28, 0);
+        bb.putInt(McntExtDir.MCNT_MEXT_DIR_EXT_OFF, mextOff);
+        bb.putInt(mbsaOff, McntExtDir.MBSA_MAGIC); bb.putInt(mbsaOff + 4, n);
+        bb.putInt(mbsaOff + 8, McntExtDir.STRIDE_BLOCK_SHAPE_ALIAS); bb.putInt(mbsaOff + 12, McntExtDir.MBSA_VERSION);
+        for (int i = 0; i < n; i++) {
+            int r = mbsaOff + 16 + i * McntExtDir.STRIDE_BLOCK_SHAPE_ALIAS;
+            bb.putLong(r, blocks[i]);
+            bb.putLong(r + 8, sources[i]);
+            bb.putLong(r + 16, reserved != null ? reserved[i] : 0L);
+        }
+        bb.putInt(mextOff, McntExtDir.MEXT_MAGIC); bb.putShort(mextOff + 4, (short) McntExtDir.MEXT_VERSION);
+        bb.putShort(mextOff + 6, (short) 1);
+        int eo = mextOff + 16;
+        bb.putInt(eo, McntExtDir.MBSA_MAGIC); bb.putInt(eo + 4, mbsaOff);
+        bb.putInt(eo + 8, mbsaLen); bb.putShort(eo + 12, (short) 1);
+        return raw;
+    }
+
+    private static void testMbsaBlockShapeAliases() {
+        check(McntExtDir.MBSA_MAGIC == 0x4153_424D && McntExtDir.STRIDE_BLOCK_SHAPE_ALIAS == 24
+            && McntExtDir.MBSA_VERSION == 1 && McntExtDir.BLOCK_SHAPE_ALIAS_MAX_PER_MOD == 16_384
+            && McntExtDir.BLOCK_SHAPE_ALIAS_MAX_COUNT == 65_536, "MBSA constants");
+        long hSrc = Xxh64.hash("gt:copper_pipe");
+        long hA = Xxh64.hash("gt:tin_pipe");
+        long hB = Xxh64.hash("gt:gold_pipe");
+        if (Long.compareUnsigned(hA, hB) > 0) { long t = hA; hA = hB; hB = t; }
+        McntExtDir.Parsed ok = McntExtDir.parse(buildMbsaMcnt(new long[] { hA, hB }, new long[] { hSrc, hSrc }, null));
+        check(ok.blockShapeAliases().length == 2
+            && ok.blockShapeAliases()[0].blockHash() == hA && ok.blockShapeAliases()[0].sourceHash() == hSrc
+            && ok.blockShapeAliases()[1].blockHash() == hB && ok.blockShapeAliases()[1].sourceHash() == hSrc,
+            "MBSA roundtrip");
+        final long fA = hA, fB = hB;
+        checkThrows(() -> McntExtDir.parse(buildMbsaMcnt(new long[] { fB, fA }, new long[] { hSrc, hSrc }, null)), "MBSA unsorted");
+        checkThrows(() -> McntExtDir.parse(buildMbsaMcnt(new long[] { fA, fA }, new long[] { hSrc, hSrc }, null)), "MBSA duplicate");
+        checkThrows(() -> McntExtDir.parse(buildMbsaMcnt(new long[] { fA }, new long[] { fA }, null)), "MBSA self-alias");
+        checkThrows(() -> McntExtDir.parse(buildMbsaMcnt(new long[] { 0L }, new long[] { hSrc }, null)), "MBSA zero block");
+        checkThrows(() -> McntExtDir.parse(buildMbsaMcnt(new long[] { fA }, new long[] { 0L }, null)), "MBSA zero source");
+        checkThrows(() -> McntExtDir.parse(buildMbsaMcnt(new long[] { fA }, new long[] { hSrc }, new long[] { 1L })), "MBSA non-zero reserved");
+        checkThrows(() -> McntExtDir.parse(buildMbsaMcnt(new long[] { fA, fB }, new long[] { hSrc, fA }, null)), "MBSA chained alias");
     }
 
     private static void testMdciMidcIntComponents() {

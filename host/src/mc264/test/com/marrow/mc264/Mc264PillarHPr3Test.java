@@ -3041,7 +3041,7 @@ public final class Mc264PillarHPr3Test {
                     ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
                     ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
                     ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
-                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(), ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults()));
+                    ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ciDefs, ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(), ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(), ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases()));
 
                 var flowerPropDef = new McntDefs.StatePropDef(0, "lb_test:flower", "flower", Xxh64.hash("lb_test:flower"),
                     McntDefs.PROP_INT, 5, 26, 0, 0, List.of());
@@ -3112,7 +3112,7 @@ public final class Mc264PillarHPr3Test {
                         ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
                         ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
                         ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
-                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), cpDefs, ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults()));
+                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), cpDefs, ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases()));
                     var bitesPropDef = new McntDefs.StatePropDef(4, "lb_test:bites", "bites", Xxh64.hash("lb_test:bites"),
                         McntDefs.PROP_INT, 3, 7, 0, 0, List.of());
                     MarrowBlock cakeBlk = (MarrowBlock) adapter.registerBlockDef(
@@ -3218,7 +3218,7 @@ public final class Mc264PillarHPr3Test {
                         ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
                         ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
                         ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(),
-                        ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), spDefs, ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults()));
+                        ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), spDefs, ep.plantSupports(), ep.intComponents(), ep.itemIntCompDefaults(), ep.blockShapeAliases()));
                     MarrowBlock torchBlk = (MarrowBlock) adapter.registerBlockDef(
                         new McntDefs.BlockDef(673, torchId, hTorch, 0.5f, 0.5f, 0, 0, McntDefs.RENDER_SOLID, 0,
                             McntDefs.STATE_LIT | McntDefs.STATE_FACING, McntDefs.BLK_TICKLESS, 0, 0, 0,
@@ -3267,6 +3267,89 @@ public final class Mc264PillarHPr3Test {
                     rt.setEmittedRedstoneSided(0, 10, 64, 10, 0L);
                     check(torchBlk.resolveRedstoneSignal(tEast, 0, 10, 64, 10, 5, false) == 15
                         && torchBlk.resolveRedstoneSignal(tEast, 0, 10, 64, 10, 5, true) == 12, "i1884: cleared override restores MBSP");
+                }
+                {
+                    // #4083: MBSA shared MSH2 block shapes reuse identical VoxelShape object references across blocks.
+                    String cuId = "lb_test:mbsa_copper_pipe";
+                    String snId = "lb_test:mbsa_tin_pipe";
+                    String badId = "lb_test:mbsa_mismatch_pipe";
+                    long hCu = Xxh64.hash(cuId);
+                    long hSn = Xxh64.hash(snId);
+                    long hBad = Xxh64.hash(badId);
+                    var aliases = new com.marrow.hostcore.McntExtDir.BlockShapeAliasDef[] {
+                        new com.marrow.hostcore.McntExtDir.BlockShapeAliasDef(hSn, hCu),
+                        new com.marrow.hostcore.McntExtDir.BlockShapeAliasDef(hBad, hCu),
+                    };
+                    java.util.Arrays.sort(aliases, (a, b) -> Long.compareUnsigned(a.blockHash(), b.blockHash()));
+                    rt.mergeExtBlockDefs(new com.marrow.hostcore.McntExtDir.Parsed(
+                        ep.entries(), ep.gameEvents(), ep.spawnEggs(), ep.projExtras(), ep.itemExt2(), ep.itemAttrMods(),
+                        ep.skulls(), ep.smithingTemplates(), ep.blockTints(), ep.blockAnimParticles(), ep.blockTintProcs(),
+                        ep.spawnPlacements(), ep.zombies(), ep.blockExt2(), ep.poiTypes(), ep.villagerProfs(),
+                        ep.potions(), ep.entityExts(), ep.vanillaBlockLights(), ep.blockOpenSounds(), ep.blockCloneItems(),
+                        ep.beaconEffects(), ep.blockModels(), ep.stackClicks(), ep.toolChanges(), ep.raiders(),
+                        ep.villagerThreats(), ep.itemUses(), ep.itemBreaks(), ep.itemModels(), ep.blockComparatorProps(),
+                        ep.entitySounds(), ep.entityAdds(), ep.trimMaterialIcons(), ep.blockSignalProps(), ep.plantSupports(),
+                        ep.intComponents(), ep.itemIntCompDefaults(), aliases));
+                    var cuDef = new McntDefs.BlockDef(676, cuId, hCu, 1.0f, 1.0f, 0, 0, McntDefs.RENDER_SOLID, 0,
+                        McntDefs.STATE_LIT, McntDefs.BLK_TICKLESS, 0, 0, 0,
+                        McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE);
+                    var snDef = new McntDefs.BlockDef(677, snId, hSn, 1.0f, 1.0f, 0, 0, McntDefs.RENDER_SOLID, 0,
+                        McntDefs.STATE_LIT, McntDefs.BLK_TICKLESS, 0, 0, 0,
+                        McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE);
+                    var badDef = new McntDefs.BlockDef(678, badId, hBad, 1.0f, 1.0f, 0, 0, McntDefs.RENDER_SOLID, 0,
+                        0, McntDefs.BLK_TICKLESS, 0, 0, 0,
+                        McntDefs.BlockBase.NONE, List.of(), 0, McntDefs.BlockExtras.NONE);
+                    // Build a 2-state MSH2 table for defId 676 only: state 0 = 4..12px core, state 1 = core + arm.
+                    int ec = 3, bc = 4;
+                    int pOff = Msh2ShapeReader.HEADER_BYTES + ec * Msh2ShapeReader.INDEX_ENTRY_BYTES;
+                    int cOff = pOff + bc * Msh2ShapeReader.BOX_BYTES;
+                    byte[] mbuf = new byte[cOff + Msh2ShapeReader.CRC_BYTES];
+                    java.nio.ByteBuffer mbb = java.nio.ByteBuffer.wrap(mbuf).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                    mbb.putInt(0, Msh2ShapeReader.MAGIC); mbb.putShort(4, (short) Msh2ShapeReader.VERSION);
+                    mbb.putInt(8, ec); mbb.putInt(12, bc);
+                    // (676, 0, OUTLINE) -> box 0; (676, 1, OUTLINE) -> boxes 1..2; (676, 1, COLLISION) -> box 3
+                    int r0 = Msh2ShapeReader.HEADER_BYTES;
+                    mbb.putInt(r0, 676); mbb.putShort(r0 + 4, (short) 0); mbb.put(r0 + 6, (byte) 0); mbb.putInt(r0 + 8, 0); mbb.putInt(r0 + 12, 1);
+                    int r1 = r0 + 16;
+                    mbb.putInt(r1, 676); mbb.putShort(r1 + 4, (short) 1); mbb.put(r1 + 6, (byte) 0); mbb.putInt(r1 + 8, 1); mbb.putInt(r1 + 12, 2);
+                    int r2 = r1 + 16;
+                    mbb.putInt(r2, 676); mbb.putShort(r2 + 4, (short) 1); mbb.put(r2 + 6, (byte) 1); mbb.putInt(r2 + 8, 3); mbb.putInt(r2 + 12, 1);
+                    short[][] qbs = {
+                        { 16, 16, 16, 48, 48, 48 },
+                        { 16, 16, 16, 48, 48, 48 },
+                        { 16, 16, 0, 48, 48, 16 },
+                        { 20, 20, 20, 44, 44, 44 },
+                    };
+                    for (int qi = 0; qi < qbs.length; qi++) {
+                        int at = pOff + qi * 12;
+                        for (int k = 0; k < 6; k++) mbb.putShort(at + k * 2, qbs[qi][k]);
+                    }
+                    java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+                    crc.update(mbuf, 0, cOff);
+                    mbb.putInt(cOff, (int) crc.getValue());
+                    Msh2ShapeReader pipeShapes = Msh2ShapeReader.parse(mbuf);
+                    var defsMap = java.util.Map.of(hCu, cuDef, hSn, snDef, hBad, badDef);
+                    var batch = new Mc264Adapter.BlockShapeBatch(defsMap);
+                    // Register borrower BEFORE source to confirm order independence.
+                    MarrowBlock snBlk = (MarrowBlock) adapter.registerBlockDef(snDef, Identifier.parse(snId), pipeShapes, -1, batch, local);
+                    MarrowBlock cuBlk = (MarrowBlock) adapter.registerBlockDef(cuDef, Identifier.parse(cuId), pipeShapes, -1, batch, local);
+                    MarrowBlock badBlk = (MarrowBlock) adapter.registerBlockDef(badDef, Identifier.parse(badId), pipeShapes, -1, batch, local);
+                    var litP = net.minecraft.world.level.block.state.properties.BlockStateProperties.LIT;
+                    var emptyCtx = net.minecraft.world.phys.shapes.CollisionContext.empty();
+                    var eg = net.minecraft.world.level.EmptyBlockGetter.INSTANCE;
+                    var z = net.minecraft.core.BlockPos.ZERO;
+                    for (boolean lit : new boolean[] { false, true }) {
+                        var cs = cuBlk.defaultBlockState().setValue(litP, lit);
+                        var ss = snBlk.defaultBlockState().setValue(litP, lit);
+                        check(cs.getShape(eg, z, emptyCtx) == ss.getShape(eg, z, emptyCtx),
+                            "i4083: outline VoxelShape object shared (lit=" + lit + ")");
+                        check(cs.getCollisionShape(eg, z, emptyCtx) == ss.getCollisionShape(eg, z, emptyCtx),
+                            "i4083: collision VoxelShape object shared (lit=" + lit + ")");
+                    }
+                    check(!net.minecraft.world.level.block.Block.isShapeFullBlock(snBlk.defaultBlockState().getShape(eg, z, emptyCtx)),
+                        "i4083: borrower is non-full-cube");
+                    check(net.minecraft.world.level.block.Block.isShapeFullBlock(badBlk.defaultBlockState().getShape(eg, z, emptyCtx)),
+                        "i4083: mismatched state_bits alias rejected on host");
                 }
                 var fp = (net.minecraft.world.level.block.state.properties.IntegerProperty) potBlk.getStateDefinition().getProperty("flower");
                 var lp = (net.minecraft.world.level.block.state.properties.IntegerProperty) shiftBlk.getStateDefinition().getProperty("level");

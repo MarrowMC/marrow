@@ -128,8 +128,8 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     private volatile VoxelShape[] shapeOverride;
     private final VoxelShape outlineShape;
     private final VoxelShape collisionShape;
-    private final IdentityHashMap<BlockState, VoxelShape> outlineByState;
-    private final IdentityHashMap<BlockState, VoxelShape> collisionByState;
+    private IdentityHashMap<BlockState, VoxelShape> outlineByState;
+    private IdentityHashMap<BlockState, VoxelShape> collisionByState;
     private final HostCoreRuntime runtime;
 
     /** String-backed {@link Property} for arbitrary {@code TBL_STATE_PROP} {@code PROP_ENUM} definitions. */
@@ -737,38 +737,8 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         this.collisionShape = (airLike || !this.hasCollision)
             ? Shapes.empty()
             : (collisionShape != null ? collisionShape : this.outlineShape);
-        // Waterlogging never changes voxel geometry; exclude it so STATE_WATERLOGGED-only blocks
-        // (for example cables) do not map waterlogged=true to MSH2 connection-arm mask 1.
-        int shapeBits = stateBits & ~McntDefs.STATE_WATERLOGGED;
-        if (!airLike && shapes != null && (shapeBits != 0 || builtProps.length > 0) && shapes.hasPerStateShape(defId)) {
-            List<BlockState> possible = this.stateDefinition.getPossibleStates();
-            IdentityHashMap<BlockState, VoxelShape> outMap = new IdentityHashMap<>(possible.size());
-            IdentityHashMap<BlockState, VoxelShape> colMap = new IdentityHashMap<>(possible.size());
-            IdentityHashMap<double[][], VoxelShape> built = new IdentityHashMap<>();
-            for (BlockState st : possible) {
-                int sk = maskShapeKey(stateKeyFor(st, shapeBits, builtProps), this.shapeKeyMask);
-                int fk = facingKeyFor(st, shapeBits);
-                double[][] outBoxes = lookupChannelForState(shapes, defId, sk, fk, Msh2ShapeReader.OUTLINE);
-                VoxelShape out = outBoxes != null
-                    ? built.computeIfAbsent(outBoxes, MarrowBlock::toVoxelShape)
-                    : this.outlineShape;
-                VoxelShape col;
-                if (!this.hasCollision) {
-                    col = Shapes.empty();
-                } else {
-                    double[][] colBoxes = lookupChannelForState(shapes, defId, sk, fk, Msh2ShapeReader.COLLISION);
-                    col = colBoxes != null
-                        ? built.computeIfAbsent(colBoxes, MarrowBlock::toVoxelShape)
-                        : out;
-                }
-                outMap.put(st, out);
-                colMap.put(st, col);
-            }
-            this.outlineByState = outMap;
-            this.collisionByState = colMap;
-        } else {
-            this.outlineByState = null;
-            this.collisionByState = null;
+        if (shapes != null) {
+            initPerStateShapes(shapes, defId, null);
         }
         this.runtime = runtime;
         if (stateBits != 0 || builtProps.length > 0) {
@@ -1153,6 +1123,49 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
             return state.getValue(BlockStateProperties.HORIZONTAL_FACING).get3DDataValue();
         }
         return -1;
+    }
+
+    /**
+     * Populates per-state outline and collision {@link VoxelShape} maps from {@code shapes} at
+     * {@code shapeDefId} (which may be a shared {@code MEXT}/{@code MBSA} source block index).
+     * When {@code sharedCache} is supplied, blocks sharing the same cached {@code double[][]}
+     * arrays reuse the exact same built {@link VoxelShape} instances.
+     */
+    void initPerStateShapes(Msh2ShapeReader shapes, int shapeDefId, IdentityHashMap<double[][], VoxelShape> sharedCache) {
+        // Waterlogging never changes voxel geometry; exclude it so STATE_WATERLOGGED-only blocks
+        // (for example cables) do not map waterlogged=true to MSH2 connection-arm mask 1.
+        int shapeBits = this.stateBits & ~McntDefs.STATE_WATERLOGGED;
+        if (this.airLike || shapes == null || (shapeBits == 0 && this.customProps.length == 0)
+            || !shapes.hasPerStateShape(shapeDefId)) {
+            this.outlineByState = null;
+            this.collisionByState = null;
+            return;
+        }
+        List<BlockState> possible = this.stateDefinition.getPossibleStates();
+        IdentityHashMap<BlockState, VoxelShape> outMap = new IdentityHashMap<>(possible.size());
+        IdentityHashMap<BlockState, VoxelShape> colMap = new IdentityHashMap<>(possible.size());
+        IdentityHashMap<double[][], VoxelShape> built = sharedCache != null ? sharedCache : new IdentityHashMap<>();
+        for (BlockState st : possible) {
+            int sk = maskShapeKey(stateKeyFor(st, shapeBits, this.customProps), this.shapeKeyMask);
+            int fk = facingKeyFor(st, shapeBits);
+            double[][] outBoxes = lookupChannelForState(shapes, shapeDefId, sk, fk, Msh2ShapeReader.OUTLINE);
+            VoxelShape out = outBoxes != null
+                ? built.computeIfAbsent(outBoxes, MarrowBlock::toVoxelShape)
+                : this.outlineShape;
+            VoxelShape col;
+            if (!this.hasCollision) {
+                col = Shapes.empty();
+            } else {
+                double[][] colBoxes = lookupChannelForState(shapes, shapeDefId, sk, fk, Msh2ShapeReader.COLLISION);
+                col = colBoxes != null
+                    ? built.computeIfAbsent(colBoxes, MarrowBlock::toVoxelShape)
+                    : out;
+            }
+            outMap.put(st, out);
+            colMap.put(st, col);
+        }
+        this.outlineByState = outMap;
+        this.collisionByState = colMap;
     }
 
     private static double[][] lookupChannelForState(

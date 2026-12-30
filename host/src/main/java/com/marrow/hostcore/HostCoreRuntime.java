@@ -2675,6 +2675,7 @@ public final class HostCoreRuntime {
     private volatile McntExtDir.PlantSupportDef[] plantSupportDefs = new McntExtDir.PlantSupportDef[0];
     private volatile McntExtDir.IntComponentDef[] intComponentDefs = new McntExtDir.IntComponentDef[0];
     private volatile Map<Long, List<McntExtDir.ItemIntCompDefaultDef>> itemIntCompDefaultsByItemHash = Collections.emptyMap();
+    private volatile Map<Long, Long> blockShapeAliasesByHash = Collections.emptyMap();
     private volatile boolean hasTrimMaterialIcons;
     private volatile Map<Long, McntExtDir.BlockModelDef> blockModelsByHash = Collections.emptyMap();
     private volatile Map<Long, McntExtDir.ItemModelDef> itemModelsByHash = Collections.emptyMap();
@@ -7095,6 +7096,7 @@ public final class HostCoreRuntime {
         this.plantSupportDefs = new McntExtDir.PlantSupportDef[0];
         this.intComponentDefs = new McntExtDir.IntComponentDef[0];
         this.itemIntCompDefaultsByItemHash = Collections.emptyMap();
+        this.blockShapeAliasesByHash = Collections.emptyMap();
         this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
@@ -7420,6 +7422,7 @@ public final class HostCoreRuntime {
         this.plantSupportDefs = new McntExtDir.PlantSupportDef[0];
         this.intComponentDefs = new McntExtDir.IntComponentDef[0];
         this.itemIntCompDefaultsByItemHash = Collections.emptyMap();
+        this.blockShapeAliasesByHash = Collections.emptyMap();
         this.hasTrimMaterialIcons = false;
         this.blockModelsByHash = Collections.emptyMap();
         this.itemModelsByHash = Collections.emptyMap();
@@ -20537,6 +20540,13 @@ public final class HostCoreRuntime {
         List<McntExtDir.ItemIntCompDefaultDef> l = itemIntCompDefaultsByItemHash.get(Long.valueOf(itemHash));
         return l != null ? l : List.of();
     }
+    /** Returns {@code true} when at least one {@code MEXT}/{@code MBSA} block-shape alias is loaded. */
+    public boolean hasBlockShapeAliases() { return !blockShapeAliasesByHash.isEmpty(); }
+    /** Returns the {@code MEXT}/{@code MBSA} source block hash for {@code blockHash}, or {@code 0L} when unaliased. */
+    public long blockShapeSourceHash(long blockHash) {
+        Long src = blockShapeAliasesByHash.get(Long.valueOf(blockHash));
+        return src != null ? src.longValue() : 0L;
+    }
     /** Returns the {@code MEXT}/{@code MBMD} declarative block-model template for {@code blockHash}, or {@code null}. */
     public McntExtDir.BlockModelDef blockModel(long blockHash) { return blockModelsByHash.get(Long.valueOf(blockHash)); }
     /** Returns the {@code MEXT}/{@code MIMD} declarative item-model template for {@code itemHash}, or {@code null}. */
@@ -21385,6 +21395,31 @@ public final class HostCoreRuntime {
                 total++;
             }
             this.itemIntCompDefaultsByItemHash = Collections.unmodifiableMap(m);
+        }
+        McntExtDir.BlockShapeAliasDef[] addMbsa = ext.blockShapeAliases();
+        if (addMbsa != null && addMbsa.length > 0) {
+            HashMap<Long, Long> m = new HashMap<>(this.blockShapeAliasesByHash);
+            for (McntExtDir.BlockShapeAliasDef d : addMbsa) {
+                if (d == null || d.blockHash() == 0L || d.sourceHash() == 0L || d.blockHash() == d.sourceHash()) {
+                    continue;
+                }
+                Long bk = Long.valueOf(d.blockHash());
+                Long sk = Long.valueOf(d.sourceHash());
+                if (m.containsKey(bk)) {
+                    continue;
+                }
+                if (m.containsKey(sk)) {
+                    diagRing.warn("MBSA_CHAIN", "Ignoring chained MBSA block-shape alias");
+                    continue;
+                }
+                if (m.size() >= McntExtDir.BLOCK_SHAPE_ALIAS_MAX_COUNT) {
+                    diagRing.warn("MBSA_LIMIT", "Ignoring MBSA block-shape alias: exceeds cap of "
+                        + McntExtDir.BLOCK_SHAPE_ALIAS_MAX_COUNT);
+                    continue;
+                }
+                m.put(bk, sk);
+            }
+            this.blockShapeAliasesByHash = Collections.unmodifiableMap(m);
         }
         McntExtDir.BlockModelDef[] addMbmd = ext.blockModels();
         if (addMbmd.length > 0) {
@@ -29334,7 +29369,22 @@ public final class HostCoreRuntime {
 
         @Override
         public double[] getBlockShapeBox(int defId) {
-            double[][] boxes = rt.shapeReader.lookupOutline(defId, Msh2ShapeReader.STATE_DEFAULT);
+            int shapeDefId = defId;
+            if (rt.hasBlockShapeAliases()) {
+                McntDefs.BlockDef[] bds = rt.blockDefs;
+                if (defId >= 0 && defId < bds.length && bds[defId] != null) {
+                    long srcHash = rt.blockShapeSourceHash(bds[defId].idHash());
+                    if (srcHash != 0L) {
+                        for (McntDefs.BlockDef cand : bds) {
+                            if (cand != null && cand.idHash() == srcHash) {
+                                shapeDefId = cand.defId();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            double[][] boxes = rt.shapeReader.lookupOutline(shapeDefId, Msh2ShapeReader.STATE_DEFAULT);
             if (boxes != null && boxes.length > 0 && boxes[0] != null && boxes[0].length >= 6) {
                 double[] b = boxes[0];
                 return new double[] {

@@ -159,6 +159,8 @@ priv struct MextSpans {
     pub mdci: TableSpan
     pub has_midc: bool
     pub midc: TableSpan
+    pub has_mbsa: bool
+    pub mbsa: TableSpan
 }
 
 priv fn empty_mext_spans() -> MextSpans {
@@ -241,6 +243,8 @@ priv fn empty_mext_spans() -> MextSpans {
         mdci: empty_span()
         has_midc: false
         midc: empty_span()
+        has_mbsa: false
+        mbsa: empty_span()
     }
 }
 
@@ -602,6 +606,10 @@ priv fn append_mext_tables(
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
     match append_midc_subtable(mut b, mut out) {
+        .Err { error } => return .Err(error),
+        .Ok { value } => { if value is .Some(r) { recs.push(r) } },
+    }
+    match append_mbsa_subtable(mut b, mut out) {
         .Err { error } => return .Err(error),
         .Ok { value } => { if value is .Some(r) { recs.push(r) } },
     }
@@ -1043,6 +1051,12 @@ priv fn validate_mext_header(raw: [u8], layout: DirLayout) -> Result<MextSpans, 
                     .Err { error } => return .Err(error),
                     .Ok { value } => { spans.has_midc = true; spans.midc = value },
                 }
+            } else if tag == BLOCK_SHAPE_ALIAS_MAGIC {
+                if e_ver.to_u32() != BLOCK_SHAPE_ALIAS_VERSION { return .Err(.BadVersion) }
+                match validate_fixed_subtable_header(raw, e_off, e_len, BLOCK_SHAPE_ALIAS_MAGIC, STRIDE_BLOCK_SHAPE_ALIAS, BLOCK_SHAPE_ALIAS_VERSION, BLOCK_SHAPE_ALIAS_MAX_COUNT) {
+                    .Err { error } => return .Err(error),
+                    .Ok { value } => { spans.has_mbsa = true; spans.mbsa = value },
+                }
             } else if (e_flags & MEXT_ENTRY_FLAG_REQUIRED) != 0u16 {
                 return .Err(.BadVersion)
             }
@@ -1143,7 +1157,8 @@ priv fn validate_mext_body(raw: [u8], layout: DirLayout, spans: MextSpans) -> Re
     if validate_mext_entity_adds_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_trim_material_icons_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
     if validate_mext_plant_supports_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
-    validate_mext_int_components_body(raw, po, pl, spans)
+    if validate_mext_int_components_body(raw, po, pl, spans) is .Err(e) { return .Err(e) }
+    validate_mext_block_shape_aliases_body(raw, spans)
 }
 
 /// Returns the number of custom `GameEvent` definitions in this view's `MEXT`/`MGEV` table.

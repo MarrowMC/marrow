@@ -320,6 +320,13 @@ public final class McntExtDir {
     public static final int STRIDE_ITEM_INT_COMP_DEFAULT = 24;
     public static final int ITEM_INT_COMP_DEFAULT_MAX_PER_MOD = 256;
     public static final int ITEM_INT_COMP_DEFAULT_MAX_COUNT = 4_096;
+
+    /** Little-endian {@code "MBSA"} magic word ({@code 0x4153424D}) for one-step shared {@code MSH2} block-shape aliases. */
+    public static final int MBSA_MAGIC = 0x4153_424D;
+    public static final int MBSA_VERSION = 1;
+    public static final int STRIDE_BLOCK_SHAPE_ALIAS = 24;
+    public static final int BLOCK_SHAPE_ALIAS_MAX_PER_MOD = 16_384;
+    public static final int BLOCK_SHAPE_ALIAS_MAX_COUNT = 65_536;
     public static final int BLOCK_MODELS_MAX_KEY_BYTES = 64;
     public static final int BLOCK_MODELS_MAX_ID_BYTES = 256;
     public static final int BLOCK_MODELS_MAX_TEXTURES_BYTES = 5_152;
@@ -986,7 +993,8 @@ public final class McntExtDir {
         BlockSignalPropDef[] blockSignalProps,
         PlantSupportDef[] plantSupports,
         IntComponentDef[] intComponents,
-        ItemIntCompDefaultDef[] itemIntCompDefaults
+        ItemIntCompDefaultDef[] itemIntCompDefaults,
+        BlockShapeAliasDef[] blockShapeAliases
     ) {
         public static final Parsed EMPTY = new Parsed(
             Map.of(), new GameEventDef[0], new SpawnEggDef[0],
@@ -996,7 +1004,7 @@ public final class McntExtDir {
             new SpawnPlacementDef[0], new ZombieDef[0], new BlockExt2Def[0],
             new PoiTypeDef[0], new VillagerProfDef[0],
             new PotionDef[0], new EntityExtDef[0], new VanillaBlockLightDef[0],
-            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0], new BlockSignalPropDef[0], new PlantSupportDef[0], new IntComponentDef[0], new ItemIntCompDefaultDef[0]);
+            new BlockOpenSoundsDef[0], new BlockCloneItemDef[0], new BeaconEffectDef[0], new BlockModelDef[0], new StackClickDef[0], new ToolChangeDef[0], new RaiderDef[0], new VillagerThreatDef[0], new ItemUseDef[0], new ItemBreakDef[0], new ItemModelDef[0], new BlockComparatorPropDef[0], new EntitySoundDef[0], new EntityAddDef[0], new TrimMaterialIconDef[0], new BlockSignalPropDef[0], new PlantSupportDef[0], new IntComponentDef[0], new ItemIntCompDefaultDef[0], new BlockShapeAliasDef[0]);
     }
 
     /** Decoded {@code MEXT}/{@code MRAD} v1 raid-wave descriptor for one custom hostile entity. */
@@ -1028,6 +1036,9 @@ public final class McntExtDir {
 
     /** Decoded {@code MEXT}/{@code MVTH} v1 villager flee distance for one custom living entity. */
     public record VillagerThreatDef(long entityHash, float distance) {}
+
+    /** Decoded {@code MEXT}/{@code MBSA} v1 one-step shared {@code MSH2} block-shape alias. */
+    public record BlockShapeAliasDef(long blockHash, long sourceHash) {}
 
     private record Range(long start, long end) {}
 
@@ -1260,10 +1271,14 @@ public final class McntExtDir {
         ItemIntCompDefaultDef[] itemIntCompDefaults = midc != null
             ? parseItemIntCompDefaults(mcnt, midc, intComponents)
             : new ItemIntCompDefaultDef[0];
+        DirEntry mbsa = entries.get(Integer.valueOf(MBSA_MAGIC));
+        BlockShapeAliasDef[] blockShapeAliases = mbsa != null
+            ? parseBlockShapeAliases(mcnt, mbsa)
+            : new BlockShapeAliasDef[0];
         return new Parsed(Collections.unmodifiableMap(entries), gameEvents, spawnEggs,
             projExtras, itemExt2, itemAttrMods, skulls, smithingTemplates, blockTints, blockAnimParticles, blockTintProcs,
             spawnPlacements, zombies, blockExt2, poiTypes, villagerProfs, potions, entityExts, vanillaBlockLights,
-            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons, blockSignalProps, plantSupports, intComponents, itemIntCompDefaults);
+            blockOpenSounds, blockCloneItems, beaconEffects, blockModels, stackClicks, toolChanges, raiders, villagerThreats, itemUses, itemBreaks, itemModels, blockComparatorProps, entitySounds, entityAdds, trimMaterialIcons, blockSignalProps, plantSupports, intComponents, itemIntCompDefaults, blockShapeAliases);
     }
 
     private static boolean isKnownTag(int tag) {
@@ -1272,7 +1287,7 @@ public final class McntExtDir {
             || tag == MBTN_MAGIC || tag == MBAP_MAGIC || tag == MBTP_MAGIC
             || tag == MSPN_MAGIC || tag == MZMB_MAGIC || tag == MBX2_MAGIC
             || tag == MPOI_MAGIC || tag == MVPR_MAGIC
-            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC || tag == MBSP_MAGIC || tag == MPLS_MAGIC || tag == MDCI_MAGIC || tag == MIDC_MAGIC;
+            || tag == MPOT_MAGIC || tag == MENX_MAGIC || tag == MVBL_MAGIC || tag == MBSO_MAGIC || tag == MBCI_MAGIC || tag == MBEF_MAGIC || tag == MBMD_MAGIC || tag == MSCK_MAGIC || tag == MBTC_MAGIC || tag == MRAD_MAGIC || tag == MVTH_MAGIC || tag == MIUS_MAGIC || tag == MIBK_MAGIC || tag == MIMD_MAGIC || tag == MBCP_MAGIC || tag == MESD_MAGIC || tag == MEAD_MAGIC || tag == MTMI_MAGIC || tag == MBSP_MAGIC || tag == MPLS_MAGIC || tag == MDCI_MAGIC || tag == MIDC_MAGIC || tag == MBSA_MAGIC;
     }
 
     /**
@@ -1408,6 +1423,44 @@ public final class McntExtDir {
         }
         return out;
     }
+    private static BlockShapeAliasDef[] parseBlockShapeAliases(byte[] mcnt, DirEntry e) {
+        if (e.version() != MBSA_VERSION) {
+            throw new IllegalArgumentException("unsupported MBSA version: " + e.version());
+        }
+        int cnt = validateFixedHeader(mcnt, e, MBSA_MAGIC, STRIDE_BLOCK_SHAPE_ALIAS, MBSA_VERSION, BLOCK_SHAPE_ALIAS_MAX_COUNT, "MBSA");
+        BlockShapeAliasDef[] out = new BlockShapeAliasDef[cnt];
+        long prev = 0L;
+        int base = e.offset() + 16;
+        for (int i = 0; i < cnt; i++) {
+            int at = base + i * STRIDE_BLOCK_SHAPE_ALIAS;
+            long blockHash = le64(mcnt, at);
+            long sourceHash = le64(mcnt, at + 8);
+            long reserved = le64(mcnt, at + 16);
+            if (blockHash == 0L || sourceHash == 0L || blockHash == sourceHash || reserved != 0L) {
+                throw new IllegalArgumentException("MBSA invalid record at " + i);
+            }
+            if (i > 0 && Long.compareUnsigned(prev, blockHash) >= 0) {
+                throw new IllegalArgumentException("MBSA block_hash unsorted or duplicate at " + i);
+            }
+            out[i] = new BlockShapeAliasDef(blockHash, sourceHash);
+            prev = blockHash;
+        }
+        for (int i = 0; i < cnt; i++) {
+            long src = out[i].sourceHash();
+            int lo = 0;
+            int hi = cnt;
+            while (lo < hi) {
+                int mid = lo + ((hi - lo) >>> 1);
+                int cmp = Long.compareUnsigned(out[mid].blockHash(), src);
+                if (cmp == 0) {
+                    throw new IllegalArgumentException("MBSA chained alias at " + i);
+                }
+                if (cmp < 0) lo = mid + 1; else hi = mid;
+            }
+        }
+        return out;
+    }
+
     private static SpawnPlacementDef[] parseSpawnPlacements(byte[] mcnt, DirEntry e) {
         if (e.version() != MSPN_VERSION) {
             throw new IllegalArgumentException("unsupported MSPN version: " + e.version());

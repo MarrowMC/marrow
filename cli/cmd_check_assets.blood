@@ -982,6 +982,7 @@ priv fn car_ingest_mcnt_bytes(mut ctx: CarCtx, mcnt_bytes: [u8]) -> bool {
                 && d.render_layer == content.RENDER_SOLID
                 && (d.flags & non_cube_flags) == 0u32
                 && !msh2_blocks.contains(i)
+                && (view.block_shape_alias_for(mcnt_bytes, d.id_hash) is .None)
                 && !content.is_fluid_block(mcnt_bytes, view, d.id_hash)
                 && content.BlockShapeBox.is_full_cube(view.block_shape(mcnt_bytes, i))
             if has_bases || has_mbmd || drops_self || is_plain_full_cube {
