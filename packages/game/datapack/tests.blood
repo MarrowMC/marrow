@@ -2788,3 +2788,39 @@ test "issue_2436_recipe_compiler_rejects_unused_shaped_key" {
     assert mrcp2_recipes_for_input_count(mv, id_hash("minecraft:diamond")) == 0u32
     assert mrcp2_recipes_for_output_count(mv, id_hash("minecraft:emerald")) == 0u32
 }
+
+test "issue_4094 marrow:crafting_shaped_exact routes as VanillaOk and preserves untrimmed grid in MRCP2" {
+    let loaded: [u64; 2] = [id_hash("minecraft"), id_hash("gtceu")]
+    let pill_json: str = "{\"type\":\"marrow:crafting_shaped_exact\",\"pattern\":[\"  h\",\"  S\",\"   \"],\"key\":{\"h\":\"minecraft:iron_ingot\",\"S\":\"minecraft:stick\"},\"result\":{\"id\":\"gtceu:pill_mold\"}}"
+    let plate_json: str = "{\"type\":\"marrow:crafting_shaped_exact\",\"pattern\":[\" h \",\" S \",\"   \"],\"key\":{\"h\":\"minecraft:iron_ingot\",\"S\":\"minecraft:stick\"},\"result\":{\"id\":\"gtceu:plate_mold\"}}"
+    let ragged_json: str = "{\"type\":\"marrow:crafting_shaped_exact\",\"pattern\":[\" h\",\"S  \"],\"key\":{\"h\":\"minecraft:iron_ingot\",\"S\":\"minecraft:stick\"},\"result\":{\"id\":\"gtceu:bad\"}}"
+    let empty_json: str = "{\"type\":\"marrow:crafting_shaped_exact\",\"pattern\":[\"   \",\"   \"],\"key\":{},\"result\":{\"id\":\"gtceu:bad\"}}"
+    assert classify_recipe_route(pill_json, loaded[0u64..2u64]) == .VanillaOk
+
+    let empty_mtag: [u8; 0] = []
+    let rw: Vec<str> = Vec.new<str>()
+    let rc: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+    assert rc.add_json("gtceu:pill_mold", pill_json, loaded[0u64..2u64], empty_mtag, mut rw)
+    assert rc.add_json("gtceu:plate_mold", plate_json, loaded[0u64..2u64], empty_mtag, mut rw)
+    assert rw.len() == 0u64
+    assert !rc.add_json("gtceu:ragged", ragged_json, loaded[0u64..2u64], empty_mtag, mut rw)
+    assert !rc.add_json("gtceu:empty", empty_json, loaded[0u64..2u64], empty_mtag, mut rw)
+
+    let mrcp: Vec<u8> = rc.finish_with_tags(empty_mtag)
+    let rv: [u8] = mrcp.view_of()
+    assert verify_mrcp2(rv)
+
+    let r_pill: RecipeRecord = t_find_rec(rv, "gtceu:pill_mold")
+    assert r_pill.kind == recipe_kind_code(.CraftingShaped)
+    assert r_pill.type_hash == id_hash("marrow:crafting_shaped_exact")
+    let .Some(p_pill) = mrcp2_shaped_at(rv, r_pill.shaped_idx) else { assert false; return }
+    assert p_pill.grid_w == 3u8 && p_pill.grid_h == 3u8
+    assert p_pill.slots[0u64] == SHAPED_EMPTY_SLOT && p_pill.slots[1u64] == SHAPED_EMPTY_SLOT && p_pill.slots[2u64] != SHAPED_EMPTY_SLOT
+    assert p_pill.slots[5u64] != SHAPED_EMPTY_SLOT && p_pill.slots[8u64] == SHAPED_EMPTY_SLOT
+
+    let r_plate: RecipeRecord = t_find_rec(rv, "gtceu:plate_mold")
+    let .Some(p_plate) = mrcp2_shaped_at(rv, r_plate.shaped_idx) else { assert false; return }
+    assert p_plate.grid_w == 3u8 && p_plate.grid_h == 3u8
+    assert p_plate.slots[1u64] != SHAPED_EMPTY_SLOT && p_plate.slots[2u64] == SHAPED_EMPTY_SLOT
+    assert p_plate.slots[4u64] != SHAPED_EMPTY_SLOT
+}

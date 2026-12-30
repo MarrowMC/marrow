@@ -10123,7 +10123,11 @@ public final class VirtualPackV2 {
             }
             return null;
         }
-        if (isNonMinecraftNamespaced(recipeType)) {
+        if ("marrow:crafting_shaped_exact".equals(recipeType) && mcVersion >= HostAbi.MC_26_4_1) {
+            if (root.getArray("pattern") == null || root.getObject("key") == null || root.get("result") == null) {
+                return "marrow:crafting_shaped_exact requires 'pattern', 'key', and 'result'";
+            }
+        } else if (isNonMinecraftNamespaced(recipeType)) {
             return "unsupported recipe type '" + recipeType + "'";
         }
         boolean isBrewing = "minecraft:brewing".equals(normalizeResourceId(recipeType));

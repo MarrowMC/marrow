@@ -1031,6 +1031,10 @@ priv fn fuse_validate_recipe_json(pack_path: str, raw: [u8], mc_code: u32) -> Ve
         if root.get("ingredient").is_none() || root.get("result_tag").is_none() {
             fuse_push_diag(mut out, pack_path, "${rtype} requires 'ingredient' and 'result_tag'", true)
         }
+    } else if rtype == "marrow:crafting_shaped_exact" && is_26 {
+        if root.get("pattern").is_none() || root.get("key").is_none() || root.get("result").is_none() {
+            fuse_push_diag(mut out, pack_path, "marrow:crafting_shaped_exact requires 'pattern', 'key', and 'result'", true)
+        }
     } else if fuse_is_non_minecraft_id(rtype) {
         fuse_push_diag(mut out, pack_path, "custom recipe type '${rtype}' will not be loaded as a vanilla recipe", false)
         return out
@@ -2742,6 +2746,11 @@ test "cli_fuse_recipe_and_tag_validation_164" {
     // Valid 26.4.1 vanilla recipe passes cleanly.
     let ok_r: str = "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"#\"],\"key\":{\"#\":\"minecraft:stone\"},\"result\":{\"id\":\"minecraft:cobblestone\",\"count\":1}}"
     assert fuse_validate_recipe_json("data/demo/recipe/ok.json", ok_r, wire.MC_26_4_1).len() == 0u64
+    let ok_ex: str = "{\"type\":\"marrow:crafting_shaped_exact\",\"pattern\":[\"  #\",\"   \",\"   \"],\"key\":{\"#\":\"minecraft:stone\"},\"result\":{\"id\":\"minecraft:cobblestone\"}}"
+    assert fuse_validate_recipe_json("data/demo/recipe/ok_ex.json", ok_ex, wire.MC_26_4_1).len() == 0u64
+    let bad_ex: str = "{\"type\":\"marrow:crafting_shaped_exact\",\"pattern\":[\"#\"]}"
+    let d_ex: Vec<FuseDataDiag> = fuse_validate_recipe_json("data/demo/recipe/bad_ex.json", bad_ex, wire.MC_26_4_1)
+    assert d_ex.len() == 1u64 && d_ex[0u64].is_error
 
     // Legacy {"item": ...} and {"tag": ...} ingredients report exact actionable fixes.
     let bad_item: str = "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"#\"],\"key\":{\"#\":{\"item\":\"minecraft:stone\"}},\"result\":{\"id\":\"minecraft:cobblestone\"}}"

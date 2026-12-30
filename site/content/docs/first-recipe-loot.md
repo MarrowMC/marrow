@@ -126,6 +126,24 @@ pub fn build_recipes() -> craft.RecipeIndex {
 }
 ```
 
+### Exact-position shaped recipes {#crafting-shaped-exact}
+
+Vanilla `minecraft:crafting_shaped` trims empty outer rows and columns and also matches the horizontal mirror image. When the exact slot in the grid matters (for example, casting molds made from the same two items in different slots), use `marrow:crafting_shaped_exact` on Minecraft `26.4.1+`:
+
+```json
+{
+  "type": "marrow:crafting_shaped_exact",
+  "pattern": ["  h", "  S", "   "],
+  "key": {
+    "h": "#c:tools/wrench",
+    "S": "ember:empty_mold"
+  },
+  "result": { "id": "ember:pill_mold" }
+}
+```
+
+Empty rows and columns count, the mirror image does not match, and the pattern is anchored at the top-left corner `(0, 0)`. The crafting grid must be at least as wide and tall as the pattern, so a `3x3` pattern needs a crafting table or a crafter. It accepts the same optional `category`, `group`, `show_notification`, and `marrow:conditions` fields as `minecraft:crafting_shaped`, shows up as a normal shaped recipe in the recipe book and `MRC2` recipe graph, auto-fills at its exact slots without centering, and works in `WorldRead.match_crafting` and `CrafterBlock` (with a position-aware cache so shifted layouts never collide). When no `marrow:crafting_shaped_exact` recipe is loaded, the hooks exit on a single boolean check.
+
 ### Gate data files on tags or mod config {#conditions}
 
 Add a root `marrow:conditions` array (1 to 64 objects, all must pass) to gate recipes (`data/<ns>/recipe/`), loot tables (`data/<ns>/loot_table/`), advancements (`data/<ns>/advancement/`), tags (`data/<ns>/tags/`), and data-driven registry files (such as `data/<ns>/villager_trade/`, `data/<ns>/trade_set/`, `enchantment/`, and `worldgen/*`) on Minecraft `26.4.1+`. Conditions work on integrated and dedicated servers, across stacked `marrow_layers/<k>`, and are re-evaluated on every `/reload` with zero FFM overhead and no new capability.

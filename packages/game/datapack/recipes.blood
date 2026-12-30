@@ -1133,7 +1133,7 @@ pub fn classify_recipe_route(raw: [u8], loaded_mods: [u64]) -> RecipeRoute {
                     let ty: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => return .Malformed }
                     has_type = true
                     let ty_norm_r: str = dp_norm_id(ty)
-                    if !is_vanilla_recipe_type(ty_norm_r) && !std.bytes.eq(ty_norm_r, "marrow:custom_crafting") && !std.bytes.eq(ty_norm_r, "marrow:custom_brewing") && !std.bytes.eq(ty_norm_r, "marrow:custom_smithing") && !std.bytes.eq(ty_norm_r, "marrow:tag_smelting") && !std.bytes.eq(ty_norm_r, "marrow:tag_blasting") { mv = true }
+                    if !is_vanilla_recipe_type(ty_norm_r) && !std.bytes.eq(ty_norm_r, "marrow:custom_crafting") && !std.bytes.eq(ty_norm_r, "marrow:custom_brewing") && !std.bytes.eq(ty_norm_r, "marrow:custom_smithing") && !std.bytes.eq(ty_norm_r, "marrow:tag_smelting") && !std.bytes.eq(ty_norm_r, "marrow:tag_blasting") && !std.bytes.eq(ty_norm_r, "marrow:crafting_shaped_exact") { mv = true }
                 } else if std.bytes.eq(k, "marrow:conditions") {
                     if saw_marrow_conds || rc_check_marrow_conditions(f.value, false, empty_mtag[0u64..0u64], false) == 0u8 {
                         return .Malformed
@@ -1794,6 +1794,7 @@ priv fn rc_is_item_only_custom_type(ty_norm: [u8]) -> bool {
         || std.bytes.eq(ty_norm, "marrow:custom_smithing")
         || std.bytes.eq(ty_norm, "marrow:tag_smelting")
         || std.bytes.eq(ty_norm, "marrow:tag_blasting")
+        || std.bytes.eq(ty_norm, "marrow:crafting_shaped_exact")
 }
 
 priv fn rc_custom_input_tag_flag(ty_norm: [u8], k: [u8]) -> u8 {
@@ -2119,6 +2120,7 @@ priv fn rc_compile_shaped_grid(
     root: std.json.Cursor,
     recipe_id: str,
     in_off: u32,
+    keep_empty: bool,
     mut slots: Vec<RecipeIngredientSlot>,
     mut atoms: Vec<IngredientAtom>,
     mut shaped: Vec<ShapedPattern>,
@@ -2153,6 +2155,7 @@ priv fn rc_compile_shaped_grid(
     // Collect 1..=3 rows of 1..=3 bytes into a raw 3x3 grid.
     let grid: [u8; 9] = [' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ', ' ']
     let raw_rows: u64 = 0u64
+    let raw_cols: u64 = 0u64
     let pit: std.json.Cursor = pat_cur
     loop {
         let el_opt: Option<std.json.Cursor> = try { pit.next_elem()? } catch { std.json.Bad { .. } => return .None }
@@ -2173,6 +2176,13 @@ priv fn rc_compile_shaped_grid(
                 if rb.len() > 3u64 {
                     warnings.push(dp_concat("shaped recipe pattern wider than 3: ", recipe_id))
                     return .None
+                }
+                if keep_empty {
+                    if rb.len() == 0u64 || (raw_rows > 0u64 && rb.len() != raw_cols) {
+                        warnings.push(dp_concat("exact shaped recipe pattern rows must have equal non-zero width: ", recipe_id))
+                        return .None
+                    }
+                    raw_cols = rb.len()
                 }
                 let ci: u64 = 0u64
                 while ci < rb.len() {
@@ -2206,6 +2216,12 @@ priv fn rc_compile_shaped_grid(
     if min_r > max_r || min_c > max_c {
         warnings.push(dp_concat("shaped recipe pattern is empty: ", recipe_id))
         return .None
+    }
+    if keep_empty {
+        min_r = 0u64
+        max_r = raw_rows - 1u64
+        min_c = 0u64
+        max_c = raw_cols - 1u64
     }
     let gw: u64 = max_c - min_c + 1u64
     let gh: u64 = max_r - min_r + 1u64
@@ -2578,6 +2594,7 @@ pub fn RecipeCompiler.add_json(
                 root,
                 recipe_id,
                 in_off,
+                false,
                 mut c.slots,
                 mut c.atoms,
                 mut c.shaped,
@@ -2648,6 +2665,11 @@ pub fn RecipeCompiler.add_json(
         }
     }
 
+    let keep_empty_shaped: bool = !handled_rs2 && std.bytes.eq(ty_norm, "marrow:crafting_shaped_exact")
+    if keep_empty_shaped {
+        rkind = .CraftingShaped
+    }
+
     if !handled_rs2 {
     match rkind {
         .CraftingShaped => {
@@ -2655,6 +2677,7 @@ pub fn RecipeCompiler.add_json(
                 root,
                 recipe_id,
                 in_off,
+                keep_empty_shaped,
                 mut c.slots,
                 mut c.atoms,
                 mut c.shaped,

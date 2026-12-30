@@ -143,6 +143,8 @@ public final class Mc264Hooks {
     public static final String CUSTOM_BREWING = "com/marrow/mc264/MarrowCustomBrewingRecipe";
     public static final String RECIPE_CONDITIONS = "com/marrow/mc264/MarrowRecipeConditions";
     public static final String RECIPE_FILTER = "com/marrow/mc264/Mc264RecipeFilter";
+    public static final String EXACT_SHAPED_RECIPE = "com/marrow/mc264/MarrowExactShapedRecipe";
+    public static final String IFACE_CRAFTING_INPUT_ACCESS = "com/marrow/bridge/MarrowCraftingInputAccess";
     public static final String GAME_RULES = "com/marrow/mc264/Mc264GameRules";
     public static final String PICKUP_ANVIL = "com/marrow/mc264/Mc264PickupAnvil";
     public static final String SERVER_POLICY = "com/marrow/mc264/Mc264ServerPolicy";
@@ -566,6 +568,8 @@ public final class Mc264Hooks {
     public static final String CLS_PARTICLE_RESOURCES = "net/minecraft/client/particle/ParticleResources";
     public static final String CLS_ITEM = "net/minecraft/world/item/Item";
     public static final String CLS_CRAFTING_RECIPE = "net/minecraft/world/item/crafting/CraftingRecipe";
+    public static final String CLS_CRAFTING_INPUT = "net/minecraft/world/item/crafting/CraftingInput";
+    public static final String CLS_CRAFTER_BLOCK = "net/minecraft/world/level/block/CrafterBlock";
     public static final String CLS_BLOCK_ITEM = "net/minecraft/world/item/BlockItem";
     public static final String CLS_ITEM_STACK = "net/minecraft/world/item/ItemStack";
     public static final String CLS_CRAFTING_MENU = "net/minecraft/world/inventory/CraftingMenu";
@@ -4239,6 +4243,18 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/core/NonNullList;Lnet/minecraft/world/item/crafting/CraftingInput;)Lnet/minecraft/core/NonNullList;",
                 Arg.aload(0))
         )),
+        // Position-aware CrafterBlock recipe lookup when marrow:crafting_shaped_exact recipes are loaded.
+        Map.entry(CLS_CRAFTER_BLOCK, List.of(
+            Hook.redirectInvoke(
+                "getPotentialResults",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/crafting/CraftingInput;)Ljava/util/Optional;",
+                InvokeMatch.first(
+                    "net/minecraft/world/item/crafting/RecipeCache",
+                    "get",
+                    "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/crafting/CraftingInput;)Ljava/util/Optional;"),
+                EXACT_SHAPED_RECIPE, "getCrafterRecipe",
+                "(Lnet/minecraft/world/item/crafting/RecipeCache;Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/item/crafting/CraftingInput;)Ljava/util/Optional;")
+        )),
         // Track the crafting ServerPlayer across ResultSlot.onTake for CRAFT_KIND_REMAINDER.
         Map.entry(CLS_RESULT_SLOT, List.of(
             Hook.head(
@@ -6903,6 +6919,7 @@ public final class Mc264Hooks {
         srv.add(CLS_PACK_REPOSITORY);
         srv.add(CLS_MAPPED_REGISTRY);
         srv.add(CLS_HOLDER_REFERENCE);
+        srv.add(CLS_CRAFTING_INPUT);
         srv.add(CLS_ID_MAPPER);
         srv.add(CLS_DATA_COMPONENT_INITIALIZERS);
         srv.add(CLS_STAT_TYPE);
@@ -7083,6 +7100,9 @@ public final class Mc264Hooks {
         }
         if (CLS_HOLDER_REFERENCE.equals(internalName)) {
             return patchHolderReference(classBytes, resolver);
+        }
+        if (CLS_CRAFTING_INPUT.equals(internalName)) {
+            return patchCraftingInput(classBytes, resolver);
         }
         if (CLS_ID_MAPPER.equals(internalName)) {
             return patchIdMapper(classBytes, resolver);
@@ -10460,6 +10480,57 @@ public final class Mc264Hooks {
         List<String> ifaces = hasIface ? List.of() : List.of(IFACE_COMPONENT_BIND_TRACKED);
         return ClassFileHooker.apply(
             classBytes, hooks, List.of(), ifaces, List.of(),
+            ClassFileHooker.offlineResolver(resolver));
+    }
+
+    /**
+     * Injects {@code MarrowCraftingInputAccess} ({@code marrow$gridPos:I}) onto
+     * {@code net.minecraft.world.item.crafting.CraftingInput} and records the untrimmed grid
+     * dimensions and {@code (left, top)} offset at the tail of {@code ofPositioned}.
+     */
+    static byte[] patchCraftingInput(byte[] classBytes, ClassHierarchyResolver resolver) {
+        java.lang.classfile.ClassModel model = parseAndRequireFields(
+            classBytes, resolver,
+            "width", "I",
+            "height", "I"
+        );
+        String desc = "(IILjava/util/List;)Lnet/minecraft/world/item/crafting/CraftingInput$Positioned;";
+        boolean hasIface = model.interfaces().stream()
+            .anyMatch(ie -> IFACE_CRAFTING_INPUT_ACCESS.equals(ie.asInternalName()));
+        boolean hasHook = methodCalls(classBytes, "ofPositioned", desc, EXACT_SHAPED_RECIPE, "onCraftingInputPositioned");
+        if (hasIface && hasHook) {
+            return null;
+        }
+        var cdSelf = java.lang.constant.ClassDesc.ofInternalName(CLS_CRAFTING_INPUT);
+        var cdInt = java.lang.constant.ConstantDescs.CD_int;
+        int privSynth = java.lang.classfile.ClassFile.ACC_PRIVATE | java.lang.classfile.ClassFile.ACC_SYNTHETIC;
+        List<ClassFileHooker.FieldSpec> fields = List.of(
+            new ClassFileHooker.FieldSpec(privSynth, "marrow$gridPos", "I")
+        );
+        List<ClassFileHooker.MethodSpec> methods = List.of(
+            new ClassFileHooker.MethodSpec(ACC_PUBLIC_SYNTHETIC, "marrow$getGridPos", "()I", cb -> {
+                cb.aload(0);
+                cb.getfield(cdSelf, "marrow$gridPos", cdInt);
+                cb.ireturn();
+            }),
+            new ClassFileHooker.MethodSpec(ACC_PUBLIC_SYNTHETIC, "marrow$setGridPos", "(I)V", cb -> {
+                cb.aload(0);
+                cb.iload(1);
+                cb.putfield(cdSelf, "marrow$gridPos", cdInt);
+                cb.return_();
+            })
+        );
+        List<Hook> hooks = hasHook
+            ? List.of()
+            : List.of(Hook.tailFilterReturn(
+                "ofPositioned",
+                desc,
+                EXACT_SHAPED_RECIPE, "onCraftingInputPositioned",
+                "(Lnet/minecraft/world/item/crafting/CraftingInput$Positioned;II)Lnet/minecraft/world/item/crafting/CraftingInput$Positioned;",
+                Arg.iload(0), Arg.iload(1)));
+        List<String> ifaces = hasIface ? List.of() : List.of(IFACE_CRAFTING_INPUT_ACCESS);
+        return ClassFileHooker.apply(
+            classBytes, hooks, fields, ifaces, methods,
             ClassFileHooker.offlineResolver(resolver));
     }
 

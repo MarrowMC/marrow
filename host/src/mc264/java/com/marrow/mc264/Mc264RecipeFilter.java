@@ -236,11 +236,15 @@ public final class Mc264RecipeFilter {
      */
     public static RecipeMap createFilteredRecipeMap(HolderLookup<Recipe<?>> lookup) {
         if (!hasAnyFilter || lookup == null) {
-            return RecipeMap.create(lookup);
+            RecipeMap map = RecipeMap.create(lookup);
+            MarrowExactShapedRecipe.onRecipeMapBuilt(map);
+            return map;
         }
         Snapshot s = snapshot;
         if (s.isEmpty()) {
-            return RecipeMap.create(lookup);
+            RecipeMap map = RecipeMap.create(lookup);
+            MarrowExactShapedRecipe.onRecipeMapBuilt(map);
+            return map;
         }
         Set<String> exactIds = s.exactIds();
         Set<String> wildNs = s.wildcardNamespaces();
@@ -271,7 +275,9 @@ public final class Mc264RecipeFilter {
                 }
             }
         }
-        return RecipeMap.create(new FilteredHolderLookup(lookup, kept));
+        RecipeMap map = RecipeMap.create(new FilteredHolderLookup(lookup, kept));
+        MarrowExactShapedRecipe.onRecipeMapBuilt(map);
+        return map;
     }
 
     private static void warnUnmatched(String exactId) {

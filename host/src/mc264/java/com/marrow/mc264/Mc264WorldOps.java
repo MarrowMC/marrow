@@ -2556,6 +2556,10 @@ public final class Mc264WorldOps {
         Iterable<T> ingredients,
         PlaceRecipeHelper.Output<T> output
     ) {
+        if (recipe instanceof MarrowExactShapedRecipe exact) {
+            exact.placeInGrid(gridWidth, gridHeight, ingredients, output);
+            return;
+        }
         if (recipe instanceof MarrowCustomRecipe mcr && mcr.hasShapedDisplay()) {
             PlaceRecipeHelper.placeRecipe(
                 gridWidth, gridHeight, mcr.displayWidth(), mcr.displayHeight(), ingredients, output

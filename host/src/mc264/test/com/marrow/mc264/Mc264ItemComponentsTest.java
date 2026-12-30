@@ -613,6 +613,91 @@ public final class Mc264ItemComponentsTest {
                     "{\"id\":\"inmis:bad\",\"pattern\":[\"I\"],\"key\":{\"I\":\"minecraft:iron_ingot\"}}");
                 check(MarrowCustomRecipe.MAP_CODEC.codec().parse(jsonOps, partialJson).isError(), "partial shaped display rejected");
 
+                // 6c-1. #4094: marrow:crafting_shaped_exact preserves empty rows/cols, disables mirroring,
+                // enforces grid size, exposes untrimmed ShapedCraftingRecipeDisplay, and anchors placement at (0, 0).
+                {
+                    var plateJson = com.google.gson.JsonParser.parseString(
+                        "{\"pattern\":[\" h \",\" S \",\"   \"],\"key\":{\"h\":\"minecraft:iron_ingot\",\"S\":\"minecraft:stick\"},"
+                            + "\"result\":{\"id\":\"minecraft:iron_nugget\"}}");
+                    var pillJson = com.google.gson.JsonParser.parseString(
+                        "{\"pattern\":[\"  h\",\"  S\",\"   \"],\"key\":{\"h\":\"minecraft:iron_ingot\",\"S\":\"minecraft:stick\"},"
+                            + "\"result\":{\"id\":\"minecraft:gold_nugget\"}}");
+                    var pipeJson = com.google.gson.JsonParser.parseString(
+                        "{\"pattern\":[\"   \",\" h \",\" S \"],\"key\":{\"h\":\"minecraft:iron_ingot\",\"S\":\"minecraft:stick\"},"
+                            + "\"result\":{\"id\":\"minecraft:copper_ingot\"}}");
+                    var asymJson = com.google.gson.JsonParser.parseString(
+                        "{\"pattern\":[\"hS\"],\"key\":{\"h\":\"minecraft:iron_ingot\",\"S\":\"minecraft:stick\"},"
+                            + "\"result\":{\"id\":\"minecraft:bowl\"}}");
+                    MarrowExactShapedRecipe plate = MarrowExactShapedRecipe.MAP_CODEC.codec().parse(jsonOps, plateJson).getOrThrow();
+                    MarrowExactShapedRecipe pill = MarrowExactShapedRecipe.MAP_CODEC.codec().parse(jsonOps, pillJson).getOrThrow();
+                    MarrowExactShapedRecipe pipe = MarrowExactShapedRecipe.MAP_CODEC.codec().parse(jsonOps, pipeJson).getOrThrow();
+                    MarrowExactShapedRecipe asym = MarrowExactShapedRecipe.MAP_CODEC.codec().parse(jsonOps, asymJson).getOrThrow();
+                    check(MarrowExactShapedRecipe.hasAnyExact(), "i4094: hasAnyExact set on decode");
+                    check(plate.getWidth() == 3 && plate.getHeight() == 3 && !plate.isSpecial(), "i4094: untrimmed 3x3");
+                    var disp = (net.minecraft.world.item.crafting.display.ShapedCraftingRecipeDisplay) pill.display().get(0);
+                    check(disp.width() == 3 && disp.height() == 3 && disp.ingredients().size() == 9, "i4094: untrimmed display 3x3");
+                    check(!pill.placementInfo().isImpossibleToPlace(), "i4094: placementInfo placeable");
+                    // Invalid: empty pattern, undefined symbol, unused key.
+                    check(MarrowExactShapedRecipe.MAP_CODEC.codec().parse(jsonOps,
+                        com.google.gson.JsonParser.parseString("{\"pattern\":[\"   \"],\"key\":{},\"result\":{\"id\":\"minecraft:stick\"}}")).isError(),
+                        "i4094: empty pattern rejected");
+                    check(MarrowExactShapedRecipe.MAP_CODEC.codec().parse(jsonOps,
+                        com.google.gson.JsonParser.parseString("{\"pattern\":[\"x\"],\"key\":{},\"result\":{\"id\":\"minecraft:stick\"}}")).isError(),
+                        "i4094: undefined symbol rejected");
+                    check(MarrowExactShapedRecipe.MAP_CODEC.codec().parse(jsonOps,
+                        com.google.gson.JsonParser.parseString("{\"pattern\":[\"h\"],\"key\":{\"h\":\"minecraft:stick\",\"u\":\"minecraft:stone\"},\"result\":{\"id\":\"minecraft:stick\"}}")).isError(),
+                        "i4094: unused key rejected");
+
+                    ItemStack h = new ItemStack(Items.IRON_INGOT);
+                    ItemStack s = new ItemStack(Items.STICK);
+                    ItemStack e = ItemStack.EMPTY;
+                    var pPlate = CraftingInput.ofPositioned(3, 3, List.of(e, h, e, e, s, e, e, e, e));
+                    var pPill = CraftingInput.ofPositioned(3, 3, List.of(e, e, h, e, e, s, e, e, e));
+                    var pPipe = CraftingInput.ofPositioned(3, 3, List.of(e, e, e, e, h, e, e, s, e));
+                    var pLeft = CraftingInput.ofPositioned(3, 3, List.of(h, e, e, s, e, e, e, e, e));
+                    var p2x2 = CraftingInput.ofPositioned(2, 2, List.of(e, h, e, s));
+                    check(plate.matchesAt(pPlate.input(), 3, 3, pPlate.left(), pPlate.top())
+                        && !pill.matchesAt(pPlate.input(), 3, 3, pPlate.left(), pPlate.top())
+                        && !pipe.matchesAt(pPlate.input(), 3, 3, pPlate.left(), pPlate.top()), "i4094: plate only");
+                    check(pill.matchesAt(pPill.input(), 3, 3, pPill.left(), pPill.top())
+                        && !plate.matchesAt(pPill.input(), 3, 3, pPill.left(), pPill.top())
+                        && !pipe.matchesAt(pPill.input(), 3, 3, pPill.left(), pPill.top()), "i4094: pill only");
+                    check(pipe.matchesAt(pPipe.input(), 3, 3, pPipe.left(), pPipe.top())
+                        && !plate.matchesAt(pPipe.input(), 3, 3, pPipe.left(), pPipe.top())
+                        && !pill.matchesAt(pPipe.input(), 3, 3, pPipe.left(), pPipe.top()), "i4094: pipe only");
+                    check(!pill.matchesAt(pLeft.input(), 3, 3, pLeft.left(), pLeft.top()), "i4094: mirrored pill column rejected");
+                    check(!plate.matchesAt(p2x2.input(), 2, 2, p2x2.left(), p2x2.top()), "i4094: 3x3 rejected in 2x2 grid");
+                    // Asymmetric 2x1: matches (0,0) in 2x2 and 3x3, rejects mirror [S, h] and shifted (0,1).
+                    var pAsym = CraftingInput.ofPositioned(3, 3, List.of(h, s, e, e, e, e, e, e, e));
+                    var pMirror = CraftingInput.ofPositioned(3, 3, List.of(s, h, e, e, e, e, e, e, e));
+                    var pShift = CraftingInput.ofPositioned(3, 3, List.of(e, e, e, h, s, e, e, e, e));
+                    check(asym.matchesAt(pAsym.input(), 3, 3, pAsym.left(), pAsym.top()), "i4094: 2x1 at (0,0) matches");
+                    check(!asym.matchesAt(pMirror.input(), 3, 3, pMirror.left(), pMirror.top()), "i4094: 2x1 mirror rejected");
+                    check(!asym.matchesAt(pShift.input(), 3, 3, pShift.left(), pShift.top()), "i4094: 2x1 shifted rejected");
+                    // Recipe book auto-fill anchors 2x1 at row 0 (slots 0, 1), not centered at row 1.
+                    List<Integer> placed = new java.util.ArrayList<>();
+                    Mc264WorldOps.placeRecipeInGrid(3, 3, asym, List.of("h", "S"), (item, slot, x, y) -> placed.add(slot));
+                    check(placed.equals(List.of(0, 1)), "i4094: placeRecipeInGrid anchors at (0,0): " + placed);
+                    // Zero-tax gate resets when an empty RecipeMap is built.
+                    MarrowExactShapedRecipe.onRecipeMapBuilt(net.minecraft.world.item.crafting.RecipeMap.EMPTY);
+                    check(!MarrowExactShapedRecipe.hasAnyExact(), "i4094: hasAnyExact clears on empty RecipeMap");
+                    // Pack/unpack grid pos round-trip.
+                    int pk = MarrowExactShapedRecipe.packGridPos(3, 3, 2, 1);
+                    check(pk != 0 && (pk & 0x7F) == 3 && ((pk >>> 7) & 0x7F) == 3
+                        && ((pk >>> 14) & 0x7F) == 2 && ((pk >>> 21) & 0x7F) == 1, "i4094: packGridPos");
+                    // Verify patched CraftingInput implements MarrowCraftingInputAccess.
+                    try (InputStream is = CraftingInput.class.getClassLoader()
+                        .getResourceAsStream(Mc264Hooks.CLS_CRAFTING_INPUT + ".class")) {
+                        byte[] rawCi = is.readAllBytes();
+                        byte[] patchedCi = Mc264Hooks.patchClass(Mc264Hooks.CLS_CRAFTING_INPUT, rawCi, true,
+                            java.lang.classfile.ClassHierarchyResolver.defaultResolver());
+                        check(patchedCi != null && patchedCi.length > rawCi.length, "i4094: CraftingInput patched");
+                        var cm = java.lang.classfile.ClassFile.of().parse(patchedCi);
+                        check(cm.interfaces().stream().anyMatch(ie -> Mc264Hooks.IFACE_CRAFTING_INPUT_ACCESS.equals(ie.asInternalName())),
+                            "i4094: CraftingInput implements MarrowCraftingInputAccess");
+                    }
+                }
+
                 // 6c-2. #1717: VirtualPackV2.synthesizeDropSelfLootTableJson decodes cleanly via 26.4.1 LootTable.DIRECT_CODEC.
                 for (var spec : new Object[][] {
                     { "cobblestone", com.marrow.hostcore.McntDefs.BLOCK_BASE_NONE },

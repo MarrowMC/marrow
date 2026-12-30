@@ -9638,6 +9638,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         MarrowCustomBrewingRecipe.registerSerializer();
         MarrowCustomSmithingRecipe.registerSerializer();
         MarrowTagCookingRecipes.registerSerializers();
+        MarrowExactShapedRecipe.registerSerializer();
         MarrowGridDensityFunction.registerType();
         MarrowCellularDensityFunction.registerType();
         Mc264BiomeModifiers.registerTypes();

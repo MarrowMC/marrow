@@ -10521,7 +10521,7 @@ public final class Mc264HooksTest {
     }
 
     private static void checkServerTargetDeclarations(Set<String> serverTargets) {
-        check(serverTargets.size() == 211, "expected 211 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 213, "expected 213 dedicated-server target classes, got " + serverTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, true), "i1927: server targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, false, false, false), "i1927: client targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
@@ -10856,6 +10856,8 @@ public final class Mc264HooksTest {
                         || Mc264Hooks.CLS_WORLD_DIMENSIONS.equals(internal)
                         || Mc264Hooks.CLS_MAPPED_REGISTRY.equals(internal)
                         || Mc264Hooks.CLS_HOLDER_REFERENCE.equals(internal)
+                        || Mc264Hooks.CLS_CRAFTING_INPUT.equals(internal)
+                        || Mc264Hooks.CLS_CRAFTER_BLOCK.equals(internal)
                         || Mc264Hooks.CLS_ID_MAPPER.equals(internal)
                         || Mc264Hooks.CLS_DATA_COMPONENT_INITIALIZERS.equals(internal)
                         || Mc264Hooks.CLS_STAT_TYPE.equals(internal)
@@ -11304,13 +11306,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 343,
-            "expected 343 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 345,
+            "expected 345 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 344,
-            "expected 344 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 346,
+            "expected 346 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 345, "expected 345 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 347, "expected 347 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MERCHANT_MENU, true), "server targets MerchantMenu");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MERCHANT_MENU, true).size() == 1, "MerchantMenu has 1 common hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
@@ -11480,6 +11482,9 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RESULT_SLOT, true), "i4088: server targets ResultSlot");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RESULT_SLOT, false, false, false), "i4088: base client targets ResultSlot");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_RESULT_SLOT, true).size() == 2, "i4088: ResultSlot has head+exit hooks");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CRAFTING_INPUT, true), "i4094: server targets CraftingInput");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CRAFTER_BLOCK, true), "i4094: server targets CrafterBlock");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CRAFTER_BLOCK, true).size() == 1, "i4094: CrafterBlock has 1 hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CROSSBOW_ITEM, true), "server targets CrossbowItem");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FISHING_HOOK, true), "server targets FishingHook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SHEEP, true), "server targets Sheep");
