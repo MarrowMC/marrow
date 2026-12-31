@@ -29,17 +29,21 @@ public final class WorkerPriority {
         if (SETPRIORITY != null) {
             try {
                 int ignored = (int) SETPRIORITY.invokeExact(PRIO_PROCESS, 0, LINUX_NICE);
-            } catch (Throwable t) {
-                throw new IllegalStateException("setpriority failed", t);
+            } catch (Throwable ignored) {
+                // Best-effort scheduling hint (matches job_pool.c); never abort a worker thread.
             }
         }
     }
 
     @SuppressWarnings("restricted")
     private static MethodHandle linkSetpriority() {
-        Linker linker = Linker.nativeLinker();
-        return linker.defaultLookup().find("setpriority").map(symbol -> linker.downcallHandle(symbol,
-            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)))
-            .orElse(null);
+        try {
+            Linker linker = Linker.nativeLinker();
+            return linker.defaultLookup().find("setpriority").map(symbol -> linker.downcallHandle(symbol,
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)))
+                .orElse(null);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 }

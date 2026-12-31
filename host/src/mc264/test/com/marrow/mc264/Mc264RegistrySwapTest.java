@@ -316,7 +316,8 @@ public final class Mc264RegistrySwapTest {
         }
 
         static int runAll() throws Exception {
-            Mc264CreativePrewarm.loadScreenClasses();
+            checkEq(Mc264CreativePrewarm.expectedScreenClassCount(), Mc264CreativePrewarm.loadScreenClasses(),
+                "all 26.4.1 creative screen classes preload cleanly");
             testFullClasspathVerify();
             testCanonicalContentHash();
 

@@ -404,6 +404,9 @@ public final class Mc264EmiMenu {
 
     /** Prepares the creative tabs in the background once a creative player has settled in a world. */
     static void prewarmCreativeTabs(Minecraft mc) {
+        if (mc == null) {
+            return;
+        }
         if (mc.level == null) {
             Mc264CreativePrewarm.clear();
         } else if (mc.player != null && mc.player.hasInfiniteMaterials()
