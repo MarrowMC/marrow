@@ -25,8 +25,8 @@ public final class NetSyncAccelState {
     public static final boolean STATS = Boolean.getBoolean("marrow.accel.stats");
     public static volatile boolean netSyncAccel = FORCE;
 
-    private static final int LOCAL_MAX_CHUNKS_PER_TICK = parseLocalMax(
-        System.getProperty("marrow.accel.net_sync.local_max_chunks_per_tick", "64"));
+    private static final int LOCAL_MAX_CHUNKS_PER_TICK =
+        PerfAccelConfig.resolveNetSyncLocalMaxChunksPerTick();
     public static final boolean DISABLE_CHUNK_SENDER;
     public static final boolean DISABLE_CHUNK_SENDER_TOPK;
     public static final boolean DISABLE_TRACKING_VIEW;
@@ -82,14 +82,6 @@ public final class NetSyncAccelState {
 
     public static boolean isChunkSenderTopKEnabled() {
         return !DISABLE_CHUNK_SENDER_TOPK && isActive();
-    }
-
-    private static int parseLocalMax(String value) {
-        try {
-            return Math.clamp(Integer.parseInt(value.trim()), 64, 512);
-        } catch (NumberFormatException ignored) {
-            return 64;
-        }
     }
 
     public static float localMaxChunksPerTick() {

@@ -35,7 +35,7 @@ public final class WorldgenAccelState {
 
     /** Opt-in dormant chunk BitStorage compression (default {@code false}). */
     public static final boolean FORCE_COMPRESS_DORMANT = !COMPRESS_DORMANT_EXPLICIT_OFF
-        && Boolean.getBoolean("marrow.accel.worldgen.compress_dormant");
+        && PerfAccelConfig.resolveWorldgenCompressDormant();
 
     /** Explicit JVM opt-out ({@code -Dmarrow.accel.worldgen.cold_spill=false}). */
     public static final boolean COLD_SPILL_EXPLICIT_OFF =
@@ -43,7 +43,7 @@ public final class WorldgenAccelState {
 
     /** Opt-in Ring 2 whole-chunk NVMe mmap cold spill (default {@code false}). */
     public static final boolean FORCE_COLD_SPILL = !COLD_SPILL_EXPLICIT_OFF
-        && Boolean.getBoolean("marrow.accel.worldgen.cold_spill");
+        && PerfAccelConfig.resolveWorldgenColdSpill();
 
     /** Opt-in {@code MemorySegment.unload()} ({@code madvise(MADV_DONTNEED)}) on sealed cold slabs. */
     public static final boolean COLD_SPILL_UNLOAD =

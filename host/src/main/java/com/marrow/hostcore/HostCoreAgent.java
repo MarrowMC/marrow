@@ -2068,6 +2068,7 @@ public final class HostCoreAgent {
 
             String clotProp = validateClotPaths(option("marrow.clot", parsedArgs, "clot"));
             runtime.mountClots(clotProp);
+            runtime.loadPremainVesselConfig();
 
             runtime.ensureContentLoaded();
 

@@ -38,9 +38,7 @@ public final class LightAccelState {
 
     enum Residency { OFF, UNIFORM, RAM, MMAP, MMAP_COL }
 
-    static final Residency RESIDENCY = switch (
-        System.getProperty("marrow.accel.light.residency", "off").trim().toLowerCase(Locale.ROOT)
-    ) {
+    static final Residency RESIDENCY = switch (PerfAccelConfig.resolveLightResidency()) {
         case "uniform" -> Residency.UNIFORM;
         case "ram" -> Residency.RAM;
         case "mmap" -> Residency.MMAP;

@@ -375,7 +375,7 @@ public final class Mc264LightAccelHooks {
                 default -> { }
             }
         }
-        return switch (System.getProperty("marrow.accel.light.residency", "").trim().toLowerCase(java.util.Locale.ROOT)) {
+        return switch (PerfAccelConfig.resolveLightResidency()) {
             case "uniform", "ram", "mmap", "mmap_col" -> true;
             default -> false;
         };

@@ -121,9 +121,16 @@ public final class Mc264RenderDistanceHooks {
         return parsed;
     }
 
-    /** Reads {@link #PROP_MAX_RENDER_DISTANCE} from JVM system properties, warning at most once. */
+    /**
+     * Reads the effective render-distance ceiling with precedence
+     * {@code -Dmarrow.max_render_distance > vessel.bcfg > 32}, warning at most once.
+     */
     public static int configuredMaxRenderDistance() {
-        return parseMaxRenderDistance(System.getProperty(PROP_MAX_RENDER_DISTANCE), msg -> {
+        String jvmProp = System.getProperty(PROP_MAX_RENDER_DISTANCE);
+        String raw = (jvmProp != null && !jvmProp.trim().isEmpty())
+            ? jvmProp
+            : PerfAccelConfig.vesselMaxRenderDistanceRaw();
+        return parseMaxRenderDistance(raw, msg -> {
             if (!warnedOnce) {
                 warnedOnce = true;
                 System.err.println("[Marrow WARN] MAX_RENDER_DISTANCE: " + msg);

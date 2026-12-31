@@ -305,7 +305,7 @@ public final class Mc264WorldgenAccelHooks {
     private Mc264WorldgenAccelHooks() {}
 
     private static boolean coldRequested() {
-        if (!Boolean.getBoolean("marrow.accel.worldgen.cold_spill")
+        if (!PerfAccelConfig.resolveWorldgenColdSpill()
                 || PerfAccelConfig.isExplicitlyFalse(System.getProperty("marrow.accel.worldgen"))) return false;
         String disabled = System.getProperty("marrow.accel.disable", "");
         if (disabled.isEmpty()) return true;

@@ -2168,6 +2168,46 @@ public final class HostCoreIntegrationTest {
             rtC2me.mountClots(java.util.List.of(c2meClot));
             checkEq(c2me, rtC2me.effectiveHostAccelsMask(), "v30: local c2me -> worldgen + features");
             rtC2me.shutdown();
+
+            // 4. Premain vessel.bcfg bridging runs only for locally installed Vessel packs (never bare/packsync)
+            //    and scales chunkMirrorMaxSections when vessel.max_render_distance raises the ceiling.
+            String prevRdProp = System.getProperty(Mc264RenderDistanceHooks.PROP_MAX_RENDER_DISTANCE);
+            try {
+                System.clearProperty(Mc264RenderDistanceHooks.PROP_MAX_RENDER_DISTANCE);
+                PerfAccelConfig.resetFromSystemProperties();
+                Path bareDir = dir.resolve("bare-bcfg");
+                Files.createDirectories(bareDir.resolve("config"));
+                Files.writeString(bareDir.resolve("config").resolve("vessel.bcfg"),
+                    "max_render_distance = 64\ncold_spill = true\n", StandardCharsets.UTF_8);
+                HostCoreRuntime rtBareBcfg = new HostCoreRuntime(
+                    new MockBackend(), bareDir, HostAbi.MC_26_4_1, true, false, false);
+                rtBareBcfg.mountClots(java.util.List.of(otherClot));
+                checkEq(0, rtBareBcfg.loadPremainVesselConfig(), "bcfg: bare Marrow ignores vessel.bcfg");
+                checkEq(32, Mc264RenderDistanceHooks.configuredMaxRenderDistance(), "bcfg: bare Marrow keeps RD 32");
+                // Server-pushed vessel.clot (non-baseline) still cannot load vessel.bcfg.
+                rtBareBcfg.mountClots(java.util.List.of(vesselClot));
+                checkEq(0, rtBareBcfg.loadPremainVesselConfig(), "bcfg: packsync vessel.clot ignores vessel.bcfg");
+                rtBareBcfg.shutdown();
+
+                Path localBcfgDir = dir.resolve("local-bcfg");
+                Files.createDirectories(localBcfgDir.resolve("config"));
+                Files.writeString(localBcfgDir.resolve("config").resolve("vessel.bcfg"),
+                    "max_render_distance = 64\ncold_spill = true\n", StandardCharsets.UTF_8);
+                HostCoreRuntime rtLocalBcfg = new HostCoreRuntime(
+                    new MockBackend(), localBcfgDir, HostAbi.MC_26_4_1, true, false, true);
+                rtLocalBcfg.mountClots(java.util.List.of(vesselClot));
+                checkEq(2, rtLocalBcfg.loadPremainVesselConfig(), "bcfg: local Vessel loads vessel.bcfg");
+                checkEq(64, Mc264RenderDistanceHooks.configuredMaxRenderDistance(), "bcfg: local Vessel raises RD to 64");
+                checkEq(ChunkIngestQueue.defaultMaxMirrorSections(true, 64),
+                    rtLocalBcfg.chunkMirrorMaxSections(), "bcfg: chunkMirrorMaxSections scales to RD 64");
+                rtLocalBcfg.shutdown();
+            } finally {
+                if (prevRdProp != null) {
+                    System.setProperty(Mc264RenderDistanceHooks.PROP_MAX_RENDER_DISTANCE, prevRdProp);
+                } else {
+                    System.clearProperty(Mc264RenderDistanceHooks.PROP_MAX_RENDER_DISTANCE);
+                }
+            }
         } finally {
             PerfAccelConfig.resetFromSystemProperties();
         }
