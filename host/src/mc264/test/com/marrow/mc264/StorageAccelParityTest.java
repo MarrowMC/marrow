@@ -2,6 +2,7 @@ package com.marrow.mc264;
 
 import com.marrow.hostcore.Mc264StorageAccelHooks.RegionFileBridge;
 import com.marrow.hostcore.Mc264StorageAccelHooks.RegionFileStorageBridge;
+import com.marrow.hostcore.PerfAccelConfig;
 import com.marrow.mc264.StorageAccelState.CompressionMode;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -83,6 +84,36 @@ public final class StorageAccelParityTest {
     private static void testCompileOnlyStateAndStreams() throws Exception {
         if (!StorageAccelState.FORCE) {
             check(!StorageAccelState.storageAccel, "storageAccel defaults to false");
+            check(!StorageAccelState.isActive(), "isActive defaults to false");
+        }
+        boolean prevStorage = StorageAccelState.storageAccel;
+        try {
+            StorageAccelState.syncFromVessel(true);
+            check(StorageAccelState.isActive() == !StorageAccelState.EXPLICIT_OFF, "local Vessel storage activation");
+            StorageAccelState.syncFromVessel(false);
+            check(StorageAccelState.isActive() == StorageAccelState.FORCE, "Vessel removed resets storageAccel");
+            StorageAccelState.storageAccel = true;
+            PerfAccelConfig.applyConfig("vessel.profile", "vanilla_parity");
+            check(!StorageAccelState.isActive(), "disabled under vanilla_parity");
+            check(!StorageAccelState.isSkipEmptyWriteEnabled(), "skipEmpty disabled under vanilla_parity");
+            check(!StorageAccelState.isCompressionEnabled(), "compression disabled under vanilla_parity");
+            PerfAccelConfig.applyConfig("vessel.profile", "off");
+            check(!StorageAccelState.isActive(), "disabled under off");
+            PerfAccelConfig.resetFromSystemProperties();
+            check(StorageAccelState.isActive() == !StorageAccelState.EXPLICIT_OFF, "active after reset");
+            PerfAccelConfig.applyConfig("storage_accel.enabled", "false");
+            check(!StorageAccelState.isActive(), "storage_accel.enabled=false bypasses immediately");
+            PerfAccelConfig.applyConfig("vessel.storage_accel", "true");
+            check(StorageAccelState.isActive() == !StorageAccelState.EXPLICIT_OFF,
+                "canonical vessel.storage_accel=true overrides storage_accel.enabled=false");
+            PerfAccelConfig.applyConfig("vessel.storage_accel", "false");
+            check(!StorageAccelState.isActive(), "vessel.storage_accel=false bypasses immediately");
+            PerfAccelConfig.applyConfig("storage_accel.enabled", "true");
+            check(!StorageAccelState.isActive(),
+                "canonical vessel.storage_accel=false overrides storage_accel.enabled=true");
+        } finally {
+            StorageAccelState.storageAccel = prevStorage;
+            PerfAccelConfig.resetFromSystemProperties();
         }
         Set<String> disabled = StorageAccelState.parseDisableSet(
             "storage_skip_empty, STORAGE_BATCH_HEADER , storage_skip_clean_force ");

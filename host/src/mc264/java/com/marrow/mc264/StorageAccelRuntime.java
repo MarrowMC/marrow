@@ -488,7 +488,7 @@ public final class StorageAccelRuntime {
      * {@code deflate1..9}) is configured.
      */
     public static RegionFileVersion filterSelectedVersion(RegionFileVersion vanilla) {
-        if (!StorageAccelState.storageAccel || StorageAccelState.DISABLE_COMPRESSION) {
+        if (!StorageAccelState.isActive() || StorageAccelState.DISABLE_COMPRESSION) {
             return vanilla;
         }
         CompressionMode mode = StorageAccelState.compressionMode;
@@ -513,7 +513,7 @@ public final class StorageAccelRuntime {
      * to vanilla for non-deflate versions, level 6, or when disabled.
      */
     public static OutputStream tryWrapOutputStream(RegionFileVersion self, OutputStream out) {
-        if (!StorageAccelState.storageAccel
+        if (!StorageAccelState.isActive()
             || StorageAccelState.DISABLE_COMPRESSION
             || self != RegionFileVersion.VERSION_DEFLATE) {
             return null;

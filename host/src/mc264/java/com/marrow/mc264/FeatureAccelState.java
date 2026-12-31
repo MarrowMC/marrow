@@ -25,7 +25,10 @@ public final class FeatureAccelState {
     public static volatile boolean featureAccel = FORCE;
     public static final boolean STATS = Boolean.getBoolean("marrow.accel.stats");
 
-    public static final boolean FORCE_PARALLEL = Boolean.getBoolean("marrow.accel.features.parallel");
+    public static final boolean PARALLEL_EXPLICIT_OFF =
+        PerfAccelConfig.isExplicitlyFalse(System.getProperty("marrow.accel.features.parallel"));
+    public static final boolean FORCE_PARALLEL =
+        !EXPLICIT_OFF && !PARALLEL_EXPLICIT_OFF && PerfAccelConfig.resolveFeaturesParallel();
     public static volatile boolean parallelFeatures = FORCE_PARALLEL;
     static final LongAdder parallelTasks = new LongAdder();
     static final LongAdder parallelWaitQueued = new LongAdder();
@@ -71,7 +74,8 @@ public final class FeatureAccelState {
     }
 
     public static boolean isParallelFeaturesEnabled() {
-        return parallelFeatures && PARALLEL_ENABLED && !PerfAccelConfig.isVesselMasterOrParityDisabled();
+        return parallelFeatures && !EXPLICIT_OFF && !PARALLEL_EXPLICIT_OFF
+            && PARALLEL_ENABLED && !PerfAccelConfig.isVesselFeatureAccelDisabled();
     }
 
     private FeatureAccelState() {}

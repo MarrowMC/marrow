@@ -221,6 +221,8 @@ public final class HostCoreIntegrationTest {
         props.setProperty("marrow.accel.net_sync.forward_presend", "true");
         props.setProperty("marrow.accel.net_sync.forward_presend_lead", "2");
         props.setProperty("marrow.accel.net_sync.local_max_chunks_per_tick", "256");
+        props.setProperty("marrow.accel.storage", "true");
+        props.setProperty("marrow.storage.compression", "lz4");
         props.setProperty("marrow.accel.sim_blocks", "true");
         props.setProperty("marrow.accel.ticks", "true");
         props.setProperty("marrow.accel.physics", "true");
@@ -298,6 +300,11 @@ public final class HostCoreIntegrationTest {
             "marrow.accel.net_sync.forward_presend_lead does not warn IGNORED_PROPERTY");
         check(!backend.configs.containsKey("accel.net_sync.local_max_chunks_per_tick"),
             "marrow.accel.net_sync.local_max_chunks_per_tick stays host-only");
+        check(!backend.configs.containsKey("accel.storage"), "marrow.accel.storage stays host-only");
+        check(!errText.contains("marrow.accel.storage"), "marrow.accel.storage does not warn IGNORED_PROPERTY");
+        check(!backend.configs.containsKey("storage.compression"), "marrow.storage.compression stays host-only");
+        check(!errText.contains("marrow.storage.compression"),
+            "marrow.storage.compression does not warn IGNORED_PROPERTY");
         check(!backend.configs.containsKey("accel.sim_blocks"), "marrow.accel.sim_blocks stays host-only");
         check(!errText.contains("marrow.accel.sim_blocks"), "marrow.accel.sim_blocks does not warn IGNORED_PROPERTY");
         check(!backend.configs.containsKey("accel.ticks"), "marrow.accel.ticks stays host-only");
@@ -2040,7 +2047,8 @@ public final class HostCoreIntegrationTest {
         Files.write(otherClot, buildClotWithModIds("other-mod"));
 
         int sim = PerfAccelConfig.HOST_ACCEL_LIGHT | PerfAccelConfig.HOST_ACCEL_NET_SYNC;
-        int c2me = PerfAccelConfig.HOST_ACCEL_WORLDGEN | PerfAccelConfig.HOST_ACCEL_FEATURES;
+        int c2me = PerfAccelConfig.HOST_ACCEL_WORLDGEN | PerfAccelConfig.HOST_ACCEL_FEATURES
+            | PerfAccelConfig.HOST_ACCEL_STORAGE;
         int all = sim | c2me;
         checkEq(all, PerfAccelConfig.scanVesselHostAccels(vesselClot), "v30: scan vessel clot");
         checkEq(sim, PerfAccelConfig.scanVesselHostAccels(simClot), "v30: scan perf-sim clot");
@@ -2133,8 +2141,11 @@ public final class HostCoreIntegrationTest {
             checkEq(all & ~PerfAccelConfig.HOST_ACCEL_WORLDGEN, rtLocal.effectiveHostAccelsMask(), "v30: worldgen_accel=false");
             rtLocal.setConfig("vessel.worldgen_accel", "true");
             for (String key : java.util.List.of("feature_accel.enabled", "vessel.feature_accel",
-                    "net_sync_accel.enabled", "vessel.net_sync_accel")) {
-                int bit = key.contains("net_sync") ? PerfAccelConfig.HOST_ACCEL_NET_SYNC : PerfAccelConfig.HOST_ACCEL_FEATURES;
+                    "net_sync_accel.enabled", "vessel.net_sync_accel",
+                    "storage_accel.enabled", "vessel.storage_accel")) {
+                int bit = key.contains("net_sync")
+                    ? PerfAccelConfig.HOST_ACCEL_NET_SYNC
+                    : (key.contains("storage") ? PerfAccelConfig.HOST_ACCEL_STORAGE : PerfAccelConfig.HOST_ACCEL_FEATURES);
                 rtLocal.setConfig(key, "false");
                 checkEq(all & ~bit, rtLocal.effectiveHostAccelsMask(), "v30: " + key + "=false");
                 rtLocal.setConfig(key, "true");
@@ -2166,7 +2177,7 @@ public final class HostCoreIntegrationTest {
             HostCoreRuntime rtC2me = new HostCoreRuntime(
                 new MockBackend(), dir.resolve("c2me"), HostAbi.MC_26_4_1, true, false, true);
             rtC2me.mountClots(java.util.List.of(c2meClot));
-            checkEq(c2me, rtC2me.effectiveHostAccelsMask(), "v30: local c2me -> worldgen + features");
+            checkEq(c2me, rtC2me.effectiveHostAccelsMask(), "v30: local c2me -> worldgen + features + storage");
             rtC2me.shutdown();
 
             // 4. Premain vessel.bcfg bridging runs only for locally installed Vessel packs (never bare/packsync)

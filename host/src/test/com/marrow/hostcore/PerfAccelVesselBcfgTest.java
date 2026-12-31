@@ -19,6 +19,11 @@ public final class PerfAccelVesselBcfgTest {
         "marrow.accel.worldgen",
         "marrow.accel.worldgen.compress_dormant",
         "marrow.accel.worldgen.cold_spill",
+        "marrow.accel.worldgen.cold_spill.unload",
+        "marrow.accel.features",
+        "marrow.accel.features.parallel",
+        "marrow.accel.storage",
+        "marrow.storage.compression",
         "marrow.accel.light",
         "marrow.accel.light.residency",
         "marrow.accel.net_sync",
@@ -27,6 +32,8 @@ public final class PerfAccelVesselBcfgTest {
         "marrow.vessel.enabled",
         "marrow.vessel.profile",
         "marrow.vessel.worldgen_accel",
+        "marrow.vessel.feature_accel",
+        "marrow.vessel.storage_accel",
         "marrow.vessel.light_accel",
         "marrow.vessel.net_sync_accel",
     };
@@ -144,17 +151,26 @@ public final class PerfAccelVesselBcfgTest {
             + "max_render_distance = 64\n"
             + "compress_dormant = true\n"
             + "cold_spill = true\n"
+            + "cold_spill_unload = true\n"
+            + "features_parallel = true\n"
+            + "storage_compression = \"lz4\"\n"
             + "light_residency = \"mmap_col\"\n"
             + "local_max_chunks_per_tick = 256\n"
             + "unrelated_key = 999\n");
-        check(PerfAccelConfig.loadVesselPremainConfig(bare) == 5, "bare keys load 5 tracked entries");
+        check(PerfAccelConfig.loadVesselPremainConfig(bare) == 8, "bare keys load 8 tracked entries");
         check(Mc264RenderDistanceHooks.configuredMaxRenderDistance() == 64, "bare rd=64");
         check(Mc264RenderDistanceHooks.targetClasses(false, Mc264RenderDistanceHooks.configuredMaxRenderDistance()).size() == 4,
             "rd=64 enables client RD patch targets");
         check(PerfAccelConfig.resolveWorldgenCompressDormant(), "bare compress_dormant=true");
         check(PerfAccelConfig.resolveWorldgenColdSpill(), "bare cold_spill=true");
+        check(PerfAccelConfig.resolveWorldgenColdSpillUnload(), "bare cold_spill_unload=true");
         check(Mc264WorldgenAccelHooks.targetClasses(true).contains(Mc264WorldgenAccelHooks.CLS_LEVEL_CHUNK),
             "bare cold_spill=true enables cold targets");
+        check(PerfAccelConfig.resolveFeaturesParallel(), "bare features_parallel=true");
+        check(Mc264FeatureAccelHooks.parallelRequested(), "bare features_parallel enables parallel hooks");
+        check(Mc264FeatureAccelHooks.targetClasses(true).contains("net/minecraft/world/level/chunk/status/ChunkStatusTasks"),
+            "bare features_parallel adds ChunkStatusTasks target");
+        check("lz4".equals(PerfAccelConfig.resolveStorageCompression()), "bare storage_compression=lz4");
         check("mmap_col".equals(PerfAccelConfig.resolveLightResidency()), "bare light_residency=mmap_col");
         check(Mc264LightAccelHooks.residencyRequested(), "bare light_residency enables light residency hooks");
         check(PerfAccelConfig.resolveNetSyncLocalMaxChunksPerTick() == 256, "bare local_max=256");
@@ -164,19 +180,24 @@ public final class PerfAccelVesselBcfgTest {
         writeVesselBcfg(prefixed,
             "vessel.max_render_distance = 200\n"
             + "vessel.light_residency = RAM\n"
+            + "vessel.storage_compression = ZLIB4\n"
             + "vessel.local_max_chunks_per_tick = 999\n");
-        check(PerfAccelConfig.loadVesselPremainConfig(prefixed) == 3, "prefixed keys load 3 entries");
+        check(PerfAccelConfig.loadVesselPremainConfig(prefixed) == 4, "prefixed keys load 4 entries");
         check(Mc264RenderDistanceHooks.configuredMaxRenderDistance() == 125, "prefixed rd clamped to 125");
         check(!PerfAccelConfig.resolveWorldgenColdSpill(), "cold_spill resets to false on reload");
+        check(!PerfAccelConfig.resolveWorldgenColdSpillUnload(), "cold_spill_unload resets to false on reload");
+        check(!PerfAccelConfig.resolveFeaturesParallel(), "features_parallel resets to false on reload");
+        check("deflate4".equals(PerfAccelConfig.resolveStorageCompression()), "prefixed storage_compression canonicalized");
         check("ram".equals(PerfAccelConfig.resolveLightResidency()), "prefixed light_residency canonicalized");
         check(PerfAccelConfig.resolveNetSyncLocalMaxChunksPerTick() == 512, "local_max clamped to 512");
 
         // [vessel] section header syntax.
         Path sectioned = root.resolve("sectioned");
-        writeVesselBcfg(sectioned, "[vessel]\nmax_render_distance = 48\nlocal_max_chunks_per_tick = 16\n");
-        check(PerfAccelConfig.loadVesselPremainConfig(sectioned) == 2, "[vessel] section loads 2 entries");
+        writeVesselBcfg(sectioned, "[vessel]\nmax_render_distance = 48\nlocal_max_chunks_per_tick = 16\nstorage_compression = bogus\n");
+        check(PerfAccelConfig.loadVesselPremainConfig(sectioned) == 3, "[vessel] section loads 3 entries");
         check(Mc264RenderDistanceHooks.configuredMaxRenderDistance() == 48, "sectioned rd=48");
         check(PerfAccelConfig.resolveNetSyncLocalMaxChunksPerTick() == 64, "local_max clamped to floor 64");
+        check("auto".equals(PerfAccelConfig.resolveStorageCompression()), "invalid storage_compression falls back to auto");
     }
 
     private static void testJvmPrecedenceAndDisableFlags(Path root) throws Exception {
@@ -187,6 +208,9 @@ public final class PerfAccelVesselBcfgTest {
             + "max_render_distance = 96\n"
             + "compress_dormant = true\n"
             + "cold_spill = true\n"
+            + "cold_spill_unload = true\n"
+            + "features_parallel = true\n"
+            + "storage_compression = lz4\n"
             + "light_residency = mmap_col\n"
             + "local_max_chunks_per_tick = 256\n");
 
@@ -194,6 +218,9 @@ public final class PerfAccelVesselBcfgTest {
         System.setProperty(Mc264RenderDistanceHooks.PROP_MAX_RENDER_DISTANCE, "32");
         System.setProperty("marrow.accel.worldgen.compress_dormant", "false");
         System.setProperty("marrow.accel.worldgen.cold_spill", "false");
+        System.setProperty("marrow.accel.worldgen.cold_spill.unload", "false");
+        System.setProperty("marrow.accel.features.parallel", "false");
+        System.setProperty("marrow.storage.compression", "vanilla");
         System.setProperty("marrow.accel.light.residency", "off");
         System.setProperty("marrow.accel.net_sync.local_max_chunks_per_tick", "128");
         PerfAccelConfig.resetFromSystemProperties();
@@ -202,20 +229,33 @@ public final class PerfAccelVesselBcfgTest {
         check(Mc264RenderDistanceHooks.configuredMaxRenderDistance() == 32, "JVM rd=32 overrides bcfg 96");
         check(!PerfAccelConfig.resolveWorldgenCompressDormant(), "JVM compress_dormant=false overrides bcfg");
         check(!PerfAccelConfig.resolveWorldgenColdSpill(), "JVM cold_spill=false overrides bcfg");
+        check(!PerfAccelConfig.resolveWorldgenColdSpillUnload(), "JVM cold_spill.unload=false overrides bcfg");
         check(!Mc264WorldgenAccelHooks.targetClasses(true).contains(Mc264WorldgenAccelHooks.CLS_LEVEL_CHUNK),
             "JVM cold_spill=false keeps cold targets untouched");
+        check(!PerfAccelConfig.resolveFeaturesParallel(), "JVM features.parallel=false overrides bcfg");
+        check(!Mc264FeatureAccelHooks.parallelRequested(), "JVM features.parallel=false disables parallel hooks");
+        check("vanilla".equals(PerfAccelConfig.resolveStorageCompression()), "JVM storage.compression=vanilla overrides bcfg");
         check("off".equals(PerfAccelConfig.resolveLightResidency()), "JVM light.residency=off overrides bcfg");
         check(!Mc264LightAccelHooks.residencyRequested(), "JVM light.residency=off disables residency hooks");
         check(PerfAccelConfig.resolveNetSyncLocalMaxChunksPerTick() == 128, "JVM local_max=128 overrides bcfg 256");
 
+        // Explicit -Dmarrow.accel.features=false suppresses bcfg features_parallel=true.
+        clearManagedProps();
+        System.setProperty("marrow.accel.features", "false");
+        PerfAccelConfig.resetFromSystemProperties();
+        PerfAccelConfig.loadVesselPremainConfig(dir);
+        check(!PerfAccelConfig.resolveFeaturesParallel(), "JVM accel.features=false suppresses features_parallel");
+        check(!Mc264FeatureAccelHooks.parallelRequested(), "JVM accel.features=false keeps parallel hooks off");
+
         // Ablation tokens and explicit module JVM opt-outs disable premain hooks even with bcfg enabled.
         clearManagedProps();
-        System.setProperty("marrow.accel.disable", "worldgen_cold_spill,light_residency");
+        System.setProperty("marrow.accel.disable", "worldgen_cold_spill,light_residency,feature_parallel");
         PerfAccelConfig.resetFromSystemProperties();
         PerfAccelConfig.loadVesselPremainConfig(dir);
         check(!Mc264WorldgenAccelHooks.targetClasses(true).contains(Mc264WorldgenAccelHooks.CLS_LEVEL_CHUNK),
             "disable token worldgen_cold_spill suppresses cold targets");
         check(!Mc264LightAccelHooks.residencyRequested(), "disable token light_residency suppresses hooks");
+        check(!Mc264FeatureAccelHooks.parallelRequested(), "disable token feature_parallel suppresses hooks");
 
         // Explicit -Dmarrow.vessel.enabled=false overrides bcfg enabled=true.
         clearManagedProps();
@@ -245,6 +285,9 @@ public final class PerfAccelVesselBcfgTest {
                 + "max_render_distance = 96\n"
                 + "compress_dormant = true\n"
                 + "cold_spill = true\n"
+                + "cold_spill_unload = true\n"
+                + "features_parallel = true\n"
+                + "storage_compression = lz4\n"
                 + "light_residency = mmap_col\n"
                 + "local_max_chunks_per_tick = 256\n");
             PerfAccelConfig.resetFromSystemProperties();
@@ -258,6 +301,11 @@ public final class PerfAccelVesselBcfgTest {
             + "worldgen_accel = false\n"
             + "compress_dormant = true\n"
             + "cold_spill = true\n"
+            + "cold_spill_unload = true\n"
+            + "feature_accel = false\n"
+            + "features_parallel = true\n"
+            + "storage_accel = false\n"
+            + "storage_compression = lz4\n"
             + "light_accel = false\n"
             + "light_residency = mmap_col\n"
             + "net_sync_accel = false\n"
@@ -267,8 +315,12 @@ public final class PerfAccelVesselBcfgTest {
         check(Mc264RenderDistanceHooks.configuredMaxRenderDistance() == 80, "per-module off keeps rd=80");
         check(!PerfAccelConfig.resolveWorldgenCompressDormant(), "worldgen_accel=false bypasses compress_dormant");
         check(!PerfAccelConfig.resolveWorldgenColdSpill(), "worldgen_accel=false bypasses cold_spill");
+        check(!PerfAccelConfig.resolveWorldgenColdSpillUnload(), "worldgen_accel=false bypasses cold_spill_unload");
         check(!Mc264WorldgenAccelHooks.targetClasses(true).contains(Mc264WorldgenAccelHooks.CLS_LEVEL_CHUNK),
             "worldgen_accel=false keeps cold targets untouched");
+        check(!PerfAccelConfig.resolveFeaturesParallel(), "feature_accel=false bypasses features_parallel");
+        check(!Mc264FeatureAccelHooks.parallelRequested(), "feature_accel=false keeps parallel hooks off");
+        check("auto".equals(PerfAccelConfig.resolveStorageCompression()), "storage_accel=false bypasses storage_compression");
         check("off".equals(PerfAccelConfig.resolveLightResidency()), "light_accel=false bypasses light_residency");
         check(!Mc264LightAccelHooks.residencyRequested(), "light_accel=false keeps light residency hooks off");
         check(PerfAccelConfig.resolveNetSyncLocalMaxChunksPerTick() == 64, "net_sync_accel=false bypasses local_max");
@@ -284,6 +336,9 @@ public final class PerfAccelVesselBcfgTest {
             "max_render_distance = 80\n"
             + "compress_dormant = true\n"
             + "cold_spill = true\n"
+            + "cold_spill_unload = true\n"
+            + "features_parallel = true\n"
+            + "storage_compression = lz4\n"
             + "light_residency = mmap_col\n"
             + "local_max_chunks_per_tick = 256\n");
         PerfAccelConfig.resetFromSystemProperties();
@@ -293,18 +348,28 @@ public final class PerfAccelVesselBcfgTest {
         PerfAccelConfig.applyConfig("vessel.max_render_distance", "32");
         PerfAccelConfig.applyConfig("vessel.compress_dormant", "false");
         PerfAccelConfig.applyConfig("vessel.cold_spill", "false");
+        PerfAccelConfig.applyConfig("vessel.cold_spill_unload", "false");
+        PerfAccelConfig.applyConfig("vessel.features_parallel", "false");
+        PerfAccelConfig.applyConfig("vessel.storage_compression", "vanilla");
         PerfAccelConfig.applyConfig("vessel.light_residency", "off");
         PerfAccelConfig.applyConfig("vessel.local_max_chunks_per_tick", "64");
         PerfAccelConfig.applyConfig("vessel.light_accel", "false");
         PerfAccelConfig.applyConfig("vessel.worldgen_accel", "false");
+        PerfAccelConfig.applyConfig("vessel.feature_accel", "false");
+        PerfAccelConfig.applyConfig("vessel.storage_accel", "false");
         PerfAccelConfig.applyConfig("vessel.net_sync_accel", "false");
 
         check(PerfAccelConfig.isVesselMasterOrParityDisabled(), "runtime applyConfig still updates live bypass");
         check(Mc264RenderDistanceHooks.configuredMaxRenderDistance() == 80, "frozen rd stays 80 across runtime applyConfig");
         check(PerfAccelConfig.resolveWorldgenCompressDormant(), "frozen compress_dormant stays true across runtime applyConfig");
         check(PerfAccelConfig.resolveWorldgenColdSpill(), "frozen cold_spill stays true across runtime applyConfig");
+        check(PerfAccelConfig.resolveWorldgenColdSpillUnload(), "frozen cold_spill_unload stays true across runtime applyConfig");
         check(Mc264WorldgenAccelHooks.targetClasses(true).contains(Mc264WorldgenAccelHooks.CLS_LEVEL_CHUNK),
             "frozen coldRequested stays true across runtime applyConfig");
+        check(PerfAccelConfig.resolveFeaturesParallel(), "frozen features_parallel stays true across runtime applyConfig");
+        check(Mc264FeatureAccelHooks.parallelRequested(), "frozen parallelRequested stays true across runtime applyConfig");
+        check("lz4".equals(PerfAccelConfig.resolveStorageCompression()),
+            "frozen storage_compression stays lz4 across runtime applyConfig");
         check("mmap_col".equals(PerfAccelConfig.resolveLightResidency()),
             "frozen light_residency stays mmap_col across runtime applyConfig");
         check(Mc264LightAccelHooks.residencyRequested(),
@@ -317,6 +382,9 @@ public final class PerfAccelVesselBcfgTest {
         PerfAccelConfig.applyConfig("vessel.max_render_distance", "96");
         PerfAccelConfig.applyConfig("vessel.compress_dormant", "true");
         PerfAccelConfig.applyConfig("vessel.cold_spill", "true");
+        PerfAccelConfig.applyConfig("vessel.cold_spill_unload", "true");
+        PerfAccelConfig.applyConfig("vessel.features_parallel", "true");
+        PerfAccelConfig.applyConfig("vessel.storage_compression", "lz4");
         PerfAccelConfig.applyConfig("vessel.light_residency", "mmap_col");
         PerfAccelConfig.applyConfig("vessel.local_max_chunks_per_tick", "256");
         assertDefaults("runtime applyConfig cannot enable frozen-off startup knobs");
@@ -326,8 +394,12 @@ public final class PerfAccelVesselBcfgTest {
         check(Mc264RenderDistanceHooks.configuredMaxRenderDistance() == 32, label + ": rd=32");
         check(!PerfAccelConfig.resolveWorldgenCompressDormant(), label + ": compress_dormant=false");
         check(!PerfAccelConfig.resolveWorldgenColdSpill(), label + ": cold_spill=false");
+        check(!PerfAccelConfig.resolveWorldgenColdSpillUnload(), label + ": cold_spill_unload=false");
         check(!Mc264WorldgenAccelHooks.targetClasses(true).contains(Mc264WorldgenAccelHooks.CLS_LEVEL_CHUNK),
             label + ": no cold targets");
+        check(!PerfAccelConfig.resolveFeaturesParallel(), label + ": features_parallel=false");
+        check(!Mc264FeatureAccelHooks.parallelRequested(), label + ": no parallel feature hooks");
+        check("auto".equals(PerfAccelConfig.resolveStorageCompression()), label + ": storage_compression=auto");
         check("off".equals(PerfAccelConfig.resolveLightResidency()), label + ": light_residency=off");
         check(!Mc264LightAccelHooks.residencyRequested(), label + ": no light residency hooks");
         check(PerfAccelConfig.resolveNetSyncLocalMaxChunksPerTick() == 64, label + ": local_max=64");

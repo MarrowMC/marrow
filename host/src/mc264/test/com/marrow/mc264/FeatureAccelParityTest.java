@@ -95,37 +95,47 @@ public final class FeatureAccelParityTest {
             .equals(Set.of("feature_ore_fast", "feature_deco_cache")), "parseDisableSet normalizes");
 
         boolean prev = FeatureAccelState.featureAccel;
+        boolean prevParallel = FeatureAccelState.parallelFeatures;
         try {
             FeatureAccelState.syncFromVessel(true);
             check(FeatureAccelState.isActive() == !FeatureAccelState.EXPLICIT_OFF, "local Vessel activation");
-            check(FeatureAccelState.parallelFeatures == Boolean.getBoolean("marrow.accel.features.parallel"),
+            check(FeatureAccelState.parallelFeatures == FeatureAccelState.FORCE_PARALLEL,
                 "Vessel preserves independent parallel opt-in");
             FeatureAccelState.syncFromVessel(false);
             check(FeatureAccelState.isActive() == FeatureAccelState.FORCE, "Vessel removed");
             FeatureAccelState.featureAccel = true;
+            FeatureAccelState.parallelFeatures = true;
             check(FeatureAccelState.isActive() == !FeatureAccelState.EXPLICIT_OFF, "explicit opt-out wins");
             PerfAccelConfig.applyConfig("vessel.profile", "vanilla_parity");
             FeatureAccelState.syncFromVessel(true);
             check(!FeatureAccelState.isActive(), "disabled under vanilla_parity");
+            check(!FeatureAccelState.isParallelFeaturesEnabled(), "parallel disabled under vanilla_parity");
             PerfAccelConfig.applyConfig("vessel.profile", "off");
             check(!FeatureAccelState.isActive(), "disabled under off");
+            check(!FeatureAccelState.isParallelFeaturesEnabled(), "parallel disabled under off");
 
             // Direct per-module bypass without calling syncFromVessel (canonical vessel.* wins).
             PerfAccelConfig.resetFromSystemProperties();
             FeatureAccelState.featureAccel = true;
+            FeatureAccelState.parallelFeatures = true;
             check(FeatureAccelState.isActive() == !FeatureAccelState.EXPLICIT_OFF, "active after reset");
             PerfAccelConfig.applyConfig("feature_accel.enabled", "false");
             check(!FeatureAccelState.isActive(), "feature_accel.enabled=false bypasses immediately");
+            check(!FeatureAccelState.isParallelFeaturesEnabled(),
+                "feature_accel.enabled=false bypasses parallel immediately");
             PerfAccelConfig.applyConfig("vessel.feature_accel", "true");
             check(FeatureAccelState.isActive() == !FeatureAccelState.EXPLICIT_OFF,
                 "canonical vessel.feature_accel=true overrides feature_accel.enabled=false");
             PerfAccelConfig.applyConfig("vessel.feature_accel", "false");
             check(!FeatureAccelState.isActive(), "vessel.feature_accel=false bypasses immediately");
+            check(!FeatureAccelState.isParallelFeaturesEnabled(),
+                "vessel.feature_accel=false bypasses parallel immediately");
             PerfAccelConfig.applyConfig("feature_accel.enabled", "true");
             check(!FeatureAccelState.isActive(),
                 "canonical vessel.feature_accel=false overrides feature_accel.enabled=true");
         } finally {
             FeatureAccelState.featureAccel = prev;
+            FeatureAccelState.parallelFeatures = prevParallel;
             PerfAccelConfig.resetFromSystemProperties();
         }
     }

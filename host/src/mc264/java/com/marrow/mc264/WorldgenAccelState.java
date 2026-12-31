@@ -45,9 +45,13 @@ public final class WorldgenAccelState {
     public static final boolean FORCE_COLD_SPILL = !COLD_SPILL_EXPLICIT_OFF
         && PerfAccelConfig.resolveWorldgenColdSpill();
 
+    /** Explicit JVM opt-out ({@code -Dmarrow.accel.worldgen.cold_spill.unload=false}). */
+    public static final boolean COLD_SPILL_UNLOAD_EXPLICIT_OFF =
+        PerfAccelConfig.isExplicitlyFalse(System.getProperty("marrow.accel.worldgen.cold_spill.unload"));
+
     /** Opt-in {@code MemorySegment.unload()} ({@code madvise(MADV_DONTNEED)}) on sealed cold slabs. */
-    public static final boolean COLD_SPILL_UNLOAD =
-        Boolean.getBoolean("marrow.accel.worldgen.cold_spill.unload");
+    public static final boolean COLD_SPILL_UNLOAD = !COLD_SPILL_UNLOAD_EXPLICIT_OFF
+        && PerfAccelConfig.resolveWorldgenColdSpillUnload();
 
     /** Prints {@link #statsSummary()} on JVM shutdown and enables counters when {@code true}. */
     public static final boolean STATS = Boolean.getBoolean("marrow.accel.stats");

@@ -64,9 +64,12 @@ public final class PerfAccelConfig {
     /** Server synchronization acceleration for local vessel or perf-sim packs. */
     public static final int HOST_ACCEL_NET_SYNC = 1 << 3;
 
+    /** Anvil region-file storage acceleration for local vessel or c2me packs. */
+    public static final int HOST_ACCEL_STORAGE = 1 << 4;
+
     /** Union of all host-only (non-ABI) Vessel-activated accelerator bits. */
     public static final int HOST_ACCELS_MASK = HOST_ACCEL_LIGHT | HOST_ACCEL_WORLDGEN
-        | HOST_ACCEL_FEATURES | HOST_ACCEL_NET_SYNC;
+        | HOST_ACCEL_FEATURES | HOST_ACCEL_NET_SYNC | HOST_ACCEL_STORAGE;
 
     private static final int CLOT_HEADER_BYTES = 64;
     private static final int CLOT_HEADER_AND_DIR_BYTES = 320;
@@ -110,11 +113,16 @@ public final class PerfAccelConfig {
         "worldgen_accel.enabled",
         "vessel.feature_accel",
         "feature_accel.enabled",
+        "vessel.features_parallel",
         "vessel.net_sync_accel",
         "net_sync_accel.enabled",
+        "vessel.storage_accel",
+        "storage_accel.enabled",
+        "vessel.storage_compression",
         "vessel.max_render_distance",
         "vessel.compress_dormant",
         "vessel.cold_spill",
+        "vessel.cold_spill_unload",
         "vessel.light_residency",
         "vessel.local_max_chunks_per_tick",
     };
@@ -128,6 +136,9 @@ public final class PerfAccelConfig {
     private static volatile String frozenVesselMaxRenderDistance;
     private static volatile boolean frozenVesselCompressDormant;
     private static volatile boolean frozenVesselColdSpill;
+    private static volatile boolean frozenVesselColdSpillUnload;
+    private static volatile boolean frozenVesselFeaturesParallel;
+    private static volatile String frozenVesselStorageCompression = "auto";
     private static volatile String frozenVesselLightResidency = "off";
     private static volatile int frozenVesselLocalMaxChunksPerTick = 64;
 
@@ -177,6 +188,11 @@ public final class PerfAccelConfig {
     /** Returns {@code true} when Vessel config bypasses {@code NetSyncAccel}. */
     public static boolean isVesselNetSyncAccelDisabled() {
         return (disabledVesselHostAccelsMask & HOST_ACCEL_NET_SYNC) != 0;
+    }
+
+    /** Returns {@code true} when Vessel config bypasses {@code StorageAccel}. */
+    public static boolean isVesselStorageAccelDisabled() {
+        return (disabledVesselHostAccelsMask & HOST_ACCEL_STORAGE) != 0;
     }
 
     /**
@@ -235,6 +251,15 @@ public final class PerfAccelConfig {
             && Boolean.TRUE.equals(parseOptBool(startup.get("vessel.compress_dormant")));
         frozenVesselColdSpill = !wgDisabled
             && Boolean.TRUE.equals(parseOptBool(startup.get("vessel.cold_spill")));
+        frozenVesselColdSpillUnload = !wgDisabled
+            && Boolean.TRUE.equals(parseOptBool(startup.get("vessel.cold_spill_unload")));
+        boolean featuresDisabled = (disabledAccels & HOST_ACCEL_FEATURES) != 0;
+        frozenVesselFeaturesParallel = !featuresDisabled
+            && Boolean.TRUE.equals(parseOptBool(startup.get("vessel.features_parallel")));
+        boolean storageDisabled = (disabledAccels & HOST_ACCEL_STORAGE) != 0;
+        frozenVesselStorageCompression = storageDisabled
+            ? "auto"
+            : canonicalStorageCompression(startup.get("vessel.storage_compression"));
         boolean lightDisabled = (disabledAccels & HOST_ACCEL_LIGHT) != 0;
         frozenVesselLightResidency = lightDisabled
             ? "off"
@@ -438,6 +463,68 @@ public final class PerfAccelConfig {
     }
 
     /**
+     * Resolves Ring 2 sealed cold-slab {@code madvise(MADV_DONTNEED)} unload opt-in with
+     * precedence {@code -Dmarrow.accel.worldgen.cold_spill.unload > premain vessel.bcfg > false}.
+     */
+    public static boolean resolveWorldgenColdSpillUnload() {
+        String raw = System.getProperty("marrow.accel.worldgen.cold_spill.unload");
+        if (raw != null && !raw.trim().isEmpty()) {
+            return Boolean.parseBoolean(raw.trim());
+        }
+        return frozenVesselColdSpillUnload;
+    }
+
+    /**
+     * Resolves opt-in parallel {@code ChunkStatus.FEATURES} dispatch with precedence
+     * {@code -Dmarrow.accel.features.parallel > premain vessel.bcfg > false}, honoring an
+     * explicit {@code -Dmarrow.accel.features=false} kill-switch.
+     */
+    public static boolean resolveFeaturesParallel() {
+        if (isExplicitlyFalse(System.getProperty("marrow.accel.features"))) {
+            return false;
+        }
+        String raw = System.getProperty("marrow.accel.features.parallel");
+        if (raw != null && !raw.trim().isEmpty()) {
+            return Boolean.parseBoolean(raw.trim());
+        }
+        return frozenVesselFeaturesParallel;
+    }
+
+    /**
+     * Resolves Anvil region-file storage compression mode ({@code auto}, {@code deflate1..deflate9},
+     * {@code lz4}, or {@code vanilla}) with precedence
+     * {@code -Dmarrow.storage.compression > premain vessel.bcfg > auto}.
+     */
+    public static String resolveStorageCompression() {
+        String raw = System.getProperty("marrow.storage.compression");
+        if (raw != null && !raw.trim().isEmpty()) {
+            return canonicalStorageCompression(raw);
+        }
+        return frozenVesselStorageCompression;
+    }
+
+    private static String canonicalStorageCompression(String raw) {
+        if (raw == null) {
+            return "auto";
+        }
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "auto" -> "auto";
+            case "deflate1", "zlib1", "1" -> "deflate1";
+            case "deflate2", "zlib2", "2" -> "deflate2";
+            case "deflate3", "zlib3", "3" -> "deflate3";
+            case "deflate4", "zlib4", "4" -> "deflate4";
+            case "deflate5", "zlib5", "5" -> "deflate5";
+            case "deflate6", "zlib6", "6" -> "deflate6";
+            case "deflate7", "zlib7", "7" -> "deflate7";
+            case "deflate8", "zlib8", "8" -> "deflate8";
+            case "deflate9", "zlib9", "9" -> "deflate9";
+            case "lz4" -> "lz4";
+            case "vanilla", "default", "off" -> "vanilla";
+            default -> "auto";
+        };
+    }
+
+    /**
      * Resolves light residency mode ({@code off}, {@code uniform}, {@code ram}, {@code mmap}, or
      * {@code mmap_col}) with precedence {@code -Dmarrow.accel.light.residency > premain vessel.bcfg > off}.
      */
@@ -514,6 +601,9 @@ public final class PerfAccelConfig {
         }
         if (!firstBool(cfg, true, "vessel.net_sync_accel", "net_sync_accel.enabled")) {
             disabled |= HOST_ACCEL_NET_SYNC;
+        }
+        if (!firstBool(cfg, true, "vessel.storage_accel", "storage_accel.enabled")) {
+            disabled |= HOST_ACCEL_STORAGE;
         }
         return disabled;
     }
@@ -698,7 +788,7 @@ public final class PerfAccelConfig {
         return switch (modId) {
             case "vessel" -> HOST_ACCELS_MASK;
             case "perf-sim" -> HOST_ACCEL_LIGHT | HOST_ACCEL_NET_SYNC;
-            case "c2me" -> HOST_ACCEL_WORLDGEN | HOST_ACCEL_FEATURES;
+            case "c2me" -> HOST_ACCEL_WORLDGEN | HOST_ACCEL_FEATURES | HOST_ACCEL_STORAGE;
             default -> 0;
         };
     }
@@ -814,8 +904,8 @@ public final class PerfAccelConfig {
                 int base = i * CLOT_MOD_ENTRY_BYTES;
                 int idLen = mods.getShort(base + 4) & 0xFFFF;
                 if (idLen == 4) {
-                    if ((out & (HOST_ACCEL_WORLDGEN | HOST_ACCEL_FEATURES))
-                        == (HOST_ACCEL_WORLDGEN | HOST_ACCEL_FEATURES)) {
+                    if ((out & (HOST_ACCEL_WORLDGEN | HOST_ACCEL_FEATURES | HOST_ACCEL_STORAGE))
+                        == (HOST_ACCEL_WORLDGEN | HOST_ACCEL_FEATURES | HOST_ACCEL_STORAGE)) {
                         continue;
                     }
                 } else if (idLen == 8) {
@@ -1017,7 +1107,7 @@ public final class PerfAccelConfig {
             return HOST_ACCEL_LIGHT | HOST_ACCEL_NET_SYNC;
         }
         if (len == 4 && matchesAscii(buf, off, ID_C2ME)) {
-            return HOST_ACCEL_WORLDGEN | HOST_ACCEL_FEATURES;
+            return HOST_ACCEL_WORLDGEN | HOST_ACCEL_FEATURES | HOST_ACCEL_STORAGE;
         }
         return 0;
     }

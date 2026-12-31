@@ -122,9 +122,26 @@ public final class Mc264FeatureAccelHooks {
         CLS_FEATURE_PLACER, Set.of("<init>", "place")
     );
 
+    /** Returns {@code true} when parallel {@code ChunkStatus.FEATURES} patching is requested at premain. */
+    static boolean parallelRequested() {
+        if (!PerfAccelConfig.resolveFeaturesParallel()) {
+            return false;
+        }
+        String rawDisable = System.getProperty("marrow.accel.disable", "");
+        if (rawDisable != null && !rawDisable.isBlank()) {
+            for (String part : rawDisable.split(",")) {
+                String tok = part.trim().toLowerCase(java.util.Locale.ROOT);
+                if ("all".equals(tok) || "features".equals(tok) || "feature_parallel".equals(tok)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /** Returns the internal class names patched by this optional accelerator (identical on client and server). */
     public static Set<String> targetClasses(boolean dedicatedServer) {
-        return targets(Boolean.getBoolean("marrow.accel.features.parallel"));
+        return targets(parallelRequested());
     }
 
     static Set<String> targets(boolean includeParallel) {
@@ -160,8 +177,7 @@ public final class Mc264FeatureAccelHooks {
     public static byte[] patchClass(
         String internalName, byte[] bytes, boolean dedicatedServer, ClassHierarchyResolver resolver
     ) {
-        return patchClass(internalName, bytes, dedicatedServer,
-            Boolean.getBoolean("marrow.accel.features.parallel"), resolver);
+        return patchClass(internalName, bytes, dedicatedServer, parallelRequested(), resolver);
     }
 
     static byte[] patchClass(String internalName, byte[] bytes, boolean dedicatedServer,

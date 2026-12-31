@@ -1654,6 +1654,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         WorldgenAccelState.syncFromVessel(false);
         FeatureAccelState.syncFromVessel(false);
         NetSyncAccelState.syncFromVessel(false);
+        StorageAccelState.syncFromVessel(false);
         FeatureAccelRuntime.clearCaches();
         releaseModHolds(this.client, true);
         desiredModHoldMask = 0;
@@ -9972,8 +9973,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /**
      * Syncs server-safe, non-ABI host accelerators ({@link LightAccelState},
-     * {@link WorldgenAccelState}, {@link FeatureAccelState}, {@link NetSyncAccelState})
-     * from locally installed Vessel {@code .clot}s and
+     * {@link WorldgenAccelState}, {@link FeatureAccelState}, {@link NetSyncAccelState},
+     * {@link StorageAccelState}) from locally installed Vessel {@code .clot}s and
      * {@link com.marrow.hostcore.PerfAccelConfig}. Contains zero client-only references.
      */
     private void syncHostPerfAccel() {
@@ -9986,6 +9987,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         WorldgenAccelState.syncFromVessel((mask & com.marrow.hostcore.PerfAccelConfig.HOST_ACCEL_WORLDGEN) != 0);
         FeatureAccelState.syncFromVessel((mask & com.marrow.hostcore.PerfAccelConfig.HOST_ACCEL_FEATURES) != 0);
         NetSyncAccelState.syncFromVessel((mask & com.marrow.hostcore.PerfAccelConfig.HOST_ACCEL_NET_SYNC) != 0);
+        StorageAccelState.syncFromVessel((mask & com.marrow.hostcore.PerfAccelConfig.HOST_ACCEL_STORAGE) != 0);
     }
 
     private void syncPerfAccelHooks() {

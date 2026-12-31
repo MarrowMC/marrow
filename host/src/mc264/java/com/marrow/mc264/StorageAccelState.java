@@ -1,5 +1,6 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.PerfAccelConfig;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -60,9 +61,13 @@ public final class StorageAccelState {
         }
     }
 
+    /** Explicit JVM opt-out ({@code -Dmarrow.accel.storage=false}); overrides Vessel and {@code force}. */
+    public static final boolean EXPLICIT_OFF =
+        PerfAccelConfig.isExplicitlyFalse(System.getProperty("marrow.accel.storage"));
+
     /** Standalone opt-in override (default {@code false}). */
-    public static final boolean FORCE =
-        Boolean.getBoolean("marrow.accel.storage") || Boolean.getBoolean("marrow.accel.force");
+    public static final boolean FORCE = !EXPLICIT_OFF
+        && (Boolean.getBoolean("marrow.accel.storage") || Boolean.getBoolean("marrow.accel.force"));
 
     /** Prints {@link #statsSummary()} on JVM shutdown and enables counters when {@code true}. */
     public static final boolean STATS = Boolean.getBoolean("marrow.accel.stats");
@@ -76,9 +81,17 @@ public final class StorageAccelState {
     /** Dynamic activation gate; {@code false} by default on bare Marrow. */
     public static volatile boolean storageAccel = FORCE;
 
-    /** Dynamic compression policy (initialized from {@code -Dmarrow.storage.compression}). */
+    /** Dynamic compression policy (initialized from {@code -Dmarrow.storage.compression} or premain {@code vessel.bcfg}). */
     public static volatile CompressionMode compressionMode =
-        parseCompressionMode(System.getProperty("marrow.storage.compression", "auto"));
+        parseCompressionMode(initialCompressionSetting());
+
+    private static String initialCompressionSetting() {
+        String raw = System.getProperty("marrow.storage.compression");
+        if (raw != null && !raw.isBlank()) {
+            return raw;
+        }
+        return PerfAccelConfig.resolveStorageCompression();
+    }
 
     // Optional thread-safe counters (only incremented when STATS is true).
     public static final LongAdder emptyWritesSkipped = new LongAdder();
@@ -152,24 +165,37 @@ public final class StorageAccelState {
         };
     }
 
+    /**
+     * Updates {@link #storageAccel} from whether a locally installed Vessel pack requests storage
+     * acceleration, preserving {@link #FORCE} and honoring {@link #EXPLICIT_OFF}.
+     */
+    public static void syncFromVessel(boolean vesselRequested) {
+        storageAccel = !EXPLICIT_OFF && (FORCE || vesselRequested);
+    }
+
+    /** Returns {@code true} when storage acceleration is enabled and not bypassed by Vessel config. */
+    public static boolean isActive() {
+        return storageAccel && !EXPLICIT_OFF && !PerfAccelConfig.isVesselStorageAccelDisabled();
+    }
+
     /** Returns {@code true} when skipping empty {@code .mca} creation on {@code null} writes is active. */
     public static boolean isSkipEmptyWriteEnabled() {
-        return storageAccel && !DISABLE_SKIP_EMPTY;
+        return isActive() && !DISABLE_SKIP_EMPTY;
     }
 
     /** Returns {@code true} when storage compression tuning is active. */
     public static boolean isCompressionEnabled() {
-        return storageAccel && !DISABLE_COMPRESSION && compressionMode != CompressionMode.VANILLA;
+        return isActive() && !DISABLE_COMPRESSION && compressionMode != CompressionMode.VANILLA;
     }
 
     /** Returns {@code true} when crash-safe batched region header writes are active. */
     public static boolean isBatchHeaderEnabled() {
-        return storageAccel && !DISABLE_BATCH_HEADER;
+        return isActive() && !DISABLE_BATCH_HEADER;
     }
 
     /** Returns {@code true} when skipping redundant {@code FileChannel.force(true)} on clean files is active. */
     public static boolean isSkipCleanForceEnabled() {
-        return storageAccel && !DISABLE_SKIP_CLEAN_FORCE;
+        return isActive() && !DISABLE_SKIP_CLEAN_FORCE;
     }
 
     /** Formats a single-line summary of storage acceleration activity for logs and benchmarks. */
