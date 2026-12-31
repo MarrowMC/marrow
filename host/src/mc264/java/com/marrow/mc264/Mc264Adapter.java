@@ -11963,6 +11963,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264WorldItemText wit = ad.worldItemText;
         if (wit != null) {
             wit.reset();
+        } else {
+            Mc264BlockScene.cancelPendingScreenshot();
         }
         Mc264EntityPose.reset();
         Mc264BannerCloth.reset();
@@ -13271,6 +13273,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
         }
         boolean wasMarrow = ad.isMarrowScreenActive();
+        if (wasMarrow && wireAction == InputDpiNormalizer.KEY_ACTION_PRESS) {
+            Minecraft gmc = ad.client;
+            Mc264BlockScene.recordUserGesture(gmc != null && gmc.gui != null ? gmc.gui.screen() : null);
+        }
         if (wireAction == InputDpiNormalizer.KEY_ACTION_PRESS
             && key == ad.xraySync.keyCode()
             && !wasMarrow
@@ -13318,6 +13324,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return false;
         }
         boolean wasMarrow = ad.isMarrowScreenActive();
+        if (wasMarrow && action == InputConstants.PRESS) {
+            Minecraft gmc = ad.client;
+            Mc264BlockScene.recordUserGesture(gmc != null && gmc.gui != null ? gmc.gui.screen() : null);
+        }
         boolean wasDrawer = ad.isDrawerCursorActive(ad.client);
         // KeyMapping uses SDL button numbers. Only the SDK event and frame use GLFW order.
         int btn = info.button();
@@ -14821,6 +14831,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264WorldItemText wit = ad.worldItemText;
             if (wit != null) {
                 wit.reset();
+            } else {
+                Mc264BlockScene.cancelPendingScreenshot();
             }
             Mc264MimicModels.reset();
             if (newLevel != null) {

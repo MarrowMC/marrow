@@ -31,6 +31,7 @@ public final class Mc264BlockSceneTest {
             testPosedScenesHomeMathAndShaderRewrite();
             testBloodstreamPosedLooksAndShadowCache();
             testWorldBlockAndUiQueueValidation();
+            testUiSceneScreenshotGuards4124();
             testMovingBlockColliders();
             testBlockColliderRegressions2188To2193();
             testBlockColliderClimbable2197();
@@ -936,6 +937,147 @@ public final class Mc264BlockSceneTest {
         check(Mc264BlockScene.UI_SCENE_CAM_Z_NEAR == 0.05f, "i4051: safe interior near plane");
         check(Mc264BlockScene.computeCameraFarPlane(0.0f, 0.0f, 500.0f, 0.0f, 0.0f, 0.0f, 10.0f) >= 540.0f, "i4051: far plane covers scene");
         Mc264BlockScene.endFrame();
+    }
+
+    private static void testUiSceneScreenshotGuards4124() {
+        Mc264BlockScene.reset();
+        check(ClientVfxCodec.UI_SCENE_SAVE_SCREENSHOT == (1 << 2), "i4124: flag bit 2");
+        check((ClientVfxCodec.UI_SCENE_FLAGS_MASK & ClientVfxCodec.UI_SCENE_SAVE_SCREENSHOT) != 0, "i4124: in orbit mask");
+        check((ClientVfxCodec.UI_SCENE_CAMERA_FLAGS_MASK & ClientVfxCodec.UI_SCENE_SAVE_SCREENSHOT) != 0, "i4124: in camera mask");
+        check((ClientVfxCodec.UI_SCENE_CAMERA_FLAGS_MASK & ClientVfxCodec.UI_SCENE_ORTHO) == 0, "i4124: ortho still excluded from camera");
+
+        check(upsertChunk(3, 9, 0, 1, 0, 1, 1), "i4124: upsert scene (3,9)");
+        byte[] cam = new byte[ClientVfxCodec.UI_BLOCK_SCENE_CAM_SYNC_BYTES];
+        HostCallCodec.putLe32(cam, 0, 3);
+        HostCallCodec.putLe32(cam, 4, 9);
+        HostCallCodec.putLe32(cam, 8, ClientVfxCodec.UI_SCENE_GRAYSCALE | ClientVfxCodec.UI_SCENE_SAVE_SCREENSHOT);
+        HostCallCodec.putLe32(cam, 20, Float.floatToRawIntBits(128.0f));
+        HostCallCodec.putLe32(cam, 24, Float.floatToRawIntBits(128.0f));
+        HostCallCodec.putLe32(cam, 48, Float.floatToRawIntBits(70.0f));
+        HostCallCodec.putLe32(cam, 60, Float.floatToRawIntBits(128.0f));
+        HostCallCodec.putLe32(cam, 64, Float.floatToRawIntBits(128.0f));
+        byte[] out1 = new byte[1];
+        Object screenA = new Object();
+        Object screenB = new Object();
+        long t0 = 10_000_000_000L;
+
+        // Unknown flag bit rejected outright.
+        HostCallCodec.putLe32(cam, 8, 1 << 3);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t0) == 1 && out1[0] == 0, "i4124: unknown flag rejected");
+        HostCallCodec.putLe32(cam, 8, ClientVfxCodec.UI_SCENE_SAVE_SCREENSHOT);
+
+        // No gesture or null screen: draw succeeds, screenshot not armed.
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t0) == 1 && out1[0] == 1, "i4124: draw ok without gesture");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: no gesture blocks arm");
+        Mc264BlockScene.recordUserGestureAt(screenA, t0);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(null, cam, 68, out1, 1, t0 + 1_000L) == 1 && out1[0] == 1, "i4124: null screen draw ok");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: null screen blocks arm");
+
+        // Gesture on a different screen or expired (>1s) is rejected.
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenB, cam, 68, out1, 1, t0 + 1_000L) == 1 && out1[0] == 1, "i4124: other screen draw ok");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: gesture screen mismatch blocks arm");
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t0 + ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_GESTURE_WINDOW_NS + 1L) == 1 && out1[0] == 1, "i4124: stale gesture draw ok");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: stale gesture blocks arm");
+        Mc264BlockScene.endFrame();
+
+        // Foreign slot rejected and does not consume gesture.
+        long t1 = t0 + 5_000_000_000L;
+        Mc264BlockScene.recordUserGestureAt(screenA, t1);
+        HostCallCodec.putLe32(cam, 0, 4);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t1 + 1_000L) == 1 && out1[0] == 0, "i4124: foreign slot rejected");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: foreign slot does not arm");
+        HostCallCodec.putLe32(cam, 0, 3);
+
+        // Fresh gesture arms once; second call in same frame cannot replace or double-arm (max 1 pending).
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t1 + 2_000L) == 1 && out1[0] == 1, "i4124: arm succeeds");
+        Mc264BlockScene.PendingScreenshot p1 = Mc264BlockScene.pendingScreenshotForTest();
+        check(p1 != null && p1.slot() == 3 && p1.sceneId() == 9 && p1.screen() == screenA, "i4124: pending bound");
+        Mc264BlockScene.recordUserGestureAt(screenA, t1 + 3_000L);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t1 + 4_000L) == 1 && out1[0] == 1, "i4124: second draw ok");
+        check(Mc264BlockScene.pendingScreenshotForTest() == p1, "i4124: max 1 pending");
+
+        // Oversized framebuffer dimensions rejected on claim.
+        Mc264BlockScene.RetainedScene sc = Mc264BlockScene.retainedSceneForTest(3, 9);
+        check(!Mc264BlockScene.claimPendingScreenshot(p1.token(), 3, 9, sc, screenA, ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_MAX_PX + 1, 128, t1 + 5_000L), "i4124: oversized px rejected");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: failed claim clears pending");
+
+        // Cooldown (<1s) blocks re-arming even with a fresh gesture.
+        Mc264BlockScene.recordUserGestureAt(screenA, t1 + 500_000_000L);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t1 + 500_000_000L) == 1 && out1[0] == 1, "i4124: cooldown draw ok");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: cooldown blocks arm");
+        Mc264BlockScene.endFrame();
+
+        // After cooldown, same gesture cannot be reused twice; valid claim marks in-flight and blocks next arm until finished.
+        long t2 = t1 + 2_000_000_000L;
+        Mc264BlockScene.recordUserGestureAt(screenA, t2);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t2) == 1 && out1[0] == 1, "i4124: arm after cooldown");
+        Mc264BlockScene.PendingScreenshot p2 = Mc264BlockScene.pendingScreenshotForTest();
+        check(p2 != null, "i4124: p2 armed");
+        check(Mc264BlockScene.claimPendingScreenshot(p2.token(), 3, 9, sc, screenA, 512, 512, t2 + 1_000L), "i4124: valid claim");
+        check(!Mc264BlockScene.claimPendingScreenshot(p2.token(), 3, 9, sc, screenA, 512, 512, t2 + 2_000L), "i4124: replay claim rejected");
+        long t3 = t2 + 2_000_000_000L;
+        Mc264BlockScene.recordUserGestureAt(screenA, t3);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t3) == 1 && out1[0] == 1, "i4124: in-flight draw ok");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: in-flight blocks arm");
+        Mc264BlockScene.finishScreenshotInFlight(p2.token());
+        Mc264BlockScene.endFrame();
+
+        // Same gesture is still unconsumed only when not armed; arm and test screen-change cancel.
+        long t4 = t3 + 2_000_000_000L;
+        Mc264BlockScene.recordUserGestureAt(screenA, t4);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t4) == 1 && out1[0] == 1, "i4124: arm p4");
+        Mc264BlockScene.PendingScreenshot p4 = Mc264BlockScene.pendingScreenshotForTest();
+        check(p4 != null, "i4124: p4 armed");
+        Mc264BlockScene.onScreenChanged(screenB);
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: screen change cancels pending");
+        check(!Mc264BlockScene.claimPendingScreenshot(p4.token(), 3, 9, sc, screenA, 128, 128, t4 + 1_000L), "i4124: cancelled token cannot claim");
+        Mc264BlockScene.endFrame();
+
+        // Scene replace cancels pending and bumps generation.
+        long t5 = t4 + 2_000_000_000L;
+        Mc264BlockScene.recordUserGestureAt(screenB, t5);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenB, cam, 68, out1, 1, t5) == 1 && out1[0] == 1, "i4124: arm p5");
+        Mc264BlockScene.PendingScreenshot p5 = Mc264BlockScene.pendingScreenshotForTest();
+        check(p5 != null, "i4124: p5 armed");
+        long genBefore = sc.generation;
+        check(upsertChunk(3, 9, 0, 1, 0, 1, 2), "i4124: replace scene (3,9)");
+        check(sc.generation != genBefore, "i4124: replace bumps generation");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: replace cancels pending");
+        Mc264BlockScene.endFrame();
+
+        // Scene free and clearSlot cancel pending; endFrame clears unrendered pending.
+        long t6 = t5 + 2_000_000_000L;
+        Mc264BlockScene.recordUserGestureAt(screenB, t6);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenB, cam, 68, out1, 1, t6) == 1 && out1[0] == 1, "i4124: arm p6");
+        check(Mc264BlockScene.pendingScreenshotForTest() != null, "i4124: p6 armed");
+        byte[] free = new byte[8];
+        HostCallCodec.putLe32(free, 0, 3);
+        HostCallCodec.putLe32(free, 4, 9);
+        check(Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_FREE, free, 8, out1, 1) == 1 && out1[0] == 1, "i4124: free scene");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: free cancels pending");
+
+        check(upsertChunk(3, 9, 0, 1, 0, 1, 3), "i4124: recreate scene (3,9)");
+        check(Mc264BlockScene.retainedSceneForTest(3, 9).generation != genBefore, "i4124: recreated scene has new generation");
+        long t7 = t6 + 2_000_000_000L;
+        Mc264BlockScene.recordUserGestureAt(screenB, t7);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenB, cam, 68, out1, 1, t7) == 1 && out1[0] == 1, "i4124: arm p7");
+        Mc264BlockScene.clearSlot(3);
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: clearSlot cancels pending");
+
+        check(upsertChunk(3, 9, 0, 1, 0, 1, 4), "i4124: recreate for endFrame");
+        long t8 = t7 + 2_000_000_000L;
+        Mc264BlockScene.recordUserGestureAt(screenB, t8);
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenB, cam, 68, out1, 1, t8) == 1 && out1[0] == 1, "i4124: arm p8");
+        Mc264BlockScene.endFrame();
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: endFrame clears pending");
+
+        // World swap / cancelPendingScreenshot clears pending and gesture screen.
+        long t9 = t8 + 2_000_000_000L;
+        Mc264BlockScene.recordUserGestureAt(screenB, t9);
+        Mc264BlockScene.cancelPendingScreenshot();
+        check(Mc264BlockScene.syncUiBlockSceneForTest(screenB, cam, 68, out1, 1, t9 + 1_000L) == 1 && out1[0] == 1, "i4124: post-cancel draw ok");
+        check(Mc264BlockScene.pendingScreenshotForTest() == null, "i4124: cancel clears gesture");
+        Mc264BlockScene.reset();
     }
 
     private static byte[] encodeSceneBlocks(int[][] entries) {

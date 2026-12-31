@@ -99,8 +99,8 @@ pub const UI_BLOCK_SCENE_MIN_FOV: f32 = 10.0f32
 pub const UI_BLOCK_SCENE_MAX_FOV: f32 = 140.0f32
 /// Maximum absolute scene-local eye coordinate accepted by `Ui.block_scene_camera` (`65536.0`).
 pub const UI_BLOCK_SCENE_MAX_EYE: f32 = 65536.0f32
-/// Valid `flags` mask for `Ui.block_scene_camera` (`UI_SCENE_GRAYSCALE` only; perspective-only).
-pub const UI_SCENE_CAMERA_FLAGS_MASK: u32 = UI_SCENE_GRAYSCALE
+/// Valid `flags` mask for `Ui.block_scene_camera` (`UI_SCENE_GRAYSCALE` and `UI_SCENE_SAVE_SCREENSHOT`; perspective-only).
+pub const UI_SCENE_CAMERA_FLAGS_MASK: u32 = UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT
 
 /// `Gpu.block_scene_upsert` flag: cull hidden interior faces against neighboring blocks in the same scene.
 pub const SCENE_CULL_NEIGHBORS: u32 = 1u32 << 0u32
@@ -149,8 +149,21 @@ pub const SCENE_DRAW_FLAGS_MASK: u32 = SCENE_DRAW_DEPTH_BIAS
 pub const UI_SCENE_ORTHO: u32 = 1u32 << 0u32
 /// `Ui.block_scene` flag: desaturate sampled block/fluid texels to Rec.601 luminance.
 pub const UI_SCENE_GRAYSCALE: u32 = 1u32 << 1u32
+/// `Ui.block_scene` / `Ui.block_scene_camera` flag: request saving this draw's isolated color
+/// target as a PNG through vanilla Minecraft's screenshot path (`<gameDir>/screenshots/...`,
+/// host-chosen filename, normal chat notification, and `.ScreenshotSaved` hook).
+///
+/// Excludes surrounding UI, tooltips, cursor, and world, and preserves the current projection and
+/// pixel resolution (up to `2048x2048` framebuffer pixels). Grants no pixel access and accepts no
+/// caller-provided path. Allowed only for installed local client mods that own the active
+/// non-suspended `MarrowScreen`, following a recent explicit mouse or key press on that screen
+/// (consumed once per press, 1-second window), with at most one pending or in-flight capture and a
+/// 1-second cooldown. Cancelled if the screen changes or closes, the scene is replaced, edited, or
+/// freed, the slot is cleared, or the world swaps. When a gate rejects the capture request, the
+/// flag is ignored and the preview still renders normally.
+pub const UI_SCENE_SAVE_SCREENSHOT: u32 = 1u32 << 2u32
 /// Bitmask of all valid `UI_SCENE_*` flags.
-pub const UI_SCENE_FLAGS_MASK: u32 = UI_SCENE_ORTHO | UI_SCENE_GRAYSCALE
+pub const UI_SCENE_FLAGS_MASK: u32 = UI_SCENE_ORTHO | UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT
 
 /// `BlockScenePose.flags`: schedule background terrain-mesh baking only; draw nothing this frame.
 pub const SCENE_POSE_PREPARE: u32 = 1u32 << 0u32

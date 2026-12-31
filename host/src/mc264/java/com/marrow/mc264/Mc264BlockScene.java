@@ -5,6 +5,7 @@ import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.mojang.blaze3d.ProjectionType;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
@@ -49,6 +50,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.render.GuiRenderer;
@@ -210,6 +212,32 @@ final class Mc264BlockScene {
     private static boolean warnedWorldFail;
     private static boolean warnedUiFail;
     private static boolean warnedGrayscaleFail;
+    private static boolean warnedScreenshotFail;
+
+    /** Safety bound in case a GPU backend drops a fenced screenshot task without invoking the callback. */
+    static final long SCREENSHOT_IN_FLIGHT_TIMEOUT_NS = 30_000_000_000L;
+    private static long nextSceneGeneration = 1L;
+    private static long screenEpoch = 1L;
+    private static Object lastGestureScreen;
+    private static long lastGestureNanos;
+    private static long lastGestureSeq;
+    private static long consumedGestureSeq;
+    private static long nextScreenshotToken = 1L;
+    private static PendingScreenshot pendingScreenshot;
+    private static long inFlightScreenshotToken;
+    private static long inFlightSinceNanos;
+    private static boolean hasLastScreenshot;
+    private static long lastScreenshotAcceptedNanos;
+
+    record PendingScreenshot(
+        long token,
+        int slot,
+        int sceneId,
+        long sceneGeneration,
+        long sceneRevision,
+        Object screen,
+        long screenEpoch
+    ) {}
 
     private Mc264BlockScene() {}
 
@@ -235,7 +263,8 @@ final class Mc264BlockScene {
         float rx, float ry, float rw, float rh,
         float yawDeg, float pitchDeg, float panX, float panY, float zoom,
         boolean explicitCam, float fovDeg,
-        float cx, float cy, float cw, float ch
+        float cx, float cy, float cw, float ch,
+        long screenshotToken
     ) {}
 
     private static final class StagingUpload {
@@ -710,6 +739,7 @@ final class Mc264BlockScene {
     static final class RetainedScene {
         final int slot;
         final int sceneId;
+        long generation = nextSceneGeneration++;
         int flags;
         int count;
         Long2ObjectOpenHashMap<SceneSection> sections = new Long2ObjectOpenHashMap<>();
@@ -1348,6 +1378,10 @@ final class Mc264BlockScene {
             HolderGetter.Provider regs = mc.level != null ? mc.level.registryAccess() : null;
             return syncBlockSceneBlockEntity(regs, in, inLen, out, outCap);
         }
+        if (op == ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE) {
+            Object scr = mc.gui != null ? mc.gui.screen() : null;
+            return syncUiBlockScene(MarrowScreen.isInstance(scr) ? scr : null, in, inLen, out, outCap, System.nanoTime());
+        }
         return handleSyncCallUncheckedThread(op, in, inLen, out, outCap);
     }
 
@@ -1358,7 +1392,7 @@ final class Mc264BlockScene {
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_UPSERT -> syncBlockSceneUpsert(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW -> syncBlockSceneDraw(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_FREE -> syncBlockSceneFree(in, inLen, out, outCap);
-            case ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE -> syncUiBlockScene(in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE -> syncUiBlockScene(null, in, inLen, out, outCap, System.nanoTime());
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED -> Mc264PosedBlockScene.syncDrawPosed(null, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME -> syncBlockSceneHome(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY -> syncBlockSceneBlockEntity(null, in, inLen, out, outCap);
@@ -2243,6 +2277,8 @@ final class Mc264BlockScene {
             return false;
         }
         if (!append) {
+            sc.generation = nextSceneGeneration++;
+            cancelPendingScreenshotForSceneLocked(slot, sceneId);
             sc.hasHome = false;
             sc.homeX = 0;
             sc.homeY = 0;
@@ -2314,6 +2350,7 @@ final class Mc264BlockScene {
                 removed.sections.clear();
                 removed.sections.trim();
                 removed.enqueueGpuClose();
+                cancelPendingScreenshotForSceneLocked(slot, sceneId);
                 wasRemoved = true;
             }
         }
@@ -2326,7 +2363,7 @@ final class Mc264BlockScene {
 
     // in (64 B orbit):  slot@0, scene_id@4, flags@8, rect(4*f32)@12, yaw@28, pitch@32, panX@36, panY@40, zoom@44, clip(4*f32)@48
     // in (68 B camera): slot@0, scene_id@4, flags@8, rect(4*f32)@12, yaw@28, pitch@32, eyeX@36, eyeY@40, eyeZ@44, fov@48, clip(4*f32)@52
-    private static int syncUiBlockScene(byte[] in, int inLen, byte[] out, int outCap) {
+    private static int syncUiBlockScene(Object activeScreen, byte[] in, int inLen, byte[] out, int outCap, long nowNanos) {
         boolean explicitCam = inLen == ClientVfxCodec.UI_BLOCK_SCENE_CAM_SYNC_BYTES;
         if (in == null || (!explicitCam && inLen != ClientVfxCodec.UI_BLOCK_SCENE_SYNC_BYTES)
             || in.length < inLen || out == null || outCap < 1) {
@@ -2371,11 +2408,17 @@ final class Mc264BlockScene {
             return replyBool(out, outCap, false);
         }
         synchronized (LOCK) {
-            if (!SCENES.containsKey(sceneKey(slot, sceneId))) return replyBool(out, outCap, false);
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null) return replyBool(out, outCap, false);
             if (UI_SCENES.size() >= ClientVfxCodec.UI_BLOCK_SCENE_MAX_PER_FRAME) {
                 return replyBool(out, outCap, false);
             }
-            UI_SCENES.add(new UiSceneCmd(slot, sceneId, flags, rx, ry, rw, rh, yaw, pitch, p0, p1, p2, explicitCam, fov, cx, cy, cw, ch));
+            long shotToken = 0L;
+            if ((flags & ClientVfxCodec.UI_SCENE_SAVE_SCREENSHOT) != 0) {
+                shotToken = tryArmScreenshotLocked(slot, sceneId, sc, activeScreen, nowNanos);
+            }
+            int drawFlags = flags & ~ClientVfxCodec.UI_SCENE_SAVE_SCREENSHOT;
+            UI_SCENES.add(new UiSceneCmd(slot, sceneId, drawFlags, rx, ry, rw, rh, yaw, pitch, p0, p1, p2, explicitCam, fov, cx, cy, cw, ch, shotToken));
             return replyBool(out, outCap, true);
         }
     }
@@ -2410,6 +2453,9 @@ final class Mc264BlockScene {
             WORLD_BLOCKS.removeIf(c -> c.slot() == slot);
             SCENE_DRAWS.removeIf(c -> c.slot() == slot);
             UI_SCENES.removeIf(c -> c.slot() == slot);
+            if (pendingScreenshot != null && pendingScreenshot.slot() == slot) {
+                pendingScreenshot = null;
+            }
         }
         Mc264PosedBlockScene.clearSlot(slot);
         Mc264ClientBlockCollider.clearSlot(slot);
@@ -2737,6 +2783,7 @@ final class Mc264BlockScene {
             WORLD_BLOCKS.clear();
             SCENE_DRAWS.clear();
             UI_SCENES.clear();
+            pendingScreenshot = null;
         }
         Mc264PosedBlockScene.endFrame();
         drainPendingClose();
@@ -2764,6 +2811,16 @@ final class Mc264BlockScene {
             warnedWorldFail = false;
             warnedUiFail = false;
             warnedGrayscaleFail = false;
+            warnedScreenshotFail = false;
+            screenEpoch++;
+            pendingScreenshot = null;
+            lastGestureScreen = null;
+            lastGestureNanos = 0L;
+            consumedGestureSeq = lastGestureSeq;
+            inFlightScreenshotToken = 0L;
+            inFlightSinceNanos = 0L;
+            hasLastScreenshot = false;
+            lastScreenshotAcceptedNanos = 0L;
         }
         Mc264PosedBlockScene.reset();
         Mc264ClientBlockCollider.reset();
@@ -3677,7 +3734,7 @@ final class Mc264BlockScene {
         }
     }
 
-    private static void drawVbo(
+    private static boolean drawVbo(
         RenderPass pass, int layer, int depthMode, boolean grayscale,
         GpuBufferSlice transform, GpuBuffer vbo, int indexCount,
         GpuBuffer indexBuf, RenderSystem.AutoStorageIndexBuffer seq,
@@ -3686,7 +3743,7 @@ final class Mc264BlockScene {
         HostCoreRuntime runtime
     ) {
         CompiledRenderPipeline cp = compilePipeline(pass, layer, depthMode, grayscale, runtime);
-        if (cp == null) return;
+        if (cp == null) return false;
         pass.setPipeline(cp);
         RenderSystem.bindDefaultUniforms(pass);
         pass.setUniform("DynamicTransforms", transform);
@@ -3695,6 +3752,197 @@ final class Mc264BlockScene {
         pass.setVertexBuffer(0, vbo.slice());
         pass.setIndexBuffer(indexBuf, seq.type());
         pass.drawIndexed(indexCount, 1, 0, 0, 0);
+        return true;
+    }
+
+    /** Records an explicit user key or mouse press on the currently active {@link MarrowScreen}. */
+    static void recordUserGesture(Object activeScreen) {
+        if (activeScreen == null) return;
+        recordUserGestureAt(activeScreen, System.nanoTime());
+    }
+
+    static void recordUserGestureAt(Object activeScreen, long nowNanos) {
+        if (activeScreen == null) return;
+        synchronized (LOCK) {
+            lastGestureScreen = activeScreen;
+            lastGestureNanos = nowNanos;
+            lastGestureSeq++;
+        }
+    }
+
+    /** Cancels any pending isolated scene screenshot when the active client screen changes or closes. */
+    static void onScreenChanged(Object newScreen) {
+        synchronized (LOCK) {
+            screenEpoch++;
+            pendingScreenshot = null;
+            if (lastGestureScreen != newScreen) {
+                lastGestureScreen = null;
+            }
+        }
+    }
+
+    /** Cancels any pending isolated scene screenshot and drops cached gesture screen identity. */
+    static void cancelPendingScreenshot() {
+        synchronized (LOCK) {
+            screenEpoch++;
+            pendingScreenshot = null;
+            lastGestureScreen = null;
+        }
+    }
+
+    private static void cancelPendingScreenshotForSceneLocked(int slot, int sceneId) {
+        PendingScreenshot p = pendingScreenshot;
+        if (p != null && p.slot() == slot && p.sceneId() == sceneId) {
+            pendingScreenshot = null;
+        }
+    }
+
+    static void cancelPendingScreenshotToken(long token) {
+        if (token == 0L) return;
+        synchronized (LOCK) {
+            PendingScreenshot p = pendingScreenshot;
+            if (p != null && p.token() == token) {
+                pendingScreenshot = null;
+            }
+        }
+    }
+
+    private static boolean isScreenshotInFlightLocked(long nowNanos) {
+        if (inFlightScreenshotToken == 0L) return false;
+        if (nowNanos - inFlightSinceNanos >= SCREENSHOT_IN_FLIGHT_TIMEOUT_NS) {
+            inFlightScreenshotToken = 0L;
+            return false;
+        }
+        return true;
+    }
+
+    private static long tryArmScreenshotLocked(int slot, int sceneId, RetainedScene sc, Object activeScreen, long nowNanos) {
+        if (activeScreen == null || sc == null) return 0L;
+        if (pendingScreenshot != null || isScreenshotInFlightLocked(nowNanos)) return 0L;
+        if (hasLastScreenshot && (nowNanos - lastScreenshotAcceptedNanos) < ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_COOLDOWN_NS) {
+            return 0L;
+        }
+        long gestureAge = nowNanos - lastGestureNanos;
+        if (lastGestureScreen != activeScreen
+            || lastGestureSeq == consumedGestureSeq
+            || gestureAge < 0L
+            || gestureAge > ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_GESTURE_WINDOW_NS) {
+            return 0L;
+        }
+        consumedGestureSeq = lastGestureSeq;
+        hasLastScreenshot = true;
+        lastScreenshotAcceptedNanos = nowNanos;
+        long token = nextScreenshotToken++;
+        pendingScreenshot = new PendingScreenshot(token, slot, sceneId, sc.generation, sc.revision, activeScreen, screenEpoch);
+        return token;
+    }
+
+    static boolean claimPendingScreenshot(
+        long token, int slot, int sceneId, RetainedScene sc, Object activeScreen, int pw, int ph, long nowNanos
+    ) {
+        if (token == 0L) return false;
+        synchronized (LOCK) {
+            PendingScreenshot p = pendingScreenshot;
+            if (p == null || p.token() != token) return false;
+            pendingScreenshot = null;
+            if (activeScreen == null || sc == null
+                || p.slot() != slot || p.sceneId() != sceneId
+                || p.screenEpoch() != screenEpoch || p.screen() != activeScreen
+                || SCENES.get(sceneKey(slot, sceneId)) != sc
+                || sc.generation != p.sceneGeneration() || sc.revision != p.sceneRevision()
+                || pw <= 0 || ph <= 0
+                || pw > ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_MAX_PX
+                || ph > ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_MAX_PX
+                || isScreenshotInFlightLocked(nowNanos)) {
+                return false;
+            }
+            inFlightScreenshotToken = token;
+            inFlightSinceNanos = nowNanos;
+            return true;
+        }
+    }
+
+    static void finishScreenshotInFlight(long token) {
+        if (token == 0L) return;
+        synchronized (LOCK) {
+            if (inFlightScreenshotToken == token) {
+                inFlightScreenshotToken = 0L;
+                inFlightSinceNanos = 0L;
+            }
+        }
+    }
+
+    static PendingScreenshot pendingScreenshotForTest() {
+        synchronized (LOCK) {
+            return pendingScreenshot;
+        }
+    }
+
+    static RetainedScene retainedSceneForTest(int slot, int sceneId) {
+        synchronized (LOCK) {
+            return SCENES.get(sceneKey(slot, sceneId));
+        }
+    }
+
+    static int syncUiBlockSceneForTest(Object activeScreen, byte[] in, int inLen, byte[] out, int outCap, long nowNanos) {
+        return syncUiBlockScene(activeScreen, in, inLen, out, outCap, nowNanos);
+    }
+
+    /** Non-owning {@link RenderTarget} wrapper exposing {@link BlockScenePipRenderer}'s color texture to {@link Screenshot#grab}. */
+    private static final class BorrowedColorTarget extends RenderTarget {
+        BorrowedColorTarget(GpuTexture color, GpuTextureView view, int w, int h) {
+            super("marrow_ui_block_scene_shot", color.getFormat(), null);
+            this.width = w;
+            this.height = h;
+            this.colorTexture = color;
+            this.colorTextureView = view;
+        }
+
+        @Override
+        public void destroyBuffers() {
+            this.colorTexture = null;
+            this.colorTextureView = null;
+        }
+    }
+
+    private static void captureSceneScreenshot(
+        BlockScenePipState state, GpuTexture colorTex, GpuTextureView colorView, int pw, int ph
+    ) {
+        long token = state.screenshotToken();
+        if (token == 0L) return;
+        Minecraft mc = state.mc();
+        RetainedScene sc = state.scene();
+        Object activeScreen = mc != null && mc.gui != null ? mc.gui.screen() : null;
+        if (!MarrowScreen.isInstance(activeScreen)) {
+            cancelPendingScreenshotToken(token);
+            return;
+        }
+        if (!claimPendingScreenshot(token, sc.slot, sc.sceneId, sc, activeScreen, pw, ph, System.nanoTime())) {
+            return;
+        }
+        if (mc.gameDirectory == null || colorTex == null || colorTex.isClosed()
+            || (colorTex.usage() & GpuTexture.USAGE_COPY_SRC) == 0) {
+            finishScreenshotInFlight(token);
+            return;
+        }
+        try {
+            Screenshot.grab(
+                mc.gameDirectory,
+                new BorrowedColorTarget(colorTex, colorView, pw, ph),
+                msg -> {
+                    finishScreenshotInFlight(token);
+                    mc.execute(() -> mc.showDebugChat(msg));
+                });
+        } catch (RuntimeException ex) {
+            finishScreenshotInFlight(token);
+            HostCoreRuntime runtime = state.runtime();
+            if (!warnedScreenshotFail && runtime != null) {
+                warnedScreenshotFail = true;
+                runtime.diagnostics().warn(
+                    "UI_BLOCK_SCENE_SCREENSHOT_FAIL",
+                    "Failed saving Ui.block_scene screenshot: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            }
+        }
     }
 
     // ---- In-GUI 3D PictureInPictureRenderer (called from Mc264WorldItemText.flushUiEntities) ----
@@ -3707,6 +3955,7 @@ final class Mc264BlockScene {
         float yawDeg, float pitchDeg, float panX, float panY, float zoom,
         boolean explicitCam, float fovDeg,
         int flags,
+        long screenshotToken,
         ScreenRectangle scissorArea,
         ScreenRectangle bounds
     ) implements PictureInPictureRenderState {
@@ -3729,12 +3978,14 @@ final class Mc264BlockScene {
             // Unused: prepare() draws the retained scene's cached GpuBuffers directly with perspective/ortho projection.
         }
 
-        private void ensureTargets(GpuDevice device, int pw, int ph) {
-            if (colorTex != null && (colorTex.getWidth(0) != pw || colorTex.getHeight(0) != ph)) {
+        private void ensureTargets(GpuDevice device, int pw, int ph, boolean needCopySrc) {
+            if (colorTex != null && (colorTex.getWidth(0) != pw || colorTex.getHeight(0) != ph
+                || (needCopySrc && (colorTex.usage() & GpuTexture.USAGE_COPY_SRC) == 0))) {
                 releaseTargets();
             }
             if (colorTex == null) {
-                int colorUsage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT;
+                int colorUsage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT
+                    | (needCopySrc ? GpuTexture.USAGE_COPY_SRC : 0);
                 int depthUsage = GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_RENDER_ATTACHMENT;
                 colorTex = device.createTexture(() -> "marrow_ui_block_scene_color", colorUsage, GpuFormat.RGBA8_UNORM, pw, ph, 1, 1);
                 colorView = device.createTextureView(colorTex);
@@ -3752,21 +4003,28 @@ final class Mc264BlockScene {
 
         @Override
         public void prepare(BlockScenePipState state, GuiRenderState guiState, FeatureRenderDispatcher frd, int guiScale) {
+            long shotToken = state.screenshotToken();
+            boolean wantShot = shotToken != 0L;
             int pw = (state.x1() - state.x0()) * Math.max(1, guiScale);
             int ph = (state.y1() - state.y0()) * Math.max(1, guiScale);
-            if (pw <= 0 || ph <= 0) return;
+            if (pw <= 0 || ph <= 0) { cancelPendingScreenshotToken(shotToken); return; }
             RetainedScene sc = state.scene();
             int maxIc = sc.maxIndexCount();
-            if (maxIc <= 0) return;
+            if (maxIc <= 0) { cancelPendingScreenshotToken(shotToken); return; }
             Minecraft mc = state.mc();
             GpuDevice device = RenderSystem.tryGetDevice();
-            if (device == null || mc == null || mc.gameRenderer == null) return;
+            if (device == null || mc == null || mc.gameRenderer == null) { cancelPendingScreenshotToken(shotToken); return; }
             GpuTextureView atlasView = blockAtlasView(mc);
             GpuTextureView lightView = mc.gameRenderer.lightmap();
             if (lightView == null) lightView = mc.gameRenderer.levelLightmap();
-            if (atlasView == null || lightView == null) return;
+            if (atlasView == null || lightView == null) { cancelPendingScreenshotToken(shotToken); return; }
+            if (wantShot && (pw > ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_MAX_PX
+                || ph > ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_MAX_PX)) {
+                cancelPendingScreenshotToken(shotToken);
+                wantShot = false;
+            }
 
-            ensureTargets(device, pw, ph);
+            ensureTargets(device, pw, ph, wantShot);
             CommandEncoder encoder = device.createCommandEncoder();
             encoder.clearColorAndDepthTextures(colorTex, GuiRenderer.CLEAR_COLOR, depthTex, 0.0d);
 
@@ -3811,6 +4069,7 @@ final class Mc264BlockScene {
             GpuSampler atlasSamp = blockAtlasSampler();
             GpuSampler lightSamp = lightmapSampler();
 
+            boolean drewAny = false;
             try (RenderPass pass = encoder.createRenderPass(
                 () -> "marrow_ui_block_scene",
                 RenderPassLayouts.COLOR_DEPTH,
@@ -3821,8 +4080,15 @@ final class Mc264BlockScene {
                     int ic = sc.indexCounts[li];
                     if (vbo == null || ic <= 0) continue;
                     int dm = li == LAYER_TRANSLUCENT ? DEPTH_NO_WRITE : DEPTH_DEFAULT;
-                    drawVbo(pass, li, dm, gray, transform, vbo, ic, indexBuf, seq,
+                    drewAny |= drawVbo(pass, li, dm, gray, transform, vbo, ic, indexBuf, seq,
                         atlasView, atlasSamp, lightView, lightSamp, state.runtime());
+                }
+            }
+            if (wantShot) {
+                if (drewAny) {
+                    captureSceneScreenshot(state, colorTex, colorView, pw, ph);
+                } else {
+                    cancelPendingScreenshotToken(shotToken);
                 }
             }
 
@@ -3858,7 +4124,10 @@ final class Mc264BlockScene {
             UI_SCENES.clear();
         }
         GpuDevice device = RenderSystem.tryGetDevice();
-        if (device == null) return;
+        if (device == null) {
+            for (int i = 0; i < list.size(); i++) cancelPendingScreenshotToken(list.get(i).screenshotToken());
+            return;
+        }
         int ax = mc.player != null ? mc.player.getBlockX() : 0;
         int ay = mc.player != null ? mc.player.getBlockY() : 64;
         int az = mc.player != null ? mc.player.getBlockZ() : 0;
@@ -3870,25 +4139,27 @@ final class Mc264BlockScene {
             int y1 = Math.round(cmd.ry() + cmd.rh());
             int bw = x1 - x0;
             int bh = y1 - y0;
+            long shotToken = cmd.screenshotToken();
             if (bw <= 0 || bh <= 0
                 || bw > ClientVfxCodec.UI_BLOCK_SCENE_MAX_DIM
                 || bh > ClientVfxCodec.UI_BLOCK_SCENE_MAX_DIM) {
+                cancelPendingScreenshotToken(shotToken);
                 continue;
             }
             int sx0 = Math.max(x0, (int) Math.floor(cmd.cx()));
             int sy0 = Math.max(y0, (int) Math.floor(cmd.cy()));
             int sx1 = Math.min(x1, (int) Math.ceil(cmd.cx() + cmd.cw()));
             int sy1 = Math.min(y1, (int) Math.ceil(cmd.cy() + cmd.ch()));
-            if (sx1 <= sx0 || sy1 <= sy0) continue;
+            if (sx1 <= sx0 || sy1 <= sy0) { cancelPendingScreenshotToken(shotToken); continue; }
 
             RetainedScene sc;
             synchronized (LOCK) {
                 sc = SCENES.get(sceneKey(cmd.slot(), cmd.sceneId()));
             }
-            if (sc == null) continue;
+            if (sc == null) { cancelPendingScreenshotToken(shotToken); continue; }
             try {
                 ensureBaked(wit, mc, device, sc, ax, ay, az);
-                if (sc.maxIndexCount() <= 0) continue;
+                if (sc.maxIndexCount() <= 0) { cancelPendingScreenshotToken(shotToken); continue; }
                 ScreenRectangle scissor = new ScreenRectangle(sx0, sy0, sx1 - sx0, sy1 - sy0);
                 ScreenRectangle bounds = PictureInPictureRenderState.getBounds(x0, y0, x1, y1, scissor);
                 guiState.reset();
@@ -3896,9 +4167,10 @@ final class Mc264BlockScene {
                     sc, mc, runtime, x0, y0, x1, y1,
                     cmd.yawDeg(), cmd.pitchDeg(), cmd.panX(), cmd.panY(), cmd.zoom(),
                     cmd.explicitCam(), cmd.fovDeg(),
-                    cmd.flags(), scissor, bounds));
+                    cmd.flags(), shotToken, scissor, bounds));
                 gr.render();
             } catch (RuntimeException ex) {
+                cancelPendingScreenshotToken(shotToken);
                 guiState.reset();
                 if (!warnedUiFail && runtime != null) {
                     warnedUiFail = true;

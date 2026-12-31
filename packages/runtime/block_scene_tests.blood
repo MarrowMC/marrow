@@ -19,3 +19,123 @@ test "block_scene_bridge_caps_dispatch_and_slot_cleanup" {
     assert (b.client_vfx.pending_clear_filters[1u64] & (1u64 << 3u64)) != 0u64
     assert b.sim.block_scene.total_blocks == 0u64
 }
+
+test "issue_4124_ui_scene_save_screenshot_runtime_gates" {
+    provide { sys.SysC, RtC } {
+        let p_in: u64 = RtC.mrt_alloc_zero(128u64)
+        let p_out: u64 = RtC.mrt_alloc_zero(16u64)
+        assert p_in != 0u64 && p_out != 0u64
+        defer RtC.mrt_free(p_in)
+        defer RtC.mrt_free(p_out)
+
+        let b0: HostBridge = HostBridge.new()
+        b0.sim.host_caps_mask = abi_vtable.SVC_BIT_UI
+        b0.mods.push(cst_make_mod_meta(1u32, "room_local"))
+        b0.mods.push(cst_make_mod_meta(2u32, "room_other"))
+        b0.mods.push(cst_make_mod_meta(4u32, "room_remote"))
+        let dm: ModMeta = cst_make_mod_meta(3u32, "room_off")
+        dm.enabled = false
+        b0.mods.push(move dm)
+        b0.mod_cfg.remote_session = true
+        let _ins: bool = b0.mod_cfg.server_mod_ids.insert("room_remote")
+        assert marrow.sim_block_scene_upsert_count_locked(mut b0.sim.block_scene, 1u32, 7u32, 1u64, 0u32)
+        assert marrow.sim_block_scene_upsert_count_locked(mut b0.sim.block_scene, 2u32, 7u32, 1u64, 0u32)
+        assert marrow.sim_block_scene_upsert_count_locked(mut b0.sim.block_scene, 3u32, 7u32, 1u64, 0u32)
+        assert marrow.sim_block_scene_upsert_count_locked(mut b0.sim.block_scene, 4u32, 7u32, 1u64, 0u32)
+        b0.marrow_screen_open = true
+        b0.active_screen_id = 10u32
+        b0.screen_meta.active_screen_owner = 1u32
+        let bh: u64 = rt_slot_new<HostBridge>(move b0)
+        defer { let _ = rt_slot_try_drop<HostBridge>(bh) }
+
+        let u0: ui.UiContext = ui.UiContext.new()
+        mrhi_t_populate_all_ui_layers(mut u0)
+        let uh: u64 = rt_slot_new<ui.UiContext>(move u0)
+        defer { let _ = rt_slot_try_drop<ui.UiContext>(uh) }
+
+        let r: marrow.Rect = marrow.rect(10.0f32, 10.0f32, 64.0f32, 64.0f32)
+        let want: u32 = marrow.UI_SCENE_GRAYSCALE | marrow.UI_SCENE_SAVE_SCREENSHOT
+        let creq: [u8; 48] = [0u8; 48]
+        marrow.encode_ui_block_scene_camera_req(mut creq, 7u32, r, 0.0f32, 1.0f32, 2.0f32, 0.0f32, 0.0f32, 70.0f32, want)
+        sys.SysC.msys_mem_write(p_in, creq)
+        let r1: [u8; 1] = [0u8; 1]
+        let fl: u32 = BMOD_SLOT_FLAG_ACTIVE
+
+        // 1. Local owner of active screen keeps UI_SCENE_SAVE_SCREENSHOT.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, fl, 0u64, 1u32, marrow.OP_UI_BLOCK_SCENE_CAMERA, p_in, 48u32, p_out, 1u32, uh, bh) == 1i32
+        sys.SysC.msys_mem_copy(p_out, mut r1)
+        assert r1[0u64] == 1u8
+
+        // 2. Different local mod (does not own active screen) has flag stripped, draw still succeeds.
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, fl, 0u64, 2u32, marrow.OP_UI_BLOCK_SCENE_CAMERA, p_in, 48u32, p_out, 1u32, uh, bh) == 1i32
+
+        // 3. Disabled mod and server-pushed packsync mod (even if owning the active screen) have flag stripped.
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            b.screen_meta.active_screen_owner = 3u32
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, fl, 0u64, 3u32, marrow.OP_UI_BLOCK_SCENE_CAMERA, p_in, 48u32, p_out, 1u32, uh, bh) == 1i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            b.screen_meta.active_screen_owner = 4u32
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, fl, 0u64, 4u32, marrow.OP_UI_BLOCK_SCENE_CAMERA, p_in, 48u32, p_out, 1u32, uh, bh) == 1i32
+
+        // 4. Suspended screen and closed screen strip the flag.
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            b.screen_meta.active_screen_owner = 1u32
+            b.screen_meta.suspended_for_vanilla_child = true
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, fl, 0u64, 1u32, marrow.OP_UI_BLOCK_SCENE_CAMERA, p_in, 48u32, p_out, 1u32, uh, bh) == 1i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            b.screen_meta.suspended_for_vanilla_child = false
+            b.marrow_screen_open = false
+            b.active_screen_id = 0u32
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, fl, 0u64, 1u32, marrow.OP_UI_BLOCK_SCENE_CAMERA, p_in, 48u32, p_out, 1u32, uh, bh) == 1i32
+
+        // 5. Orbit Ui.block_scene applies the same gate (local owner keeps, remote stripped).
+        let oreq: [u8; 44] = [0u8; 44]
+        marrow.encode_ui_block_scene_req(mut oreq, 7u32, r, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, want)
+        sys.SysC.msys_mem_write(p_in, oreq)
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            b.marrow_screen_open = true
+            b.active_screen_id = 10u32
+            b.screen_meta.active_screen_owner = 1u32
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, fl, 0u64, 1u32, marrow.OP_UI_BLOCK_SCENE, p_in, 44u32, p_out, 1u32, uh, bh) == 1i32
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            b.screen_meta.active_screen_owner = 4u32
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, fl, 0u64, 4u32, marrow.OP_UI_BLOCK_SCENE, p_in, 44u32, p_out, 1u32, uh, bh) == 1i32
+
+        // 6. Server hook is denied outright.
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b.sim.block_scene.ui_camera_draws.len() == 6u64
+            assert b.sim.block_scene.ui_camera_draws[0u64].flags == want
+            assert b.sim.block_scene.ui_camera_draws[1u64].flags == marrow.UI_SCENE_GRAYSCALE
+            assert b.sim.block_scene.ui_camera_draws[2u64].flags == marrow.UI_SCENE_GRAYSCALE
+            assert b.sim.block_scene.ui_camera_draws[3u64].flags == marrow.UI_SCENE_GRAYSCALE
+            assert b.sim.block_scene.ui_camera_draws[4u64].flags == marrow.UI_SCENE_GRAYSCALE
+            assert b.sim.block_scene.ui_camera_draws[5u64].flags == marrow.UI_SCENE_GRAYSCALE
+            assert b.sim.block_scene.ui_draws.len() == 2u64
+            assert b.sim.block_scene.ui_draws[0u64].flags == want
+            assert b.sim.block_scene.ui_draws[1u64].flags == marrow.UI_SCENE_GRAYSCALE
+            b.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+        sys.SysC.msys_mem_write(p_in, creq)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, fl, 0u64, 1u32, marrow.OP_UI_BLOCK_SCENE_CAMERA, p_in, 48u32, p_out, 1u32, uh, bh) == abi_vtable.SVC_ERR_DENIED
+    }
+}

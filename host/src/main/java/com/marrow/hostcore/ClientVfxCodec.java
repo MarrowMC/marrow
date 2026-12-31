@@ -955,8 +955,16 @@ public final class ClientVfxCodec {
 
     public static final int UI_SCENE_ORTHO = 1 << 0;
     public static final int UI_SCENE_GRAYSCALE = 1 << 1;
-    public static final int UI_SCENE_FLAGS_MASK = UI_SCENE_ORTHO | UI_SCENE_GRAYSCALE;
-    public static final int UI_SCENE_CAMERA_FLAGS_MASK = UI_SCENE_GRAYSCALE;
+    /** Save the isolated rendered GUI block scene color target via vanilla {@code Screenshot.grab}. */
+    public static final int UI_SCENE_SAVE_SCREENSHOT = 1 << 2;
+    public static final int UI_SCENE_FLAGS_MASK = UI_SCENE_ORTHO | UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT;
+    public static final int UI_SCENE_CAMERA_FLAGS_MASK = UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT;
+    /** Maximum framebuffer width or height (in pixels) accepted for {@link #UI_SCENE_SAVE_SCREENSHOT}. */
+    public static final int UI_BLOCK_SCENE_SCREENSHOT_MAX_PX = 2048;
+    /** Minimum cooldown (1 second) between accepted {@link #UI_SCENE_SAVE_SCREENSHOT} requests. */
+    public static final long UI_BLOCK_SCENE_SCREENSHOT_COOLDOWN_NS = 1_000_000_000L;
+    /** Maximum age (1 second) of a user mouse/key press authorizing {@link #UI_SCENE_SAVE_SCREENSHOT}. */
+    public static final long UI_BLOCK_SCENE_SCREENSHOT_GESTURE_WINDOW_NS = 1_000_000_000L;
 
     /** Returns {@code true} when {@code flags} is a valid {@code WORLD_BLOCK_*} combination. */
     public static boolean isValidWorldBlockFlags(int flags) {

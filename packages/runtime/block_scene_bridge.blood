@@ -419,6 +419,22 @@ pub fn rt_dispatch_gpu_block_scene_raw(
     abi_vtable.SVC_ERR_UNKNOWN_OP
 }
 
+/// Strips `UI_SCENE_SAVE_SCREENSHOT` unless called live by an enabled, locally installed mod that
+/// owns the active non-suspended `MarrowScreen`. The preview itself still draws normally.
+priv fn bs_filter_ui_scene_flags(b: HostBridge, mod_slot: u32, flags: u32) -> u32 {
+    if (flags & marrow.UI_SCENE_SAVE_SCREENSHOT) == 0u32 {
+        return flags
+    }
+    if b.sim_cmd_mode == SIM_CMD_LIVE
+        && rt_client_session_slot_allowed(b, mod_slot)
+        && rt_caller_owns_active_screen(b, mod_slot)
+    {
+        flags
+    } else {
+        flags & (~marrow.UI_SCENE_SAVE_SCREENSHOT)
+    }
+}
+
 /// Dispatcher for `OP_UI_BLOCK_SCENE` (captures active `UiContext` clip rect, mirroring `OP_UI_ENTITY`).
 pub fn rt_svc_dispatch_ui_block_scene(
     bh: u64,
@@ -467,12 +483,13 @@ pub fn rt_svc_dispatch_ui_block_scene(
     if !(x1 > x0 && y1 > y0) {
         return bs_reply_bool(out_ptr, out_cap, true)
     }
+    let eff_flags: u32 = bs_filter_ui_scene_flags(b_sl[0u64], mod_slot, flags)
     if b_sl[0u64].host_sync_call_fn == 0u64 {
         if rt_bridge_uses_live_world(b_sl[0u64]) {
             return bs_reply_bool(out_ptr, out_cap, false)
         }
         let ok: bool = marrow.sim_ui_block_scene_locked(
-            mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, r, yaw_deg, pitch_deg, pan_x, pan_y, zoom, flags)
+            mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, r, yaw_deg, pitch_deg, pan_x, pan_y, zoom, eff_flags)
         if ok {
             rt_mrhi_mark_ui_preview(mut b_sl[0u64], cur_layer)
         }
@@ -482,6 +499,7 @@ pub fn rt_svc_dispatch_ui_block_scene(
     wire.put_u32_le(mut req, 0u64, mod_slot)
     let i: u64 = 0u64
     while i < 44u64 { req[4u64 + i] = in_bytes[i]; i += 1u64 }
+    wire.put_u32_le(mut req, 8u64, eff_flags)
     wire.put_u32_le(mut req, 48u64, x0.to_bits())
     wire.put_u32_le(mut req, 52u64, y0.to_bits())
     wire.put_u32_le(mut req, 56u64, (x1 - x0).to_bits())
@@ -544,12 +562,13 @@ pub fn rt_svc_dispatch_ui_block_scene_camera(
     if !(x1 > x0 && y1 > y0) {
         return bs_reply_bool(out_ptr, out_cap, true)
     }
+    let eff_flags: u32 = bs_filter_ui_scene_flags(b_sl[0u64], mod_slot, flags)
     if b_sl[0u64].host_sync_call_fn == 0u64 {
         if rt_bridge_uses_live_world(b_sl[0u64]) {
             return bs_reply_bool(out_ptr, out_cap, false)
         }
         let ok: bool = marrow.sim_ui_block_scene_camera_locked(
-            mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, r, eye_x, eye_y, eye_z, yaw_deg, pitch_deg, fov_deg, flags)
+            mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, r, eye_x, eye_y, eye_z, yaw_deg, pitch_deg, fov_deg, eff_flags)
         if ok {
             rt_mrhi_mark_ui_preview(mut b_sl[0u64], cur_layer)
         }
@@ -559,6 +578,7 @@ pub fn rt_svc_dispatch_ui_block_scene_camera(
     wire.put_u32_le(mut req, 0u64, mod_slot)
     let i: u64 = 0u64
     while i < 48u64 { req[4u64 + i] = in_bytes[i]; i += 1u64 }
+    wire.put_u32_le(mut req, 8u64, eff_flags)
     wire.put_u32_le(mut req, 52u64, x0.to_bits())
     wire.put_u32_le(mut req, 56u64, y0.to_bits())
     wire.put_u32_le(mut req, 60u64, (x1 - x0).to_bits())

@@ -265,6 +265,7 @@ public final class Mc264ScreenHooks {
     public static Screen onGuiSetScreen(Gui gui, Screen newScreen) {
         if (gui != null && gui.screen() != newScreen) {
             Mc264ScreenOffset.onScreenChanged(newScreen);
+            Mc264BlockScene.onScreenChanged(newScreen);
         }
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         if (ad == null || gui == null || inSetScreenHook || ad.isClosingMarrowScreen() || openingVanillaChild) {
@@ -317,6 +318,7 @@ public final class Mc264ScreenHooks {
                 boolean menuBg = (res.replaceFlags() & ScreenMetaCodec.REPLACE_MENU_BG) != 0;
                 MarrowScreen replacement = new MarrowScreen(ad, retParent ? parent : null, pauses, menuBg);
                 Mc264ScreenOffset.onScreenChanged(replacement);
+                Mc264BlockScene.onScreenChanged(replacement);
                 ad.onMarrowScreenReplacedSync(mc);
                 return replacement;
             }
