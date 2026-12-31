@@ -1054,6 +1054,13 @@ public final class Mc264PillarNPr1Test {
             "Mc264EmiMenu.buildClientVcat calls finishCreativeTabRebuild (#1153)");
         check(emiInv.contains("com/marrow/mc264/Mc264EmiMenu.searchTreesOf"),
             "Mc264EmiMenu.buildClientVcat passes searchTreesOf (#1153)");
+        check(emiInv.contains("net/minecraft/world/item/CreativeModeTab.buildContents"),
+            "i4138: buildClientVcat populates only op_blocks temporarily when !hasOp");
+        check(pubInv.contains("com/marrow/mc264/Mc264Adapter.isIntegratedServerVcatCurrent"),
+            "i4138: publishVanillaCatalogAndRecipesIfNeeded skips redundant integrated-server VCAT rebuild");
+        Set<String> loadInv = methodInvokes("com/marrow/mc264/Mc264Adapter.class", "onServerLoadLevel");
+        check(loadInv.contains("com/marrow/mc264/Mc264Adapter.publishVanillaCatalogAndRecipesIfNeeded"),
+            "i4138: onServerLoadLevel warms VCAT/MRC2 before first join tick");
 
         Set<String> snapInv = methodInvokes("com/marrow/mc264/Mc264EmiMenu.class", "getOrBuildTabSnapshot");
         check(snapInv.contains("com/marrow/mc264/Mc264EmiMenu.finishCreativeTabRebuild"),
@@ -2658,6 +2665,23 @@ public final class Mc264PillarNPr1Test {
                     "i1153: #logs tag search returns oak_log and birch_log");
                 check(!containsItem(logHits, Items.STONE), "i1153: #logs tag search excludes stone");
                 check(!trees.lastTagItems.isEmpty(), "i1153: tag tree received non-empty searchTab snapshot");
+
+                // 2b. #4138: requestedOp=false with already-warm hasPermissions=false stays warm (no flip),
+                //     and syncs a fresh SessionSearchTrees without leaking command_block.
+                CountingSearchTrees freshTrees = new CountingSearchTrees();
+                boolean warmRebuilt = CreativeModeTabs.tryRebuildTabContents(FeatureFlags.DEFAULT_FLAGS, false, tabLookup);
+                check(!warmRebuilt, "i4138: warm hasPermissions=false is a no-op");
+                Mc264EmiMenu.finishCreativeTabRebuild(
+                    freshTrees, FeatureFlags.DEFAULT_FLAGS, false, false, tabLookup, warmRebuilt, false, ep);
+                checkEq(1, freshTrees.tooltipUpdates, "i4138: requestedOp=false syncs fresh tooltip tree");
+                checkEq(1, freshTrees.tagUpdates, "i4138: requestedOp=false syncs fresh tag tree");
+                check(!containsItem(freshTrees.creativeNameSearch().search("command"), Items.COMMAND_BLOCK),
+                    "i4138: requestedOp=false excludes command_block");
+                // Restore lastSyncedSearch to `trees` for step 3's dedup assertion.
+                Mc264EmiMenu.finishCreativeTabRebuild(
+                    trees, FeatureFlags.DEFAULT_FLAGS, false, false, tabLookup, false, false, ep);
+                trees.tooltipUpdates = 1;
+                trees.tagUpdates = 1;
 
                 // 3. Repeated rebuild with unchanged key deduplicates async search-tree rebuilds.
                 rebuilt = CreativeModeTabs.tryRebuildTabContents(FeatureFlags.DEFAULT_FLAGS, true, tabLookup);

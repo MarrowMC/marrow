@@ -537,6 +537,53 @@ public final class ChunkIngestQueueTest {
         testBatchedPendingCountOnPartialOverflow(ring);
         testDuplicateAndCrossDimAnchors(ring);
         testNoProgressAnchorReuseAndInvalidation(ring);
+        testDrainFlaggedTimeBudgetAndWrapSafety(ring);
         System.out.println("ChunkIngestQueueTest: OK");
+    }
+
+    private static void testDrainFlaggedTimeBudgetAndWrapSafety(OffHeapRegion ring) {
+        // Wrap-safe comparison across Long.MAX_VALUE -> Long.MIN_VALUE boundary.
+        long nearMax = Long.MAX_VALUE - 1_000_000L;
+        check(!ChunkIngestQueue.isDrainBudgetExceeded(nearMax, nearMax + 2_999_999L, 3_000_000L),
+            "4138: wrap-safe under budget");
+        check(ChunkIngestQueue.isDrainBudgetExceeded(nearMax, nearMax + 3_000_000L, 3_000_000L),
+            "4138: wrap-safe at budget");
+        check(!ChunkIngestQueue.isDrainBudgetExceeded(nearMax, nearMax + 10_000_000L, ChunkIngestQueue.NO_DRAIN_BUDGET_NANOS),
+            "4138: NO_DRAIN_BUDGET_NANOS never expires");
+
+        // Zero budget still makes forward progress of exactly 1 section per drain (never starves).
+        ChunkIngestQueue q = new ChunkIngestQueue(512, 64, 512);
+        q.enqueueColumnLoad(0, 1, 1, 0, 5); // 6 sections
+        long[] clock = { nearMax };
+        ChunkIngestQueue.FlaggedSectionWriter writer = (r, d, sx, sy, sz, gen, pe, extra) -> {
+            clock[0] += 2_000_000L; // 2 ms per section
+            return ChunkIngestQueue.WriteOutcome.WRITTEN;
+        };
+        int w0 = q.drainFlagged(ring, 16, 64, java.util.List.of(), null, 0L, () -> clock[0], writer);
+        check(w0 == 1 && q.pendingSectionCount() == 5, "4138: zero budget writes 1 section, got " + w0);
+
+        // 3 ms budget with 2 ms/section writes 2 sections (0ms -> write #1 -> 2ms < 3ms -> write #2 -> 4ms >= 3ms -> stop).
+        clock[0] = nearMax;
+        int w1 = q.drainFlagged(ring, 16, 64, java.util.List.of(), null, 3_000_000L, () -> clock[0], writer);
+        check(w1 == 2 && q.pendingSectionCount() == 3, "4138: 3ms budget writes 2 sections across wrap, got " + w1);
+
+        // Priority (block-edit) sections drain ahead of bulk loads even when budgeted, and unloads drain first.
+        q.enqueueColumnLoad(0, 2, 2, 0, 0);
+        q.enqueueColumnUnload(0, 2, 2);
+        java.util.ArrayList<Boolean> edits = new java.util.ArrayList<>();
+        check(q.enqueueSection(0, 1, 0, 1, true, ChunkIngestQueue.REASON_BLOCKS), "4138: enqueue priority");
+        clock[0] = 100L;
+        int w2 = q.drainFlagged(ring, 16, 64, java.util.List.of(), null, 1_000_000L, () -> clock[0],
+            (r, d, sx, sy, sz, gen, pe, extra) -> {
+                edits.add(pe);
+                clock[0] += 5_000_000L;
+                return ChunkIngestQueue.WriteOutcome.WRITTEN;
+            });
+        check(w2 >= 1 && edits.size() == 1 && edits.get(0), "4138: priority section drained first under budget");
+        check(q.pendingUnloadCount() == 0, "4138: pending unloads drained before budgeted section stop");
+
+        // Unbounded drain finishes all remaining sections cleanly (nothing dropped).
+        int w3 = q.drainFlagged(ring, 16, 64, java.util.List.of(), null, uniformWriter());
+        check(w3 == 3 && q.pendingSectionCount() == 0, "4138: remaining 3 sections preserved, got " + w3);
     }
 }

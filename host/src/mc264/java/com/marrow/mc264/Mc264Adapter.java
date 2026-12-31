@@ -13723,6 +13723,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.publishDynamicRegistryIdsIfNeeded(srv.registryAccess(), true);
             ad.publishVanillaTagsIfNeeded(srv);
             ad.publishWorldSeedIfNeeded(srv.overworld());
+            // Warm VCAT and MRC2 during world load so the first join tick hits the latched
+            // RecipeManager and mods calling Data.* on PlayerJoin never observe an empty catalog.
+            ad.publishVanillaCatalogAndRecipesIfNeeded(srv);
             ad.flushPendingChunkGen(srv, ad.pendingSpawnChunkGen, false);
         } else {
             ad.pendingSpawnChunkGen.clear();
@@ -15627,6 +15630,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ChunkIngestQueue.DEFAULT_MAX_SECTIONS_PER_DRAIN,
             anchors,
             forced,
+            ChunkIngestQueue.DEFAULT_SERVER_DRAIN_BUDGET_NANOS,
             (r, dim, sx, sy, sz, gen, playerEdit, extraFlags) -> {
                 ServerLevel level = levelForDim(dim);
                 if (level == null) {
@@ -16735,6 +16739,21 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
 
     /**
+     * Returns {@code true} when the Render thread has already published a {@code VCAT} snapshot at
+     * or past the current {@link Mc264VanillaCatalog#currentCreativeTabSnapshot()} sequence in
+     * {@code expectedResetEpoch}, so an integrated Server thread can skip rebuilding the same bytes.
+     */
+    boolean isIntegratedServerVcatCurrent(long expectedResetEpoch) {
+        long curSeq = Mc264VanillaCatalog.currentCreativeTabSnapshot().seq();
+        synchronized (vcatPublishGate) {
+            return expectedResetEpoch == vcatResetEpoch
+                && clientVcatPublished
+                && publishedVcatTabSeq >= 0L
+                && publishedVcatTabSeq >= curSeq;
+        }
+    }
+
+    /**
      * Publishes a {@code Render thread}-built {@code VCAT} snapshot if no reset occurred while
      * encoding it, advancing the monotonic tab-snapshot watermark so an in-flight integrated
      * {@code Server thread} build cannot overwrite it with an older (tabless) snapshot.
@@ -16836,8 +16855,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (rm == null || srv.overworld() == null) {
             return;
         }
-        boolean needVcat = runtime.shouldPublishVanillaCatalog() && rm != lastServerVcatManager;
-        boolean needRecipes = rm != lastRecipesManager;
+        boolean wantCatalog = runtime.shouldPublishVanillaCatalog();
+        boolean needVcat = wantCatalog && rm != lastServerVcatManager;
+        boolean needRecipes = wantCatalog && rm != lastRecipesManager;
         if (!needVcat && !needRecipes) {
             return;
         }
@@ -16849,12 +16869,16 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             // integrated servers read the immutable snapshot published by Render thread.
             boolean dedicated = runtime.isDedicatedServer() && srv.isDedicatedServer() && srv.isSameThread();
             long resetEpoch = vcatResetEpoch;
-            Mc264VanillaCatalog.VcatBuild built = Mc264VanillaCatalog.buildServerVcat(dedicated);
-            if (built == null || !publishServerVcat(built, resetEpoch)) {
-                return;
+            if (!dedicated && isIntegratedServerVcatCurrent(resetEpoch)) {
+                lastServerVcatManager = rm;
+            } else {
+                Mc264VanillaCatalog.VcatBuild built = Mc264VanillaCatalog.buildServerVcat(dedicated);
+                if (built == null || !publishServerVcat(built, resetEpoch)) {
+                    return;
+                }
+                lastServerVcatManager = rm;
+                vcatBytes = built.bytes().length;
             }
-            lastServerVcatManager = rm;
-            vcatBytes = built.bytes().length;
         }
         if (needRecipes) {
             publishVanillaRecipesForManager(
