@@ -956,6 +956,7 @@ pub fn rt_sync_live_world_from_frame(
     if frame_addr != 0u64 {
         core.frame_addr = frame_addr
         sys.SysC.msys_mem_copy(frame_addr, mut core.frame.bytes)
+        core.frame_copy_seq = std.u64.wrapping_add(core.frame_copy_seq, 1u64)
     }
     rt_sync_live_world_from_cached_frame(mut core, mut b, frame_addr)
 }

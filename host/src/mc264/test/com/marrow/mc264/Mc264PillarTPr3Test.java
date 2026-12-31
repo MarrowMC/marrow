@@ -1164,7 +1164,7 @@ public final class Mc264PillarTPr3Test {
                         java.util.List<CapturedSleep> events = new java.util.ArrayList<>();
                         be.onDispatch = hb -> {
                             if (hb == word) {
-                                var f = rt.hostFrame();
+                                var f = be.currentFrame();
                                 long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
                                 checkEq(HostCoreRuntime.PLAYER_SLEEP_MAGIC, f.getInt(base), "i1348/bs: magic");
                                 checkEq(1, f.getShort(base + 4L) & 0xFFFF, "i1348/bs: ver");
@@ -1226,7 +1226,7 @@ public final class Mc264PillarTPr3Test {
                         boolean[] cancelNext = { false };
                         be.onDispatch = hb -> {
                             if (hb == ftWord) {
-                                var f = rt.hostFrame();
+                                var f = be.currentFrame();
                                 long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
                                 checkEq(HostCoreRuntime.FARMLAND_TRAMPLE_MAGIC, f.getInt(base), "i1379/bs: magic");
                                 checkEq(1, f.getShort(base + 4L) & 0xFFFF, "i1379/bs: ver");
@@ -1310,7 +1310,7 @@ public final class Mc264PillarTPr3Test {
                                     return cancelPreBreak[0] ? com.marrow.hostcore.HostAbi.OUT_CANCEL_EVENT : 0;
                                 }
                                 if (hb == bbcWord) {
-                                    var f = rt.hostFrame();
+                                    var f = be.currentFrame();
                                     long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
                                     breaks.add(new CapturedBreak(
                                         f.getInt(base + 8L), f.getInt(base + 12L), f.getInt(base + 16L),
@@ -1418,7 +1418,7 @@ public final class Mc264PillarTPr3Test {
                             java.util.List<CapturedLoss> losses = new java.util.ArrayList<>();
                             be.onDispatch = hb -> {
                                 if (hb == ilWord) {
-                                    var f = rt.hostFrame();
+                                    var f = be.currentFrame();
                                     long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
                                     losses.add(new CapturedLoss(
                                         f.getByte(base + 6L) & 0xFF, f.getInt(base + 8L), f.getInt(base + 12L),
@@ -1990,7 +1990,7 @@ public final class Mc264PillarTPr3Test {
                         be.onDispatch = hb -> {
                             if (hb == mrWord) {
                                 mrCalls[0]++;
-                                var f = rt.hostFrame();
+                                var f = be.currentFrame();
                                 long base = com.marrow.hostcore.HostAbi.HF_COMBAT_LOOT_MAILBOX;
                                 checkEq(Mc264Adapter.liveEntityId(91), f.getLong(base + 16L), "i1447/bs: monster id");
                                 checkEq(53, f.getInt(base + 8L), "i1447/bs: player id");
@@ -2038,13 +2038,27 @@ public final class Mc264PillarTPr3Test {
         @Override public long hostCapBit() { return delegate.hostCapBit(); }
         @Override public boolean bind(String absDllPath) { return true; }
         @Override public boolean isBound() { return true; }
+        private final java.util.concurrent.ConcurrentHashMap<Long, com.marrow.hostcore.OffHeapRegion> regions =
+            new java.util.concurrent.ConcurrentHashMap<>();
+        private final ThreadLocal<com.marrow.hostcore.OffHeapRegion> activeFrame = new ThreadLocal<>();
+        com.marrow.hostcore.OffHeapRegion currentFrame() { return activeFrame.get(); }
         @Override public com.marrow.hostcore.OffHeapRegion allocAligned(long bytes, long align) {
-            return delegate.allocAligned(bytes, align);
+            var r = delegate.allocAligned(bytes, align);
+            if (r != null && r.address() != 0L) regions.put(r.address(), r);
+            return r;
         }
         @Override public int abiVersion() { return com.marrow.hostcore.HostAbi.ABI_VERSION; }
         @Override public int init(long frameAddr, long glLoaderAddr) { return 0; }
         @Override public void shutdown() {}
-        @Override public int dispatch(long frameAddr, long hookBit) { return onDispatch.applyAsInt(hookBit); }
+        @Override public int dispatch(long frameAddr, long hookBit) {
+            var prev = activeFrame.get();
+            activeFrame.set(regions.get(frameAddr));
+            try {
+                return onDispatch.applyAsInt(hookBit);
+            } finally {
+                if (prev != null) activeFrame.set(prev); else activeFrame.remove();
+            }
+        }
         @Override public int pollControl(long frameAddr) { return 0; }
         @Override public void onResize(long frameAddr, int width, int height) {}
         @Override public long mmapClot(long slot, String clotPath) { return 0L; }

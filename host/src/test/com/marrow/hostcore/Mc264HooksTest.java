@@ -5340,7 +5340,7 @@ public final class Mc264HooksTest {
         // 1. Scan real 26.4.1 HOOK_* dispatch sites (Java + native runtime).
         Set<Integer> dispatchedHooks = new java.util.TreeSet<>();
         java.util.regex.Pattern javaDispatch = java.util.regex.Pattern.compile(
-            "\\b(?:dispatchIfActive|dispatchClientHookWithDimension|dispatchServerEvent|dispatchChunkStage)\\s*\\(\\s*HostAbi\\.(HOOK_[A-Z0-9_]+)\\s*[,)]"
+            "\\b(?:dispatchIfActive|dispatchIfActiveWithFrame|dispatchClientHookWithDimension|dispatchServerEvent|dispatchChunkStage)\\s*\\(\\s*HostAbi\\.(HOOK_[A-Z0-9_]+)\\s*[,)]"
         );
         java.util.regex.Pattern mc264EvRef = java.util.regex.Pattern.compile(
             "\\bHostAbi\\.(EV_[A-Z0-9_]+)\\b"

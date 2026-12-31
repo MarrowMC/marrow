@@ -2381,7 +2381,8 @@ priv fn write_telemetry_fields(
     out_flags: u32,
     dispatch_ns: u64,
 ) needs { sys.SysC } {
-    write_telemetry_fields_ex(mut core, frame_addr, out_flags, dispatch_ns, true)
+    let clock_mode: u32 = wire.get_u32_le(core.frame.bytes, wire.HF_CLOCK_MODE)
+    write_telemetry_fields_ex(mut core, frame_addr, out_flags, dispatch_ns, true, clock_mode)
 }
 
 priv fn write_telemetry_fields_ex(
@@ -2390,6 +2391,7 @@ priv fn write_telemetry_fields_ex(
     out_flags: u32,
     dispatch_ns: u64,
     write_client_outputs: bool,
+    clock_mode: u32,
 ) needs { sys.SysC } {
     if write_client_outputs {
         write_fog_override(mut core, frame_addr)
@@ -2416,7 +2418,7 @@ priv fn write_telemetry_fields_ex(
     raw_write_u64(frame_addr + wire.HF_GPU_PASS_NS, gpu_pass_ns)
     raw_write_u32(frame_addr + wire.HF_CONTROL_PORT, core.agent.port)
     if write_client_outputs {
-        raw_write_u32(frame_addr + wire.HF_CLOCK_MODE, wire.get_u32_le(core.frame.bytes, wire.HF_CLOCK_MODE))
+        raw_write_u32(frame_addr + wire.HF_CLOCK_MODE, clock_mode)
         raw_write_u32(frame_addr + wire.HF_STEP_REMAINING, core.agent.step_budget)
     }
     raw_write_f32(frame_addr + wire.HF_FPS_EWMA, core.agent.fps_ewma)
@@ -7009,7 +7011,15 @@ priv fn flush_bridge_outputs(
                 if !rt_shader_host_active(core)
                     && (core.shader_host.drawer_open || core.shader_host.peek_vanilla)
                 {
-                    let _was_open: bool = rt_clear_bs_transient_ui(mut core, mut tb_sl38[0u64])
+                    let was_open: bool = rt_clear_bs_transient_ui(mut core, mut tb_sl38[0u64])
+                    if was_open {
+                        if frame_addr != 0u64 {
+                            raw_write_u32(frame_addr + wire.HF_DRAWER_OPEN, 0u32)
+                        }
+                        if core.frame_addr != 0u64 && core.frame_addr != frame_addr {
+                            raw_write_u32(core.frame_addr + wire.HF_DRAWER_OPEN, 0u32)
+                        }
+                    }
                     let next_mask: u64 = rt_compute_active_hooks_for_bridge(core, tb_sl38[0u64])
                     if next_mask != core.active_hooks_mask {
                         core.active_hooks_mask = next_mask
@@ -7046,9 +7056,9 @@ priv fn flush_bridge_outputs(
     core.agent.active_pack = gpu.bs_active_pack_effective(core.shader_host)
     if frame_addr != 0u64 {
         if dirty_hooks_changed {
-            write_active_mask(frame_addr, core.active_hooks_mask)
+            write_active_masks(frame_addr, core.active_hooks_mask, core.active_caps_mask)
             if core.frame_addr != 0u64 && core.frame_addr != frame_addr {
-                write_active_mask(core.frame_addr, core.active_hooks_mask)
+                write_active_masks(core.frame_addr, core.active_hooks_mask, core.active_caps_mask)
             }
         }
         if fov_dirty {
@@ -7262,6 +7272,9 @@ priv fn rt_refresh_active_hooks_mask(mut core: RuntimeCore, frame_addr: u64) nee
     write_ext_hooks_mask_raw(core.ext_hooks_mask_addr, compute_active_ext_hooks(core))
     rt_tw_sync_table(core)
     write_active_mask(frame_addr, core.active_hooks_mask)
+    if core.frame_addr != 0u64 && core.frame_addr != frame_addr {
+        write_active_mask(core.frame_addr, core.active_hooks_mask)
+    }
 }
 
 priv fn rt_is_valid_zip_pack_cfg(raw: str) -> bool {
@@ -8047,6 +8060,7 @@ priv struct RtDynCursor {
     pub sub_start: u64
     pub an: u64
     pub sub_gen: u64
+    pub frame_seq: u64
     pub pass: u8
     pub max_pass: u8
     pub step: u64
@@ -8169,6 +8183,7 @@ priv fn rt_dyn_init_boxed(
         sub_start: 0u64,
         an: 0u64,
         sub_gen: 0u64,
+        frame_seq: 0u64,
         pass: 2u8,
         max_pass: 2u8,
         step: 0u64,
@@ -8241,6 +8256,7 @@ priv fn rt_dyn_init_boxed(
         sub_start: sub_range.0,
         an: sub_range.1 - sub_range.0,
         sub_gen: core_sl[0u64].loader.hook_subs_gen,
+        frame_seq: core_sl[0u64].frame_copy_seq,
         pass: pass,
         max_pass: if focused_only { 0u8 } else { 2u8 },
         step: 0u64,
@@ -8657,6 +8673,10 @@ priv fn rt_dispatch_dyn_boxed(
     }
     let core_end_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
     let core_end_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_end_bx)
+    // Restore this domain's cached HostFrame base prefix if another domain overwrote it while unlocked.
+    if frame_addr != 0u64 && core_end_sl[0u64].frame_copy_seq != cur.frame_seq {
+        rt_copy_host_frame_base(mut core_end_sl[0u64], frame_addr)
+    }
     rt_dyn_finish_quarantine(mut core_end_sl[0u64], frame_addr, cur.q_before, cur.dyn_ns, cur.is_srv_hook)
     rt_box_put<RuntimeCore>(ch, move core_end_bx)
     cur.out_flags
@@ -11855,6 +11875,7 @@ priv fn poll_control_inner(
     if frame_addr != 0u64 {
         core.frame_addr = frame_addr
         sys.SysC.msys_mem_copy(frame_addr, mut core.frame.bytes)
+        core.frame_copy_seq = std.u64.wrapping_add(core.frame_copy_seq, 1u64)
         rt_sync_step_budget_from_frame(mut core)
     }
     rt_sync_agent_state_telemetry(mut core)
@@ -13048,8 +13069,13 @@ priv fn rt_copy_combat_mailbox(mut core: RuntimeCore, frame_addr: u64) needs { s
     )
 }
 
-priv fn rt_copy_host_frame_for_hook(mut core: RuntimeCore, frame_addr: u64, hook_bit: u64) needs { sys.SysC } {
+priv fn rt_copy_host_frame_base(mut core: RuntimeCore, frame_addr: u64) needs { sys.SysC } {
     sys.SysC.msys_mem_copy(frame_addr, mut core.frame.bytes[0u64..RT_HOST_FRAME_BASE_BYTES])
+    core.frame_copy_seq = std.u64.wrapping_add(core.frame_copy_seq, 1u64)
+}
+
+priv fn rt_copy_host_frame_for_hook(mut core: RuntimeCore, frame_addr: u64, hook_bit: u64) needs { sys.SysC } {
+    rt_copy_host_frame_base(mut core, frame_addr)
     if rt_hook_reads_combat_mailbox(hook_bit) {
         rt_copy_combat_mailbox(mut core, frame_addr)
     }
@@ -13147,8 +13173,9 @@ priv fn rt_dispatch_pre_core(
     }
     let t_start: u64 = std.sys.Clock.now()
     // Keep core.frame_addr pointing at the primary HostFrame when an integrated-server
-    // hook (for example dispatchChunkGen) passes a per-call snapshot frame.
-    let keep_primary_fa: bool = domain == MRT_DOMAIN_SERVER
+    // hook (including exclusive server EXT_HOOKs, world load/save, and upgraded ticks)
+    // passes a per-call snapshot frame.
+    let keep_primary_fa: bool = (domain == MRT_DOMAIN_SERVER || rt_is_server_domain_hook(hook_bit))
         && (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32
         && core.frame_addr != 0u64
     if !keep_primary_fa {
@@ -13172,8 +13199,10 @@ priv fn rt_dispatch_pre_core(
         let _ws_ok: bool = world_mirror.sync_frame_scalars(mut core.world_mirror, core.frame.bytes)
     }
     let live_flags: u32 = wire.get_u32_le(core.frame.bytes, wire.HF_HOST_FLAGS)
-    core.host_flags = (core.host_flags & (~wire.HOST_FLAG_SPLASH_DONE)) | (live_flags & wire.HOST_FLAG_SPLASH_DONE)
-    core.shader_host.splash_done = (core.host_flags & wire.HOST_FLAG_SPLASH_DONE) != 0u32
+    if !keep_primary_fa {
+        core.host_flags = (core.host_flags & (~wire.HOST_FLAG_SPLASH_DONE)) | (live_flags & wire.HOST_FLAG_SPLASH_DONE)
+        core.shader_host.splash_done = (core.host_flags & wire.HOST_FLAG_SPLASH_DONE) != 0u32
+    }
 
     let prev_mouse_clicked: bool = core.mouse_clicked
     let prev_mouse_rclicked: bool = core.mouse_right_clicked
@@ -14228,7 +14257,12 @@ priv fn rt_dispatch_hud_post(
         if wants_text {
             out_flags = out_flags | wire.OUT_TEXT_INPUT
         }
-        let cursor_grabbed: bool = (wire.get_u32_le(core.frame.bytes, wire.HF_CURSOR_GRABBED) & 1u32) != 0u32
+        let cursor_raw: u32 = if frame_addr != 0u64 {
+            raw_read_u32(frame_addr + wire.HF_CURSOR_GRABBED)
+        } else {
+            wire.get_u32_le(core.frame.bytes, wire.HF_CURSOR_GRABBED)
+        }
+        let cursor_grabbed: bool = (cursor_raw & 1u32) != 0u32
         let wants_capture_mouse: bool = keep_ui_visible && !cursor_grabbed && ui.want_capture_mouse(ctx_cur_sl70[0u64])
         if !ph.hud_hidden {
             rt_inv_draw_core_carried(mut ctx_cur_sl70[0u64], core)
@@ -14383,6 +14417,14 @@ priv fn rt_dispatch_world_load_core(
         rt_item_comp_reset_world(mut b_wl_sl[0u64])
         rt_pending_component_interns_clear(mut b_wl_sl[0u64])
         let was_open_wl: bool = rt_clear_bs_transient_ui(mut core, mut b_wl_sl[0u64])
+        if was_open_wl || had_prev_drawer {
+            if frame_addr != 0u64 {
+                raw_write_u32(frame_addr + wire.HF_DRAWER_OPEN, 0u32)
+            }
+            if core.frame_addr != 0u64 && core.frame_addr != frame_addr {
+                raw_write_u32(core.frame_addr + wire.HF_DRAWER_OPEN, 0u32)
+            }
+        }
         if was_open_wl || had_prev_drawer || had_builtin_wl {
             let next_mask: u64 = rt_compute_active_hooks_for_bridge(core, b_wl_sl[0u64])
             if next_mask != core.active_hooks_mask {
@@ -14390,12 +14432,23 @@ priv fn rt_dispatch_world_load_core(
                 if frame_addr != 0u64 {
                     write_active_mask(frame_addr, next_mask)
                 }
+                if core.frame_addr != 0u64 && core.frame_addr != frame_addr {
+                    write_active_mask(core.frame_addr, next_mask)
+                }
             }
         }
         rt_box_put<HostBridge>(bh, move b_wl_bx)
     } else {
         gpu.set_drawer_open(mut core.shader_host, false)
         gpu.set_peek(mut core.shader_host, false)
+        if had_prev_drawer {
+            if frame_addr != 0u64 {
+                raw_write_u32(frame_addr + wire.HF_DRAWER_OPEN, 0u32)
+            }
+            if core.frame_addr != 0u64 && core.frame_addr != frame_addr {
+                raw_write_u32(core.frame_addr + wire.HF_DRAWER_OPEN, 0u32)
+            }
+        }
     }
     if had_prev_drawer {
         out_flags = (out_flags & (~wire.OUT_UNGRAB_CURSOR)) | wire.OUT_GRAB_CURSOR
@@ -14708,7 +14761,7 @@ priv fn rt_dispatch_post_core(
     if core.agent.quit_requested {
         out_flags = out_flags | wire.OUT_QUIT
     }
-    let write_client_outputs: bool = !(domain == MRT_DOMAIN_SERVER
+    let write_client_outputs: bool = !((domain == MRT_DOMAIN_SERVER || rt_is_server_domain_hook(hook_bit))
         && (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32)
     if write_client_outputs {
         raw_write_u32(frame_addr + wire.HF_ACTIVE_PACK_IDX, gpu.bs_active_pack_effective(core.shader_host))
@@ -14719,7 +14772,15 @@ priv fn rt_dispatch_post_core(
     let t_end: u64 = std.sys.Clock.now()
     let dispatch_ns: u64 = if t_end > t_start { t_end - t_start } else { 0u64 }
     rt_slow_frame_record_hook(hook_bit, dispatch_ns, pre.fb_ring_ns, pre.fb_rebuild_ns)
-    write_telemetry_fields_ex(mut core, frame_addr, out_flags, dispatch_ns, write_client_outputs)
+    // Read HF_CLOCK_MODE from the caller's own HostFrame (poll_control_inner already flushes
+    // agent clock-mode updates to frame_addr) so a concurrent server copy into core.frame.bytes
+    // cannot overwrite the client's clock mode after an unlock.
+    let post_clock_mode: u32 = if write_client_outputs && frame_addr != 0u64 {
+        raw_read_u32(frame_addr + wire.HF_CLOCK_MODE)
+    } else {
+        wire.get_u32_le(core.frame.bytes, wire.HF_CLOCK_MODE)
+    }
+    write_telemetry_fields_ex(mut core, frame_addr, out_flags, dispatch_ns, write_client_outputs, post_clock_mode)
     if domain < 2u32 {
         core.domain_in_flight_mask = core.domain_in_flight_mask & (~(1u8 << domain.to_u8()))
         rt_bridge_end_domain_boxed(domain)
@@ -15362,8 +15423,16 @@ priv fn rt_dispatch_boxed(
             save_bcfg(bcfg_dir, mut core_sl[0u64].shader_host)
         }
         if core_sl[0u64].agent.ready {
-            let fe_idx: u64 = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_FRAME_INDEX)
-            let fe_dt: f32 = wire.get_f32_le(core_sl[0u64].frame.bytes, wire.HF_DT_SEC)
+            let fe_idx: u64 = if frame_addr != 0u64 {
+                raw_read_u64(frame_addr + wire.HF_FRAME_INDEX)
+            } else {
+                wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_FRAME_INDEX)
+            }
+            let fe_dt: f32 = if frame_addr != 0u64 {
+                std.f32.from_bits(raw_read_u32(frame_addr + wire.HF_DT_SEC))
+            } else {
+                wire.get_f32_le(core_sl[0u64].frame.bytes, wire.HF_DT_SEC)
+            }
             agent.record_bench_frame_sample(mut core_sl[0u64].agent, fe_idx, fe_dt)
             let total_dc: u32 = core_sl[0u64].frame_draw_calls
             if bh != 0u64 {
@@ -15477,8 +15546,12 @@ priv fn rt_drain_pending_open_config_boxed(
                 let nl: bool = domain < MRT_DOMAIN_EXCLUSIVE
                     && RtC.mrt_is_entered() == 0i32
                     && rt_slot_needs_hook_lock(core_sl[0u64].loader.slots[li])
-                let iw: bool = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY) != 0u64
-                (true, false, hs, ds, a1, nl, iw)
+                let iw_eid: u64 = if frame_addr != 0u64 {
+                    raw_read_u64(frame_addr + wire.HF_LOCAL_PLAYER_ENTITY)
+                } else {
+                    wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY)
+                }
+                (true, false, hs, ds, a1, nl, iw_eid != 0u64)
             }
         }
     }
@@ -15518,7 +15591,12 @@ priv fn rt_drain_pending_open_config_boxed(
                 let (ds2, a1_2): (u32, u64) = loader_dispatch_target(core_sl[0u64].loader, slot_u, wire.HOOK_SCREEN_LIFECYCLE)
                 dslot = ds2
                 dispatch_a1 = a1_2
-                in_world = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY) != 0u64
+                let iw_eid2: u64 = if frame_addr != 0u64 {
+                    raw_read_u64(frame_addr + wire.HF_LOCAL_PLAYER_ENTITY)
+                } else {
+                    wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY)
+                }
+                in_world = iw_eid2 != 0u64
                 true
             }
         }
@@ -15541,6 +15619,9 @@ priv fn rt_drain_pending_open_config_boxed(
         let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
         defer rt_box_put<RuntimeCore>(ch, move core_bx)
         let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+        if frame_addr != 0u64 {
+            rt_copy_host_frame_for_hook(mut core_sl[0u64], frame_addr, wire.HOOK_SCREEN_LIFECYCLE)
+        }
         let fp: u64 = wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY)
         let ec: marrow.EventContext = rt_event_from_frame(core_sl[0u64].frame.bytes, wire.HOOK_SCREEN_LIFECYCLE, fp)
         ec.flags = marrow.SCREEN_EVENT_OPEN_CONFIG
@@ -15663,6 +15744,7 @@ pub fn rt_on_resize(frame_addr: u64, w: i32, h: i32) needs { sys.SysC, RtC, std.
             raw_write_u32(frame_addr + wire.HF_FB_WIDTH, sw.to_u32())
             raw_write_u32(frame_addr + wire.HF_FB_HEIGHT, sh.to_u32())
             sys.SysC.msys_mem_copy(frame_addr, mut core_sl74[0u64].frame.bytes)
+            core_sl74[0u64].frame_copy_seq = std.u64.wrapping_add(core_sl74[0u64].frame_copy_seq, 1u64)
             rt_gl_aux_invalidate_hud_fbo()
             true
         }

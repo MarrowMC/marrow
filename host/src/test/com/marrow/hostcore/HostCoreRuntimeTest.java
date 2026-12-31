@@ -116,6 +116,7 @@ public final class HostCoreRuntimeTest {
             testIssue477PlayerMirrorCapAndDiagWiring(tmp);
             testIssue411ConcurrentServerTickAndChunkGenDoNotStallClient(tmp);
             testIssue411ReentrantDispatchSkipsEventContextLock(tmp);
+            testIssue4136ConcurrentRenderAndServerNoEventContextLockBlock(tmp);
             testDevClotConfinementSingleSlotMountAndNotices(tmp);
             testStreamMinecraftFontsIncludesAccentedSheet(tmp);
             testServerCommandsOfOneHook(tmp);
@@ -789,25 +790,45 @@ public final class HostCoreRuntimeTest {
             java.util.function.IntFunction<ClotSlotView> fn = clotViewSupplier;
             return fn != null ? fn.apply(slot) : null;
         }
+        private final ThreadLocal<Long> activeFrameAddr = new ThreadLocal<Long>();
+        volatile long lastFrameAddr;
         synchronized HeapRegion regionAt(long addr) {
             return regions.get(Long.valueOf(addr));
         }
+        HeapRegion currentFrame() {
+            Long a = activeFrameAddr.get();
+            return a != null ? regionAt(a.longValue()) : null;
+        }
+        HeapRegion lastFrame() {
+            return regionAt(lastFrameAddr);
+        }
         @Override public int dispatch(long frameAddr, long hookBit) {
             dispatchedHooks.add(Long.valueOf(hookBit));
-            java.util.function.LongBinaryOperator hcb = onDispatchHook;
-            int hookRc = 0;
-            if (hcb != null) {
-                hookRc = (int) hcb.applyAsLong(frameAddr, hookBit);
+            lastFrameAddr = frameAddr;
+            Long prevAddr = activeFrameAddr.get();
+            activeFrameAddr.set(Long.valueOf(frameAddr));
+            try {
+                java.util.function.LongBinaryOperator hcb = onDispatchHook;
+                int hookRc = 0;
+                if (hcb != null) {
+                    hookRc = (int) hcb.applyAsLong(frameAddr, hookBit);
+                }
+                Runnable cb = onDispatch;
+                if (cb != null) {
+                    cb.run();
+                }
+                RuntimeException ex = dispatchThrow;
+                if (ex != null) {
+                    throw ex;
+                }
+                return hcb != null ? hookRc : nextDispatchRc;
+            } finally {
+                if (prevAddr != null) {
+                    activeFrameAddr.set(prevAddr);
+                } else {
+                    activeFrameAddr.remove();
+                }
             }
-            Runnable cb = onDispatch;
-            if (cb != null) {
-                cb.run();
-            }
-            RuntimeException ex = dispatchThrow;
-            if (ex != null) {
-                throw ex;
-            }
-            return hcb != null ? hookRc : nextDispatchRc;
         }
         @Override public int pollControl(long frameAddr) {
             pollControlCalls.incrementAndGet();
@@ -5885,35 +5906,39 @@ public final class HostCoreRuntimeTest {
             final AtomicInteger srvOk = new AtomicInteger();
             final AtomicInteger cliOk = new AtomicInteger();
             final List<String> raceErrors = new CopyOnWriteArrayList<>();
-            be.onDispatch = () -> {
-                long last = be.dispatchedHooks.get(be.dispatchedHooks.size() - 1);
-                if (last == HostAbi.HOOK_COMMAND_EXEC) {
-                    int sl = frame.getInt(HostAbi.HF_STATUS_LEN);
+            be.onDispatch = null;
+            be.onDispatchHook = (fa, hb) -> {
+                HeapRegion df = be.regionAt(fa);
+                if (hb == HostAbi.HOOK_COMMAND_EXEC) {
+                    int sl = df.getInt(HostAbi.HF_STATUS_LEN);
                     byte[] sb = new byte[sl];
-                    frame.getBytes(HostAbi.HF_STATUS_DATA, sb, 0, sl);
+                    df.getBytes(HostAbi.HF_STATUS_DATA, sb, 0, sl);
                     String s = new String(sb, StandardCharsets.UTF_8);
-                    if (!s.startsWith("srv-")) {
+                    if (fa == frame.address()) {
+                        raceErrors.add("server used primary frame");
+                    } else if (!s.startsWith("srv-")) {
                         raceErrors.add("server saw: " + s);
-                    } else if (frame.getByte(HostAbi.HF_COMBAT_LOOT_FLAGS) != 2) {
-                        raceErrors.add("server saw perm level: " + frame.getByte(HostAbi.HF_COMBAT_LOOT_FLAGS));
-                    } else if (mb.getInt(0L) != 0) {
-                        raceErrors.add("server saw non-empty client mailbox: " + mb.getInt(0L));
+                    } else if (df.getByte(HostAbi.HF_COMBAT_LOOT_FLAGS) != 2) {
+                        raceErrors.add("server saw perm level: " + df.getByte(HostAbi.HF_COMBAT_LOOT_FLAGS));
+                    } else if (frame.getInt(HostAbi.HF_STATUS_LEN) != 0) {
+                        raceErrors.add("server mutated primary HF_STATUS_LEN: " + frame.getInt(HostAbi.HF_STATUS_LEN));
                     } else {
                         srvOk.incrementAndGet();
                     }
-                } else if (last == HostAbi.HOOK_CLIENT_COMMAND) {
+                } else if (hb == HostAbi.HOOK_CLIENT_COMMAND) {
                     int cl = mb.getInt(0L);
                     byte[] cb = new byte[cl];
                     mb.getBytes(4L, cb, 0, cl);
                     String s = new String(cb, StandardCharsets.UTF_8);
                     if (!s.startsWith("cli-")) {
                         raceErrors.add("client saw: " + s);
-                    } else if (frame.getInt(HostAbi.HF_STATUS_LEN) != 0) {
-                        raceErrors.add("client saw non-empty server mailbox: " + frame.getInt(HostAbi.HF_STATUS_LEN));
+                    } else if (df.getInt(HostAbi.HF_STATUS_LEN) != 0) {
+                        raceErrors.add("client saw non-empty server mailbox: " + df.getInt(HostAbi.HF_STATUS_LEN));
                     } else {
                         cliOk.incrementAndGet();
                     }
                 }
+                return 0L;
             };
             final int iters = 100;
             Thread tSrv = new Thread(() -> {
@@ -5937,6 +5962,7 @@ public final class HostCoreRuntimeTest {
 
             // Shutdown clears and unpublishes the client command mailbox.
             be.onDispatch = null;
+            be.onDispatchHook = null;
             rt.shutdown();
             check(rt.clientCommandRegionForTest() == null, "i336: mailbox cleared on shutdown");
             checkEq("", be.configs.get(HostCoreRuntime.CFG_CLIENT_COMMAND_REGION), "i336: empty cfg on shutdown");
@@ -10289,17 +10315,18 @@ public final class HostCoreRuntimeTest {
             final int[] seenStateMeta = new int[1];
             final int[] seenLevel = new int[1];
             b.onDispatch = () -> {
-                seenLevel[0] = frame.getByte(HostAbi.HF_COMBAT_LOOT_FLAGS);
-                seenHeld[0] = frame.getLong(HostAbi.HF_HELD_ITEM_HASH);
-                seenActor[0] = frame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
-                seenTarget[0] = frame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET);
-                seenPos[0] = frame.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
+                HeapRegion df = b.currentFrame();
+                seenLevel[0] = df.getByte(HostAbi.HF_COMBAT_LOOT_FLAGS);
+                seenHeld[0] = df.getLong(HostAbi.HF_HELD_ITEM_HASH);
+                seenActor[0] = df.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
+                seenTarget[0] = df.getLong(HostAbi.HF_COMBAT_LOOT_TARGET);
+                seenPos[0] = df.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
                 for (int k = 0; k < 3; k++) {
-                    seenPlayer[k] = frame.getInt(HostAbi.HF_PLAYER_BLOCK_POS + 4L * k);
+                    seenPlayer[k] = df.getInt(HostAbi.HF_PLAYER_BLOCK_POS + 4L * k);
                 }
-                seenFace[0] = frame.getInt(HostAbi.HF_CLICKED_FACE);
-                seenFlags[0] = frame.getInt(HostAbi.HF_INTERACT_FLAGS);
-                seenStateMeta[0] = frame.getInt(HostAbi.HF_COMBAT_LOOT_DROPS + 4L);
+                seenFace[0] = df.getInt(HostAbi.HF_CLICKED_FACE);
+                seenFlags[0] = df.getInt(HostAbi.HF_INTERACT_FLAGS);
+                seenStateMeta[0] = df.getInt(HostAbi.HF_COMBAT_LOOT_DROPS + 4L);
             };
 
             // 1. Block events write HF_HELD_ITEM_HASH, HF_COMBAT_LOOT_ACTOR, stateMeta, and EV_FLAG_CREATIVE,
@@ -10378,12 +10405,13 @@ public final class HostCoreRuntimeTest {
                     @Override public int resolveStateMeta(Object obj) { return "vanilla".equals(obj) ? 0 : 3; }
                 });
                 b.onDispatch = () -> {
+                    HeapRegion df = b.currentFrame();
                     placeCalls[0]++;
-                    seenTarget[0] = frame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET);
-                    seenExplicitSid[0] = frame.getInt(HostAbi.HF_COMBAT_LOOT_DROPS + 8L);
-                    seenActor[0] = frame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
-                    seenPos[0] = frame.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
-                    seenDim[0] = frame.getInt(HostAbi.HF_DIMENSION_ID);
+                    seenTarget[0] = df.getLong(HostAbi.HF_COMBAT_LOOT_TARGET);
+                    seenExplicitSid[0] = df.getInt(HostAbi.HF_COMBAT_LOOT_DROPS + 8L);
+                    seenActor[0] = df.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
+                    seenPos[0] = df.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
+                    seenDim[0] = df.getInt(HostAbi.HF_DIMENSION_ID);
                 };
                 long hiveHash = Xxh64.hash("minecraft:beehive");
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, 0x3333L);
@@ -10577,16 +10605,17 @@ public final class HostCoreRuntimeTest {
                 final int[] craftCalls = new int[1];
                 final long[] craftSeen = new long[9];
                 b.onDispatch = () -> {
+                    HeapRegion df = b.currentFrame();
                     craftCalls[0]++;
-                    craftSeen[0] = frame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
-                    craftSeen[1] = frame.getLong(HostAbi.HF_COMBAT_LOOT_HASH);
-                    craftSeen[2] = frame.getLong(HostAbi.HF_HELD_STACK);
-                    craftSeen[3] = frame.getInt(HostAbi.HF_HELD_STACK + 8L);
-                    craftSeen[4] = frame.getInt(HostAbi.HF_HELD_STACK + 12L);
-                    craftSeen[5] = frame.getInt(HostAbi.HF_TARGET_BLOCK_ID);
-                    craftSeen[6] = frame.getInt(HostAbi.HF_INTERACT_FLAGS);
-                    craftSeen[7] = frame.getInt(HostAbi.HF_CLICKED_FACE);
-                    craftSeen[8] = frame.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
+                    craftSeen[0] = df.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
+                    craftSeen[1] = df.getLong(HostAbi.HF_COMBAT_LOOT_HASH);
+                    craftSeen[2] = df.getLong(HostAbi.HF_HELD_STACK);
+                    craftSeen[3] = df.getInt(HostAbi.HF_HELD_STACK + 8L);
+                    craftSeen[4] = df.getInt(HostAbi.HF_HELD_STACK + 12L);
+                    craftSeen[5] = df.getInt(HostAbi.HF_TARGET_BLOCK_ID);
+                    craftSeen[6] = df.getInt(HostAbi.HF_INTERACT_FLAGS);
+                    craftSeen[7] = df.getInt(HostAbi.HF_CLICKED_FACE);
+                    craftSeen[8] = df.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
                 };
                 try {
                     rt.dispatchItemUseLifecycle(
@@ -10661,37 +10690,43 @@ public final class HostCoreRuntimeTest {
             rt.dispatchItemAction(50L, 0, 1, 2, 3, 2, 12, 0, false, wrenchHash, 1, "wrench", false, false);
             checkEq(0L, seenTarget[0], "survival: 14-arg dispatchItemAction defaults targetBlockHash to 0");
 
-            // Untargeted direct dispatch clears HF_COMBAT_LOOT_TARGET.
+            // Untargeted direct dispatch clears HF_COMBAT_LOOT_TARGET on the dispatched snapshot frame
+            // without mutating the integrated-server primary client frame.
+            long primaryTargetBefore = frame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET);
             rt.dispatch(HostAbi.HOOK_ITEM_ACTION);
             checkEq(0L, seenTarget[0], "survival: untargeted HOOK_ITEM_ACTION clears HF_COMBAT_LOOT_TARGET");
-            checkEq(0L, frame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET), "survival: untargeted leaves target 0");
+            checkEq(0L, b.lastFrame().getLong(HostAbi.HF_COMBAT_LOOT_TARGET), "survival: untargeted leaves snapshot target 0");
+            checkEq(primaryTargetBefore, frame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET), "survival: untargeted leaves primary target untouched");
 
-            // dispatchCombatDamage clears ACTOR and TARGET in finally; dispatchCommandExec restores ACTOR, HASH, and FLAGS.
+            // dispatchCombatDamage clears ACTOR and TARGET on the snapshot frame in finally; dispatchCommandExec restores ACTOR, HASH, and FLAGS.
+            long primaryActorBefore = frame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
             rt.dispatchCombatDamage(71L, 72L, wrenchHash, 5.0f, 0);
             checkEq(71L, seenActor[0], "survival: combat writes actor");
             checkEq(72L, seenTarget[0], "survival: combat writes target");
-            checkEq(0L, frame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR), "survival: combat clears actor in finally");
-            checkEq(0L, frame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET), "survival: combat clears target in finally");
+            checkEq(0L, b.lastFrame().getLong(HostAbi.HF_COMBAT_LOOT_ACTOR), "survival: combat clears snapshot actor in finally");
+            checkEq(0L, b.lastFrame().getLong(HostAbi.HF_COMBAT_LOOT_TARGET), "survival: combat clears snapshot target in finally");
+            checkEq(primaryActorBefore, frame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR), "survival: combat leaves primary actor untouched");
+            checkEq(primaryTargetBefore, frame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET), "survival: combat leaves primary target untouched");
 
             // dispatchCombatDamageAmount honors HF_COMBAT_LOOT_OUT_AMT (boost, 0.0f, NaN->0, cancel->-1, trap->orig).
             Runnable savedCombatOnDispatch = b.onDispatch;
             try {
                 b.nextDispatchRc = 0;
-                b.onDispatch = () -> frame.putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, 9.0f);
+                b.onDispatch = () -> b.currentFrame().putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, 9.0f);
                 check(rt.dispatchCombatDamageAmount(71L, 72L, wrenchHash, 5.0f, HostCoreRuntime.COMBAT_FLAG_DIRECT) == 9.0f,
                     "combat: dispatchCombatDamageAmount returns modified 9.0f");
-                b.onDispatch = () -> frame.putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, 0.0f);
+                b.onDispatch = () -> b.currentFrame().putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, 0.0f);
                 check(rt.dispatchCombatDamageAmount(71L, 72L, wrenchHash, 5.0f, 0) == 0.0f,
                     "combat: dispatchCombatDamageAmount allows 0.0f");
-                b.onDispatch = () -> frame.putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, Float.NaN);
+                b.onDispatch = () -> b.currentFrame().putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, Float.NaN);
                 check(rt.dispatchCombatDamageAmount(71L, 72L, wrenchHash, 5.0f, 0) == 0.0f,
                     "combat: dispatchCombatDamageAmount clamps NaN to 0.0f");
                 b.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT;
-                b.onDispatch = () -> frame.putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, 9.0f);
+                b.onDispatch = () -> b.currentFrame().putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, 9.0f);
                 check(rt.dispatchCombatDamageAmount(71L, 72L, wrenchHash, 5.0f, 0) == -1.0f,
                     "combat: dispatchCombatDamageAmount returns -1.0f on cancel");
                 b.nextDispatchRc = -1;
-                b.onDispatch = () -> frame.putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, 0.0f);
+                b.onDispatch = () -> b.currentFrame().putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, 0.0f);
                 check(rt.dispatchCombatDamageAmount(71L, 72L, wrenchHash, 5.0f, 0) == 5.0f,
                     "combat: dispatchCombatDamageAmount preserves input on negative rc");
 
@@ -10703,12 +10738,13 @@ public final class HostCoreRuntimeTest {
                 long[] effSeen = new long[6];
                 b.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT;
                 b.onDispatch = () -> {
-                    effSeen[0] = frame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
-                    effSeen[1] = frame.getLong(HostAbi.HF_COMBAT_LOOT_HASH);
-                    effSeen[2] = frame.getByte(HostAbi.HF_COMBAT_LOOT_FLAGS) & 0xFF;
-                    effSeen[3] = frame.getShort(HostAbi.HF_COMBAT_LOOT_TICKS_HELD) & 0xFFFF;
-                    effSeen[4] = frame.getInt(HostAbi.HF_DIMENSION_ID);
-                    effSeen[5] = frame.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
+                    HeapRegion df = b.currentFrame();
+                    effSeen[0] = df.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
+                    effSeen[1] = df.getLong(HostAbi.HF_COMBAT_LOOT_HASH);
+                    effSeen[2] = df.getByte(HostAbi.HF_COMBAT_LOOT_FLAGS) & 0xFF;
+                    effSeen[3] = df.getShort(HostAbi.HF_COMBAT_LOOT_TICKS_HELD) & 0xFFFF;
+                    effSeen[4] = df.getInt(HostAbi.HF_DIMENSION_ID);
+                    effSeen[5] = df.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
                 };
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, 0x1111L);
                 frame.putShort(HostAbi.HF_COMBAT_LOOT_TICKS_HELD, (short) 0x2222);
@@ -17062,6 +17098,239 @@ public final class HostCoreRuntimeTest {
         }
     }
 
+    private static void testIssue4136ConcurrentRenderAndServerNoEventContextLockBlock(Path tmp) throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("i4136-concurrent"));
+        MockBackend b = new MockBackend();
+        b.hooksMask = HostAbi.HOOK_CLIENT_TICK
+            | HostAbi.HOOK_FRAME_BEGIN
+            | HostAbi.HOOK_HUD_2D
+            | HostAbi.HOOK_SERVER_TICK
+            | HostAbi.HOOK_ENTITY_TICK
+            | HostAbi.HOOK_CHUNK_GEN
+            | HostAbi.HOOK_COMBAT_DAMAGE
+            | HostAbi.HOOK_BLOCK_INTERACT
+            | HostAbi.HOOK_COMMAND_EXEC
+            | HostAbi.HOOK_ITEM_TOOLTIP;
+        HostCoreRuntime rt = new HostCoreRuntime(b, dir, HostAbi.MC_26_4_1, true, false, false);
+        try {
+            check(rt.init(0L), "i4136: init");
+            rt.setClientDimension(0);
+            final long primaryAddr = rt.hostFrame().address();
+            final long sentinelActor = 0xCAFE_BABE_1111_2222L;
+            final long sentinelPos = 0x0102_0304_0506_0708L;
+            rt.hostFrame().putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, sentinelActor);
+            rt.hostFrame().putLong(HostAbi.HF_COMBAT_LOOT_POS64, sentinelPos);
+            rt.hostFrame().putFloat(HostAbi.HF_OUT_FOV_SCALE, 0.75f);
+
+            // 1. Slow HOOK_CLIENT_TICK and slow HOOK_HUD_2D must NOT hold eventContextLock or block
+            //    HOOK_ENTITY_TICK, dispatchChunkGen, dispatchCombatDamageAmount, onBlockEvent, or
+            //    dispatchCommandExec, and must preserve primary HF_DIMENSION_ID, mailboxes, and HF_OUT_*.
+            for (long slowHook : new long[] { HostAbi.HOOK_CLIENT_TICK, HostAbi.HOOK_HUD_2D }) {
+                final String tag = slowHook == HostAbi.HOOK_CLIENT_TICK ? "clientTick" : "hud2d";
+                final CountDownLatch cliEntered = new CountDownLatch(1);
+                final CountDownLatch releaseCli = new CountDownLatch(1);
+                final AtomicBoolean cliHeldEcl = new AtomicBoolean(true);
+                final AtomicBoolean cliUsedPrimary = new AtomicBoolean(false);
+                final AtomicBoolean srvHeldEcl = new AtomicBoolean(false);
+                final AtomicBoolean srvUsedPrimary = new AtomicBoolean(false);
+                final AtomicInteger entTicks = new AtomicInteger();
+                final AtomicInteger cliDimBefore = new AtomicInteger(999);
+                final AtomicInteger cliDimAfter = new AtomicInteger(999);
+                final AtomicInteger blkDim = new AtomicInteger(999);
+                final AtomicInteger cgDim = new AtomicInteger(999);
+                final AtomicReference<String> cmdSeen = new AtomicReference<String>();
+                final AtomicReference<Throwable> err = new AtomicReference<Throwable>();
+
+                b.onDispatchHook = (fa, hb) -> {
+                    HeapRegion r = b.regionAt(fa);
+                    if (hb == slowHook) {
+                        cliHeldEcl.set(rt.holdsEventContextLockForTest());
+                        cliUsedPrimary.set(fa == primaryAddr);
+                        cliDimBefore.set(r.getInt(HostAbi.HF_DIMENSION_ID));
+                        r.putFloat(HostAbi.HF_OUT_FOV_SCALE, 0.5f);
+                        cliEntered.countDown();
+                        try {
+                            if (!releaseCli.await(10, TimeUnit.SECONDS)) {
+                                err.compareAndSet(null, new AssertionError("i4136/" + tag + ": release timed out"));
+                            }
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            err.compareAndSet(null, ie);
+                        }
+                        cliDimAfter.set(r.getInt(HostAbi.HF_DIMENSION_ID));
+                        return 0L;
+                    }
+                    if (hb == HostAbi.HOOK_ENTITY_TICK) {
+                        if (rt.holdsEventContextLockForTest()) srvHeldEcl.set(true);
+                        if (fa == primaryAddr) srvUsedPrimary.set(true);
+                        if (r.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR) != 0L
+                            || r.getLong(HostAbi.HF_COMBAT_LOOT_POS64) != 0L) {
+                            err.compareAndSet(null, new AssertionError("i4136/" + tag + ": entity tick mailbox not zeroed"));
+                        }
+                        r.putFloat(HostAbi.HF_OUT_FOV_SCALE, 9.9f);
+                        entTicks.incrementAndGet();
+                    } else if (hb == HostAbi.HOOK_CHUNK_GEN) {
+                        if (rt.holdsEventContextLockForTest()) srvHeldEcl.set(true);
+                        if (fa == primaryAddr) srvUsedPrimary.set(true);
+                        cgDim.set(r.getInt(HostAbi.HF_DIMENSION_ID));
+                    } else if (hb == HostAbi.HOOK_COMBAT_DAMAGE) {
+                        if (rt.holdsEventContextLockForTest()) srvHeldEcl.set(true);
+                        if (fa == primaryAddr) srvUsedPrimary.set(true);
+                        r.putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, 13.5f);
+                    } else if (hb == HostAbi.HOOK_BLOCK_INTERACT) {
+                        if (rt.holdsEventContextLockForTest()) srvHeldEcl.set(true);
+                        if (fa == primaryAddr) srvUsedPrimary.set(true);
+                        blkDim.set(r.getInt(HostAbi.HF_DIMENSION_ID));
+                    } else if (hb == HostAbi.HOOK_COMMAND_EXEC) {
+                        if (rt.holdsEventContextLockForTest()) srvHeldEcl.set(true);
+                        if (fa == primaryAddr) srvUsedPrimary.set(true);
+                        int n = r.getInt(HostAbi.HF_STATUS_LEN);
+                        byte[] buf = new byte[n];
+                        r.getBytes(HostAbi.HF_STATUS_DATA, buf, 0, n);
+                        cmdSeen.set(new String(buf, StandardCharsets.UTF_8));
+                    }
+                    return 0L;
+                };
+
+                Thread cli = new Thread(() -> {
+                    try {
+                        if (slowHook == HostAbi.HOOK_CLIENT_TICK) {
+                            rt.onClientTick();
+                        } else {
+                            rt.onHud2d(0.5f);
+                        }
+                    } catch (Throwable t) {
+                        err.compareAndSet(null, t);
+                    }
+                }, "i4136-cli-" + tag);
+                cli.start();
+                check(cliEntered.await(5, TimeUnit.SECONDS), "i4136/" + tag + ": client entered slow hook");
+
+                final CountDownLatch srvDone = new CountDownLatch(1);
+                final float[] dmgOut = new float[1];
+                Thread srv = new Thread(() -> {
+                    try {
+                        rt.onServerTick();
+                        rt.dispatchChunkGen(-1, 4, -5);
+                        dmgOut[0] = rt.dispatchCombatDamageAmount(10L, 20L, 30L, 4.0f, 0);
+                        rt.onBlockEvent(
+                            false, false, WorldEventGate.EV_BLOCK_INTERACT, 10L, -1,
+                            WorldEventGate.packBlockPos(2, 64, 3), 1, 5, 0, 0, false, null
+                        );
+                        rt.dispatchCommandExec(10L, 2, "/ping");
+                    } catch (Throwable t) {
+                        err.compareAndSet(null, t);
+                    } finally {
+                        srvDone.countDown();
+                    }
+                }, "i4136-srv-" + tag);
+                srv.start();
+                boolean srvFinishedWhileCliHeld = srvDone.await(5, TimeUnit.SECONDS);
+                releaseCli.countDown();
+                cli.join(5000L);
+                srv.join(5000L);
+
+                check(srvFinishedWhileCliHeld, "i4136/" + tag + ": server hooks finished while client hook was blocked");
+                check(!cliHeldEcl.get(), "i4136/" + tag + ": client hook did not hold eventContextLock");
+                check(cliUsedPrimary.get(), "i4136/" + tag + ": client hook stayed on primary hostFrame");
+                check(!srvHeldEcl.get(), "i4136/" + tag + ": server hooks did not hold eventContextLock");
+                check(!srvUsedPrimary.get(), "i4136/" + tag + ": server hooks used snapshot frames");
+                checkEq(1, entTicks.get(), "i4136/" + tag + ": HOOK_ENTITY_TICK ran");
+                checkEq(-1, cgDim.get(), "i4136/" + tag + ": HOOK_CHUNK_GEN saw dim -1");
+                checkEq(-1, blkDim.get(), "i4136/" + tag + ": HOOK_BLOCK_INTERACT saw dim -1");
+                check(dmgOut[0] == 13.5f, "i4136/" + tag + ": combat damage reply read from snapshot: " + dmgOut[0]);
+                checkEq("ping", cmdSeen.get(), "i4136/" + tag + ": command exec read from snapshot");
+                checkEq(0, cliDimBefore.get(), "i4136/" + tag + ": client dim before == 0");
+                checkEq(0, cliDimAfter.get(), "i4136/" + tag + ": client dim after == 0");
+                checkEq(0, rt.hostFrame().getInt(HostAbi.HF_DIMENSION_ID), "i4136/" + tag + ": primary dim == 0");
+                checkEq(0, rt.hostFrame().getInt(HostAbi.HF_STATUS_LEN), "i4136/" + tag + ": primary HF_STATUS_LEN == 0");
+                checkEq(sentinelActor, rt.hostFrame().getLong(HostAbi.HF_COMBAT_LOOT_ACTOR), "i4136/" + tag + ": primary actor untouched");
+                checkEq(sentinelPos, rt.hostFrame().getLong(HostAbi.HF_COMBAT_LOOT_POS64), "i4136/" + tag + ": primary pos64 untouched");
+                check(rt.hostFrame().getFloat(HostAbi.HF_OUT_FOV_SCALE) == 0.5f, "i4136/" + tag + ": primary HF_OUT_FOV_SCALE preserved");
+                check(err.get() == null, "i4136/" + tag + ": no error: " + err.get());
+            }
+
+            // 2. Concurrent Render + Server stress loop (200 iterations each) with zero bleed or lock inversion.
+            final AtomicInteger bleeds = new AtomicInteger();
+            final AtomicReference<Throwable> stressErr = new AtomicReference<Throwable>();
+            b.onDispatchHook = (fa, hb) -> {
+                HeapRegion r = b.regionAt(fa);
+                if (rt.holdsEventContextLockForTest()) {
+                    bleeds.incrementAndGet();
+                }
+                if (hb == HostAbi.HOOK_CLIENT_TICK || hb == HostAbi.HOOK_HUD_2D
+                    || hb == HostAbi.HOOK_FRAME_BEGIN || hb == HostAbi.HOOK_ITEM_TOOLTIP) {
+                    if (fa != primaryAddr || r.getInt(HostAbi.HF_DIMENSION_ID) != 0) {
+                        bleeds.incrementAndGet();
+                    }
+                    r.putFloat(HostAbi.HF_OUT_FOV_SCALE, 0.8f);
+                } else if (hb == HostAbi.HOOK_COMBAT_DAMAGE) {
+                    if (fa == primaryAddr) bleeds.incrementAndGet();
+                    float in = r.getFloat(HostAbi.HF_COMBAT_LOOT_IN_AMT);
+                    r.putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, in * 2.0f);
+                } else if (hb == HostAbi.HOOK_BLOCK_INTERACT || hb == HostAbi.HOOK_CHUNK_GEN) {
+                    if (fa == primaryAddr || r.getInt(HostAbi.HF_DIMENSION_ID) != -1) {
+                        bleeds.incrementAndGet();
+                    }
+                } else if (hb == HostAbi.HOOK_ENTITY_TICK) {
+                    if (fa == primaryAddr || r.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR) != 0L) {
+                        bleeds.incrementAndGet();
+                    }
+                }
+                return 0L;
+            };
+            final CountDownLatch start = new CountDownLatch(1);
+            final CountDownLatch done = new CountDownLatch(2);
+            Thread tCli = new Thread(() -> {
+                try {
+                    start.await();
+                    for (int i = 0; i < 200; i++) {
+                        rt.onFrameBegin();
+                        rt.onClientTick();
+                        rt.onHud2d(0.25f);
+                        rt.dispatchItemTooltip(0xABCDL + i, 1, 0, 0);
+                    }
+                } catch (Throwable t) {
+                    stressErr.compareAndSet(null, t);
+                } finally {
+                    done.countDown();
+                }
+            }, "i4136-stress-cli");
+            Thread tSrv = new Thread(() -> {
+                try {
+                    start.await();
+                    for (int i = 1; i <= 200; i++) {
+                        rt.onServerTick();
+                        rt.dispatchChunkGen(-1, i, -i);
+                        float got = rt.dispatchCombatDamageAmount(i, i + 1, 99L, (float) i, 0);
+                        if (got != (float) (i * 2)) {
+                            stressErr.compareAndSet(null, new AssertionError("i4136/stress: expected " + (i * 2) + " got " + got));
+                        }
+                        rt.onBlockEvent(
+                            false, false, WorldEventGate.EV_BLOCK_INTERACT, i, -1,
+                            WorldEventGate.packBlockPos(i, 64, -i), 1, 5, 0, 0, false, null
+                        );
+                    }
+                } catch (Throwable t) {
+                    stressErr.compareAndSet(null, t);
+                } finally {
+                    done.countDown();
+                }
+            }, "i4136-stress-srv");
+            tCli.start();
+            tSrv.start();
+            start.countDown();
+            check(done.await(15, TimeUnit.SECONDS), "i4136/stress: completed without deadlock");
+            checkEq(0, bleeds.get(), "i4136/stress: zero frame/dim/lock bleeds");
+            check(stressErr.get() == null, "i4136/stress: no error: " + stressErr.get());
+            check(rt.hostFrame().getFloat(HostAbi.HF_OUT_FOV_SCALE) == 0.8f, "i4136/stress: HF_OUT_FOV_SCALE preserved");
+            checkEq(sentinelActor, rt.hostFrame().getLong(HostAbi.HF_COMBAT_LOOT_ACTOR), "i4136/stress: primary actor preserved");
+            checkEq(sentinelPos, rt.hostFrame().getLong(HostAbi.HF_COMBAT_LOOT_POS64), "i4136/stress: primary pos64 preserved");
+        } finally {
+            rt.shutdown();
+        }
+    }
+
     private static void testIssue411ReentrantDispatchSkipsEventContextLock(Path tmp) throws Exception {
         Path dir = tmp.resolve("i411-reentry");
         Files.createDirectories(dir);
@@ -22886,20 +23155,21 @@ public final class HostCoreRuntimeTest {
                 for (int i = 0; i < 6; i++) frame.putLong(base + i * 8L, 0x5500_0000_0000_0000L | i);
                 AtomicInteger seen = new AtomicInteger();
                 be.onDispatchHook = (fa, hb) -> {
+                    HeapRegion df = be.regionAt(fa);
                     if (hb == word) {
                         seen.incrementAndGet();
-                        checkEq(HostCoreRuntime.TRADE_PRICES_MAGIC, frame.getInt(base), "i1375: magic");
-                        checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1375: ver");
-                        checkEq(255, frame.getByte(base + 6L) & 0xFF, "i1375: hero clamped");
-                        checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1375: res0");
-                        checkEq(7, frame.getInt(base + 8L), "i1375: playerId");
-                        checkEq(-1, frame.getInt(base + 12L), "i1375: dim");
-                        checkEq(vid, frame.getLong(base + 16L), "i1375: villagerId");
-                        checkEq(-42, frame.getInt(base + 24L), "i1375: reputation");
-                        checkEq(5, frame.getInt(base + 28L), "i1375: offerCount");
-                        checkEq(0x5500_0000_0000_0004L, frame.getLong(base + 32L), "i1375: past 32 B untouched");
+                        checkEq(HostCoreRuntime.TRADE_PRICES_MAGIC, df.getInt(base), "i1375: magic");
+                        checkEq(1, df.getShort(base + 4L) & 0xFFFF, "i1375: ver");
+                        checkEq(255, df.getByte(base + 6L) & 0xFF, "i1375: hero clamped");
+                        checkEq(0, df.getByte(base + 7L) & 0xFF, "i1375: res0");
+                        checkEq(7, df.getInt(base + 8L), "i1375: playerId");
+                        checkEq(-1, df.getInt(base + 12L), "i1375: dim");
+                        checkEq(vid, df.getLong(base + 16L), "i1375: villagerId");
+                        checkEq(-42, df.getInt(base + 24L), "i1375: reputation");
+                        checkEq(5, df.getInt(base + 28L), "i1375: offerCount");
+                        checkEq(0x5500_0000_0000_0004L, df.getLong(base + 32L), "i1375: past 32 B untouched");
                         rt.dispatchTradePrices(99, 99L, 0, vid, 0, 0, 1);
-                        checkEq(7, frame.getInt(base + 8L), "i1375: re-entry skipped");
+                        checkEq(7, df.getInt(base + 8L), "i1375: re-entry skipped");
                         return HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
                     }
                     return 0L;
@@ -23235,31 +23505,32 @@ public final class HostCoreRuntimeTest {
             }
             AtomicInteger seen = new AtomicInteger();
             be.onDispatchHook = (fa, hb) -> {
+                HeapRegion df = be.regionAt(fa);
                 if (hb == word) {
                     int n = seen.incrementAndGet();
-                    checkEq(HostCoreRuntime.BLOCK_BREAK_COMMITTED_MAGIC, frame.getInt(base), "i1420: magic");
-                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1420: ver");
-                    checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1420: rsv0");
-                    checkEq(0L, frame.getLong(base + 56L), "i1420: rsv1");
-                    checkEq(0x5500_0000_0000_0008L, frame.getLong(base + 64L), "i1420: past 64 B untouched");
+                    checkEq(HostCoreRuntime.BLOCK_BREAK_COMMITTED_MAGIC, df.getInt(base), "i1420: magic");
+                    checkEq(1, df.getShort(base + 4L) & 0xFFFF, "i1420: ver");
+                    checkEq(0, df.getShort(base + 6L) & 0xFFFF, "i1420: rsv0");
+                    checkEq(0L, df.getLong(base + 56L), "i1420: rsv1");
+                    checkEq(0x5500_0000_0000_0008L, df.getLong(base + 64L), "i1420: past 64 B untouched");
                     if (n == 1) {
-                        checkEq(15, frame.getInt(base + 8L), "i1420: player flags masked");
-                        checkEq(-1, frame.getInt(base + 12L), "i1420: dim");
-                        checkEq(-17, frame.getInt(base + 16L), "i1420: x");
-                        checkEq(64, frame.getInt(base + 20L), "i1420: y");
-                        checkEq(33, frame.getInt(base + 24L), "i1420: z");
-                        checkEq(42, frame.getInt(base + 28L), "i1420: playerId");
-                        checkEq(123, frame.getInt(base + 32L), "i1420: stateId");
-                        checkEq(0, frame.getInt(base + 36L), "i1420: META_ID_INVALID sanitized to 0");
-                        checkEq(0xBEEFL, frame.getLong(base + 40L), "i1420: blockHash");
-                        checkEq(0xCAFEL, frame.getLong(base + 48L), "i1420: heldItemHash");
+                        checkEq(15, df.getInt(base + 8L), "i1420: player flags masked");
+                        checkEq(-1, df.getInt(base + 12L), "i1420: dim");
+                        checkEq(-17, df.getInt(base + 16L), "i1420: x");
+                        checkEq(64, df.getInt(base + 20L), "i1420: y");
+                        checkEq(33, df.getInt(base + 24L), "i1420: z");
+                        checkEq(42, df.getInt(base + 28L), "i1420: playerId");
+                        checkEq(123, df.getInt(base + 32L), "i1420: stateId");
+                        checkEq(0, df.getInt(base + 36L), "i1420: META_ID_INVALID sanitized to 0");
+                        checkEq(0xBEEFL, df.getLong(base + 40L), "i1420: blockHash");
+                        checkEq(0xCAFEL, df.getLong(base + 48L), "i1420: heldItemHash");
                         rt.dispatchBlockBreakCommitted(1, 9, 9, 9, 0, 1, 1L, 0L, 0, 0);
-                        checkEq(42, frame.getInt(base + 28L), "i1420: re-entry kept playerId");
+                        checkEq(42, df.getInt(base + 28L), "i1420: re-entry kept playerId");
                     } else if (n == 2) {
-                        checkEq(0, frame.getInt(base + 8L), "i1420: passive flags 0");
-                        checkEq(0, frame.getInt(base + 28L), "i1420: passive playerId 0");
-                        checkEq(0, frame.getInt(base + 36L), "i1420: passive heldMeta 0");
-                        checkEq(0L, frame.getLong(base + 48L), "i1420: passive heldHash 0");
+                        checkEq(0, df.getInt(base + 8L), "i1420: passive flags 0");
+                        checkEq(0, df.getInt(base + 28L), "i1420: passive playerId 0");
+                        checkEq(0, df.getInt(base + 36L), "i1420: passive heldMeta 0");
+                        checkEq(0L, df.getLong(base + 48L), "i1420: passive heldHash 0");
                     }
                     return HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
                 }
@@ -23818,19 +24089,20 @@ public final class HostCoreRuntimeTest {
                 java.util.concurrent.atomic.AtomicInteger seen = new java.util.concurrent.atomic.AtomicInteger();
                 java.util.concurrent.atomic.AtomicLong retFlags = new java.util.concurrent.atomic.AtomicLong();
                 be.onDispatchHook = (fa, hook) -> {
+                    HeapRegion df = be.regionAt(fa);
                     if (hook == word) {
                         seen.incrementAndGet();
-                        checkEq(HostCoreRuntime.BLOCK_RANDOM_TICK_MAGIC, frame.getInt(base), "i1448: magic");
-                        checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1448: ver");
-                        checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1448: rsv");
-                        checkEq(-1, frame.getInt(base + 8L), "i1448: dim");
-                        checkEq(-17, frame.getInt(base + 12L), "i1448: x");
-                        checkEq(64, frame.getInt(base + 16L), "i1448: y");
-                        checkEq(31, frame.getInt(base + 20L), "i1448: z");
-                        checkEq(wheat, frame.getLong(base + 24L), "i1448: block_hash");
-                        checkEq(42, frame.getInt(base + 32L), "i1448: state_id");
-                        checkEq(0, frame.getInt(base + 36L), "i1448: rsv2");
-                        checkEq(0x8800_0000_0000_0005L, frame.getLong(base + 40L), "i1448: past 40 B untouched");
+                        checkEq(HostCoreRuntime.BLOCK_RANDOM_TICK_MAGIC, df.getInt(base), "i1448: magic");
+                        checkEq(1, df.getShort(base + 4L) & 0xFFFF, "i1448: ver");
+                        checkEq(0, df.getShort(base + 6L) & 0xFFFF, "i1448: rsv");
+                        checkEq(-1, df.getInt(base + 8L), "i1448: dim");
+                        checkEq(-17, df.getInt(base + 12L), "i1448: x");
+                        checkEq(64, df.getInt(base + 16L), "i1448: y");
+                        checkEq(31, df.getInt(base + 20L), "i1448: z");
+                        checkEq(wheat, df.getLong(base + 24L), "i1448: block_hash");
+                        checkEq(42, df.getInt(base + 32L), "i1448: state_id");
+                        checkEq(0, df.getInt(base + 36L), "i1448: rsv2");
+                        checkEq(0x8800_0000_0000_0005L, df.getLong(base + 40L), "i1448: past 40 B untouched");
                         check(!rt.dispatchBlockRandomTick(0, 0, 0, 0, wheat, 1), "i1448: re-entry skipped");
                         return retFlags.get();
                     }
@@ -23898,16 +24170,17 @@ public final class HostCoreRuntimeTest {
                 AtomicInteger seen = new AtomicInteger();
                 AtomicInteger retFlags = new AtomicInteger(0);
                 be.onDispatchHook = (fa, hb) -> {
+                    HeapRegion df = be.regionAt(fa);
                     if (hb == word) {
                         seen.incrementAndGet();
-                        checkEq(HostCoreRuntime.ANIMAL_BREED_MAGIC, frame.getInt(base), "i1519: magic");
-                        checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1519: ver");
-                        checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1519: rsv0");
-                        checkEq(7, frame.getInt(base + 8L), "i1519: player_id");
-                        checkEq(0, frame.getInt(base + 12L), "i1519: rsv1");
-                        checkEq(pa, frame.getLong(base + 16L), "i1519: parent_a");
-                        checkEq(pb, frame.getLong(base + 24L), "i1519: parent_b");
-                        checkEq(baby, frame.getLong(base + 32L), "i1519: baby");
+                        checkEq(HostCoreRuntime.ANIMAL_BREED_MAGIC, df.getInt(base), "i1519: magic");
+                        checkEq(1, df.getShort(base + 4L) & 0xFFFF, "i1519: ver");
+                        checkEq(0, df.getShort(base + 6L) & 0xFFFF, "i1519: rsv0");
+                        checkEq(7, df.getInt(base + 8L), "i1519: player_id");
+                        checkEq(0, df.getInt(base + 12L), "i1519: rsv1");
+                        checkEq(pa, df.getLong(base + 16L), "i1519: parent_a");
+                        checkEq(pb, df.getLong(base + 24L), "i1519: parent_b");
+                        checkEq(baby, df.getLong(base + 32L), "i1519: baby");
                         check(!rt.dispatchAnimalBreed(pa, pb, baby, 7, actor), "i1519: re-entry skipped");
                         return retFlags.get();
                     }
@@ -24295,19 +24568,20 @@ public final class HostCoreRuntimeTest {
                 java.util.List<String> seen = new java.util.ArrayList<>();
                 be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
                 be.onDispatch = () -> {
+                    HeapRegion df = be.currentFrame();
                     checkEq(HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 48L,
                         be.dispatchedHooks.getLast().longValue(), "i4119: tag");
-                    checkEq(0x3154_4C4D, frame.getInt(base), "i4119: magic");
-                    checkEq(1, frame.getShort(base + 4L), "i4119: ver");
-                    int fl = frame.getShort(base + 6L) & 0xFFFF;
-                    int dim = frame.getInt(base + 8L);
-                    int tlen = frame.getShort(base + 12L) & 0xFFFF;
-                    checkEq(0, frame.getShort(base + 14L), "i4119: rsv");
-                    long gt = frame.getLong(base + 16L);
-                    long th = frame.getLong(base + 24L);
+                    checkEq(0x3154_4C4D, df.getInt(base), "i4119: magic");
+                    checkEq(1, df.getShort(base + 4L), "i4119: ver");
+                    int fl = df.getShort(base + 6L) & 0xFFFF;
+                    int dim = df.getInt(base + 8L);
+                    int tlen = df.getShort(base + 12L) & 0xFFFF;
+                    checkEq(0, df.getShort(base + 14L), "i4119: rsv");
+                    long gt = df.getLong(base + 16L);
+                    long th = df.getLong(base + 24L);
                     byte[] tb = new byte[tlen];
-                    for (int i = 0; i < tlen; i++) tb[i] = frame.getByte(base + 32L + i);
-                    for (int i = tlen; i < 128; i++) checkEq(0, frame.getByte(base + 32L + i), "i4119: zero pad");
+                    for (int i = 0; i < tlen; i++) tb[i] = df.getByte(base + 32L + i);
+                    for (int i = tlen; i < 128; i++) checkEq(0, df.getByte(base + 32L + i), "i4119: zero pad");
                     seen.add(dim + "|" + gt + "|" + fl + "|" + th + "|" + new String(tb, StandardCharsets.UTF_8));
                     // Re-entrant nested dispatch must be skipped.
                     rt.dispatchServerLevelPreTick(99, 999L, "minecraft:overworld", true);
@@ -24600,19 +24874,20 @@ public final class HostCoreRuntimeTest {
                 AtomicInteger seen = new AtomicInteger();
                 AtomicInteger writeByte = new AtomicInteger(0);
                 be.onDispatchHook = (fa, hb) -> {
+                    HeapRegion df = be.regionAt(fa);
                     if (hb == word) {
                         seen.incrementAndGet();
-                        checkEq(HostCoreRuntime.MONSTER_REST_MAGIC, frame.getInt(base), "i1447: magic");
-                        checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1447: ver");
-                        checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1447: rsv0");
-                        checkEq(12, frame.getInt(base + 8L), "i1447: playerId");
-                        checkEq(0, frame.getInt(base + 12L), "i1447: rsv1");
-                        checkEq(mid, frame.getLong(base + 16L), "i1447: monster");
-                        checkEq(0x5500_0000_0000_0003L, frame.getLong(base + 24L), "i1447: past 24 B untouched");
+                        checkEq(HostCoreRuntime.MONSTER_REST_MAGIC, df.getInt(base), "i1447: magic");
+                        checkEq(1, df.getShort(base + 4L) & 0xFFFF, "i1447: ver");
+                        checkEq(0, df.getByte(base + 7L) & 0xFF, "i1447: rsv0");
+                        checkEq(12, df.getInt(base + 8L), "i1447: playerId");
+                        checkEq(0, df.getInt(base + 12L), "i1447: rsv1");
+                        checkEq(mid, df.getLong(base + 16L), "i1447: monster");
+                        checkEq(0x5500_0000_0000_0003L, df.getLong(base + 24L), "i1447: past 24 B untouched");
                         // Re-entry returns caller's prevents unchanged without touching mailbox.
                         check(rt.dispatchMonsterPreventsRest(99L, 99, 99L, true), "i1447: re-entry true");
-                        checkEq(12, frame.getInt(base + 8L), "i1447: re-entry kept playerId");
-                        frame.putByte(base + HostCoreRuntime.MONSTER_REST_PREVENTS_OFF, (byte) writeByte.get());
+                        checkEq(12, df.getInt(base + 8L), "i1447: re-entry kept playerId");
+                        df.putByte(base + HostCoreRuntime.MONSTER_REST_PREVENTS_OFF, (byte) writeByte.get());
                         return 0L;
                     }
                     return 0L;
@@ -24682,21 +24957,22 @@ public final class HostCoreRuntimeTest {
             java.util.concurrent.atomic.AtomicLong wantDistBits =
                 new java.util.concurrent.atomic.AtomicLong(Double.doubleToRawLongBits(3.75));
             be.onDispatchHook = (fa, hb) -> {
+                HeapRegion df = be.regionAt(fa);
                 if (hb == word) {
                     seen.incrementAndGet();
-                    checkEq(HostCoreRuntime.FARMLAND_TRAMPLE_MAGIC, frame.getInt(base), "i1379: magic");
-                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1379: version");
-                    checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1379: reserved");
-                    checkEq(-1, frame.getInt(base + 8L), "i1379: dim");
-                    checkEq(-17, frame.getInt(base + 12L), "i1379: x");
-                    checkEq(63, frame.getInt(base + 16L), "i1379: y");
-                    checkEq(31, frame.getInt(base + 20L), "i1379: z");
-                    checkEq(eid, frame.getLong(base + 24L), "i1379: entity");
-                    checkEq(wantDistBits.get(), frame.getLong(base + 32L), "i1379: fallDistance bits");
-                    checkEq(0x7700_0000_0000_0005L, frame.getLong(base + 40L), "i1379: past 40 B untouched");
+                    checkEq(HostCoreRuntime.FARMLAND_TRAMPLE_MAGIC, df.getInt(base), "i1379: magic");
+                    checkEq(1, df.getShort(base + 4L) & 0xFFFF, "i1379: version");
+                    checkEq(0, df.getShort(base + 6L) & 0xFFFF, "i1379: reserved");
+                    checkEq(-1, df.getInt(base + 8L), "i1379: dim");
+                    checkEq(-17, df.getInt(base + 12L), "i1379: x");
+                    checkEq(63, df.getInt(base + 16L), "i1379: y");
+                    checkEq(31, df.getInt(base + 20L), "i1379: z");
+                    checkEq(eid, df.getLong(base + 24L), "i1379: entity");
+                    checkEq(wantDistBits.get(), df.getLong(base + 32L), "i1379: fallDistance bits");
+                    checkEq(0x7700_0000_0000_0005L, df.getLong(base + 40L), "i1379: past 40 B untouched");
                     // Re-entrant call must be skipped and return false without corrupting mailbox.
                     check(!rt.dispatchFarmlandTrample(1, 1, 2, 3, 99L, 9.0), "i1379: re-entry returns false");
-                    checkEq(eid, frame.getLong(base + 24L), "i1379: re-entry kept entity");
+                    checkEq(eid, df.getLong(base + 24L), "i1379: re-entry kept entity");
                     return retFlags.get();
                 }
                 return 0L;
@@ -24793,22 +25069,23 @@ public final class HostCoreRuntimeTest {
             AtomicInteger seen = new AtomicInteger();
             AtomicInteger wantResult = new AtomicInteger(HostCoreRuntime.SLEEP_RESULT_NOT_SAFE);
             be.onDispatchHook = (fa, hb) -> {
+                HeapRegion df = be.regionAt(fa);
                 if (hb == word) {
                     seen.incrementAndGet();
-                    checkEq(HostCoreRuntime.PLAYER_SLEEP_MAGIC, frame.getInt(base), "i1348: magic");
-                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1348: version");
-                    checkEq(wantResult.get(), frame.getByte(base + 6L) & 0xFF, "i1348: result");
-                    checkEq(0, frame.getByte(base + 7L) & 0xFF, "i1348: reserved0");
-                    checkEq(7, frame.getInt(base + 8L), "i1348: playerId");
-                    checkEq(-1, frame.getInt(base + 12L), "i1348: dim");
-                    checkEq(-17, frame.getInt(base + 16L), "i1348: x");
-                    checkEq(-60, frame.getInt(base + 20L), "i1348: y");
-                    checkEq(31, frame.getInt(base + 24L), "i1348: z");
-                    checkEq(0, frame.getInt(base + 28L), "i1348: reserved1");
-                    checkEq(0x6600_0000_0000_0004L, frame.getLong(base + 32L), "i1348: past 32 B untouched");
+                    checkEq(HostCoreRuntime.PLAYER_SLEEP_MAGIC, df.getInt(base), "i1348: magic");
+                    checkEq(1, df.getShort(base + 4L) & 0xFFFF, "i1348: version");
+                    checkEq(wantResult.get(), df.getByte(base + 6L) & 0xFF, "i1348: result");
+                    checkEq(0, df.getByte(base + 7L) & 0xFF, "i1348: reserved0");
+                    checkEq(7, df.getInt(base + 8L), "i1348: playerId");
+                    checkEq(-1, df.getInt(base + 12L), "i1348: dim");
+                    checkEq(-17, df.getInt(base + 16L), "i1348: x");
+                    checkEq(-60, df.getInt(base + 20L), "i1348: y");
+                    checkEq(31, df.getInt(base + 24L), "i1348: z");
+                    checkEq(0, df.getInt(base + 28L), "i1348: reserved1");
+                    checkEq(0x6600_0000_0000_0004L, df.getLong(base + 32L), "i1348: past 32 B untouched");
                     // Re-entrant call during native dispatch must be skipped without corrupting mailbox.
                     rt.dispatchPlayerSleep(99, 99L, 1, 1, 2, 3, HostCoreRuntime.SLEEP_RESULT_OK);
-                    checkEq(7, frame.getInt(base + 8L), "i1348: re-entry kept playerId");
+                    checkEq(7, df.getInt(base + 8L), "i1348: re-entry kept playerId");
                     return HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
                 }
                 return 0L;
@@ -25147,30 +25424,31 @@ public final class HostCoreRuntimeTest {
             AtomicInteger srvSeen = new AtomicInteger();
             AtomicInteger cliSeen = new AtomicInteger();
             be.onDispatchHook = (fa, hb) -> {
+                HeapRegion df = be.regionAt(fa);
                 if (hb == srvWord) {
                     srvSeen.incrementAndGet();
-                    checkEq(HostCoreRuntime.ITEM_PICKUP_TAKEN_MAGIC, frame.getInt(base), "i1290/s: magic");
-                    checkEq(1, frame.getShort(base + 4L) & 0xFFFF, "i1290/s: version");
-                    checkEq(0, frame.getShort(base + 6L) & 0xFFFF, "i1290/s: flags==0");
-                    checkEq(7, frame.getInt(base + 8L), "i1290/s: playerId");
-                    checkEq(-1, frame.getInt(base + 12L), "i1290/s: dim");
-                    checkEq((1L << 32) | 99L, frame.getLong(base + 16L), "i1290/s: entity");
-                    checkEq(0x0123_4567_89AB_CDEFL, frame.getLong(base + 24L), "i1290/s: itemHash");
-                    checkEq(42, frame.getInt(base + 32L), "i1290/s: metaId");
-                    checkEq(20, frame.getInt(base + 36L), "i1290/s: taken");
-                    checkEq(44, frame.getInt(base + 40L), "i1290/s: remaining");
-                    checkEq(0, frame.getInt(base + 44L), "i1290/s: reserved");
+                    checkEq(HostCoreRuntime.ITEM_PICKUP_TAKEN_MAGIC, df.getInt(base), "i1290/s: magic");
+                    checkEq(1, df.getShort(base + 4L) & 0xFFFF, "i1290/s: version");
+                    checkEq(0, df.getShort(base + 6L) & 0xFFFF, "i1290/s: flags==0");
+                    checkEq(7, df.getInt(base + 8L), "i1290/s: playerId");
+                    checkEq(-1, df.getInt(base + 12L), "i1290/s: dim");
+                    checkEq((1L << 32) | 99L, df.getLong(base + 16L), "i1290/s: entity");
+                    checkEq(0x0123_4567_89AB_CDEFL, df.getLong(base + 24L), "i1290/s: itemHash");
+                    checkEq(42, df.getInt(base + 32L), "i1290/s: metaId");
+                    checkEq(20, df.getInt(base + 36L), "i1290/s: taken");
+                    checkEq(44, df.getInt(base + 40L), "i1290/s: remaining");
+                    checkEq(0, df.getInt(base + 44L), "i1290/s: reserved");
                     rt.dispatchItemPickupTaken(7, 7L, 0, 99L, 0x1122L, 0, 1, 0);
                     return HostAbi.OUT_CANCEL_EVENT;
                 }
                 if (hb == cliWord) {
                     cliSeen.incrementAndGet();
-                    checkEq(HostCoreRuntime.ITEM_PICKUP_TAKEN_MAGIC, frame.getInt(base), "i1290/c: magic");
+                    checkEq(HostCoreRuntime.ITEM_PICKUP_TAKEN_MAGIC, df.getInt(base), "i1290/c: magic");
                     checkEq(HostCoreRuntime.ITEM_PICKUP_TAKEN_FLAG_LOCAL_PLAYER,
-                        frame.getShort(base + 6L) & 0xFFFF, "i1290/c: stray flags masked");
-                    checkEq(5, frame.getInt(base + 36L), "i1290/c: taken");
-                    checkEq(0, frame.getInt(base + 40L), "i1290/c: negative remaining clamped");
-                    checkEq(0, frame.getInt(base + 44L), "i1290/c: reserved");
+                        df.getShort(base + 6L) & 0xFFFF, "i1290/c: stray flags masked");
+                    checkEq(5, df.getInt(base + 36L), "i1290/c: taken");
+                    checkEq(0, df.getInt(base + 40L), "i1290/c: negative remaining clamped");
+                    checkEq(0, df.getInt(base + 44L), "i1290/c: reserved");
                     rt.dispatchClientItemPickup(7, 0, 99L, 0x1122L, 0, 1, 0, 1);
                     return HostAbi.OUT_CANCEL_EVENT;
                 }
@@ -25402,25 +25680,26 @@ public final class HostCoreRuntimeTest {
             int[] gotInts = new int[11];
             long[] gotLongs = new long[3];
             be.onDispatchHook = (fa, hb) -> {
+                HeapRegion df = be.regionAt(fa);
                 if (hb == wantWord) {
                     seen.incrementAndGet();
                     flushAtDispatch.set(flushCount.get());
-                    gotInts[0] = frame.getInt(base);
-                    gotInts[1] = frame.getShort(base + 4L) & 0xFFFF;
-                    gotInts[2] = frame.getByte(base + 6L) & 0xFF;
-                    gotInts[3] = frame.getByte(base + 7L) & 0xFF;
-                    gotInts[4] = frame.getInt(base + 8L);
-                    gotInts[5] = frame.getInt(base + 12L);
-                    gotInts[6] = frame.getInt(base + 16L);
-                    gotInts[7] = frame.getInt(base + 20L);
-                    gotInts[8] = frame.getInt(base + 24L);
-                    gotInts[9] = frame.getInt(base + 28L);
-                    gotInts[10] = frame.getInt(base + 32L);
-                    gotLongs[0] = frame.getInt(base + 36L) & 0xFFFF_FFFFL;
-                    gotLongs[1] = frame.getLong(base + 40L);
-                    gotLongs[2] = frame.getLong(base + 48L);
-                    checkEq(0L, frame.getLong(base + 56L), "i1091: reserved tail zero");
-                    checkEq(gotInts[5], frame.getInt(HostAbi.HF_DIMENSION_ID), "i1091: HF_DIMENSION_ID set during dispatch");
+                    gotInts[0] = df.getInt(base);
+                    gotInts[1] = df.getShort(base + 4L) & 0xFFFF;
+                    gotInts[2] = df.getByte(base + 6L) & 0xFF;
+                    gotInts[3] = df.getByte(base + 7L) & 0xFF;
+                    gotInts[4] = df.getInt(base + 8L);
+                    gotInts[5] = df.getInt(base + 12L);
+                    gotInts[6] = df.getInt(base + 16L);
+                    gotInts[7] = df.getInt(base + 20L);
+                    gotInts[8] = df.getInt(base + 24L);
+                    gotInts[9] = df.getInt(base + 28L);
+                    gotInts[10] = df.getInt(base + 32L);
+                    gotLongs[0] = df.getInt(base + 36L) & 0xFFFF_FFFFL;
+                    gotLongs[1] = df.getLong(base + 40L);
+                    gotLongs[2] = df.getLong(base + 48L);
+                    checkEq(0L, df.getLong(base + 56L), "i1091: reserved tail zero");
+                    checkEq(gotInts[5], df.getInt(HostAbi.HF_DIMENSION_ID), "i1091: HF_DIMENSION_ID set during dispatch");
                     // Re-entrant call during native dispatch must be skipped without looping.
                     rt.dispatchBlockInteractCommitted(42L, 0, 1, 2, 3, 0, 0, false, 0, 0, 0, 0L, null);
                     return HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;

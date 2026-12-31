@@ -232,7 +232,7 @@ test "issue_2031_step_clock_polls_with_frozen_wall_time_and_absorbs_host_decreme
             raw_write_u32(f_addr + wire.HF_STEP_REMAINING, 0u32)
             let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
             let c3: RuntimeCore = rt_slot_take<RuntimeCore>(ch)
-            write_telemetry_fields_ex(mut c3, f_addr, 0u32, 0u64, false)
+            write_telemetry_fields_ex(mut c3, f_addr, 0u32, 0u64, false, wire.CLOCK_MODE_WALL)
             rt_slot_put<RuntimeCore>(ch, move c3)
             assert raw_read_u32(f_addr + wire.HF_STEP_REMAINING) == 0u32
             rt_shutdown()
