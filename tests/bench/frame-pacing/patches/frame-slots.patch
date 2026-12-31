@@ -1,0 +1,128 @@
+diff --git a/host/src/main/java/com/marrow/hostcore/Mc264Hooks.java b/host/src/main/java/com/marrow/hostcore/Mc264Hooks.java
+index 34ddc30a..ebbd4dab 100644
+--- a/host/src/main/java/com/marrow/hostcore/Mc264Hooks.java
++++ b/host/src/main/java/com/marrow/hostcore/Mc264Hooks.java
+@@ -4621,6 +4621,9 @@ public final class Mc264Hooks {
+             Hook.beforeInvoke("renderFrame", "(Z)V",
+                 InvokeMatch.first(CLS_GAME_RENDERER, "update", "(Lnet/minecraft/client/DeltaTracker;)V"),
+                 ADAPTER, "onFrameBegin", "()V"),
++            Hook.redirectInvoke("renderFrame", "(Z)V",
++                InvokeMatch.first("net/minecraft/client/FramerateLimiter", "limitDisplayFPS", "(I)V"),
++                "com/marrow/mc264/FrameSlotLimiter", "limitDisplayFPS", "(I)V"),
+             Hook.head("tick", "()V",
+                 DETACHED_CAM, "onClientTickHead", "(Lnet/minecraft/client/Minecraft;)V", Arg.THIS),
+             Hook.headVeto("shouldEntityAppearGlowing", "(Lnet/minecraft/world/entity/Entity;)Z",
+diff --git a/host/src/mc264/java/com/marrow/mc264/FrameSlotLimiter.java b/host/src/mc264/java/com/marrow/mc264/FrameSlotLimiter.java
+new file mode 100644
+index 00000000..5c7a1caa
+--- /dev/null
++++ b/host/src/mc264/java/com/marrow/mc264/FrameSlotLimiter.java
+@@ -0,0 +1,53 @@
++package com.marrow.mc264;
++
++import java.lang.invoke.MethodHandles;
++import java.lang.invoke.VarHandle;
++import net.minecraft.client.FramerateLimiter;
++
++/**
++ * Keeps vanilla's frame limiter on fixed time slots.
++ *
++ * <p>Vanilla {@code FramerateLimiter} counts each interval from the moment the previous wait ended, so
++ * a late frame delays every frame after it and a capped game runs below its cap. This moves that
++ * moment back to the slot the frame belonged to: the next frame waits less, and slots that were
++ * missed completely are skipped instead of being caught up in a burst.
++ *
++ * <p>Gated on {@link RenderpearlTerrainAccel#terrainRebuildEnabled} (disabled by default on bare
++ * Marrow) and ablatable via {@code -Dmarrow.accel.disable=frame_slots}.
++ */
++public final class FrameSlotLimiter {
++    private static final boolean DISABLED =
++        RenderpearlTerrainAccel.isDisabled("frame_slots") || RenderpearlTerrainAccel.isDisabled("all");
++
++    private FrameSlotLimiter() {}
++
++    /** Replaces the {@code FramerateLimiter.limitDisplayFPS} call in {@code Minecraft.renderFrame}. */
++    public static void limitDisplayFPS(int framerateLimit) {
++        if (DISABLED || !RenderpearlTerrainAccel.terrainRebuildEnabled) {
++            FramerateLimiter.limitDisplayFPS(framerateLimit);
++            return;
++        }
++        long previousSlot = (long) LastFrameTime.HANDLE.get();
++        FramerateLimiter.limitDisplayFPS(framerateLimit);
++        long now = (long) LastFrameTime.HANDLE.get();
++        LastFrameTime.HANDLE.set(slotOf(now, previousSlot, 1_000_000_000L / framerateLimit));
++    }
++
++    /** Latest slot at or before {@code now} on the grid that runs through {@code previousSlot}. */
++    static long slotOf(long now, long previousSlot, long intervalNs) {
++        return now - (now - previousSlot) % intervalNs;
++    }
++
++    private static final class LastFrameTime {
++        static final VarHandle HANDLE;
++
++        static {
++            try {
++                HANDLE = MethodHandles.privateLookupIn(FramerateLimiter.class, MethodHandles.lookup())
++                    .findStaticVarHandle(FramerateLimiter.class, "lastFrameTime", long.class);
++            } catch (ReflectiveOperationException e) {
++                throw new ExceptionInInitializerError(e);
++            }
++        }
++    }
++}
+diff --git a/host/src/mc264/test/com/marrow/mc264/FrameSlotLimiterTest.java b/host/src/mc264/test/com/marrow/mc264/FrameSlotLimiterTest.java
+new file mode 100644
+index 00000000..657f1893
+--- /dev/null
++++ b/host/src/mc264/test/com/marrow/mc264/FrameSlotLimiterTest.java
+@@ -0,0 +1,23 @@
++package com.marrow.mc264;
++
++/** Slot arithmetic of {@link FrameSlotLimiter}. */
++public final class FrameSlotLimiterTest {
++    private static final long INTERVAL = 8_333_333L;
++
++    public static void main(String[] args) {
++        check(INTERVAL, INTERVAL, "on time");
++        check(INTERVAL + 40_000L, INTERVAL, "a small overshoot does not move the grid");
++        check(INTERVAL + 4_500_000L, INTERVAL, "a late frame keeps its slot");
++        check(3 * INTERVAL + 1_000_000L, 3 * INTERVAL, "missed slots are skipped");
++        System.out.println("[FrameSlotLimiterTest] OK");
++    }
++
++    private static void check(long sincePrevious, long expectedAdvance, String what) {
++        for (long previous : new long[] {0L, 123_456_789_012L, -5_000_000_000L}) {
++            long slot = FrameSlotLimiter.slotOf(previous + sincePrevious, previous, INTERVAL);
++            if (slot != previous + expectedAdvance) {
++                throw new AssertionError(what + ": slot moved " + (slot - previous) + ", expected " + expectedAdvance);
++            }
++        }
++    }
++}
+diff --git a/host/src/test/com/marrow/hostcore/DedicatedServerTest.java b/host/src/test/com/marrow/hostcore/DedicatedServerTest.java
+index b6078934..f49efc40 100644
+--- a/host/src/test/com/marrow/hostcore/DedicatedServerTest.java
++++ b/host/src/test/com/marrow/hostcore/DedicatedServerTest.java
+@@ -54,6 +54,7 @@ public final class DedicatedServerTest {
+         "TranslucentSortAccel",
+         "CreativeTabPages",
+         "EntityCullBridge",
++        "FrameSlotLimiter",
+         "GuiRenderStateSpatialAccel",
+         "HudCacheBridge",
+         "LightPass",
+diff --git a/host/src/test/com/marrow/hostcore/Mc264HooksTest.java b/host/src/test/com/marrow/hostcore/Mc264HooksTest.java
+index 84a799ad..92dbcb50 100644
+--- a/host/src/test/com/marrow/hostcore/Mc264HooksTest.java
++++ b/host/src/test/com/marrow/hostcore/Mc264HooksTest.java
+@@ -11688,6 +11688,9 @@ public final class Mc264HooksTest {
+         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECRAFT, false).stream()
+                 .anyMatch(h -> h.methodName().equals("pickBlockOrEntity") && h.targetName().equals("shouldBlockInteract")),
+             "i1946: pickBlockOrEntity stays on shouldBlockInteract");
++        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECRAFT, false).stream()
++                .anyMatch(h -> h.methodName().equals("renderFrame") && h.targetName().equals("limitDisplayFPS")),
++            "renderFrame limits through FrameSlotLimiter");
+         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_CONTAINER_SCREEN, false),
+             "client targets AbstractContainerScreen");
+         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_CONTAINER_SCREEN, true),

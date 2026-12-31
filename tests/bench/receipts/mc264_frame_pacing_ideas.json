@@ -1,0 +1,415 @@
+{
+  "machine": "RTX 3070, 1920x1080, Vulkan, Windows 11, shared desktop",
+  "base_commit": "6b9f918b",
+  "route": "8.5,160,8.5 to 998.5,160,8.5 in 30 s, spectator, render distance 12",
+  "uncapped_chunk_packet_pacing": {
+    "before2": {
+      "avg_fps": 271.61,
+      "p1_low_fps": 118.58,
+      "p99_ms": 8.4328,
+      "p999_ms": 13.7328,
+      "max_ms": 64.5829,
+      "spikes_gt_16_7ms": 6,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 80
+    },
+    "before3": {
+      "avg_fps": 235.99,
+      "p1_low_fps": 102.9,
+      "p99_ms": 9.7179,
+      "p999_ms": 15.8252,
+      "max_ms": 128.0256,
+      "spikes_gt_16_7ms": 6,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 79
+    },
+    "before4": {
+      "avg_fps": 280.2,
+      "p1_low_fps": 101.84,
+      "p99_ms": 9.8197,
+      "p999_ms": 19.8194,
+      "max_ms": 84.5441,
+      "spikes_gt_16_7ms": 12,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 83
+    },
+    "before5": {
+      "avg_fps": 211.66,
+      "p1_low_fps": 91.8,
+      "p99_ms": 10.8927,
+      "p999_ms": 15.633,
+      "max_ms": 124.3516,
+      "spikes_gt_16_7ms": 5,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 77
+    },
+    "before6": {
+      "avg_fps": 154.46,
+      "p1_low_fps": 61.68,
+      "p99_ms": 16.2126,
+      "p999_ms": 31.1737,
+      "max_ms": 84.5941,
+      "spikes_gt_16_7ms": 42,
+      "spikes_gt_33_3ms": 4,
+      "cpu_load_percent_at_start": 93
+    },
+    "before7": {
+      "avg_fps": 152.57,
+      "p1_low_fps": 60.22,
+      "p99_ms": 16.6061,
+      "p999_ms": 30.6894,
+      "max_ms": 110.947,
+      "spikes_gt_16_7ms": 44,
+      "spikes_gt_33_3ms": 4,
+      "cpu_load_percent_at_start": 74
+    },
+    "after2": {
+      "avg_fps": 261.4,
+      "p1_low_fps": 114.3,
+      "p99_ms": 8.7486,
+      "p999_ms": 14.8548,
+      "max_ms": 60.1421,
+      "spikes_gt_16_7ms": 6,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 87
+    },
+    "after3": {
+      "avg_fps": 255.21,
+      "p1_low_fps": 117.62,
+      "p99_ms": 8.5023,
+      "p999_ms": 12.3681,
+      "max_ms": 65.9387,
+      "spikes_gt_16_7ms": 4,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 66
+    },
+    "after4": {
+      "avg_fps": 189.16,
+      "p1_low_fps": 92.47,
+      "p99_ms": 10.8141,
+      "p999_ms": 27.3637,
+      "max_ms": 132.5126,
+      "spikes_gt_16_7ms": 10,
+      "spikes_gt_33_3ms": 4,
+      "cpu_load_percent_at_start": 91
+    },
+    "after5": {
+      "avg_fps": 193.44,
+      "p1_low_fps": 88.7,
+      "p99_ms": 11.2736,
+      "p999_ms": 19.5522,
+      "max_ms": 67.2545,
+      "spikes_gt_16_7ms": 8,
+      "spikes_gt_33_3ms": 4,
+      "cpu_load_percent_at_start": 93
+    },
+    "after6": {
+      "avg_fps": 146.34,
+      "p1_low_fps": 75.92,
+      "p99_ms": 13.172,
+      "p999_ms": 29.2613,
+      "max_ms": 71.9143,
+      "spikes_gt_16_7ms": 10,
+      "spikes_gt_33_3ms": 4,
+      "cpu_load_percent_at_start": 100
+    },
+    "after7": {
+      "avg_fps": 211.25,
+      "p1_low_fps": 80.87,
+      "p99_ms": 12.3658,
+      "p999_ms": 29.5449,
+      "max_ms": 95.9602,
+      "spikes_gt_16_7ms": 16,
+      "spikes_gt_33_3ms": 4,
+      "cpu_load_percent_at_start": 74
+    }
+  },
+  "uncapped_pilot_round_overlapped_a_build": {
+    "before1": {
+      "avg_fps": 234.17,
+      "p1_low_fps": 115.99,
+      "p99_ms": 8.6215,
+      "p999_ms": 17.691,
+      "max_ms": 121.4975,
+      "spikes_gt_16_7ms": 8,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 68
+    },
+    "after1": {
+      "avg_fps": 228.46,
+      "p1_low_fps": 89.08,
+      "p99_ms": 11.2256,
+      "p999_ms": 19.4396,
+      "max_ms": 125.7249,
+      "spikes_gt_16_7ms": 8,
+      "spikes_gt_33_3ms": 4,
+      "cpu_load_percent_at_start": 85
+    }
+  },
+  "cap120_fixed_frame_slots": {
+    "cap120-before1": {
+      "avg_fps": 116.64,
+      "p1_low_fps": 69.21,
+      "p99_ms": 14.4488,
+      "p999_ms": 24.9581,
+      "max_ms": 122.8939,
+      "spikes_gt_16_7ms": 8,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 88
+    },
+    "cap120-before2": {
+      "avg_fps": 117.39,
+      "p1_low_fps": 74.39,
+      "p99_ms": 13.4424,
+      "p999_ms": 22.1866,
+      "max_ms": 113.6947,
+      "spikes_gt_16_7ms": 5,
+      "spikes_gt_33_3ms": 3,
+      "cpu_load_percent_at_start": 34
+    },
+    "cap120-before3": {
+      "avg_fps": 116.42,
+      "p1_low_fps": 66.48,
+      "p99_ms": 15.0427,
+      "p999_ms": 22.8711,
+      "max_ms": 73.9625,
+      "spikes_gt_16_7ms": 15,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 30
+    },
+    "cap120-after1": {
+      "avg_fps": 118.85,
+      "p1_low_fps": 69.03,
+      "p99_ms": 14.4866,
+      "p999_ms": 23.879,
+      "max_ms": 93.0926,
+      "spikes_gt_16_7ms": 12,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 81
+    },
+    "cap120-after2": {
+      "avg_fps": 117.93,
+      "p1_low_fps": 57.85,
+      "p99_ms": 17.2856,
+      "p999_ms": 23.4797,
+      "max_ms": 68.5243,
+      "spikes_gt_16_7ms": 43,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 33
+    },
+    "cap120-after3": {
+      "avg_fps": 119.25,
+      "p1_low_fps": 70.26,
+      "p99_ms": 14.2333,
+      "p999_ms": 25.8727,
+      "max_ms": 71.6602,
+      "spikes_gt_16_7ms": 9,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 69
+    },
+    "cap120-before4": {
+      "avg_fps": 117.31,
+      "p1_low_fps": 71.73,
+      "p99_ms": 13.9416,
+      "p999_ms": 22.2457,
+      "max_ms": 70.5658,
+      "spikes_gt_16_7ms": 6,
+      "spikes_gt_33_3ms": 3,
+      "cpu_load_percent_at_start": 37
+    },
+    "cap120-before5": {
+      "avg_fps": 117.31,
+      "p1_low_fps": 71.24,
+      "p99_ms": 14.0371,
+      "p999_ms": 25.4773,
+      "max_ms": 63.1127,
+      "spikes_gt_16_7ms": 6,
+      "spikes_gt_33_3ms": 1,
+      "cpu_load_percent_at_start": 37
+    },
+    "cap120-before6": {
+      "avg_fps": 116.86,
+      "p1_low_fps": 69.55,
+      "p99_ms": 14.3783,
+      "p999_ms": 22.0862,
+      "max_ms": 78.0311,
+      "spikes_gt_16_7ms": 10,
+      "spikes_gt_33_3ms": 1,
+      "cpu_load_percent_at_start": 38
+    },
+    "cap120-after4": {
+      "avg_fps": 116.56,
+      "p1_low_fps": 62.46,
+      "p99_ms": 16.0109,
+      "p999_ms": 51.2496,
+      "max_ms": 91.9043,
+      "spikes_gt_16_7ms": 27,
+      "spikes_gt_33_3ms": 6,
+      "cpu_load_percent_at_start": 40
+    },
+    "cap120-after5": {
+      "avg_fps": 118.73,
+      "p1_low_fps": 69.07,
+      "p99_ms": 14.4771,
+      "p999_ms": 26.7041,
+      "max_ms": 130.4088,
+      "spikes_gt_16_7ms": 15,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 44
+    },
+    "cap120-after6": {
+      "avg_fps": 110.83,
+      "p1_low_fps": 47.83,
+      "p99_ms": 20.9057,
+      "p999_ms": 29.4689,
+      "max_ms": 78.5729,
+      "spikes_gt_16_7ms": 147,
+      "spikes_gt_33_3ms": 3,
+      "cpu_load_percent_at_start": 49
+    }
+  },
+  "cap120_baseline_probe": {
+    "cap120_base1": {
+      "avg_fps": 110.09,
+      "p1_low_fps": 50.16,
+      "p99_ms": 19.9379,
+      "p999_ms": 33.763,
+      "max_ms": 79.7908,
+      "spikes_gt_16_7ms": 107,
+      "spikes_gt_33_3ms": 4,
+      "cpu_load_percent_at_start": 65
+    },
+    "cap120_base2": {
+      "avg_fps": 107.42,
+      "p1_low_fps": 51.77,
+      "p99_ms": 19.3161,
+      "p999_ms": 22.801,
+      "max_ms": 91.4945,
+      "spikes_gt_16_7ms": 87,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 80
+    }
+  },
+  "cap120_discarded_set_with_vanilla_idle_throttle": {
+    "cap120-before1": {
+      "avg_fps": 117.99,
+      "p1_low_fps": 75.74,
+      "p99_ms": 13.2039,
+      "p999_ms": 24.8473,
+      "max_ms": 74.2301,
+      "spikes_gt_16_7ms": 7,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 62
+    },
+    "cap120-before2": {
+      "avg_fps": 104.89,
+      "p1_low_fps": 49.93,
+      "p99_ms": 20.03,
+      "p999_ms": 29.8185,
+      "max_ms": 103.7236,
+      "spikes_gt_16_7ms": 91,
+      "spikes_gt_33_3ms": 3,
+      "cpu_load_percent_at_start": 100
+    },
+    "cap120-before3": {
+      "avg_fps": 109.57,
+      "p1_low_fps": 58.3,
+      "p99_ms": 17.1516,
+      "p999_ms": 45.1875,
+      "max_ms": 102.5971,
+      "spikes_gt_16_7ms": 39,
+      "spikes_gt_33_3ms": 5,
+      "cpu_load_percent_at_start": 100
+    },
+    "cap120-before4": {
+      "avg_fps": 113.76,
+      "p1_low_fps": 62.69,
+      "p99_ms": 15.9509,
+      "p999_ms": 70.1491,
+      "max_ms": 170.289,
+      "spikes_gt_16_7ms": 28,
+      "spikes_gt_33_3ms": 10,
+      "cpu_load_percent_at_start": 100
+    },
+    "cap120-before5": {
+      "avg_fps": 110.99,
+      "p1_low_fps": 53.5,
+      "p99_ms": 18.6922,
+      "p999_ms": 42.2819,
+      "max_ms": 88.8502,
+      "spikes_gt_16_7ms": 60,
+      "spikes_gt_33_3ms": 6,
+      "cpu_load_percent_at_start": 100
+    },
+    "cap120-before6": {
+      "avg_fps": 71.77,
+      "p1_low_fps": 27.31,
+      "p99_ms": 36.6212,
+      "p999_ms": 79.4549,
+      "max_ms": 112.3782,
+      "spikes_gt_16_7ms": 467,
+      "spikes_gt_33_3ms": 145,
+      "cpu_load_percent_at_start": 97
+    },
+    "cap120-after1": {
+      "avg_fps": 119.2,
+      "p1_low_fps": 71.41,
+      "p99_ms": 14.0041,
+      "p999_ms": 28.0783,
+      "max_ms": 73.5486,
+      "spikes_gt_16_7ms": 11,
+      "spikes_gt_33_3ms": 3,
+      "cpu_load_percent_at_start": 62
+    },
+    "cap120-after2": {
+      "avg_fps": 119.11,
+      "p1_low_fps": 70.77,
+      "p99_ms": 14.1299,
+      "p999_ms": 28.6589,
+      "max_ms": 103.7069,
+      "spikes_gt_16_7ms": 7,
+      "spikes_gt_33_3ms": 2,
+      "cpu_load_percent_at_start": 96
+    },
+    "cap120-after3": {
+      "avg_fps": 112.82,
+      "p1_low_fps": 53.88,
+      "p99_ms": 18.5612,
+      "p999_ms": 36.2819,
+      "max_ms": 76.8871,
+      "spikes_gt_16_7ms": 70,
+      "spikes_gt_33_3ms": 4,
+      "cpu_load_percent_at_start": 79
+    },
+    "cap120-after4": {
+      "avg_fps": 118.62,
+      "p1_low_fps": 67.57,
+      "p99_ms": 14.7988,
+      "p999_ms": 33.1911,
+      "max_ms": 112.912,
+      "spikes_gt_16_7ms": 16,
+      "spikes_gt_33_3ms": 3,
+      "cpu_load_percent_at_start": 85
+    },
+    "cap120-after5": {
+      "avg_fps": 65.91,
+      "p1_low_fps": 24.66,
+      "p99_ms": 40.5576,
+      "p999_ms": 202.7655,
+      "max_ms": 442.5596,
+      "spikes_gt_16_7ms": 482,
+      "spikes_gt_33_3ms": 209,
+      "cpu_load_percent_at_start": 100
+    },
+    "cap120-after6": {
+      "avg_fps": 29.6,
+      "p1_low_fps": 19.16,
+      "p99_ms": 52.1908,
+      "p999_ms": 319.019,
+      "max_ms": 319.019,
+      "spikes_gt_16_7ms": 877,
+      "spikes_gt_33_3ms": 306,
+      "cpu_load_percent_at_start": 100
+    }
+  }
+}

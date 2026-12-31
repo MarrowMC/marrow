@@ -1,0 +1,276 @@
+diff --git a/host/src/main/java/com/marrow/hostcore/Mc264Hooks.java b/host/src/main/java/com/marrow/hostcore/Mc264Hooks.java
+index 03980835..be1b180e 100644
+--- a/host/src/main/java/com/marrow/hostcore/Mc264Hooks.java
++++ b/host/src/main/java/com/marrow/hostcore/Mc264Hooks.java
+@@ -4607,6 +4607,10 @@ public final class Mc264Hooks {
+                 ADAPTER, "onClientInit", "(Lnet/minecraft/client/Minecraft;)V", Arg.THIS),
+             Hook.tail("tick", "()V",
+                 ADAPTER, "onClientTick", "(Lnet/minecraft/client/Minecraft;)V", Arg.THIS),
++            Hook.redirectInvoke("runTick", "(Z)V",
++                InvokeMatch.first("net/minecraft/network/PacketProcessor", "processQueuedPackets", "()V"),
++                Mc264TerrainHooks.ARRIVAL_ACCEL, "processQueuedPackets",
++                "(Lnet/minecraft/network/PacketProcessor;)V"),
+             Hook.tail("updateLevelInEngines", "(Lnet/minecraft/client/multiplayer/ClientLevel;Z)V",
+                 ADAPTER, "onClientLevelChanged",
+                 "(Lnet/minecraft/client/Minecraft;Lnet/minecraft/client/multiplayer/ClientLevel;)V",
+diff --git a/host/src/mc264/java/com/marrow/mc264/ClientArrivalAccel.java b/host/src/mc264/java/com/marrow/mc264/ClientArrivalAccel.java
+index 62f50fb6..5a644ee9 100644
+--- a/host/src/mc264/java/com/marrow/mc264/ClientArrivalAccel.java
++++ b/host/src/mc264/java/com/marrow/mc264/ClientArrivalAccel.java
+@@ -5,11 +5,18 @@ import com.marrow.hostcore.Mc264TerrainHooks.MetaHolder;
+ import com.marrow.hostcore.Mc264TerrainHooks.TaskQueueAccess;
+ import com.marrow.hostcore.Mc264TerrainHooks.TaskStateAccess;
+ import it.unimi.dsi.fastutil.objects.ObjectArrayList;
++import java.lang.invoke.MethodHandle;
++import java.lang.invoke.MethodHandles;
++import java.lang.invoke.MethodType;
++import java.lang.invoke.VarHandle;
+ import java.util.Arrays;
+ import java.util.Deque;
+ import java.util.List;
+ import java.util.Locale;
++import java.util.Queue;
+ import java.util.concurrent.atomic.AtomicLong;
++import java.util.function.Consumer;
++import java.util.function.Predicate;
+ import net.minecraft.client.Minecraft;
+ import net.minecraft.client.multiplayer.ClientLevel;
+ import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
+@@ -19,6 +26,9 @@ import net.minecraft.client.renderer.state.level.CameraRenderState;
+ import net.minecraft.core.BlockPos;
+ import net.minecraft.core.Direction;
+ import net.minecraft.core.SectionPos;
++import net.minecraft.network.PacketProcessor;
++import net.minecraft.network.protocol.Packet;
++import net.minecraft.network.protocol.game.ClientboundLevelChunkWithLightPacket;
+ import net.minecraft.util.BitStorage;
+ import net.minecraft.util.SimpleBitStorage;
+ import net.minecraft.world.level.block.state.BlockState;
+@@ -33,10 +43,12 @@ import org.joml.Matrix4fc;
+ /**
+  * Backend-agnostic client chunk-arrival latency accelerator for Minecraft {@code 26.4.1}.
+  *
+- * <p>All three optimizations are 100% visually identical to vanilla {@code 26.4.1}, gated on
++ * <p>All four optimizations are 100% visually identical to vanilla {@code 26.4.1}, gated on
+  * {@link RenderpearlTerrainAccel#terrainRebuildEnabled} (disabled by default on bare Marrow),
+  * and independently ablatable via {@code -Dmarrow.accel.disable=...}:
+  * <ul>
++ *   <li>{@code chunk_packet_pacing}: spreads the chunk packets of one server tick over the frames
++ *       of the next 20 ms instead of applying all of them in one frame.</li>
+  *   <li>{@code light_poll_budget}: time-budgeted {@code ClientLevel.pollLightUpdates()} drain
+  *       with a floor equal to vanilla's per-call count so burst arrivals clear light readiness in
+  *       1-2 frames without frame-time spikes.</li>
+@@ -49,6 +61,9 @@ import org.joml.Matrix4fc;
+  * </ul>
+  */
+ public final class ClientArrivalAccel {
++    /** Ablation flag: {@code chunk_packet_pacing}. */
++    public static final boolean DISABLE_CHUNK_PACKET_PACING =
++        RenderpearlTerrainAccel.isDisabled("chunk_packet_pacing") || RenderpearlTerrainAccel.isDisabled("all");
+     /** Ablation flag: {@code light_poll_budget}. */
+     public static final boolean DISABLE_LIGHT_POLL_BUDGET =
+         RenderpearlTerrainAccel.isDisabled("light_poll_budget") || RenderpearlTerrainAccel.isDisabled("all");
+@@ -62,6 +77,9 @@ public final class ClientArrivalAccel {
+     /** Full 36-bit visibility mask (all 6x6 {@link Direction} pairs visible). */
+     public static final long ALL_VIS_BITS = (1L << 36) - 1L;
+ 
++    /** Longest time a chunk burst may take to drain; well under the 50 ms between server ticks. */
++    static final long CHUNK_BURST_NS = 20_000_000L;
++
+     private static final int VANILLA_LIGHT_POLL_BURST_THRESHOLD = 1000;
+     private static final int DEFAULT_LIGHT_POLL_BUDGET_US = 750;
+     private static final int MIN_LIGHT_POLL_BUDGET_US = 250;
+@@ -111,6 +129,12 @@ public final class ClientArrivalAccel {
+     private static volatile PriorityView cameraPriorityView;
+     private static volatile int levelEpoch;
+ 
++    // Render-thread chunk packet pacing state.
++    private static long lastPacketDrainNs;
++    private static long chunkBurstDeadlineNs;
++    private static boolean chunkBurstOpen;
++    private static long statPacedFrames;
++
+     // Render-thread light poll counters.
+     private static long statLightPollCalls;
+     private static long statLightPollItems;
+@@ -212,7 +236,8 @@ public final class ClientArrivalAccel {
+     public static String statsSummary() {
+         return String.format(
+             Locale.ROOT,
+-            " arrival(lightPoll=%d/%d/+%d/cap=%d preVis=hit:%d,calc:%d[open:%d,solid:%d,part:%d,skip:%d] qPoll=%d[in:%d,out:%d,cncl:%d])",
++            " arrival(pacedFrames=%d lightPoll=%d/%d/+%d/cap=%d preVis=hit:%d,calc:%d[open:%d,solid:%d,part:%d,skip:%d] qPoll=%d[in:%d,out:%d,cncl:%d])",
++            statPacedFrames,
+             statLightPollCalls, statLightPollItems, statLightPollExtraItems, statLightPollBudgetHits,
+             STAT_PREVIS_CACHE_HITS.get(), STAT_PREVIS_COMPUTED.get(),
+             STAT_PREVIS_OPEN.get(), STAT_PREVIS_SOLID.get(), STAT_PREVIS_PARTIAL.get(),
+@@ -221,6 +246,98 @@ public final class ClientArrivalAccel {
+         );
+     }
+ 
++    // -------------------------------------------------------------------------
++    // 0. Chunk packet pacing
++    // -------------------------------------------------------------------------
++
++    /** Private members of {@code PacketProcessor}, resolved on first use so slim test classpaths can load this class. */
++    private static final class PacketQueue {
++        static final VarHandle QUEUE;
++        static final VarHandle CLOSED;
++        static final MethodHandle PACKET;
++        static final MethodHandle HANDLE;
++
++        static {
++            try {
++                MethodHandles.Lookup lookup =
++                    MethodHandles.privateLookupIn(PacketProcessor.class, MethodHandles.lookup());
++                Class<?> entry = lookup.findClass("net.minecraft.network.PacketProcessor$ListenerAndPacket");
++                QUEUE = lookup.findVarHandle(PacketProcessor.class, "packetsToBeHandled", Queue.class);
++                CLOSED = lookup.findVarHandle(PacketProcessor.class, "closed", boolean.class);
++                PACKET = lookup.findVirtual(entry, "packet", MethodType.methodType(Packet.class))
++                    .asType(MethodType.methodType(Packet.class, Object.class));
++                HANDLE = lookup.findVirtual(entry, "handle", MethodType.methodType(void.class))
++                    .asType(MethodType.methodType(void.class, Object.class));
++            } catch (ReflectiveOperationException e) {
++                throw new ExceptionInInitializerError(e);
++            }
++        }
++
++        static boolean isChunk(Object entry) {
++            try {
++                return (Packet<?>) PACKET.invokeExact(entry) instanceof ClientboundLevelChunkWithLightPacket;
++            } catch (Throwable t) {
++                throw sneaky(t);
++            }
++        }
++
++        static void handle(Object entry) {
++            try {
++                HANDLE.invokeExact(entry);
++            } catch (Throwable t) {
++                throw sneaky(t);
++            }
++        }
++
++        @SuppressWarnings("unchecked")
++        private static <T extends Throwable> RuntimeException sneaky(Throwable t) throws T {
++            throw (T) t;
++        }
++    }
++
++    /** Replaces the per-frame {@code PacketProcessor.processQueuedPackets()} call in {@code Minecraft.runTick}. */
++    @SuppressWarnings("unchecked")
++    public static void processQueuedPackets(PacketProcessor processor) {
++        if (!RenderpearlTerrainAccel.terrainRebuildEnabled || DISABLE_CHUNK_PACKET_PACING
++            || (boolean) PacketQueue.CLOSED.get(processor)) {
++            processor.processQueuedPackets();
++            return;
++        }
++        drainPaced((Queue<Object>) PacketQueue.QUEUE.get(processor),
++            PacketQueue::isChunk, PacketQueue::handle, System.nanoTime());
++    }
++
++    /**
++     * Handles queued packets in order and stops before the first chunk packet over this frame's
++     * share. The share assumes the coming frames take as long as the last one, and becomes
++     * everything once a burst is {@link #CHUNK_BURST_NS} old or less than one frame is left.
++     */
++    static <T> void drainPaced(Queue<T> queue, Predicate<T> isChunk, Consumer<T> handler, long now) {
++        long frameNs = Math.max(1L, now - lastPacketDrainNs);
++        lastPacketDrainNs = now;
++        int chunks = 0;
++        for (T entry : queue) {
++            if (isChunk.test(entry)) {
++                chunks++;
++            }
++        }
++        if (chunks > 0 && !chunkBurstOpen) {
++            chunkBurstOpen = true;
++            chunkBurstDeadlineNs = now + CHUNK_BURST_NS;
++        }
++        long framesLeft = Math.max(1L, (chunkBurstDeadlineNs - now) / frameNs);
++        long share = framesLeft == 1L ? Long.MAX_VALUE : (chunks + framesLeft - 1L) / framesLeft;
++        for (T entry = queue.peek(); entry != null; entry = queue.peek()) {
++            if (isChunk.test(entry) && share-- == 0L) {
++                statPacedFrames++;
++                return;
++            }
++            queue.poll();
++            handler.accept(entry);
++        }
++        chunkBurstOpen = false;
++    }
++
+     // -------------------------------------------------------------------------
+     // 1. Time-budgeted ClientLevel.pollLightUpdates() drain
+     // -------------------------------------------------------------------------
+diff --git a/host/src/mc264/test/com/marrow/mc264/ClientArrivalAccelTest.java b/host/src/mc264/test/com/marrow/mc264/ClientArrivalAccelTest.java
+index 36a92571..916c1881 100644
+--- a/host/src/mc264/test/com/marrow/mc264/ClientArrivalAccelTest.java
++++ b/host/src/mc264/test/com/marrow/mc264/ClientArrivalAccelTest.java
+@@ -54,6 +54,45 @@ public final class ClientArrivalAccelTest {
+         }
+     }
+ 
++    /** Drains at {@code now}; entries starting with {@code c} are chunk packets. */
++    private static String drain(Deque<String> queue, long now) {
++        StringBuilder handled = new StringBuilder();
++        ClientArrivalAccel.drainPaced(queue, e -> e.startsWith("c"), handled::append, now);
++        return handled.toString();
++    }
++
++    private static void testChunkPacketPacing() {
++        long ms = 1_000_000L;
++        long t = System.nanoTime();
++        Deque<String> q = new ArrayDeque<>();
++        drain(q, t);
++
++        // 5 ms frames leave 4 frames for the burst: 8 chunks go 2 per frame, in order, and other
++        // packets are neither reordered nor held back before the next chunk that has to wait.
++        q.addAll(List.of("a", "c1", "c2", "b", "c3", "c4", "c5", "c6", "c7", "c8", "d"));
++        check(drain(q, t += 5 * ms).equals("ac1c2b"), "first frame takes its share");
++        check(drain(q, t += 5 * ms).equals("c3c4"), "second frame takes its share");
++        check(drain(q, t += 5 * ms).equals("c5c6"), "third frame takes its share");
++        check(drain(q, t += 5 * ms).equals("c7c8d") && q.isEmpty(), "burst done after 4 frames");
++
++        // A burst that outlives its deadline, or a frame at least that long, drains everything.
++        q.addAll(List.of("c1", "c2", "c3", "c4", "c5", "c6"));
++        check(drain(q, t += 5 * ms).equals("c1c2"), "new burst gets a new deadline");
++        q.addAll(List.of("c7", "c8"));
++        check(drain(q, t += 21 * ms).equals("c3c4c5c6c7c8"), "late burst drains fully");
++        q.addAll(List.of("c1", "c2", "c3"));
++        check(drain(q, t += 25 * ms).equals("c1c2c3"), "slow frame drains like vanilla");
++
++        // A handler may queue more packets; a chunk queued while draining is not lost.
++        q.add("a");
++        ClientArrivalAccel.drainPaced(q, e -> e.startsWith("c"), e -> {
++            if (e.equals("a")) {
++                q.add("c9");
++            }
++        }, t += 5 * ms);
++        check(q.size() == 1 && drain(q, t += 5 * ms).equals("c9"), "chunk queued by a handler runs next frame");
++    }
++
+     private static void testLightPollBudget() {
+         boolean prevRebuild = RenderpearlTerrainAccel.terrainRebuildEnabled;
+         try {
+@@ -1194,6 +1233,7 @@ public final class ClientArrivalAccelTest {
+         testCompactFaceGuards();
+         testCompactFaces();
+         testLazySectionBb();
++        testChunkPacketPacing();
+         testLightPollBudget();
+         testVisibilityParity();
+         testIssue3950RowSpanFloodParity();
+diff --git a/host/src/test/com/marrow/hostcore/Mc264HooksTest.java b/host/src/test/com/marrow/hostcore/Mc264HooksTest.java
+index 76b7ebea..60c76230 100644
+--- a/host/src/test/com/marrow/hostcore/Mc264HooksTest.java
++++ b/host/src/test/com/marrow/hostcore/Mc264HooksTest.java
+@@ -11688,6 +11688,9 @@ public final class Mc264HooksTest {
+         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECRAFT, false).stream()
+                 .anyMatch(h -> h.methodName().equals("pickBlockOrEntity") && h.targetName().equals("shouldBlockInteract")),
+             "i1946: pickBlockOrEntity stays on shouldBlockInteract");
++        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MINECRAFT, false).stream()
++                .anyMatch(h -> h.methodName().equals("runTick") && h.targetName().equals("processQueuedPackets")),
++            "runTick drains packets through chunk packet pacing");
+         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_CONTAINER_SCREEN, false),
+             "client targets AbstractContainerScreen");
+         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ABSTRACT_CONTAINER_SCREEN, true),
