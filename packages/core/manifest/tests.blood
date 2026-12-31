@@ -5492,3 +5492,36 @@ test "issue_2334_ext_hook_param_and_return_type_matches_codegen" {
     assert ret_count == 1u32
     assert ext_hook_return_type(EXT_HOOK_COUNT) == ""
 }
+
+test "issue_4110_restart_after_trap_manifest_and_codegen" {
+    let m: ModManifest = parse_manifest(
+        "Mod { id: \"trapper\", version: \"1.0.0\", side: .Server, caps: [.Save], hooks: [.ServerTick], restart_after_trap: true }",
+    )?
+    assert m.restart_after_trap && clone_manifest(m).restart_after_trap
+    assert parse_manifest(format_manifest(m))?.restart_after_trap
+    let plain: ModManifest = parse_manifest(
+        "Mod { id: \"plain\", version: \"1.0.0\", side: .Server, caps: [.Save], hooks: [.ServerTick] }",
+    )?
+    assert !plain.restart_after_trap && !format_manifest(plain).contains("restart_after_trap")
+    let off: ModManifest = parse_manifest(
+        "Mod { id: \"off\", version: \"1.0.0\", restart_after_trap: false }",
+    )?
+    assert !off.restart_after_trap
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", restart_after_trap: yes }") == .Some(ManifestError.Syntax { line: 1u32 })
+    assert parse_err_of("Mod { id: \"x\", version: \"1.0.0\", restart_after_trap: true, restart_after_trap: false }") == .Some(ManifestError.Syntax { line: 1u32 })
+
+    let mods: Vec<ModManifest> = Vec.new<ModManifest>()
+    mods.push(m)
+    mods.push(plain)
+    let ord: [u32; 2] = [0u32, 1u32]
+    let fused: str = emit_fused_bmod_shim("fused_pack", "fused_pack", mods, ord, ["trapper", "plain"])
+    assert fused.contains("pub const BMOD_SLOT_FEAT_RESTART_AFTER_TRAP: u64 = 512u64")
+    assert fused.contains("0u64 => BMOD_SLOT_FEAT_RESTART_AFTER_TRAP,")
+    assert !fused.contains("1u64 => BMOD_SLOT_FEAT_RESTART_AFTER_TRAP")
+    assert fused.contains("else if a0 == 4u64 { (BMOD_SLOT_FEAT_TAG | bmod_slot_features(a1)).to_i64() }")
+
+    // Default mod with no feature bits omits the a0 == 4 branch.
+    let only_plain: Vec<ModManifest> = [parse_manifest("Mod { id: \"plain\", version: \"1.0.0\", hooks: [.ServerTick] }")?]
+    let plain_shim: str = emit_fused_bmod_shim("fused_pack", "fused_pack", only_plain, [0u32], ["plain"])
+    assert !plain_shim.contains("bmod_slot_features(")
+}

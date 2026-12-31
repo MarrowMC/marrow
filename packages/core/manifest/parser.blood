@@ -1342,6 +1342,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let keeps_state: bool = false
     let has_jobs: bool = false
     let parallel_terrain: bool = false
+    let restart_after_trap: bool = false
     let terrain_preview: bool = false
     let has_services: bool = false
     let sdk_req: str = ""
@@ -1390,6 +1391,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
     let has_has_jobs: bool = false
     let has_terrain_preview: bool = false
     let has_parallel_terrain: bool = false
+    let has_restart_after_trap: bool = false
     let has_has_services: bool = false
     let has_sdk: bool = false
     let has_description: bool = false
@@ -1622,6 +1624,19 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
             parallel_terrain = word == "true"
             has_parallel_terrain = true
             parallel_terrain_line = field_line
+        } else if key == "restart_after_trap" {
+            let word: str = read_ident(src, mut pos)
+            if has_restart_after_trap {
+                fail_dup_field(collect, mut detail, head, "restart_after_trap", field_line)?
+            }
+            if word != "true" && word != "false" {
+                if collect {
+                    detail = "invalid restart_after_trap value at line ${field_line} (expected true or false)"
+                }
+                fail ManifestError.Syntax { line: field_line }
+            }
+            restart_after_trap = word == "true"
+            has_restart_after_trap = true
         } else if key == "has_services" {
             let word: str = read_ident(src, mut pos)
             if has_has_services {
@@ -2093,6 +2108,7 @@ priv fn parse_manifest_impl(src: str, collect: bool, mut detail: str) -> ModMani
         keeps_state: keeps_state
         has_jobs: has_jobs
         parallel_terrain: parallel_terrain
+        restart_after_trap: restart_after_trap
         terrain_preview: terrain_preview
         has_services: has_services
         sdk: move sdk_req
@@ -2189,6 +2205,9 @@ pub fn format_manifest(m: ModManifest) -> str {
     if m.parallel_terrain {
         b.push_str("\n    parallel_terrain: true")
     }
+    if m.restart_after_trap {
+        b.push_str("\n    restart_after_trap: true")
+    }
     if m.terrain_preview {
         b.push_str("\n    terrain_preview: true")
     }
@@ -2239,7 +2258,7 @@ priv const VALID_SIDE_VARIANTS: str = ".Client, .Server, .Both"
 priv const VALID_KIND_VARIANTS: str = ".Mod, .Library, .Kit, .Pack"
 priv const VALID_DEP_FIELDS: str = "id, req"
 priv const VALID_KEYBIND_FIELDS: str = "id, category, default_key, key_type, mods, context"
-priv const VALID_MOD_FIELDS: str = "id, name, version, side, mc, caps, hooks, deps, kind, provides, optional_deps, breaks, license, authors, repo, exports, allow_caps, keeps_state, has_jobs, terrain_preview, parallel_terrain, has_services, sdk, description, icon, homepage, issues, parent, badges, links, contributors, update_checker, has_config_screen, provides_config_for, namespaces, commands, client_config, include_c_tags, keybinds, data_packs, stack_clicks, item_uses, item_breaks, entity_adds, fuzz_sinks"
+priv const VALID_MOD_FIELDS: str = "id, name, version, side, mc, caps, hooks, deps, kind, provides, optional_deps, breaks, license, authors, repo, exports, allow_caps, keeps_state, has_jobs, terrain_preview, parallel_terrain, restart_after_trap, has_services, sdk, description, icon, homepage, issues, parent, badges, links, contributors, update_checker, has_config_screen, provides_config_for, namespaces, commands, client_config, include_c_tags, keybinds, data_packs, stack_clicks, item_uses, item_breaks, entity_adds, fuzz_sinks"
 priv const MAX_ERROR_SNIPPET_LEN: u64 = 120u64
 
 priv fn strip_outer_brackets(s: str) -> str {

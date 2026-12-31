@@ -642,6 +642,7 @@ priv fn apply_slot_run_job_features(
         let has_services: bool = (bits & wire.BMOD_SLOT_FEAT_HAS_SERVICES) != 0u64
         let has_config_schema: bool = (bits & wire.BMOD_SLOT_FEAT_CONFIG_SCHEMA) != 0u64
         let parallel_terrain: bool = (bits & wire.BMOD_SLOT_FEAT_PARALLEL_TERRAIN) != 0u64
+        let restart_after_trap: bool = (bits & wire.BMOD_SLOT_FEAT_RESTART_AFTER_TRAP) != 0u64
         let ext_hooks: u64 = if (bits & wire.BMOD_SLOT_FEAT_EXT_HOOKS) != 0u64 {
             let raw_ext: u64 = (query_slot_ext_hooks_mask(dyn_slot, k) ?? 0u64) & wire.EXT_HOOK_VALID_MASK
             let allowed_ext: u64 = 0u64
@@ -674,6 +675,7 @@ priv fn apply_slot_run_job_features(
             ldr.slots[su].has_services = has_services
             ldr.slots[su].has_config_schema = has_config_schema
             ldr.slots[su].parallel_terrain = parallel_terrain
+            ldr.slots[su].restart_after_trap = restart_after_trap
             ldr.slots[su].ext_hooks_mask = ext_hooks
             ldr.slots[su].has_cap_gen = has_gen
             ldr.slots[su].version = mver.clone()

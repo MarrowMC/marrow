@@ -2011,6 +2011,7 @@ export function parseMarrowManifest(src: string): ManifestParseResult {
           break;
         case "has_jobs":
         case "parallel_terrain":
+        case "restart_after_trap":
         case "has_services":
         case "update_checker":
         case "include_c_tags":

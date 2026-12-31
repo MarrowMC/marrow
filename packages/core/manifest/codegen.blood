@@ -960,6 +960,8 @@ priv fn push_bmod_shim_prelude(
     b.push_str("pub const BMOD_SLOT_FEAT_CONFIG_SCHEMA: u64 = 128u64\n")
     b.push_str("/// Per-slot feature bit marking `parallel_terrain: true` (`BMOD_OP_TERRAIN_WORKER`).\n")
     b.push_str("pub const BMOD_SLOT_FEAT_PARALLEL_TERRAIN: u64 = 256u64\n")
+    b.push_str("/// Per-slot feature bit marking `restart_after_trap: true`.\n")
+    b.push_str("pub const BMOD_SLOT_FEAT_RESTART_AFTER_TRAP: u64 = 512u64\n")
     b.push_str("/// Upper-32-bit magic tag (`\"BMH1\"`) for `bmod_entry(0, 5, (word << 16) | slot_off)` queries.\n")
     b.push_str("pub const BMOD_EXT_HOOKS_TAG: u64 = 0x424D_4831_0000_0000u64\n")
     b.push_str("/// Upper-32-bit magic tag (`\"BMS1\"`) for `bmod_entry(0, 6/7, arg)` service list queries.\n")
@@ -1215,7 +1217,8 @@ priv fn push_bmod_slot_features_fn(
         let hs: bool = mods[midx].has_services
         let hc: bool = midx < config_schema_mods.len() && config_schema_mods[midx]
         let ht: bool = mods[midx].parallel_terrain
-        if hj || hp || he || ha || hs || hc || ht {
+        let hr: bool = mods[midx].restart_after_trap
+        if hj || hp || he || ha || hs || hc || ht || hr {
             b.push_str("        ${s}u64 => ")
             let first: bool = true
             if hj {
@@ -1250,6 +1253,11 @@ priv fn push_bmod_slot_features_fn(
             if ht {
                 if !first { b.push_str(" | ") }
                 b.push_str("BMOD_SLOT_FEAT_PARALLEL_TERRAIN")
+                first = false
+            }
+            if hr {
+                if !first { b.push_str(" | ") }
+                b.push_str("BMOD_SLOT_FEAT_RESTART_AFTER_TRAP")
             }
             b.push_str(",\n")
         }
@@ -2479,13 +2487,14 @@ priv fn push_bmod_entry_fn(
     has_content_export: bool,
     has_config_schema: bool,
     has_parallel_terrain: bool,
+    has_restart_after_trap: bool,
 ) {
     b.push_str("/// Dynamic `.bmod` C-ABI entrypoint resolved by `msys_dyn_load_slot` in `dynload.c`.\n")
     b.push_str("@export(\"bmod_entry\")\n")
     b.push_str("pub fn bmod_entry(op: u64, a0: u64, a1: u64) -> i64 {\n")
     b.push_str("    match op {\n")
     b.push_str("        0u64 => if a0 == 1u64 { (marrow.SDK_SCHEMA_HASH & 0x7FFF_FFFF_FFFF_FFFFu64).to_i64() } else if a0 == 2u64 { (marrow.SDK_SCHEMA_PREFIX_TAG | marrow.SDK_SERVICE_COUNT.to_u64()).to_i64() } else if a0 == 3u64 { if a1 <= 0xFFFF_FFFFu64 { marrow.op_count_for_service(a1.to_u32()).to_i64() } else { 0i64 } }")
-    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema || has_parallel_terrain {
+    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema || has_parallel_terrain || has_restart_after_trap {
         b.push_str(" else if a0 == 4u64 { (BMOD_SLOT_FEAT_TAG | bmod_slot_features(a1)).to_i64() }")
     }
     if has_ext_hooks {
@@ -2681,7 +2690,7 @@ pub fn emit_bmod_entry_shim(mod_id: str, hooks_mask: u64, caps_mask: u64, hook_f
     }
 
     let no_slots: [u64; 0] = []
-    push_bmod_entry_fn(mut b, clean_hooks, no_slots, false, false, false, false, false, false, false, false, false)
+    push_bmod_entry_fn(mut b, clean_hooks, no_slots, false, false, false, false, false, false, false, false, false, false)
     finish_utf8(b)
 }
 
@@ -2769,6 +2778,7 @@ pub fn emit_fused_bmod_shim_with_exports(
     let has_services: bool = false
     let has_config_schema: bool = false
     let has_parallel_terrain: bool = false
+    let has_restart_after_trap: bool = false
 
     let i: u64 = 0u64
     while i < order.len() {
@@ -2794,6 +2804,7 @@ pub fn emit_fused_bmod_shim_with_exports(
             has_preview = has_preview || mods[idx].terrain_preview
             has_audio_tick = has_audio_tick || mods[idx].audio_tick
             has_parallel_terrain = has_parallel_terrain || mods[idx].parallel_terrain
+            has_restart_after_trap = has_restart_after_trap || mods[idx].restart_after_trap
             has_services = has_services || mods[idx].has_services
             if idx < config_schema_mods.len() && config_schema_mods[idx] {
                 has_config_schema = true
@@ -2905,7 +2916,7 @@ pub fn emit_fused_bmod_shim_with_exports(
     if keeps_state {
         push_bmod_state_fns(mut b, mods, valid_slots, slot_ns)
     }
-    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema || has_parallel_terrain {
+    if has_jobs || has_preview || has_ext_hooks || has_audio_tick || has_services || has_config_schema || has_parallel_terrain || has_restart_after_trap {
         push_bmod_slot_features_fn(mut b, mods, valid_slots, config_schema_mods)
     }
     if has_ext_hooks {
@@ -2927,6 +2938,6 @@ pub fn emit_fused_bmod_shim_with_exports(
     for idx in valid_slots {
         slot_hooks.push(mods[idx.to_u64()].hooks_mask & HOOK_VALID_MASK)
     }
-    push_bmod_entry_fn(mut b, union_hooks, slot_hooks.view_of(), keeps_state, has_jobs, has_preview, has_ext_hooks, has_audio_tick, has_services, has_content_export, has_config_schema, has_parallel_terrain)
+    push_bmod_entry_fn(mut b, union_hooks, slot_hooks.view_of(), keeps_state, has_jobs, has_preview, has_ext_hooks, has_audio_tick, has_services, has_content_export, has_config_schema, has_parallel_terrain, has_restart_after_trap)
     .Ok(finish_utf8(b))
 }

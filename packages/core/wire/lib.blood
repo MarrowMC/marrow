@@ -2162,6 +2162,10 @@ pub const BMOD_OP_TERRAIN_WORKER: u64 = 15u64
 /// Per-slot feature bit (returned under `BMOD_SLOT_FEAT_TAG`) indicating `parallel_terrain: true`.
 pub const BMOD_SLOT_FEAT_PARALLEL_TERRAIN: u64 = 256u64
 
+/// Per-slot feature bit (returned under `BMOD_SLOT_FEAT_TAG`) indicating `restart_after_trap: true`.
+/// Kept outside `AbiSchema` so `ABI_SCHEMA_HASH` stays unchanged.
+pub const BMOD_SLOT_FEAT_RESTART_AFTER_TRAP: u64 = 512u64
+
 /// Byte size of the little-endian descriptor passed as `a0` to `BMOD_OP_TERRAIN_WORKER`.
 pub const TERRAIN_WORKER_DESC_BYTES: u64 = 48u64
 

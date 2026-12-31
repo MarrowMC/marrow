@@ -116,6 +116,9 @@ pub struct ModManifest {
     pub has_jobs: bool = false
     /// Opts `.ChunkNoise` / `.ChunkSurface` / `.ChunkCarve` into parallel worker dispatch (`BMOD_OP_TERRAIN_WORKER`).
     pub parallel_terrain: bool = false
+    /// Opts into clearing a stranded `marrow.state_claim` domain handle after a trap instead of
+    /// quarantining on the first trap (for mods whose `init` closures reload their last save).
+    pub restart_after_trap: bool = false
     /// `true` when the mod defines `pub fn on_terrain_preview(req: marrow.TerrainPreviewReq, cfg: [u8], base: [u8]) -> Vec<u8>`
     /// (optionally `needs { marrow.JobCtx }`) to provide distant terrain previews (requires `.Gen`).
     pub terrain_preview: bool = false
@@ -628,6 +631,7 @@ pub fn clone_manifest(m: ModManifest) -> ModManifest {
         keeps_state: m.keeps_state
         has_jobs: m.has_jobs
         parallel_terrain: m.parallel_terrain
+        restart_after_trap: m.restart_after_trap
         terrain_preview: m.terrain_preview
         has_services: m.has_services
         sdk: m.sdk.clone()

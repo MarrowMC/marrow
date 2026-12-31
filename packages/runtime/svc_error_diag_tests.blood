@@ -731,3 +731,156 @@ test "issue_4087_trap_logs_mod_trap_and_quarantines_stranded_state_immediately" 
         assert cd4 == "MOD_QUARANTINED" && m4.contains("holding server state")
     }
 }
+
+@derive(Copy, Eq)
+priv struct Trap4110Cfg {
+    pub claimed_a: u64
+    pub claimed_b: u64
+}
+
+priv layer Trap4110Dyn(cfg_h: u64): LoaderDyn {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { 0i32 }
+    fn call(_slot: u32, op: u64, a0: u64, a1: u64, mut _trap_out: [u8]) -> i64 {
+        if op == wire.BMOD_OP_ABI_VER && a0 == 4u64 {
+            let bits: u64 = if a1 == 0u64 { wire.BMOD_SLOT_FEAT_RESTART_AFTER_TRAP } else { 0u64 }
+            return (wire.BMOD_SLOT_FEAT_TAG | bits).to_i64()
+        }
+        if op == wire.BMOD_OP_ABI_VER && a0 == 8u64 {
+            let cfg: Trap4110Cfg = std.hot.box_take<Trap4110Cfg>(cfg_h)
+            let hit: bool = a1 != 0u64 && (a1 == cfg.claimed_a || a1 == cfg.claimed_b)
+            std.hot.box_put<Trap4110Cfg>(cfg_h, cfg)
+            return (wire.BMOD_STATE_PROBE_TAG | (if hit { 1u64 } else { 0u64 })).to_i64()
+        }
+        abi_vtable.ABI_VTABLE_VERSION.to_i64()
+    }
+    fn retire_slot(_slot: u32) -> str { "" }
+}
+
+test "issue_4110_restart_after_trap_clears_only_lost_domains_and_bounds_restarts" {
+    provide { sys.SysC, RtC, std.sys.Clock.Live } {
+        assert RtC.mrt_try_enter() == 1i32
+        defer RtC.mrt_leave()
+        ensure_slots()
+        RtC.mrt_slot_caps_reset_all()
+        defer RtC.mrt_slot_caps_reset_all()
+
+        let dg_cap: u64 = 16384u64
+        let dg_addr: u64 = RtC.mrt_alloc_zero(dual_ring_total_bytes(dg_cap))
+        assert dg_addr != 0u64
+        defer RtC.mrt_free(dg_addr)
+        assert dual_ring_init(dg_addr, dg_cap)
+
+        let s_opt: u32 = 30u32
+        let s_def: u32 = 31u32
+        let s_cap: u32 = 32u32
+        let bh: u64 = bridge_handle()
+        let prev_b: HostBridge = rt_slot_take<HostBridge>(bh)
+        let fresh: HostBridge = HostBridge.new()
+        rt_slot_mod_id_set(mut fresh, s_opt, "trapper")
+        rt_slot_mod_id_set(mut fresh, s_def, "strict")
+        rt_slot_mod_id_set(mut fresh, s_cap, "drip")
+        assert rt_state_handle_set_domain(mut fresh, s_opt, marrow.STATE_DOMAIN_SHARED, 0x500u64)
+        assert rt_state_handle_set_domain(mut fresh, s_opt, marrow.STATE_DOMAIN_CLIENT, 0x501u64)
+        assert rt_state_handle_set_domain(mut fresh, s_opt, marrow.STATE_DOMAIN_SERVER, 0x502u64)
+        assert rt_state_handle_set_domain(mut fresh, s_def, marrow.STATE_DOMAIN_SERVER, 0x602u64)
+        assert rt_state_handle_set_domain(mut fresh, s_cap, marrow.STATE_DOMAIN_SERVER, 0x702u64)
+        fresh.diag_ring_addr = dg_addr
+        rt_slot_put<HostBridge>(bh, move fresh)
+        defer {
+            let _mine: HostBridge = rt_slot_take<HostBridge>(bh)
+            rt_slot_put<HostBridge>(bh, move prev_b)
+        }
+
+        let core: RuntimeCore = RuntimeCore.new()
+        loader_ensure_slot_len(mut core.loader, MAX_MOD_SLOTS.to_u64())
+        core.diag_ring_addr = dg_addr
+        while core.agent.mod_ids.len() <= s_cap.to_u64() {
+            core.agent.mod_ids.push("")
+        }
+        core.agent.mod_ids[s_opt.to_u64()] = "trapper"
+        core.agent.mod_ids[s_def.to_u64()] = "strict"
+        core.agent.mod_ids[s_cap.to_u64()] = "drip"
+        for su in [s_opt, s_def, s_cap] {
+            let i: u64 = su.to_u64()
+            core.loader.slots[i].active = true
+            core.loader.slots[i].enabled = true
+            core.loader.slots[i].dyn_slot = su
+            core.loader.slots[i].hooks_mask = wire.HOOK_SERVER_TICK
+            core.loader.slots[i].granted_caps = abi_vtable.SVC_BIT_CORE
+            core.agent.mod_enabled[i] = true
+            RtC.mrt_slot_caps_set(su, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+        }
+
+        let cfg_h: u64 = std.hot.box_new<Trap4110Cfg>(Trap4110Cfg { claimed_a: 0x502u64, claimed_b: 0u64 })
+        defer { let _d: Trap4110Cfg = std.hot.box_take<Trap4110Cfg>(cfg_h) }
+
+        // 1. BMF1 sets restart_after_trap per slot (slot_off 0 = true, sibling slot_off 1 = false).
+        let no_mods: [FusedSiblingEntry; 0] = []
+        provide { Trap4110Dyn(cfg_h) } {
+            apply_slot_run_job_features(mut core.loader, s_opt, 2u32, s_opt, no_mods)
+        }
+        assert core.loader.slots[s_opt.to_u64()].restart_after_trap
+        assert !core.loader.slots[s_def.to_u64()].restart_after_trap
+
+        // 2. Trap #1 holding server state: clears ONLY server handle, keeps shared/client, logs MOD_TRAP.
+        provide { Trap4110Dyn(cfg_h) } {
+            let lost: str = rt_probe_slot_lost_state_locked(s_opt, s_opt)
+            assert lost == "server"
+            assert !rt_record_dyn_trap(mut core, s_opt, "ServerTick", 1_000u64, "trap 1", lost)
+        }
+        assert !core.loader.slots[s_opt.to_u64()].quarantined
+        assert core.loader.slots[s_opt.to_u64()].trap_count == 1u32
+        assert core.loader.slots[s_opt.to_u64()].trap_state_restarts == 1u32
+        assert rt_read_slot_state_handles(s_opt) == (0x500u64, 0x501u64, 0u64)
+        let .Some((sv1, sl1, cd1, m1)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert sv1 == DIAG_SEV_ERROR && sl1 == s_opt.to_u16() && cd1 == "MOD_TRAP"
+        assert m1.contains("holding server state") && m1.contains("restart_after_trap: true")
+
+        // 3. Re-install a fresh server handle; trap #2 holding BOTH shared and server clears both, keeps client.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            assert rt_state_handle_set_domain(mut b_sl[0u64], s_opt, marrow.STATE_DOMAIN_SERVER, 0x503u64)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        let _old2: Trap4110Cfg = std.hot.box_take<Trap4110Cfg>(cfg_h)
+        std.hot.box_put<Trap4110Cfg>(cfg_h, Trap4110Cfg { claimed_a: 0x500u64, claimed_b: 0x503u64 })
+        provide { Trap4110Dyn(cfg_h) } {
+            let lost: str = rt_probe_slot_lost_state_locked(s_opt, s_opt)
+            assert lost == "shared, server"
+            assert !rt_record_dyn_trap(mut core, s_opt, "ServerTick", 2_000u64, "trap 2", lost)
+        }
+        assert !core.loader.slots[s_opt.to_u64()].quarantined
+        assert core.loader.slots[s_opt.to_u64()].trap_state_restarts == 2u32
+        assert rt_read_slot_state_handles(s_opt) == (0u64, 0x501u64, 0u64)
+        let .Some((_sv2, _sl2, cd2, m2)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert cd2 == "MOD_TRAP" && m2.contains("holding shared, server state")
+
+        // 4. Trap #3 within 60s still quarantines the opted-in mod.
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            assert rt_state_handle_set_domain(mut b_sl[0u64], s_opt, marrow.STATE_DOMAIN_SERVER, 0x504u64)
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert rt_record_dyn_trap(mut core, s_opt, "ServerTick", 3_000u64, "trap 3", "server")
+        assert core.loader.slots[s_opt.to_u64()].quarantined
+        let .Some((_sv3, _sl3, cd3, m3)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert cd3 == "MOD_QUARANTINED" && m3.contains("3 traps in 60s")
+
+        // 5. Sibling without restart_after_trap still quarantines immediately on trap #1.
+        assert rt_record_dyn_trap(mut core, s_def, "ServerTick", 4_000u64, "strict boom", "server")
+        assert core.loader.slots[s_def.to_u64()].quarantined
+        assert core.loader.slots[s_def.to_u64()].trap_state_restarts == 0u32
+        let .Some((_sv4, _sl4, cd4, _m4)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert cd4 == "MOD_QUARANTINED"
+
+        // 6. Per-load restart cap stops slow-drip leaks (even outside the 60s window).
+        core.loader.slots[s_cap.to_u64()].restart_after_trap = true
+        core.loader.slots[s_cap.to_u64()].trap_state_restarts = BMOD_TRAP_RESTART_LIMIT
+        assert rt_record_dyn_trap(mut core, s_cap, "ServerTick", 120_000_000_000u64, "drip boom", "server")
+        assert core.loader.slots[s_cap.to_u64()].quarantined
+        let .Some((_sv5, _sl5, cd5, m5)) = t4087_pop_diag(dg_addr) else { assert false; return }
+        assert cd5 == "MOD_QUARANTINED" && m5.contains("restart_after_trap state resets")
+    }
+}

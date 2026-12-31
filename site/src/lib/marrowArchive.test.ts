@@ -471,6 +471,7 @@ describe("parseMarrowManifest", () => {
       has_jobs: "true",
       terrain_preview: "true",
       parallel_terrain: "true",
+      restart_after_trap: "true",
       has_services: "true",
       sdk: '"^0.3.7"',
       description: '"A demo mod."',

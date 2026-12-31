@@ -10,6 +10,10 @@ pub const BMOD_TRAP_WINDOW_NS: u64 = 60_000_000_000u64
 /// Number of traps within `BMOD_TRAP_WINDOW_NS` that triggers automatic quarantine.
 pub const BMOD_TRAP_QUARANTINE_LIMIT: u32 = 3u32
 
+/// Maximum stranded-state resets allowed per slot load when `restart_after_trap: true` before
+/// quarantining, bounding abandoned `std.hot` box leaks from slow-drip traps across 60s windows.
+pub const BMOD_TRAP_RESTART_LIMIT: u32 = 32u32
+
 /// Little-endian FourCC `"BMOD"` for a generic host-platform embedded `.bmod` subtable.
 pub const FOURCC_BMOD: u32 = 0x444F_4D42u32
 
@@ -104,6 +108,10 @@ pub struct BmodSlot {
     pub has_services: bool
     /// `true` when this slot exports a pure `config_schema()` (`BMOD_OP_CONFIG_SCHEMA`).
     pub has_config_schema: bool
+    /// `true` when this slot's manifest declared `restart_after_trap: true`.
+    pub restart_after_trap: bool = false
+    /// Count of stranded-state resets performed for this slot since load/reload.
+    pub trap_state_restarts: u32 = 0u32
     /// `true` when this slot's manifest declared `manifest.CAP_GEN` (`.Gen`).
     pub has_cap_gen: bool
     /// Canonical `SECT_TOPO_ORDER` sort key (`TP_TOPO_RANK_DEFAULT` uses `slot * 256`).
@@ -1409,6 +1417,8 @@ priv fn quarantine_fused_siblings_c_and_loader(mut ldr: BmodLoader, base_slot: u
             ldr.slots[su].parallel_terrain = false
             ldr.slots[su].has_services = false
             ldr.slots[su].has_config_schema = false
+            ldr.slots[su].restart_after_trap = false
+            ldr.slots[su].trap_state_restarts = 0u32
             ldr.slots[su].granted_caps = 0u64
             ldr.slots[su].vtable_bytes = [0u8; 200]
         }
@@ -1469,6 +1479,8 @@ priv fn activate_fused_siblings_c_and_loader(
             ldr.slots[su].parallel_terrain = false
             ldr.slots[su].has_services = false
             ldr.slots[su].has_config_schema = false
+            ldr.slots[su].restart_after_trap = false
+            ldr.slots[su].trap_state_restarts = 0u32
             ldr.slots[su].granted_caps = child_svc
         }
         RtC.mrt_slot_caps_set(s, child_svc, BMOD_SLOT_FLAG_ACTIVE)
@@ -1567,6 +1579,8 @@ priv fn quarantine_pack_slots(mut ldr: BmodLoader, slot: u32, reason: str) needs
     ldr.slots[idx].parallel_terrain = false
     ldr.slots[idx].has_services = false
     ldr.slots[idx].has_config_schema = false
+    ldr.slots[idx].restart_after_trap = false
+    ldr.slots[idx].trap_state_restarts = 0u32
     ldr.slots[idx].granted_caps = 0u64
     ldr.slots[idx].vtable_bytes = [0u8; 200]
     ldr.last_error = reason.clone()
@@ -1612,6 +1626,8 @@ pub fn quarantine_slot(mut ldr: BmodLoader, slot: u32, reason: str) needs { RtC 
     ldr.slots[in_idx].parallel_terrain = false
     ldr.slots[in_idx].has_services = false
     ldr.slots[in_idx].has_config_schema = false
+    ldr.slots[in_idx].restart_after_trap = false
+    ldr.slots[in_idx].trap_state_restarts = 0u32
     ldr.slots[in_idx].granted_caps = 0u64
     if slot != root {
         ldr.slots[in_idx].vtable_bytes = [0u8; 200]
@@ -1728,6 +1744,7 @@ pub fn clear_slot_quarantine(mut ldr: BmodLoader, slot: u32) needs { RtC } {
         ldr.slots[in_idx].quarantined = false
         ldr.slots[in_idx].trap_window_ns = [0u64; 3]
         ldr.slots[in_idx].trap_window_len = 0u32
+        ldr.slots[in_idx].trap_state_restarts = 0u32
         if ldr.slots[in_idx].active {
             sync_slot_c_state_ex(slot, true, false, ldr.slots[in_idx].has_jobs, ldr.slots[in_idx].gen_preview, ldr.slots[in_idx].granted_caps)
             if ldr.slots[in_idx].parallel_terrain {
@@ -1752,6 +1769,7 @@ pub fn clear_slot_quarantine(mut ldr: BmodLoader, slot: u32) needs { RtC } {
     ldr.slots[idx].quarantined = false
     ldr.slots[idx].trap_window_ns = [0u64; 3]
     ldr.slots[idx].trap_window_len = 0u32
+    ldr.slots[idx].trap_state_restarts = 0u32
     if !ldr.slots[idx].active {
         let (_droot, cnt): (u32, u32) = deactivate_fused_siblings_c_and_loader(mut ldr, root)
         ldr.slots[idx].saved_state.clear()
@@ -1889,23 +1907,60 @@ priv fn rt_probe_one_state_handle(dslot: u32, handle: u64) -> i32 needs { Loader
     if (u & 1u64) != 0u64 { 1i32 } else { 0i32 }
 }
 
-// Returns the first state domain (`"shared"`, `"client"`, or `"server"`) whose `marrow.state_claim`
-// lease is still checked out after a trap, or `""` when none is stranded (or the `.bmod` predates
-// `BMP1`). Caller must ensure no other hook of `slot_u` is concurrently executing (for example by
-// holding `g_mrt_slot_locks[slot_u]` for multi-domain slots).
+// Returns the comma-separated state domains (`"shared"`, `"client"`, `"server"`) whose
+// `marrow.state_claim` lease is still checked out after a trap, or `""` when none is stranded
+// (or the `.bmod` predates `BMP1`). Probes every non-zero domain so a `restart_after_trap: true`
+// mod holding two domains at once never leaves the second one stuck on `.Busy`. Caller must ensure
+// no other hook of `slot_u` is concurrently executing (for example by holding
+// `g_mrt_slot_locks[slot_u]` for multi-domain slots).
 priv fn rt_probe_state_handles_lost(dslot: u32, h_shared: u64, h_client: u64, h_server: u64) -> str needs { LoaderDyn } {
     if dslot == NO_DYN_SLOT || (h_shared == 0u64 && h_client == 0u64 && h_server == 0u64) {
         return ""
     }
+    let mask: u8 = 0u8
     let r0: i32 = rt_probe_one_state_handle(dslot, h_shared)
-    if r0 > 0i32 { return "shared" }
     if r0 < 0i32 { return "" }
+    if r0 > 0i32 { mask = mask | 1u8 }
     let r1: i32 = rt_probe_one_state_handle(dslot, h_client)
-    if r1 > 0i32 { return "client" }
-    if r1 < 0i32 { return "" }
-    let r2: i32 = rt_probe_one_state_handle(dslot, h_server)
-    if r2 > 0i32 { return "server" }
-    ""
+    if r1 > 0i32 { mask = mask | 2u8 }
+    let r2: i32 = if r1 < 0i32 { 0i32 } else { rt_probe_one_state_handle(dslot, h_server) }
+    if r2 > 0i32 { mask = mask | 4u8 }
+    match mask {
+        1u8 => "shared",
+        2u8 => "client",
+        3u8 => "shared, client",
+        4u8 => "server",
+        5u8 => "shared, server",
+        6u8 => "client, server",
+        7u8 => "shared, client, server",
+        _ => "",
+    }
+}
+
+// Clears only the stranded state-domain handle(s) named in `lost_domain` to `0` so the next
+// `marrow.state_claim*` allocates a fresh box and re-runs `init`. The old `StateGuard` and torn
+// inner `std.hot` box are intentionally abandoned (never re-entered, dropped, or freed).
+// Caller must hold `g_mrt_lock` (or run under an exclusive dispatch) with `HostBridge` stored.
+priv fn rt_clear_lost_state_handles(slot_u: u32, lost_domain: str) needs { RtC } {
+    if slot_u >= MAX_MOD_SLOTS || lost_domain.is_empty() {
+        return
+    }
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if lost_domain.contains("shared") {
+        let _ = rt_state_handle_set_domain(mut b_sl[0u64], slot_u, marrow.STATE_DOMAIN_SHARED, 0u64)
+    }
+    if lost_domain.contains("client") {
+        let _ = rt_state_handle_set_domain(mut b_sl[0u64], slot_u, marrow.STATE_DOMAIN_CLIENT, 0u64)
+    }
+    if lost_domain.contains("server") {
+        let _ = rt_state_handle_set_domain(mut b_sl[0u64], slot_u, marrow.STATE_DOMAIN_SERVER, 0u64)
+    }
+    rt_box_put<HostBridge>(bh, move b_bx)
 }
 
 priv fn rt_probe_slot_lost_state_locked(dslot: u32, slot_u: u32) -> str needs { RtC, LoaderDyn } {
@@ -1957,7 +2012,50 @@ priv fn rt_record_dyn_trap(
     let clean_msg: str = rt_sanitize_bs_zip_line(msg, MOD_LOG_MAX_MSG_BYTES)
     let eff_msg: str = if clean_msg.is_empty() { "trap" } else { clean_msg }
     if !was_q && lost_domain.len() > 0u64 {
-        let _w: bool = record_slot_trap_raw(mut core.loader, slot_u, now_ns, msg.clone())
+        let allow_restart: bool = core.loader.slots[li].restart_after_trap
+        let newly_q_win: bool = record_slot_trap_raw(mut core.loader, slot_u, now_ns, msg.clone())
+        if allow_restart {
+            if newly_q_win || core.loader.slots[li].quarantined {
+                agent.note_loader_trap(mut core.agent, slot_u, mid, msg, true)
+                let _d: bool = rt_emit_diag(
+                    core,
+                    DIAG_SEV_ERROR,
+                    slot_u.to_i16(),
+                    "MOD_QUARANTINED",
+                    "${mid} quarantined after 3 traps in 60s (slot ${slot_u}, ${hook_label}, holding ${lost_domain} state): ${eff_msg}",
+                )
+                return true
+            }
+            if core.loader.slots[li].trap_state_restarts >= BMOD_TRAP_RESTART_LIMIT {
+                quarantine_slot(
+                    mut core.loader,
+                    slot_u,
+                    "slot ${slot_u} quarantined after ${BMOD_TRAP_RESTART_LIMIT} restart_after_trap state resets (holding ${lost_domain} state): ${msg}",
+                )
+                let q_log: str = "mod quarantined after reaching ${BMOD_TRAP_RESTART_LIMIT} restart_after_trap state resets"
+                agent.note_loader_trap_with_msg(mut core.agent, slot_u, mid, msg, true, q_log)
+                let _d: bool = rt_emit_diag(
+                    core,
+                    DIAG_SEV_ERROR,
+                    slot_u.to_i16(),
+                    "MOD_QUARANTINED",
+                    "${mid} quarantined after reaching ${BMOD_TRAP_RESTART_LIMIT} restart_after_trap state resets since load (slot ${slot_u}, ${hook_label}, holding ${lost_domain} state; reload or restart to recover): ${eff_msg}",
+                )
+                return true
+            }
+            core.loader.slots[li].trap_state_restarts += 1u32
+            rt_clear_lost_state_handles(slot_u, lost_domain)
+            let r_msg: str = "${msg} (${lost_domain} state lost; handle cleared for restart_after_trap)"
+            agent.note_loader_trap(mut core.agent, slot_u, mid, r_msg, false)
+            let _d: bool = rt_emit_diag(
+                core,
+                DIAG_SEV_ERROR,
+                slot_u.to_i16(),
+                "MOD_TRAP",
+                "${mid} (slot ${slot_u}) trapped in ${hook_label} while holding ${lost_domain} state; state was lost and handle cleared (restart_after_trap: true, next claim re-runs init): ${eff_msg}",
+            )
+            return false
+        }
         if !core.loader.slots[li].quarantined {
             quarantine_slot(
                 mut core.loader,
@@ -2748,6 +2846,7 @@ priv fn rehearse_module(
     let snap_tw_gen: Vec<u32> = Vec.with_capacity<u32>(run_len.to_u64())
     let snap_svc: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_cfg_sc: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
+    let snap_rat: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_ext: Vec<u64> = Vec.with_capacity<u64>(run_len.to_u64())
     let snap_gen: Vec<bool> = Vec.with_capacity<bool>(run_len.to_u64())
     let snap_ver: Vec<str> = Vec.with_capacity<str>(run_len.to_u64())
@@ -2761,6 +2860,7 @@ priv fn rehearse_module(
         snap_tw_gen.push(RtC.mrt_tw_get_slot_gen(slot + jk))
         snap_svc.push(ldr.slots[jsu].has_services)
         snap_cfg_sc.push(ldr.slots[jsu].has_config_schema)
+        snap_rat.push(ldr.slots[jsu].restart_after_trap)
         snap_ext.push(ldr.slots[jsu].ext_hooks_mask)
         snap_gen.push(ldr.slots[jsu].has_cap_gen)
         snap_ver.push(ldr.slots[jsu].version.clone())
@@ -2809,6 +2909,7 @@ priv fn rehearse_module(
             ldr.slots[su].parallel_terrain = ki < snap_pt.len() && snap_pt[ki]
             ldr.slots[su].has_services = ki < snap_svc.len() && snap_svc[ki]
             ldr.slots[su].has_config_schema = ki < snap_cfg_sc.len() && snap_cfg_sc[ki]
+            ldr.slots[su].restart_after_trap = ki < snap_rat.len() && snap_rat[ki]
             ldr.slots[su].ext_hooks_mask = if ki < snap_ext.len() { snap_ext[ki] } else { 0u64 }
             if ki < snap_gen.len() { ldr.slots[su].has_cap_gen = snap_gen[ki] }
             if ki < snap_ver.len() { ldr.slots[su].version = snap_ver[ki].clone() }
@@ -2842,6 +2943,7 @@ priv fn rehearse_module(
                 ldr.slots[su].parallel_terrain = ri < snap_pt.len() && snap_pt[ri]
                 ldr.slots[su].has_services = ri < snap_svc.len() && snap_svc[ri]
                 ldr.slots[su].has_config_schema = ri < snap_cfg_sc.len() && snap_cfg_sc[ri]
+                ldr.slots[su].restart_after_trap = ri < snap_rat.len() && snap_rat[ri]
                 ldr.slots[su].ext_hooks_mask = if ri < snap_ext.len() { snap_ext[ri] } else { 0u64 }
                 if ri < snap_gen.len() { ldr.slots[su].has_cap_gen = snap_gen[ri] }
                 if ri < snap_ver.len() { ldr.slots[su].version = snap_ver[ri].clone() }
@@ -3250,6 +3352,7 @@ priv fn install_module_ex(
             ldr.slots[su].last_us = 0u32
             ldr.slots[su].trap_window_ns = [0u64; 3]
             ldr.slots[su].trap_window_len = 0u32
+            ldr.slots[su].trap_state_restarts = 0u32
             if k > 0u64 {
                 loader_set_slot_dyn(mut ldr, su, NO_DYN_SLOT)
                 ldr.slots[su].path = ""
@@ -3275,6 +3378,7 @@ priv fn install_module_ex(
         ldr.slots[idx].last_us = 0u32
         ldr.slots[idx].trap_window_ns = [0u64; 3]
         ldr.slots[idx].trap_window_len = 0u32
+        ldr.slots[idx].trap_state_restarts = 0u32
     }
     let state_bytes: u64 = state.len()
     ldr.slots[idx].saved_state = move state
