@@ -1242,6 +1242,8 @@ public final class HostCoreAgent {
         public static final String PATCH_SET_FEATURE_ACCEL = "Mc264FeatureAccelHooks";
         /** Patch-set name for optional {@link Mc264NetSyncAccelHooks}. */
         public static final String PATCH_SET_NET_SYNC_ACCEL = "Mc264NetSyncAccelHooks";
+        /** Patch-set name for optional {@link Mc264JoinAccelHooks}. */
+        public static final String PATCH_SET_JOIN_ACCEL = "Mc264JoinAccelHooks";
         /** Patch-set name for optional {@link Mc264SimBlockAccelHooks}. */
         public static final String PATCH_SET_SIM_BLOCK_ACCEL = "Mc264SimBlockAccelHooks";
         /** Patch-set name for optional {@link Mc264TickAccelHooks}. */
@@ -1432,6 +1434,12 @@ public final class HostCoreAgent {
                     false,
                     Mc264NetSyncAccelHooks.targetClasses(dedicatedServer),
                     (cls, bytes, r) -> Mc264NetSyncAccelHooks.patchClass(cls, bytes, dedicatedServer, r)
+                ),
+                new PatchSet(
+                    PATCH_SET_JOIN_ACCEL,
+                    false,
+                    Mc264JoinAccelHooks.targetClasses(dedicatedServer),
+                    (cls, bytes, r) -> Mc264JoinAccelHooks.patchClass(cls, bytes, dedicatedServer, r)
                 ),
                 new PatchSet(
                     PATCH_SET_SIM_BLOCK_ACCEL,

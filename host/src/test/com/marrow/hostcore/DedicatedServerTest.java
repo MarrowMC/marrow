@@ -56,6 +56,7 @@ public final class DedicatedServerTest {
         "EntityCullBridge",
         "GuiRenderStateSpatialAccel",
         "HudCacheBridge",
+        "JoinAccel",
         "LightPass",
         "LightShaders",
         "MarrowLargeContainerScreen",

@@ -30,6 +30,8 @@ public final class NetSyncAccelState {
     public static final boolean DISABLE_CHUNK_SENDER;
     public static final boolean DISABLE_CHUNK_SENDER_TOPK;
     public static final boolean DISABLE_TRACKING_VIEW;
+    public static final boolean DISABLE_JOIN_HANDSHAKE;
+    public static final boolean DISABLE_JOIN_SCREEN;
 
     public static final LongAdder senderK1Hits = new LongAdder();
     public static final LongAdder senderTopKHits = new LongAdder();
@@ -50,6 +52,8 @@ public final class NetSyncAccelState {
         DISABLE_CHUNK_SENDER_TOPK = DISABLE_CHUNK_SENDER || disabled.contains("net_chunk_sender_topk");
         DISABLE_FORWARD_PRESEND = all || disabled.contains("net_forward_presend");
         DISABLE_TRACKING_VIEW = all || disabled.contains("net_tracking_view");
+        DISABLE_JOIN_HANDSHAKE = all || disabled.contains("net_join_handshake");
+        DISABLE_JOIN_SCREEN = all || disabled.contains("net_join_screen");
         if (STATS) {
             Thread hook = new Thread(NetSyncAccelState::printStatsOnce, "marrow-net-sync-accel-stats");
             hook.setDaemon(true);
@@ -82,6 +86,14 @@ public final class NetSyncAccelState {
 
     public static boolean isChunkSenderTopKEnabled() {
         return !DISABLE_CHUNK_SENDER_TOPK && isActive();
+    }
+
+    public static boolean isJoinHandshakeEnabled() {
+        return !DISABLE_JOIN_HANDSHAKE && isActive();
+    }
+
+    public static boolean isJoinScreenEnabled() {
+        return !DISABLE_JOIN_SCREEN && isActive();
     }
 
     public static float localMaxChunksPerTick() {
