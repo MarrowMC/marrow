@@ -23723,6 +23723,7 @@ public final class HostCoreRuntimeTest {
         checkEq(1, ServerPolicyCodec.DIM_FLAG_LOADED, "i1654: loaded bit");
         checkEq(2, ServerPolicyCodec.DIM_FLAG_HAS_CEILING, "i1654: ceiling bit");
         checkEq(4, ServerPolicyCodec.DIM_FLAG_HAS_SKY_LIGHT, "i1654: sky light bit");
+        checkEq(8, ServerPolicyCodec.DIM_FLAG_HAS_FIXED_TIME, "i4118: fixed time bit");
         checkEq(551, CombatEntityCodec.SYNC_OP_ENTITY_RIDING_POSITION, "i1658: SYNC_OP_ENTITY_RIDING_POSITION == 551");
         checkEq(552, CombatEntityCodec.SYNC_OP_ENTITY_PARTS, "i1658: SYNC_OP_ENTITY_PARTS == 552");
         checkEq(924, ServerPolicyCodec.SYNC_OP_PLAYER_SET_EXHAUSTION_SCALE, "i1630: sync op");

@@ -1996,7 +1996,7 @@ priv fn mock_dispatch(
         0x07E0u32 => {
             if in_bytes.len() != 4u64 { return abi_vtable.SVC_ERR_BAD_ARG }
             let dim: i32 = wire.get_i32_le(in_bytes, 0u64)
-            let fl: u32 = if dim == -1i32 { DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING } else { 0u32 }
+            let fl: u32 = if dim == -1i32 { DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING | DIM_FLAG_HAS_FIXED_TIME } else { 0u32 }
             let _ = encode_u32_resp(mut out, fl)
             mock_finish(lm, 4u64)
         },
@@ -13896,7 +13896,7 @@ test "issue_1654_bmod_set_map_scan_for_and_dimension_flags" {
             assert mock_call_count(s) == b
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_wr) } {
-            assert WorldRead.dimension_flags(-1i32) == (DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING)
+            assert WorldRead.dimension_flags(-1i32) == (DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING | DIM_FLAG_HAS_FIXED_TIME)
             assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_DIMENSION_FLAGS)
             assert WorldRead.dimension_flags(999i32) == 0u32
         }

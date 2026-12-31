@@ -304,6 +304,7 @@ public final class Mc264ServerPolicy {
         if (dt != null) {
             if (dt.hasCeiling()) flags |= ServerPolicyCodec.DIM_FLAG_HAS_CEILING;
             if (dt.hasSkyLight()) flags |= ServerPolicyCodec.DIM_FLAG_HAS_SKY_LIGHT;
+            if (dt.hasFixedTime()) flags |= ServerPolicyCodec.DIM_FLAG_HAS_FIXED_TIME;
         }
         return flags;
     }

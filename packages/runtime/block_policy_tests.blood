@@ -3597,7 +3597,7 @@ test "issue_1654_set_map_scan_for_and_dimension_flags_dispatch" {
             0u64, 3u32, marrow.OP_WR_DIMENSION_FLAGS, p_in, 4u32, p_out, 4u32, 0u64, bh
         ) == 4i32
         sys.SysC.msys_mem_copy(p_out, mut out4)
-        assert wire.get_u32_le(out4, 0u64) == (marrow.DIM_FLAG_LOADED | marrow.DIM_FLAG_HAS_CEILING)
+        assert wire.get_u32_le(out4, 0u64) == (marrow.DIM_FLAG_LOADED | marrow.DIM_FLAG_HAS_CEILING | marrow.DIM_FLAG_HAS_FIXED_TIME)
 
         {
             let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)

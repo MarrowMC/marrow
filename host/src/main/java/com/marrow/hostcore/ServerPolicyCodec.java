@@ -601,6 +601,8 @@ public final class ServerPolicyCodec {
     public static final int DIM_FLAG_HAS_CEILING = 1 << 1;
     /** {@link #SYNC_OP_DIMENSION_FLAGS} bit 2: {@code DimensionType.hasSkyLight()}. */
     public static final int DIM_FLAG_HAS_SKY_LIGHT = 1 << 2;
+    /** {@link #SYNC_OP_DIMENSION_FLAGS} bit 3: {@code DimensionType.hasFixedTime()}. */
+    public static final int DIM_FLAG_HAS_FIXED_TIME = 1 << 3;
 
     /**
      * {@code WorldWrite.set_block_type_inside_effect(block_hash, speed_xz, speed_y, fall_scale) -> bool}.

@@ -5416,6 +5416,8 @@ pub const DIM_FLAG_LOADED: u32 = 1u32
 pub const DIM_FLAG_HAS_CEILING: u32 = 2u32
 /// `WorldRead.dimension_flags` bit 2: `DimensionType.hasSkyLight()` is `true`.
 pub const DIM_FLAG_HAS_SKY_LIGHT: u32 = 4u32
+/// `WorldRead.dimension_flags` bit 3: `DimensionType.hasFixedTime()` is `true`.
+pub const DIM_FLAG_HAS_FIXED_TIME: u32 = 8u32
 /// Fixed little-endian request size for `WorldRead.dimension_flags` (`4` bytes: `dim:i32`).
 pub const DIMENSION_FLAGS_REQ_WIRE_BYTES: u64 = 4u64
 
@@ -5526,7 +5528,7 @@ pub fn sim_map_scan_for(s: std.sync.Shared<std.sync.Mutex<SimState>>, map_id: i3
 
 /// Sets explicit `WorldRead.dimension_flags` bits for `dim` on `SimHost` (pass `0` to simulate unloaded).
 pub fn sim_set_dimension_flags(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, flags: u32) {
-    let masked: u32 = flags & (DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING | DIM_FLAG_HAS_SKY_LIGHT)
+    let masked: u32 = flags & (DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING | DIM_FLAG_HAS_SKY_LIGHT | DIM_FLAG_HAS_FIXED_TIME)
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         let i: u64 = 0u64
         while i < st.block_policy.dim_flags.len() {
@@ -5569,9 +5571,9 @@ pub fn sim_dimension_flags_locked(st: SimState, dim: i32) -> u32 {
     if dim == 0i32 {
         DIM_FLAG_LOADED | DIM_FLAG_HAS_SKY_LIGHT
     } else if dim == -1i32 {
-        DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING
+        DIM_FLAG_LOADED | DIM_FLAG_HAS_CEILING | DIM_FLAG_HAS_FIXED_TIME
     } else if dim == 1i32 {
-        DIM_FLAG_LOADED
+        DIM_FLAG_LOADED | DIM_FLAG_HAS_FIXED_TIME
     } else if sim_world_info_locked(st, dim) is .Some(_) {
         DIM_FLAG_LOADED
     } else {
@@ -5647,7 +5649,7 @@ pub fn sim_dimension_is_day_locked(st: SimState, dim: i32) -> Option<bool> {
     if (flags & DIM_FLAG_LOADED) == 0u32 {
         return .None
     }
-    if dim == -1i32 || dim == 1i32 {
+    if (flags & DIM_FLAG_HAS_FIXED_TIME) != 0u32 || dim == -1i32 || dim == 1i32 {
         return .Some(false)
     }
     if sim_world_info_locked(st, dim) is .Some(wi) {

@@ -6209,8 +6209,9 @@ pub shareable service WorldRead {
     /// on the client thread when its dimension matches `dim`).
     ///
     /// Bits: `DIM_FLAG_LOADED` (`1 << 0`), `DIM_FLAG_HAS_CEILING` (`1 << 1`,
-    /// `DimensionType.hasCeiling()`), and `DIM_FLAG_HAS_SKY_LIGHT` (`1 << 2`,
-    /// `DimensionType.hasSkyLight()`). Returns `0` when `dim` is not loaded on the calling side.
+    /// `DimensionType.hasCeiling()`), `DIM_FLAG_HAS_SKY_LIGHT` (`1 << 2`,
+    /// `DimensionType.hasSkyLight()`), and `DIM_FLAG_HAS_FIXED_TIME` (`1 << 3`,
+    /// `DimensionType.hasFixedTime()`). Returns `0` when `dim` is not loaded on the calling side.
     fn dimension_flags(dim: i32) -> u32
     /// Server-only: returns whether the already-loaded dimension `dim` is currently in daylight
     /// according to vanilla `Level.isBrightOutside()` (`!dimensionType().hasFixedTime() && skyDarken < 4`,

@@ -3440,11 +3440,29 @@ public final class Mc264PillarOPr1Test {
 
                 checkEq(0, Mc264ServerPolicy.dimensionFlagsOf(null), "i1654: null -> 0");
                 checkEq(com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_LOADED
-                    | com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_CEILING,
-                    Mc264ServerPolicy.dimensionFlagsOf(nether), "i1654: nether flags");
+                    | com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_CEILING
+                    | com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_FIXED_TIME,
+                    Mc264ServerPolicy.dimensionFlagsOf(nether), "i1654/i4118: nether flags");
                 checkEq(com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_LOADED
                     | com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_SKY_LIGHT,
                     Mc264ServerPolicy.dimensionFlagsOf(overworld), "i1654: overworld flags");
+                // #4118: fixed-time skylit dimension vs rotating skylit dimension (day and night).
+                net.minecraft.world.level.dimension.DimensionType fixedSkyDt =
+                    new net.minecraft.world.level.dimension.DimensionType(
+                        true, true, false, false, 1.0, -64, 384, 384,
+                        null, 0.0f, null, null, null, null, null, java.util.Optional.empty());
+                StubLevel fixedSky = makeLevel(unsafe, Level.END, false);
+                fixedSky.minY = -64; fixedSky.height = 384; fixedSky.dimType = fixedSkyDt;
+                checkEq(com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_LOADED
+                    | com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_SKY_LIGHT
+                    | com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_FIXED_TIME,
+                    Mc264ServerPolicy.dimensionFlagsOf(fixedSky), "i4118: fixed-time skylit flags");
+                check(!fixedSky.isBrightOutside(), "i4118: fixed-time skylit isBrightOutside false");
+                check(!fixedSky.isDarkOutside(), "i4118: fixed-time skylit isDarkOutside false");
+                check(overworld.isBrightOutside(), "i4118: rotating skylit day isBrightOutside true");
+                checkEq(0, Mc264ServerPolicy.dimensionFlagsOf(overworld)
+                    & com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_FIXED_TIME,
+                    "i4118: rotating skylit has no fixed-time bit");
 
                 // Per-map rule wins over per-dimension rule, and clamps to [minY, maxY].
                 check(Mc264ServerPolicy.setMapScan(0, -1, 64, 0, 255), "i1654: dim rule 64");
