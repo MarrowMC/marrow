@@ -2189,6 +2189,19 @@ public final class HostCoreIntegrationTest {
                 checkEq(0, rtBareBcfg.loadPremainVesselConfig(), "bcfg: packsync vessel.clot ignores vessel.bcfg");
                 rtBareBcfg.shutdown();
 
+                // Standalone c2me / perf-sim (even together, without umbrella vessel) cannot load vessel.bcfg.
+                HostCoreRuntime rtStandaloneBcfg = new HostCoreRuntime(
+                    new MockBackend(), bareDir, HostAbi.MC_26_4_1, true, false, true);
+                rtStandaloneBcfg.mountClots(java.util.List.of(c2meClot, simClot));
+                checkEq(all, rtStandaloneBcfg.effectiveHostAccelsMask(), "bcfg: standalone c2me+perf-sim has all accel bits");
+                checkEq(0, rtStandaloneBcfg.loadPremainVesselConfig(),
+                    "bcfg: standalone c2me+perf-sim without vessel ignores vessel.bcfg");
+                checkEq(32, Mc264RenderDistanceHooks.configuredMaxRenderDistance(),
+                    "bcfg: standalone c2me+perf-sim keeps RD 32");
+                check(!PerfAccelConfig.resolveWorldgenColdSpill(),
+                    "bcfg: standalone c2me+perf-sim keeps cold_spill off");
+                rtStandaloneBcfg.shutdown();
+
                 Path localBcfgDir = dir.resolve("local-bcfg");
                 Files.createDirectories(localBcfgDir.resolve("config"));
                 Files.writeString(localBcfgDir.resolve("config").resolve("vessel.bcfg"),

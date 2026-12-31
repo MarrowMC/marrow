@@ -1,6 +1,7 @@
 package com.marrow.hostcore;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -59,6 +60,7 @@ public final class PerfAccelVesselBcfgTest {
             testBarePrefixedAndSectionParsing(tmp);
             testJvmPrecedenceAndDisableFlags(tmp);
             testMasterProfileAndPerModuleBypass(tmp);
+            testRuntimeApplyConfigCannotFlipFrozenStartupKnobs(tmp);
             System.out.println("PerfAccelVesselBcfgTest: PASS");
         } finally {
             for (Map.Entry<String, String> e : saved.entrySet()) {
@@ -101,17 +103,33 @@ public final class PerfAccelVesselBcfgTest {
         check(PerfAccelConfig.loadVesselPremainConfig(huge) == 0, "oversized file skipped");
         assertDefaults("oversized");
 
-        // Symlinked vessel.bcfg is rejected via NOFOLLOW_LINKS.
+        // Invalid UTF-8 bytes fail silently.
+        Path badUtf8 = root.resolve("bad-utf8");
+        Files.createDirectories(badUtf8.resolve("config"));
+        Files.write(badUtf8.resolve("config").resolve("vessel.bcfg"),
+            new byte[] { 'm', 'a', 'x', '_', 'r', 'e', 'n', 'd', 'e', 'r', '_', 'd', 'i', 's', 't', 'a', 'n', 'c', 'e', '=', '6', '4', '\n', (byte) 0xFF, (byte) 0xFE });
+        check(PerfAccelConfig.loadVesselPremainConfig(badUtf8) == 0, "invalid UTF-8 vessel.bcfg rejected");
+        assertDefaults("bad-utf8");
+
+        // Symlinked vessel.bcfg and symlinked config/ dir are rejected via NOFOLLOW_LINKS.
         Path target = root.resolve("real-vessel.bcfg");
         Files.writeString(target, "max_render_distance = 96\ncold_spill = true\n", StandardCharsets.UTF_8);
         Path symDir = root.resolve("symlinked");
         Files.createDirectories(symDir.resolve("config"));
+        Path realCfgDir = root.resolve("real-config-dir");
+        Files.createDirectories(realCfgDir);
+        Files.writeString(realCfgDir.resolve("vessel.bcfg"), "max_render_distance = 96\ncold_spill = true\n", StandardCharsets.UTF_8);
+        Path symCfgParent = root.resolve("symlinked-cfg-dir");
+        Files.createDirectories(symCfgParent);
         try {
             Files.createSymbolicLink(symDir.resolve("config").resolve("vessel.bcfg"), target);
             check(PerfAccelConfig.loadVesselPremainConfig(symDir) == 0, "symlinked vessel.bcfg rejected");
-            assertDefaults("symlink");
-        } catch (UnsupportedOperationException | SecurityException ignored) {
-            // Filesystems without symlink privileges skip only the symlink assertion.
+            assertDefaults("symlink-file");
+            Files.createSymbolicLink(symCfgParent.resolve("config"), realCfgDir);
+            check(PerfAccelConfig.loadVesselPremainConfig(symCfgParent) == 0, "symlinked config/ dir rejected");
+            assertDefaults("symlink-dir");
+        } catch (FileSystemException | UnsupportedOperationException | SecurityException ignored) {
+            // Filesystems or non-admin Windows runs without symlink privileges skip only the symlink assertions.
         }
     }
 
@@ -254,6 +272,54 @@ public final class PerfAccelVesselBcfgTest {
         check("off".equals(PerfAccelConfig.resolveLightResidency()), "light_accel=false bypasses light_residency");
         check(!Mc264LightAccelHooks.residencyRequested(), "light_accel=false keeps light residency hooks off");
         check(PerfAccelConfig.resolveNetSyncLocalMaxChunksPerTick() == 64, "net_sync_accel=false bypasses local_max");
+    }
+
+    private static void testRuntimeApplyConfigCannotFlipFrozenStartupKnobs(Path root) throws Exception {
+        clearManagedProps();
+
+        // 1. Frozen ON at premain: runtime applyConfig (e.g., Mods -> Configure or setConfig) must NOT
+        //    flip startup-only instrumentation gates, while live dynamic bypass masks still update.
+        Path onDir = root.resolve("freeze-on");
+        writeVesselBcfg(onDir,
+            "max_render_distance = 80\n"
+            + "compress_dormant = true\n"
+            + "cold_spill = true\n"
+            + "light_residency = mmap_col\n"
+            + "local_max_chunks_per_tick = 256\n");
+        PerfAccelConfig.resetFromSystemProperties();
+        PerfAccelConfig.loadVesselPremainConfig(onDir);
+
+        PerfAccelConfig.applyConfig("vessel.enabled", "false");
+        PerfAccelConfig.applyConfig("vessel.max_render_distance", "32");
+        PerfAccelConfig.applyConfig("vessel.compress_dormant", "false");
+        PerfAccelConfig.applyConfig("vessel.cold_spill", "false");
+        PerfAccelConfig.applyConfig("vessel.light_residency", "off");
+        PerfAccelConfig.applyConfig("vessel.local_max_chunks_per_tick", "64");
+        PerfAccelConfig.applyConfig("vessel.light_accel", "false");
+        PerfAccelConfig.applyConfig("vessel.worldgen_accel", "false");
+        PerfAccelConfig.applyConfig("vessel.net_sync_accel", "false");
+
+        check(PerfAccelConfig.isVesselMasterOrParityDisabled(), "runtime applyConfig still updates live bypass");
+        check(Mc264RenderDistanceHooks.configuredMaxRenderDistance() == 80, "frozen rd stays 80 across runtime applyConfig");
+        check(PerfAccelConfig.resolveWorldgenCompressDormant(), "frozen compress_dormant stays true across runtime applyConfig");
+        check(PerfAccelConfig.resolveWorldgenColdSpill(), "frozen cold_spill stays true across runtime applyConfig");
+        check(Mc264WorldgenAccelHooks.targetClasses(true).contains(Mc264WorldgenAccelHooks.CLS_LEVEL_CHUNK),
+            "frozen coldRequested stays true across runtime applyConfig");
+        check("mmap_col".equals(PerfAccelConfig.resolveLightResidency()),
+            "frozen light_residency stays mmap_col across runtime applyConfig");
+        check(Mc264LightAccelHooks.residencyRequested(),
+            "frozen residencyRequested stays true across runtime applyConfig");
+        check(PerfAccelConfig.resolveNetSyncLocalMaxChunksPerTick() == 256,
+            "frozen local_max stays 256 across runtime applyConfig");
+
+        // 2. Frozen OFF at premain: runtime applyConfig enabling knobs must NOT turn on lazy instrumentation.
+        PerfAccelConfig.resetFromSystemProperties();
+        PerfAccelConfig.applyConfig("vessel.max_render_distance", "96");
+        PerfAccelConfig.applyConfig("vessel.compress_dormant", "true");
+        PerfAccelConfig.applyConfig("vessel.cold_spill", "true");
+        PerfAccelConfig.applyConfig("vessel.light_residency", "mmap_col");
+        PerfAccelConfig.applyConfig("vessel.local_max_chunks_per_tick", "256");
+        assertDefaults("runtime applyConfig cannot enable frozen-off startup knobs");
     }
 
     private static void assertDefaults(String label) {
