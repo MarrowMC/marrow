@@ -10175,9 +10175,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264ClientCommands.drainClientNotices(mc, ad.runtime);
         }
         if (ad.runtime.isAgentEnabled()) {
-            Mc264AgentDriver.flush(mc, ad.runtime, ad.marrowScreenOpen);
+            Mc264AgentDriver.flush(mc, ad.runtime, ad.isMarrowScreenOpen());
             if (ad.runtime.isInitialized()) {
-                Mc264AgentDriver.publishClientState(mc, ad.runtime, ad.marrowScreenOpen, ad::lookupItemStackMeta);
+                Mc264AgentDriver.publishClientState(mc, ad.runtime, ad.isMarrowScreenOpen(), ad::lookupItemStackMeta);
                 Mc264ClientTrace.onClientTick(ad.runtime);
             }
         }

@@ -932,7 +932,7 @@ final class Mc264AgentDriver {
     private static final int MAX_SCREEN_WIDGETS = 64;
     private static final int MAX_WIDGET_LABEL_CHARS = 128;
 
-    private static void appendScreenWidgets(StringBuilder sb, Screen screen, boolean marrowScreenOpen) {
+    static void appendScreenWidgets(StringBuilder sb, Screen screen, boolean marrowScreenOpen) {
         if (screen == null || marrowScreenOpen) {
             sb.append("[]");
             return;
