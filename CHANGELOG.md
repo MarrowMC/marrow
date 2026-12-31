@@ -2,6 +2,69 @@
 
 What changed in Marrow, newest first.
 
+## 2026-12-31 v0.3.29
+
+### Highlights
+
+- **Section-Native Block Scenes, Block-Entity Previews, and Screenshots**: Block scenes and colliders now use copy-on-write `16^3` sections with caps raised from `100,000` / `500,000` to `1,000,000` / `16,000,000` blocks under strict memory and staging bounds. UI block-scene previews (`Ui.block_scene` and `Ui.block_scene_camera`) also gain opt-in retained block-entity rendering (`UI_SCENE_BLOCK_ENTITIES`) and gesture-gated PNG capture via vanilla `Screenshot.grab` (`UI_SCENE_SAVE_SCREENSHOT`). ([#4107](https://github.com/MarrowMC/marrow/pull/4107), [#4130](https://github.com/MarrowMC/marrow/pull/4130), [#4128](https://github.com/MarrowMC/marrow/pull/4128))
+- **3 New SDK v3 Opcodes (`1,058` Total) and `.ServerLevelPreTick`**: Mods can now open server-owned virtual screens that return carried stacks on close (`WorldWrite.open_screen_ex` with `SERVER_SCREEN_FLAG_RETURN_CARRIED`), toss validated stacks with vanilla drop semantics (`WorldWrite.player_toss`), query `WorldRead.entity_pick_radius`, and subscribe to the non-cancellable `.ServerLevelPreTick` extended hook (`EXT_HOOK_COUNT = 48`). Existing ABI v4 `.clot` builds remain compatible (`391` prior hashes). ([#4131](https://github.com/MarrowMC/marrow/pull/4131), [#4127](https://github.com/MarrowMC/marrow/pull/4127), [#4104](https://github.com/MarrowMC/marrow/pull/4104), [#4125](https://github.com/MarrowMC/marrow/pull/4125))
+- **Opt-In Stranded-State Recovery (`restart_after_trap`)**: Mods that safely reload from saved state can set `restart_after_trap: true` in `marrow.blood` to reset only stranded state handles after a trap instead of quarantining on trap 1, while keeping the 3-traps-in-60s limit and a `32`-reset cap per slot load. ([#4113](https://github.com/MarrowMC/marrow/pull/4113))
+- **Fail-Closed `roll_block_loot` and `MRC2` Recipe Graphs in `marrow pack`**: `roll_block_loot` now refuses when `ROLL_LOOT_TOOL` components cannot be reconstructed (with opt-in `marrow.roll_block_loot_checked` / `ROLL_LOOT_CHECKED`), and `marrow pack` ships exported `MRC2` recipe graphs for `marrow fuse --no-export-content` so registry builds keep custom recipe pages. ([#4126](https://github.com/MarrowMC/marrow/pull/4126), [#4109](https://github.com/MarrowMC/marrow/pull/4109))
+- **Persisted `vessel.bcfg` Startup Knobs and Registry Video Clips**: Locally installed `vessel` packs now bridge five persisted `config/vessel.bcfg` restart-time knobs at agent premain (with explicit `-Dmarrow.*` flags taking precedence), and `marrowmc.com` now mirrors and renders optional `shots[].video` (`.webm` / `.mp4`) showcase clips. ([#4105](https://github.com/MarrowMC/marrow/pull/4105), [#4116](https://github.com/MarrowMC/marrow/pull/4116))
+
+### Core & Runtime
+
+#### Improvements
+
+- Add opt-in `restart_after_trap: bool = false` in `marrow.blood` (per-slot `BMF1` feature bit `BMOD_SLOT_FEAT_RESTART_AFTER_TRAP`) so mods can recover from a stranded-state trap by clearing only lost `shared`/`client`/`server` handles without re-entering or freeing the torn `std.hot` box. Preserves the `v0.3.28` immediate-quarantine default when `false`, counts every trap toward the 3-traps-in-60s limit, and caps resets at `BMOD_TRAP_RESTART_LIMIT = 32` per slot load. Thanks [@dab-ac](https://github.com/dab-ac) for [#4110](https://github.com/MarrowMC/marrow/issues/4110). ([#4113](https://github.com/MarrowMC/marrow/pull/4113))
+
+### SDK
+
+#### Improvements
+
+- **Virtual screens & player drops**: Add server-only `WorldWrite.open_screen_ex` with `SERVER_SCREEN_FLAG_RETURN_CARRIED` to settle-once and return carried stacks on close, replace, death, respawn, disconnect, server stop, or mod unload (plain `open_screen` stays `return_carried = false`) ([#4131](https://github.com/MarrowMC/marrow/pull/4131)), and server-only `WorldWrite.player_toss` using vanilla `26.4.1` drop semantics, swing broadcast, and drop stats without debiting inventory slots ([#4127](https://github.com/MarrowMC/marrow/pull/4127)). Thanks [@dillyyss](https://github.com/dillyyss).
+- **Entity pick radius**: Add common, read-only `WorldRead.entity_pick_radius(entity) -> Option<f32>` backed by `Entity.getPickRadius()` without loading chunks. Thanks [@jimman2003](https://github.com/jimman2003) for [MarrowMC/pingwheel#8](https://github.com/MarrowMC/pingwheel/issues/8). ([#4104](https://github.com/MarrowMC/marrow/pull/4104))
+- **Level pre-tick hook & dimension flags**: Add the non-cancellable, server-only `.ServerLevelPreTick` extended hook (`EXT_HOOK_COUNT = 48`, `MLT1` 160-byte mailbox record, requires `.WorldRead`) firing at the head of `ServerLevel.tick` before `tickTime()` and `tickBlockEntities()` ([#4125](https://github.com/MarrowMC/marrow/pull/4125)), and expose `DIM_FLAG_HAS_FIXED_TIME` (`1 << 3`) in `WorldRead.dimension_flags` with `SimHost` parity ([#4123](https://github.com/MarrowMC/marrow/pull/4123)). Thanks [@dillyyss](https://github.com/dillyyss).
+- **Climbable speed trait scalars**: Add bounded, server-authoritative `TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT` (`[0, 8]`), `TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT` (`[0, 8]`), and `TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT` (`[0, 4]`) via `WorldWrite.entity_set_trait_scalar`, composing multiplicatively across mod slots while keeping `MTR1` v1-v3 decoding compatible. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4114](https://github.com/MarrowMC/marrow/issues/4114). ([#4115](https://github.com/MarrowMC/marrow/pull/4115))
+- **Schema compatibility**: SDK v3 advances from `1,055` to `1,058` opcodes (`SDK_SCHEMA_HASH = 0x9B81E7C2A305F701`, `ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3` unchanged, `HOOK_ACTIVE_COUNT = 57`, `EXT_HOOK_COUNT = 48`, `39` `MEXT` tags), keeping `391` prior ABI v4 schema hashes compatible (`392` total, including `v0.3.28` `0x8F404B6796D99DF1`).
+
+#### Bug fixes
+
+- Fail closed in `roll_block_loot` when `ROLL_LOOT_TOOL` components cannot be reconstructed instead of silently falling back to a plain `ItemStack`, and add opt-in `ROLL_LOOT_CHECKED`, `ROLL_LOOT_REFUSED`, and `marrow.roll_block_loot_checked(...) -> Option<u32>` so callers can distinguish refusal from a valid empty roll. Thanks [@dillyyss](https://github.com/dillyyss) for [#4121](https://github.com/MarrowMC/marrow/issues/4121). ([#4126](https://github.com/MarrowMC/marrow/pull/4126))
+
+### Host
+
+#### Improvements
+
+- Bridge five persisted `config/vessel.bcfg` restart-time knobs (`max_render_distance`, `compress_dormant`, `cold_spill`, `light_residency`, `local_max_chunks_per_tick`) once at agent premain when a locally installed umbrella `vessel` `.clot` is present, rescaling `chunkMirrorMaxSections` when unset. Explicit `-Dmarrow.*` properties always win; reads use a closed allowlist, `NOFOLLOW_LINKS`, a `64 KiB` cap, and strict UTF-8, and server-pushed packsync `.clot`s are ignored. Thanks [@FloorIsGround](https://github.com/FloorIsGround). ([#4105](https://github.com/MarrowMC/marrow/pull/4105))
+
+#### Bug fixes
+
+- Report `marrow_screen_open: false` and populate `screen_widgets` in `GET /state` when a `MarrowScreen` is suspended behind a mod-opened vanilla child screen, while keeping parent-screen resume intact. Thanks [@dab-ac](https://github.com/dab-ac) for [#4111](https://github.com/MarrowMC/marrow/issues/4111). ([#4112](https://github.com/MarrowMC/marrow/pull/4112))
+
+### Renderer
+
+#### Improvements
+
+- Replace flat block-scene and block-collider storage with section-native copy-on-write `16^3` sections (sparse/uniform/paletted with transactional byte and section caps), upgrade the posed block-scene renderer and colliders, and raise per-scene/volume and total block caps from `100,000` / `500,000` to `1,000,000` / `16,000,000` (with `SimHost` parity for `state_id == 0` and `SCENE_PATCH` deletion). Thanks [@thewander02](https://github.com/thewander02). ([#4107](https://github.com/MarrowMC/marrow/pull/4107))
+- Render retained block entities in `Ui.block_scene` and `Ui.block_scene_camera` previews behind opt-in `UI_SCENE_BLOCK_ENTITIES` (`1 << 3`), supporting block-entity-only scenes, bounded at `512` BEs/preview and `1,024` BEs/frame with per-renderer error isolation. Thanks [@dillyyss](https://github.com/dillyyss) for [#4129](https://github.com/MarrowMC/marrow/issues/4129). ([#4130](https://github.com/MarrowMC/marrow/pull/4130))
+- Add `UI_SCENE_SAVE_SCREENSHOT` (`1 << 2`) for locally installed mods owning the active `MarrowScreen` to capture an isolated `Ui.block_scene` / `Ui.block_scene_camera` preview through vanilla `Screenshot.grab` (Renderpearl-only, requires an explicit key/mouse `PRESS` gesture, `1 s` cooldown, `2048x2048` cap, host-chosen path, no pixel readback to mods). Thanks [@dillyyss](https://github.com/dillyyss) for [#4124](https://github.com/MarrowMC/marrow/issues/4124). ([#4128](https://github.com/MarrowMC/marrow/pull/4128))
+
+### CLI & Installers
+
+#### Improvements
+
+- Export valid non-empty `MRC2` recipe graphs from `marrow pack` to `assets/<ns>/data/marrow_recipe_graph.bin` and merge them during `marrow fuse --no-export-content` (with fail-closed `64 MiB` raw/expanded caps, `128 MiB` combined cap, symlink rejection, owned-namespace checks, and exclusion from `SECT_ASSET_VFS`). Thanks [@OneNoted](https://github.com/OneNoted) for [#4108](https://github.com/MarrowMC/marrow/issues/4108). ([#4109](https://github.com/MarrowMC/marrow/pull/4109))
+
+### Site & Docs
+
+#### Improvements
+
+- Mirror and render optional registry `shots[].video` (`.webm` / `.mp4`) showcase clips on `marrowmc.com` with trusted-URL and container magic-byte verification (pairing with `MarrowMC/registry#380`). ([#4116](https://github.com/MarrowMC/marrow/pull/4116))
+- Update `README.md`, `quickstart.md`, and `gen_registry.ts` `SEED_RUNTIME` to `v0.3.29` (Blood `0.0.28`, `host: "26.4.1+1"`, `1,058` SDK v3 opcodes, `SDK_SCHEMA_HASH = 0x9B81E7C2A305F701`, `391` prior compatible ABI v4 hashes; all 27 historical release pins preserved), alongside docs for the new SDK v3 opcodes, `.ServerLevelPreTick`, `restart_after_trap`, and `marrow_recipe_graph.bin`.
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.28...v0.3.29
+
 ## 2026-12-30 v0.3.28
 
 ### Highlights
