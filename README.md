@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/hona/marrow.svg)](https://bloodpkg.org/pkg/hona/marrow/)
+
 <p align="center">
   <img src="site/public/icon-512.png" width="84" alt="Marrow" />
 </p>
