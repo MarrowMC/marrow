@@ -14711,11 +14711,6 @@ public final class Mc264HooksTest {
             check(mainInv.contains(Mc264Hooks.AGENT_BOOT + ".addGameShutdownHook")
                     && !mainInv.contains("java/lang/Runtime.addShutdownHook"),
                 "patched 26.4.1 " + internal + ".main registers its shutdown hook through HostCoreAgent.Boot");
-            if (Mc264Hooks.CLS_CLIENT_MAIN.equals(internal)) {
-                check(mainInv.contains(Mc264Hooks.ADAPTER + ".preloadCrashReport")
-                        && !mainInv.contains("net/minecraft/CrashReport.preload"),
-                    "patched 26.4.1 client Main.main preloads the crash report off the main thread");
-            }
         } else if (Mc264Hooks.CLS_SERVER.equals(internal)) {
             Set<String> srvInitInv = methodInvokes(patched, "<init>", "(Ljava/lang/Thread;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/util/Optional;Ljava/net/Proxy;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/server/Services;Lnet/minecraft/server/level/progress/LevelLoadListener;ZLnet/minecraft/server/notifications/NotificationManager;J)V");
             check(srvInitInv.contains(Mc264Hooks.GAME_RULES + ".computeSavedDataWithDefaults"),

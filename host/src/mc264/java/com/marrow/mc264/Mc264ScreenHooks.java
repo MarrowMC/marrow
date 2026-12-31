@@ -3,6 +3,7 @@ package com.marrow.mc264;
 import com.marrow.hostcore.DebugScreenCodec;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
+import com.marrow.hostcore.PerfAccelConfig;
 import com.marrow.hostcore.OptionsSubScreenAccess;
 import com.marrow.hostcore.ScreenAccess;
 import com.marrow.hostcore.ScreenMetaCodec;
@@ -95,6 +96,7 @@ public final class Mc264ScreenHooks {
     private static final int MAX_DRAIN_PER_CALL = 64;
     private static final int MAX_MENU_BUTTONS = 64;
     private static final long TITLE_FADE_IN_MS = 2000L;
+    private static volatile boolean startupOverlayHandled;
     private static final long MAX_DROP_FILE_BYTES = 256L * 1024L * 1024L;
 
     private static final List<MenuButton> MENU_BUTTONS = new ArrayList<>();
@@ -130,22 +132,65 @@ public final class Mc264ScreenHooks {
     }
 
     /**
-     * Tail hook on {@code LoadingOverlay.tick()}. The startup overlay ({@code fadeIn == false}) otherwise covers the
-     * loaded title screen and swallows its input for a fixed two seconds. Overlays of later reloads keep their fade.
+     * Resolves whether to skip the initial startup loading-overlay and title-screen fades.
+     * Explicit {@code -Dmarrow.skip_title_fade=true|false} wins; otherwise enabled only when a
+     * locally installed {@code vessel} umbrella pack is active and not disabled by
+     * {@code vessel.enabled=false} or {@code vessel.profile=off|vanilla_parity}.
+     */
+    static boolean resolveSkipTitleFade(String propValue, boolean localVesselUmbrella, boolean vesselDisabled) {
+        return PerfAccelConfig.resolveHostAccelGate(propValue, false, localVesselUmbrella && !vesselDisabled);
+    }
+
+    /** Returns {@code true} when startup loading-overlay and title-screen fades should be skipped. */
+    static boolean shouldSkipTitleFade() {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        HostCoreRuntime rt = ad != null ? ad.runtimeInstance() : null;
+        boolean localVessel = rt != null && rt.isLocalVesselUmbrella();
+        return resolveSkipTitleFade(
+            System.getProperty(HostCoreRuntime.PROP_SKIP_TITLE_FADE),
+            localVessel,
+            PerfAccelConfig.isVesselMasterOrParityDisabled());
+    }
+
+    /**
+     * Latches on the first completed {@code fadeIn == false} overlay (initial startup) so later
+     * error-recovery resource-pack reloads (which also pass {@code fadeIn == false}) keep their fade.
+     */
+    static boolean claimStartupOverlaySkip(boolean fadeIn, long fadeOutStart, boolean skipEnabled) {
+        if (fadeIn || fadeOutStart == -1L || startupOverlayHandled) {
+            return false;
+        }
+        startupOverlayHandled = true;
+        return skipEnabled;
+    }
+
+    static void resetStartupOverlayLatchForTest() {
+        startupOverlayHandled = false;
+    }
+
+    /**
+     * Tail hook on {@code LoadingOverlay.tick()}. When enabled by {@link #shouldSkipTitleFade()},
+     * clears the initial startup overlay as soon as its resource load completes instead of waiting
+     * for its two-second fade-out. Later reloads (including error-recovery reloads) keep their fade.
      */
     public static void onLoadingOverlayTick(LoadingOverlay overlay, boolean fadeIn, long fadeOutStart) {
-        if (fadeIn || fadeOutStart == -1L) {
+        if (overlay == null || fadeIn || fadeOutStart == -1L || startupOverlayHandled) {
             return;
         }
-        Gui gui = Minecraft.getInstance().gui;
-        if (gui.overlay() == overlay) {
+        if (!claimStartupOverlaySkip(false, fadeOutStart, shouldSkipTitleFade())) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        Gui gui = mc != null ? mc.gui : null;
+        if (gui != null && gui.overlay() == overlay) {
             gui.setOverlay(null);
         }
     }
 
-    /** Backdates the first {@code TitleScreen} fade-in so its buttons are visible on the first frame. */
+    /** Backdates the {@code TitleScreen} fade-in start when {@link #shouldSkipTitleFade()} is enabled. */
     public static long titleFadeInStart() {
-        return Util.getMillis() - TITLE_FADE_IN_MS - 1L;
+        long now = Util.getMillis();
+        return shouldSkipTitleFade() ? now - TITLE_FADE_IN_MS - 1L : now;
     }
 
     /** Returns {@code "marrow"} for {@code ClientBrandRetriever.getClientModName()}. */

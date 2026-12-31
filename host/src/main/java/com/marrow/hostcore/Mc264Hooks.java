@@ -4502,12 +4502,7 @@ public final class Mc264Hooks {
     );
 
     private static final Map<String, List<Hook>> CLIENT_HOOKS = Map.ofEntries(
-        Map.entry(CLS_CLIENT_MAIN, List.of(
-            GAME_SHUTDOWN_HOOK,
-            Hook.redirectInvoke("main", "([Ljava/lang/String;)V",
-                InvokeMatch.first("net/minecraft/CrashReport", "preload", "()V"),
-                ADAPTER, "preloadCrashReport", "()V")
-        )),
+        Map.entry(CLS_CLIENT_MAIN, List.of(GAME_SHUTDOWN_HOOK)),
         Map.entry(CLS_OPTIONS, List.of(
             Hook.head("load", "()V",
                 KEYBINDS, "onOptionsLoadHead", "(Lnet/minecraft/client/Options;)V",
