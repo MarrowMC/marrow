@@ -94,11 +94,14 @@ public final class Mc264EntityTraits {
         float criticalDamageMult,
         float knockbackMult,
         float goodEffectDurationMult,
-        float badEffectDurationMult
+        float badEffectDurationMult,
+        float climbDescentSpeedMult,
+        float climbHorizontalSpeedMult,
+        float climbAscentSpeedMult
     ) {
         static final MergedScalars DEFAULT = new MergedScalars(
             1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0, 0.0f, 1.0f, 1.0f,
-            1.0f, 0.0f, 0, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+            1.0f, 0.0f, 0, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
 
         boolean isDefault() {
             return swimSpeedMult == 1.0f
@@ -121,7 +124,10 @@ public final class Mc264EntityTraits {
                 && criticalDamageMult == 1.0f
                 && knockbackMult == 1.0f
                 && goodEffectDurationMult == 1.0f
-                && badEffectDurationMult == 1.0f;
+                && badEffectDurationMult == 1.0f
+                && climbDescentSpeedMult == 1.0f
+                && climbHorizontalSpeedMult == 1.0f
+                && climbAscentSpeedMult == 1.0f;
         }
     }
 
@@ -155,6 +161,9 @@ public final class Mc264EntityTraits {
             float kb = 1.0f;
             float goodEff = 1.0f;
             float badEff = 1.0f;
+            double climbDesc = 1.0;
+            double climbHoriz = 1.0;
+            double climbAsc = 1.0;
             for (float[] arr : byMod.values()) {
                 if (!Float.isNaN(arr[WearablesCodec.TRAIT_STAT_SWIM_SPEED_MULT])) {
                     swim *= arr[WearablesCodec.TRAIT_STAT_SWIM_SPEED_MULT];
@@ -222,6 +231,18 @@ public final class Mc264EntityTraits {
                 if (!Float.isNaN(arr[WearablesCodec.TRAIT_STAT_BAD_EFFECT_DURATION_MULT])) {
                     badEff *= arr[WearablesCodec.TRAIT_STAT_BAD_EFFECT_DURATION_MULT];
                 }
+                if (!Float.isNaN(arr[WearablesCodec.TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT])) {
+                    float v = arr[WearablesCodec.TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT];
+                    climbDesc = v == 0.0f ? 0.0 : climbDesc * v;
+                }
+                if (!Float.isNaN(arr[WearablesCodec.TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT])) {
+                    float v = arr[WearablesCodec.TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT];
+                    climbHoriz = v == 0.0f ? 0.0 : climbHoriz * v;
+                }
+                if (!Float.isNaN(arr[WearablesCodec.TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT])) {
+                    float v = arr[WearablesCodec.TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT];
+                    climbAsc = v == 0.0f ? 0.0 : climbAsc * v;
+                }
             }
             this.merged = new MergedScalars(
                 clampFinite(swim, 0.0f, 16.0f, 1.0f),
@@ -244,7 +265,10 @@ public final class Mc264EntityTraits {
                 clampFinite(crit, 0.0f, 16.0f, 1.0f),
                 clampFinite(kb, 0.0f, 16.0f, 1.0f),
                 clampFinite(goodEff, 0.0f, 16.0f, 1.0f),
-                clampFinite(badEff, 0.0f, 16.0f, 1.0f)
+                clampFinite(badEff, 0.0f, 16.0f, 1.0f),
+                (float) (Double.isNaN(climbDesc) ? 1.0 : Math.clamp(climbDesc, 0.0, 8.0)),
+                (float) (Double.isNaN(climbHoriz) ? 1.0 : Math.clamp(climbHoriz, 0.0, 8.0)),
+                (float) (Double.isNaN(climbAsc) ? 1.0 : Math.clamp(climbAsc, 0.0, 4.0))
             );
         }
 
@@ -318,6 +342,11 @@ public final class Mc264EntityTraits {
         return rs != null ? rs.scalars().breakSpeedMult() : 1.0f;
     }
 
+    static MergedScalars remoteScalarsForTest(int entityId) {
+        RemoteSnapshot rs = REMOTE_CLIENT.get(Integer.valueOf(entityId));
+        return rs != null ? rs.scalars() : MergedScalars.DEFAULT;
+    }
+
     static void resetServer() {
         SCALARS.clear();
         activeScalarCount = 0;
@@ -359,6 +388,9 @@ public final class Mc264EntityTraits {
                  WearablesCodec.TRAIT_STAT_KNOCKBACK_MULT,
                  WearablesCodec.TRAIT_STAT_GOOD_EFFECT_DURATION_MULT,
                  WearablesCodec.TRAIT_STAT_BAD_EFFECT_DURATION_MULT -> Math.clamp(value, 0.0f, 16.0f);
+            case WearablesCodec.TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT,
+                 WearablesCodec.TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT -> Math.clamp(value, 0.0f, 8.0f);
+            case WearablesCodec.TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT -> Math.clamp(value, 0.0f, 4.0f);
             default -> value;
         };
         boolean isDefault = clamped == WearablesCodec.traitStatDefault(stat);
@@ -511,6 +543,9 @@ public final class Mc264EntityTraits {
         WearablesCodec.putLe32(b, 44, Float.floatToRawIntBits(s.useItemSpeedMult()));
         WearablesCodec.putLe32(b, 48, Float.floatToRawIntBits(s.bouncy()));
         WearablesCodec.putLe32(b, 52, Float.floatToRawIntBits(s.jumpCount()));
+        WearablesCodec.putLe32(b, 56, Float.floatToRawIntBits(s.climbDescentSpeedMult()));
+        WearablesCodec.putLe32(b, 60, Float.floatToRawIntBits(s.climbHorizontalSpeedMult()));
+        WearablesCodec.putLe32(b, 64, Float.floatToRawIntBits(s.climbAscentSpeedMult()));
         return b;
     }
 
@@ -538,6 +573,7 @@ public final class Mc264EntityTraits {
             return true;
         }
         if (flags != 0 || (data.length != WearablesCodec.MTR1_SET_BYTES
+            && data.length != WearablesCodec.MTR1_SET_BYTES_V3
             && data.length != WearablesCodec.MTR1_SET_BYTES_V2
             && data.length != WearablesCodec.MTR1_SET_BYTES_V1)) {
             return false;
@@ -553,15 +589,22 @@ public final class Mc264EntityTraits {
             ? clampFinite(Float.intBitsToFloat(WearablesCodec.le32(data, 40)), 0.0f,
                 com.marrow.hostcore.CombatEntityCodec.BREAK_SPEED_MULT_MAX, 1.0f)
             : 1.0f;
-        float useSpd = data.length >= WearablesCodec.MTR1_SET_BYTES
+        float useSpd = data.length >= WearablesCodec.MTR1_SET_BYTES_V3
             ? clampFinite(Float.intBitsToFloat(WearablesCodec.le32(data, 44)), 0.0f, 5.0f, 1.0f) : 1.0f;
-        float bouncy = data.length >= WearablesCodec.MTR1_SET_BYTES
+        float bouncy = data.length >= WearablesCodec.MTR1_SET_BYTES_V3
             ? clampFinite(Float.intBitsToFloat(WearablesCodec.le32(data, 48)), 0.0f, 2.0f, 0.0f) : 0.0f;
-        int jumps = data.length >= WearablesCodec.MTR1_SET_BYTES
+        int jumps = data.length >= WearablesCodec.MTR1_SET_BYTES_V3
             ? Math.clamp(Math.round(clampFinite(Float.intBitsToFloat(WearablesCodec.le32(data, 52)), 0.0f, 16.0f, 0.0f)), 0, 16) : 0;
+        float climbDesc = data.length >= WearablesCodec.MTR1_SET_BYTES
+            ? clampFinite(Float.intBitsToFloat(WearablesCodec.le32(data, 56)), 0.0f, 8.0f, 1.0f) : 1.0f;
+        float climbHoriz = data.length >= WearablesCodec.MTR1_SET_BYTES
+            ? clampFinite(Float.intBitsToFloat(WearablesCodec.le32(data, 60)), 0.0f, 8.0f, 1.0f) : 1.0f;
+        float climbAsc = data.length >= WearablesCodec.MTR1_SET_BYTES
+            ? clampFinite(Float.intBitsToFloat(WearablesCodec.le32(data, 64)), 0.0f, 4.0f, 1.0f) : 1.0f;
         MergedScalars sc = new MergedScalars(
             swim, ice, eat, drink, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, tier, nv, 1.0f, brk,
-            useSpd, bouncy, jumps, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+            useSpd, bouncy, jumps, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f,
+            climbDesc, climbHoriz, climbAsc);
         if (mask == 0 && sc.isDefault()) {
             REMOTE_CLIENT.remove(Integer.valueOf(entityId));
         } else {
@@ -1292,6 +1335,65 @@ public final class Mc264EntityTraits {
         if (activeScalarCount == 0 || entity == null) return strength;
         MergedScalars sc = scalarsOf(entity);
         return sc != null ? strength * sc.knockbackMult() : strength;
+    }
+
+    /**
+     * Redirect for {@code Math.clamp(DDD)D} inside {@code LivingEntity.handleOnClimbable}
+     * ({@code TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT}).
+     */
+    public static double clampClimbHorizontal(double value, double min, double max, LivingEntity entity) {
+        if ((activeScalarCount == 0 && activeRemoteCount == 0) || entity == null) {
+            return Math.clamp(value, min, max);
+        }
+        MergedScalars sc = scalarsOf(entity);
+        if (sc == null) return Math.clamp(value, min, max);
+        return clampClimbHorizontalWithMult(value, min, max, sc.climbHorizontalSpeedMult());
+    }
+
+    static double clampClimbHorizontalWithMult(double value, double min, double max, float mult) {
+        if (mult == 1.0f || !Float.isFinite(mult)) return Math.clamp(value, min, max);
+        if (mult <= 0.0f) return Math.clamp(value, 0.0, 0.0);
+        double m = Math.min(mult, 8.0f);
+        return Math.clamp(value, min * m, max * m);
+    }
+
+    /**
+     * Redirect for {@code Math.max(DD)D} inside {@code LivingEntity.handleOnClimbable}
+     * ({@code TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT}).
+     */
+    public static double clampClimbDescent(double value, double min, LivingEntity entity) {
+        if ((activeScalarCount == 0 && activeRemoteCount == 0) || entity == null) {
+            return Math.max(value, min);
+        }
+        MergedScalars sc = scalarsOf(entity);
+        if (sc == null) return Math.max(value, min);
+        return clampClimbDescentWithMult(value, min, sc.climbDescentSpeedMult());
+    }
+
+    static double clampClimbDescentWithMult(double value, double min, float mult) {
+        if (mult == 1.0f || !Float.isFinite(mult)) return Math.max(value, min);
+        if (mult <= 0.0f) return Math.max(value, 0.0);
+        double m = Math.min(mult, 8.0f);
+        return Math.max(value, min * m);
+    }
+
+    /**
+     * Scales vanilla's {@code 0.2D} upward climb impulse inside
+     * {@code LivingEntity.handleRelativeFrictionAndCalculateMovement}
+     * ({@code TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT}) only while {@code entity.onClimbable()} is true,
+     * leaving powder-snow climbing unchanged.
+     */
+    public static double scaleClimbAscent(double base, LivingEntity entity) {
+        if ((activeScalarCount == 0 && activeRemoteCount == 0) || entity == null) return base;
+        MergedScalars sc = scalarsOf(entity);
+        if (sc == null || sc.climbAscentSpeedMult() == 1.0f || !entity.onClimbable()) return base;
+        return scaleClimbAscentWithMult(base, sc.climbAscentSpeedMult());
+    }
+
+    static double scaleClimbAscentWithMult(double base, float mult) {
+        if (mult == 1.0f || !Float.isFinite(mult)) return base;
+        if (mult <= 0.0f) return 0.0;
+        return base * Math.min(mult, 4.0f);
     }
 
     /**

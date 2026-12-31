@@ -13176,6 +13176,49 @@ public final class Mc264HooksTest {
                     "(DFLnet/minecraft/world/damagesource/DamageSource;)Z")
                     .contains(Mc264Hooks.ENTITY_TRAITS + ".shouldCancelBouncyFallDamage"),
                 "patched 26.4.1 LivingEntity.causeFallDamage calls shouldCancelBouncyFallDamage");
+            String climbDesc = "(Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;";
+            String relMoveDesc = "(Lnet/minecraft/world/phys/Vec3;F)Lnet/minecraft/world/phys/Vec3;";
+            int horizCount = 0;
+            int descCount = 0;
+            int ascCount = 0;
+            boolean rawClamp = false;
+            boolean rawMax = false;
+            for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(patched).methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                String md = mm.methodType().stringValue();
+                boolean isClimb = "handleOnClimbable".equals(mn) && climbDesc.equals(md);
+                boolean isRel = "handleRelativeFrictionAndCalculateMovement".equals(mn) && relMoveDesc.equals(md);
+                if (!isClimb && !isRel) continue;
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String key = inv.owner().asInternalName() + "." + inv.name().stringValue();
+                        if (isClimb) {
+                            if ((Mc264Hooks.ENTITY_TRAITS + ".clampClimbHorizontal").equals(key)) horizCount++;
+                            if ((Mc264Hooks.ENTITY_TRAITS + ".clampClimbDescent").equals(key)) descCount++;
+                            if ("java/lang/Math.clamp".equals(key)) rawClamp = true;
+                            if ("java/lang/Math.max".equals(key)) rawMax = true;
+                        } else if ((Mc264Hooks.ENTITY_TRAITS + ".scaleClimbAscent").equals(key)) {
+                            ascCount++;
+                        }
+                    }
+                }
+            }
+            check(horizCount == 2 && !rawClamp,
+                "i4114: patched 26.4.1 LivingEntity.handleOnClimbable redirects both Math.clamp calls");
+            check(descCount == 1 && !rawMax,
+                "i4114: patched 26.4.1 LivingEntity.handleOnClimbable redirects Math.max");
+            check(ascCount == 1,
+                "i4114: patched 26.4.1 LivingEntity.handleRelativeFrictionAndCalculateMovement calls scaleClimbAscent once");
+            byte[] srvClimbLe = Mc264Hooks.patchClass(internal, raw, true, resolver);
+            check(srvClimbLe != null
+                && methodInvokes(srvClimbLe, "handleOnClimbable", climbDesc)
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".clampClimbHorizontal")
+                && methodInvokes(srvClimbLe, "handleOnClimbable", climbDesc)
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".clampClimbDescent")
+                && methodInvokes(srvClimbLe, "handleRelativeFrictionAndCalculateMovement", relMoveDesc)
+                    .contains(Mc264Hooks.ENTITY_TRAITS + ".scaleClimbAscent"),
+                "i4114: dedicated server patches 26.4.1 LivingEntity climb hooks");
             String effAddedDesc = "(Lnet/minecraft/world/effect/MobEffectInstance;Lnet/minecraft/world/entity/Entity;)V";
             String effUpdatedDesc = "(Lnet/minecraft/world/effect/MobEffectInstance;ZLnet/minecraft/world/entity/Entity;)V";
             check(methodInvokes(patched, "onEffectAdded", effAddedDesc)

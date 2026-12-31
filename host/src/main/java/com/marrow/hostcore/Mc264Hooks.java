@@ -1218,6 +1218,20 @@ public final class Mc264Hooks {
                 "(ZLnet/minecraft/world/entity/LivingEntity;)Z",
                 Arg.THIS),
             Hook.redirectInvoke(
+                "handleOnClimbable",
+                "(Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;",
+                InvokeMatch.all("java/lang/Math", "clamp", "(DDD)D"),
+                ENTITY_TRAITS, "clampClimbHorizontal",
+                "(DDDLnet/minecraft/world/entity/LivingEntity;)D",
+                Arg.THIS),
+            Hook.redirectInvoke(
+                "handleOnClimbable",
+                "(Lnet/minecraft/world/phys/Vec3;)Lnet/minecraft/world/phys/Vec3;",
+                InvokeMatch.first("java/lang/Math", "max", "(DD)D"),
+                ENTITY_TRAITS, "clampClimbDescent",
+                "(DDLnet/minecraft/world/entity/LivingEntity;)D",
+                Arg.THIS),
+            Hook.redirectInvoke(
                 "getDamageAfterMagicAbsorb",
                 "(Lnet/minecraft/world/damagesource/DamageSource;F)F",
                 InvokeMatch.first("net/minecraft/world/damagesource/CombatRules", "getDamageAfterMagicAbsorb",
@@ -11638,12 +11652,15 @@ public final class Mc264Hooks {
         String kbDesc = "(DDDLnet/minecraft/world/damagesource/DamageSource;FZ)V";
         String effAddedDesc = "(Lnet/minecraft/world/effect/MobEffectInstance;Lnet/minecraft/world/entity/Entity;)V";
         String effUpdatedDesc = "(Lnet/minecraft/world/effect/MobEffectInstance;ZLnet/minecraft/world/entity/Entity;)V";
+        String relMoveDesc = "(Lnet/minecraft/world/phys/Vec3;F)Lnet/minecraft/world/phys/Vec3;";
         boolean needAdd = !methodCalls(classBytes, "addEffect", addDesc, ENTITY_TRAITS, "filterAddEffect");
         boolean needKb = !methodCalls(classBytes, "knockback", kbDesc, ENTITY_TRAITS, "scaleKnockback");
         boolean needEffAdded = !methodCalls(classBytes, "onEffectAdded", effAddedDesc, ENTITY_INSPECT, "onLivingEffectApplied");
         boolean needEffUpdated = !methodCalls(classBytes, "onEffectUpdated", effUpdatedDesc, ENTITY_INSPECT, "onLivingEffectUpdated");
         boolean needForceAdd = !methodCalls(classBytes, "forceAddEffect", effAddedDesc, ENTITY_INSPECT, "onLivingEffectApplied");
-        if (!needAdd && !needKb && !needEffAdded && !needEffUpdated && !needForceAdd) {
+        boolean needClimbAsc = !methodCalls(classBytes, "handleRelativeFrictionAndCalculateMovement",
+            relMoveDesc, ENTITY_TRAITS, "scaleClimbAscent");
+        if (!needAdd && !needKb && !needEffAdded && !needEffUpdated && !needForceAdd && !needClimbAsc) {
             return null;
         }
         var cdTraits = java.lang.constant.ClassDesc.ofInternalName(ENTITY_TRAITS);
@@ -11670,6 +11687,7 @@ public final class Mc264Hooks {
         boolean[] matchedEffAdded = { !needEffAdded };
         boolean[] matchedEffUpdated = { !needEffUpdated };
         boolean[] matchedForceAdd = { !needForceAdd };
+        int[] matchedClimbAsc = { needClimbAsc ? 0 : 1 };
         byte[] out = cf.transformClass(model, (cb, ce) -> {
             if (ce instanceof java.lang.classfile.MethodModel mm && mm.code().isPresent()) {
                 String mn = mm.methodName().stringValue();
@@ -11781,6 +11799,20 @@ public final class Mc264Hooks {
                         }));
                     return;
                 }
+                if (needClimbAsc && "handleRelativeFrictionAndCalculateMovement".equals(mn) && relMoveDesc.equals(md)) {
+                    cb.transformMethod(mm, java.lang.classfile.MethodTransform.transformingCode(
+                        (code, el) -> {
+                            code.with(el);
+                            if (el instanceof java.lang.classfile.instruction.ConstantInstruction ci
+                                && ci.constantValue() instanceof Double d
+                                && d.doubleValue() == 0.2d) {
+                                code.aload(0);
+                                code.invokestatic(cdTraits, "scaleClimbAscent", mtdKb);
+                                matchedClimbAsc[0]++;
+                            }
+                        }));
+                    return;
+                }
             }
             cb.with(ce);
         });
@@ -11798,6 +11830,11 @@ public final class Mc264Hooks {
         }
         if (!matchedForceAdd[0]) {
             throw new IllegalStateException("Mc264Hooks: missing forceAddEffect/onEffectUpdated anchor in " + CLS_LIVING_ENTITY);
+        }
+        if (matchedClimbAsc[0] != 1) {
+            throw new IllegalStateException(
+                "Mc264Hooks: expected 1 0.2d climb-ascent anchor in " + CLS_LIVING_ENTITY
+                    + ".handleRelativeFrictionAndCalculateMovement, got " + matchedClimbAsc[0]);
         }
         return out;
     }

@@ -136,7 +136,7 @@ public final class Mc264PillarPPr3Test {
         checkEq((1 << 22) - 1, WearablesCodec.TRAIT_MASK, "TRAIT_MASK 22 bits");
         checkEq(12, WearablesCodec.TRAIT_STAT_MOB_DETECT_RANGE_MULT, "TRAIT_STAT_MOB_DETECT_RANGE_MULT");
         checkEq(13, WearablesCodec.TRAIT_STAT_BREAK_SPEED_MULT, "TRAIT_STAT_BREAK_SPEED_MULT");
-        checkEq(21, WearablesCodec.TRAIT_STAT_MAX, "TRAIT_STAT_MAX");
+        checkEq(24, WearablesCodec.TRAIT_STAT_MAX, "TRAIT_STAT_MAX");
         check(WearablesCodec.traitStatDefault(12) == 1.0f, "detect mult default 1.0");
         check(WearablesCodec.traitStatDefault(13) == 1.0f, "break speed mult default 1.0");
         checkEq(1 << 19, ItemExtras.FLAG_DYNAMIC_FUEL, "FLAG_DYNAMIC_FUEL");

@@ -102,8 +102,17 @@ public final class Mc264PillarQPr2Test {
         check(WearablesCodec.TRAIT_STAT_KNOCKBACK_MULT == 19, "STAT 19");
         check(WearablesCodec.TRAIT_STAT_GOOD_EFFECT_DURATION_MULT == 20, "STAT 20");
         check(WearablesCodec.TRAIT_STAT_BAD_EFFECT_DURATION_MULT == 21, "STAT 21");
-        check(WearablesCodec.TRAIT_STAT_MAX == 21, "TRAIT_STAT_MAX");
-        check(WearablesCodec.MTR1_SET_BYTES_V1 == 40 && WearablesCodec.MTR1_SET_BYTES_V2 == 44 && WearablesCodec.MTR1_SET_BYTES == 56, "MTR1 sizes");
+        check(WearablesCodec.TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT == 22, "STAT 22");
+        check(WearablesCodec.TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT == 23, "STAT 23");
+        check(WearablesCodec.TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT == 24, "STAT 24");
+        check(WearablesCodec.TRAIT_STAT_MAX == 24, "TRAIT_STAT_MAX");
+        check(WearablesCodec.traitStatDefault(22) == 1.0f
+            && WearablesCodec.traitStatDefault(23) == 1.0f
+            && WearablesCodec.traitStatDefault(24) == 1.0f, "climb stat defaults 1.0");
+        check(WearablesCodec.MTR1_SET_BYTES_V1 == 40
+            && WearablesCodec.MTR1_SET_BYTES_V2 == 44
+            && WearablesCodec.MTR1_SET_BYTES_V3 == 56
+            && WearablesCodec.MTR1_SET_BYTES == 68, "MTR1 sizes");
 
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PISTON_STRUCTURE_RESOLVER, true), "hook piston srv");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_FLOWER_POT_BLOCK, true), "hook pot srv");
@@ -348,8 +357,17 @@ public final class Mc264PillarQPr2Test {
             check(Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_KNOCKBACK_MULT, 0.5f), "set kb");
             check(Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_GOOD_EFFECT_DURATION_MULT, 2.0f), "set goodEff");
             check(Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_BAD_EFFECT_DURATION_MULT, 0.25f), "set badEff");
-            check(!Mc264EntityTraits.setScalar(1, eid, 22, 1.0f), "reject stat 22");
+            check(Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT, 2.0f), "set climbDesc 1");
+            check(Mc264EntityTraits.setScalar(2, eid, WearablesCodec.TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT, 2.0f), "set climbDesc 2");
+            check(Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT, 4.0f), "set climbHoriz 1");
+            check(Mc264EntityTraits.setScalar(2, eid, WearablesCodec.TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT, 3.0f), "set climbHoriz 2");
+            check(Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT, 3.0f), "set climbAsc 1");
+            check(Mc264EntityTraits.setScalar(2, eid, WearablesCodec.TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT, 2.0f), "set climbAsc 2");
+            check(!Mc264EntityTraits.setScalar(1, eid, 25, 1.0f), "reject stat 25");
             check(!Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_BOUNCY, Float.NaN), "reject NaN");
+            check(!Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT, Float.POSITIVE_INFINITY), "reject climb +Inf");
+            check(!Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT, Float.NEGATIVE_INFINITY), "reject climb -Inf");
+            check(!Mc264EntityTraits.setScalar(1, eid, WearablesCodec.TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT, Float.NaN), "reject climb NaN");
 
             Mc264EntityTraits.MergedScalars m = Mc264EntityTraits.serverScalarsOf(eid);
             check(near(m.useItemSpeedMult(), 5.0f), "useSpd clamped 5.0");
@@ -360,21 +378,77 @@ public final class Mc264PillarQPr2Test {
             check(near(m.knockbackMult(), 0.5f), "kb 0.5");
             check(near(m.goodEffectDurationMult(), 2.0f), "goodEff 2.0");
             check(near(m.badEffectDurationMult(), 0.25f), "badEff 0.25");
+            check(near(m.climbDescentSpeedMult(), 4.0f), "climbDesc 4.0");
+            check(near(m.climbHorizontalSpeedMult(), 8.0f), "climbHoriz clamped 8.0");
+            check(near(m.climbAscentSpeedMult(), 4.0f), "climbAsc clamped 4.0");
 
-            // MTR1 52 B round-trip and legacy 40 B acceptance.
+            // MTR1 68 B round-trip and legacy 40/44/56 B acceptance.
             int mask = WearablesCodec.TRAIT_NO_AIR_MINE_PENALTY;
             byte[] pkt = Mc264EntityTraits.encodeMtr1(eid, mask, m);
-            check(pkt.length == 56, "MTR1 56 B");
+            check(pkt.length == 68, "MTR1 68 B");
             check(near(Float.intBitsToFloat(WearablesCodec.le32(pkt, 44)), 5.0f), "MTR1[44] useSpd");
             check(near(Float.intBitsToFloat(WearablesCodec.le32(pkt, 48)), 1.1f), "MTR1[48] bouncy");
             check(near(Float.intBitsToFloat(WearablesCodec.le32(pkt, 52)), 3.0f), "MTR1[52] jumpCount");
-            check(Mc264EntityTraits.onClientTraitsPayload(pkt), "MTR1 56 B decode");
+            check(near(Float.intBitsToFloat(WearablesCodec.le32(pkt, 56)), 4.0f), "MTR1[56] climbDesc");
+            check(near(Float.intBitsToFloat(WearablesCodec.le32(pkt, 60)), 8.0f), "MTR1[60] climbHoriz");
+            check(near(Float.intBitsToFloat(WearablesCodec.le32(pkt, 64)), 4.0f), "MTR1[64] climbAsc");
+            check(Mc264EntityTraits.onClientTraitsPayload(pkt), "MTR1 68 B decode");
             check(Mc264EntityTraits.remoteTraitMaskOf(eid) == mask, "MTR1 remote mask");
+            Mc264EntityTraits.MergedScalars rm = Mc264EntityTraits.remoteScalarsForTest(eid);
+            check(near(rm.climbDescentSpeedMult(), 4.0f)
+                && near(rm.climbHorizontalSpeedMult(), 8.0f)
+                && near(rm.climbAscentSpeedMult(), 4.0f), "MTR1 remote climb scalars");
+            // Inbound NaN / out-of-range climb scalars clamp safely.
+            byte[] noisy = Arrays.copyOf(pkt, 68);
+            WearablesCodec.putLe32(noisy, 56, Float.floatToRawIntBits(Float.NaN));
+            WearablesCodec.putLe32(noisy, 60, Float.floatToRawIntBits(99.0f));
+            WearablesCodec.putLe32(noisy, 64, Float.floatToRawIntBits(-2.0f));
+            check(Mc264EntityTraits.onClientTraitsPayload(noisy), "MTR1 noisy climb decode");
+            Mc264EntityTraits.MergedScalars rmn = Mc264EntityTraits.remoteScalarsForTest(eid);
+            check(near(rmn.climbDescentSpeedMult(), 1.0f)
+                && near(rmn.climbHorizontalSpeedMult(), 8.0f)
+                && near(rmn.climbAscentSpeedMult(), 0.0f), "MTR1 noisy climb clamped");
+            check(Mc264EntityTraits.onClientTraitsPayload(Arrays.copyOf(pkt, 56)), "MTR1 legacy 56 B decode");
+            Mc264EntityTraits.MergedScalars rm56 = Mc264EntityTraits.remoteScalarsForTest(eid);
+            check(near(rm56.useItemSpeedMult(), 5.0f)
+                && near(rm56.bouncy(), 1.1f)
+                && rm56.jumpCount() == 3
+                && near(rm56.climbDescentSpeedMult(), 1.0f)
+                && near(rm56.climbHorizontalSpeedMult(), 1.0f)
+                && near(rm56.climbAscentSpeedMult(), 1.0f), "MTR1 legacy 56 B preserves v3 and defaults climb");
             check(Mc264EntityTraits.onClientTraitsPayload(Arrays.copyOf(pkt, 40)), "MTR1 legacy 40 B decode");
             check(Mc264EntityTraits.onClientTraitsPayload(Arrays.copyOf(pkt, 44)), "MTR1 legacy 44 B decode");
             check(!Mc264EntityTraits.onClientTraitsPayload(Arrays.copyOf(pkt, 48)), "MTR1 48 B rejected");
+            check(!Mc264EntityTraits.onClientTraitsPayload(Arrays.copyOf(pkt, 60)), "MTR1 60 B rejected");
+            check(!Mc264EntityTraits.onClientTraitsPayload(Arrays.copyOf(pkt, 64)), "MTR1 64 B rejected");
             check(Mc264EntityTraits.onClientTraitsPayload(
                 Mc264EntityTraits.encodeMtr1(eid, 0, Mc264EntityTraits.MergedScalars.DEFAULT)), "MTR1 clear");
+
+            // Climb-only scalar triggers non-clear MTR1, negative clamps to 0, and removeEntity clears.
+            int cid = 778;
+            check(Mc264EntityTraits.setScalar(1, cid, WearablesCodec.TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT, -1.0f), "set neg climbDesc");
+            check(near(Mc264EntityTraits.serverScalarsOf(cid).climbDescentSpeedMult(), 0.0f), "neg climbDesc clamped 0");
+            check(Mc264EntityTraits.encodeMtr1(cid, 0, Mc264EntityTraits.serverScalarsOf(cid)).length == 68, "climb-only MTR1 68 B");
+            Mc264EntityTraits.removeEntity(cid);
+            check(Mc264EntityTraits.serverScalarsOf(cid).isDefault(), "removeEntity clears climb scalar");
+
+            // Climb clamp math and null-entity vanilla parity.
+            double vLim = 0.15f;
+            check(Mc264EntityTraits.clampClimbHorizontal(0.25, -vLim, vLim, null) == vLim, "climb horiz null +");
+            check(Mc264EntityTraits.clampClimbHorizontal(-0.25, -vLim, vLim, null) == -vLim, "climb horiz null -");
+            check(Mc264EntityTraits.clampClimbDescent(-0.5, -vLim, null) == -vLim, "climb desc null");
+            check(Mc264EntityTraits.clampClimbDescent(0.3, -vLim, null) == 0.3, "climb desc null +y");
+            check(Mc264EntityTraits.scaleClimbAscent(0.2, null) == 0.2, "climb asc null");
+            check(Math.abs(Mc264EntityTraits.clampClimbHorizontalWithMult(0.25, -vLim, vLim, 2.0f) - 0.25) < 1e-9, "climb horiz 2x pass");
+            check(Math.abs(Mc264EntityTraits.clampClimbHorizontalWithMult(-0.5, -vLim, vLim, 2.0f) - (-2.0 * vLim)) < 1e-9, "climb horiz 2x clamp");
+            check(Double.doubleToRawLongBits(Mc264EntityTraits.clampClimbHorizontalWithMult(-0.5, -vLim, vLim, 0.0f)) == 0L, "climb horiz 0x +0.0");
+            check(Math.abs(Mc264EntityTraits.clampClimbDescentWithMult(-0.5, -vLim, 4.0f) - (-0.5)) < 1e-9, "climb desc 4x pass");
+            check(Math.abs(Mc264EntityTraits.clampClimbDescentWithMult(-1.0, -vLim, 4.0f) - (-4.0 * vLim)) < 1e-9, "climb desc 4x clamp");
+            check(Mc264EntityTraits.clampClimbDescentWithMult(0.3, -vLim, 4.0f) == 0.3, "climb desc 4x +y untouched");
+            check(Double.doubleToRawLongBits(Mc264EntityTraits.clampClimbDescentWithMult(-0.5, -vLim, 0.0f)) == 0L, "climb desc 0x +0.0");
+            check(Math.abs(Mc264EntityTraits.scaleClimbAscentWithMult(0.2, 2.5f) - 0.5) < 1e-9, "climb asc 2.5x");
+            check(Math.abs(Mc264EntityTraits.scaleClimbAscentWithMult(0.2, 9.0f) - 0.8) < 1e-9, "climb asc capped 4x");
+            check(Mc264EntityTraits.scaleClimbAscentWithMult(0.2, 0.0f) == 0.0, "climb asc 0x");
 
             // Default magic absorb with null entity matches vanilla 20/25 = 80% cap.
             check(near(Mc264EntityTraits.applyMagicAbsorb(100.0f, 30.0f, null), 20.0f), "vanilla EPF cap 20");

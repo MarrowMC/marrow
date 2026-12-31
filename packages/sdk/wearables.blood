@@ -792,8 +792,14 @@ pub const TRAIT_STAT_KNOCKBACK_MULT: u16 = 19u16
 pub const TRAIT_STAT_GOOD_EFFECT_DURATION_MULT: u16 = 20u16
 /// `WorldWrite.entity_set_trait_scalar` stat: duration multiplier for incoming non-instant, non-infinite `HARMFUL` mob effects (default `1.0`, multiplicative, `[0, 16]`).
 pub const TRAIT_STAT_BAD_EFFECT_DURATION_MULT: u16 = 21u16
+/// `WorldWrite.entity_set_trait_scalar` stat: multiplier on vanilla's `-0.15` blocks/tick downward clamp in `LivingEntity.handleOnClimbable` on server and synced client (default `1.0`, multiplicative, `[0, 8]`; preserves sneak-to-stop and fall-distance reset).
+pub const TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT: u16 = 22u16
+/// `WorldWrite.entity_set_trait_scalar` stat: multiplier on vanilla's `[-0.15, +0.15]` blocks/tick horizontal X/Z clamp in `LivingEntity.handleOnClimbable` on server and synced client (default `1.0`, multiplicative, `[0, 8]`).
+pub const TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT: u16 = 23u16
+/// `WorldWrite.entity_set_trait_scalar` stat: multiplier on vanilla's `0.2` blocks/tick upward climb impulse in `LivingEntity.handleRelativeFrictionAndCalculateMovement` while `onClimbable()` is true on server and synced client (default `1.0`, multiplicative, `[0, 4]`; leaves powder-snow climbing unchanged).
+pub const TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT: u16 = 24u16
 /// Highest valid `TRAIT_STAT_*` identifier.
-pub const TRAIT_STAT_MAX: u16 = 21u16
+pub const TRAIT_STAT_MAX: u16 = 24u16
 
 // ---------------------------------------------------------------------------
 // Server-side `.Dispense` extended hook (`MDS1`, `EXT_HOOK_ID_DISPENSE = 8`)

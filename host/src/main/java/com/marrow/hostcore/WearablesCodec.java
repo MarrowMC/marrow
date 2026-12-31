@@ -73,7 +73,9 @@ public final class WearablesCodec {
     public static final int MTR1_SET_BYTES_V1 = 40;
     /** Prior {@code MTR1} set-frame length (with {@code breakSpeedMult} at +40, before +44..+56). */
     public static final int MTR1_SET_BYTES_V2 = 44;
-    public static final int MTR1_SET_BYTES = 56;
+    /** Prior {@code MTR1} set-frame length (with {@code useItemSpeedMult}/{@code bouncy}/{@code jumpCount} at +44..+56, before climb scalars at +56..+68). */
+    public static final int MTR1_SET_BYTES_V3 = 56;
+    public static final int MTR1_SET_BYTES = 68;
 
     public static boolean isClientSyncOp(int op) {
         return (op >= SYNC_OP_CLIENT_BASE && op <= SYNC_OP_CLIENT_END)
@@ -276,7 +278,10 @@ public final class WearablesCodec {
     public static final int TRAIT_STAT_KNOCKBACK_MULT = 19;
     public static final int TRAIT_STAT_GOOD_EFFECT_DURATION_MULT = 20;
     public static final int TRAIT_STAT_BAD_EFFECT_DURATION_MULT = 21;
-    public static final int TRAIT_STAT_MAX = 21;
+    public static final int TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT = 22;
+    public static final int TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT = 23;
+    public static final int TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT = 24;
+    public static final int TRAIT_STAT_MAX = 24;
 
     /** Returns the neutral default value for {@code stat} ({@code 1.0f} for multiplicative stats, {@code 0.0f} otherwise). */
     public static float traitStatDefault(int stat) {
@@ -291,7 +296,10 @@ public final class WearablesCodec {
                  TRAIT_STAT_CRITICAL_DAMAGE_MULT,
                  TRAIT_STAT_KNOCKBACK_MULT,
                  TRAIT_STAT_GOOD_EFFECT_DURATION_MULT,
-                 TRAIT_STAT_BAD_EFFECT_DURATION_MULT -> 1.0f;
+                 TRAIT_STAT_BAD_EFFECT_DURATION_MULT,
+                 TRAIT_STAT_CLIMB_DESCENT_SPEED_MULT,
+                 TRAIT_STAT_CLIMB_HORIZONTAL_SPEED_MULT,
+                 TRAIT_STAT_CLIMB_ASCENT_SPEED_MULT -> 1.0f;
             default -> 0.0f;
         };
     }
