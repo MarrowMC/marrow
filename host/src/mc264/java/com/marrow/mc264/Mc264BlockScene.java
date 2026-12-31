@@ -282,7 +282,7 @@ final class Mc264BlockScene {
         static final int SPARSE_THRESHOLD = 64;
         private static final int BASE_OVERHEAD_BYTES = 64;
         private static final int COMPACT_MIN_PALETTE = 32;
-        private static final int COMPACT_MAX_PALETTE_SOFT = 4097;
+        private static final int COMPACT_MAX_PALETTE_SOFT = VOL * 2;
 
         private long geomSectionUid;
         // Sparse mode (non-null iff sparse).
@@ -674,7 +674,7 @@ final class Mc264BlockScene {
             }
             int ins = -pos - 1;
             if (count == sparseIdx.length) {
-                int nc = Math.min(SPARSE_THRESHOLD, sparseIdx.length * 2);
+                int nc = Math.min(SPARSE_THRESHOLD, Math.max(4, sparseIdx.length * 2));
                 sparseIdx = Arrays.copyOf(sparseIdx, nc);
                 sparseState = Arrays.copyOf(sparseState, nc);
                 if (sparseTint != null) {
@@ -769,15 +769,6 @@ final class Mc264BlockScene {
         void invalidateBeSnapshot() {
             this.cachedBeSnapshot = null;
             this.cachedBeRegs = null;
-        }
-
-        private void releaseAllSections() {
-            totalSections = Math.max(0, totalSections - this.sections.size());
-            totalSectionBytes = Math.max(0L, totalSectionBytes - this.sectionBytes);
-            this.sectionBytes = 0L;
-            this.sections.clear();
-            this.sections.trim();
-            this.count = 0;
         }
 
         int getStateId(int x, int y, int z) {
@@ -1442,7 +1433,7 @@ final class Mc264BlockScene {
     }
 
     private static void reconcileSceneBeAtLocked(RetainedScene sc, long posKey, short x, short y, short z, int newStateId) {
-        if (!sc.beIndexBuilt) {
+        if (!sc.beIndexBuilt && sc.blockEntities == null) {
             return;
         }
         if (sc.blockEntities == null) {
@@ -2027,6 +2018,7 @@ final class Mc264BlockScene {
         int cMaxX = sc.maxXCount, cMaxY = sc.maxYCount, cMaxZ = sc.maxZCount;
         LongOpenHashSet touchedDirty = sc.allSectionsDirty ? null : new LongOpenHashSet();
         LongOpenHashSet touchedPosed = sc.posedAllDirty ? null : new LongOpenHashSet();
+        boolean trackBe = sc.beIndexBuilt || sc.blockEntities != null;
         ArrayList<long[]> beUpdates = null;
         ArrayList<long[]> pendingEdits = (!sc.allSectionsDirty && sc.pendingDeltaBaseRevision >= 0L) ? new ArrayList<>() : null;
 
@@ -2069,8 +2061,10 @@ final class Mc264BlockScene {
                     if (z + 1 == bMaxZ && --cMaxZ <= 0) needRecomputeBounds = true;
                 }
                 nextCount--;
-                if (beUpdates == null) beUpdates = new ArrayList<>();
-                beUpdates.add(new long[] { posKey, x, y, z, 0L });
+                if (trackBe) {
+                    if (beUpdates == null) beUpdates = new ArrayList<>();
+                    beUpdates.add(new long[] { posKey, x, y, z, 0L });
+                }
                 changed = true;
                 geomChanged = true;
                 if (touchedDirty != null) RetainedScene.markSectionAndNeighbors(touchedDirty, x, y, z);
@@ -2112,8 +2106,10 @@ final class Mc264BlockScene {
                 }
                 if (prevState != newState) {
                     geomChanged = true;
-                    if (beUpdates == null) beUpdates = new ArrayList<>();
-                    beUpdates.add(new long[] { posKey, x, y, z, newState & 0xFFFF_FFFFL });
+                    if (trackBe) {
+                        if (beUpdates == null) beUpdates = new ArrayList<>();
+                        beUpdates.add(new long[] { posKey, x, y, z, newState & 0xFFFF_FFFFL });
+                    }
                 }
                 changed = true;
                 if (touchedDirty != null) RetainedScene.markSectionAndNeighbors(touchedDirty, x, y, z);
@@ -2152,8 +2148,10 @@ final class Mc264BlockScene {
                     }
                 }
                 nextCount++;
-                if (beUpdates == null) beUpdates = new ArrayList<>();
-                beUpdates.add(new long[] { posKey, x, y, z, newState & 0xFFFF_FFFFL });
+                if (trackBe) {
+                    if (beUpdates == null) beUpdates = new ArrayList<>();
+                    beUpdates.add(new long[] { posKey, x, y, z, newState & 0xFFFF_FFFFL });
+                }
                 changed = true;
                 geomChanged = true;
                 if (touchedDirty != null) RetainedScene.markSectionAndNeighbors(touchedDirty, x, y, z);
@@ -3161,16 +3159,23 @@ final class Mc264BlockScene {
         scene.bakedModelSet = modelSet;
         scene.bakedFluidSet = fluidSet;
         scene.bakedLevel = level;
-        if (scene.count == 0 || !scene.hasBounds) return;
-
-        int n = scene.count;
+        int n;
+        short[] xs;
+        short[] ys;
+        short[] zs;
+        int[] sids;
+        int[] ts;
+        synchronized (LOCK) {
+            if (scene.count == 0 || !scene.hasBounds) return;
+            n = scene.count;
+            xs = new short[n];
+            ys = new short[n];
+            zs = new short[n];
+            sids = new int[n];
+            ts = new int[n];
+            scene.materializeArrays(xs, ys, zs, sids, ts);
+        }
         Long2ObjectOpenHashMap<BlockState> stateMap = new Long2ObjectOpenHashMap<>(Math.max(16, n));
-        short[] xs = new short[n];
-        short[] ys = new short[n];
-        short[] zs = new short[n];
-        int[] sids = new int[n];
-        int[] ts = new int[n];
-        scene.materializeArrays(xs, ys, zs, sids, ts);
         BlockState[] resolved = new BlockState[n];
         for (int i = 0; i < n; i++) {
             int sid = sids[i];

@@ -2907,6 +2907,13 @@ public final class Mc264BlockSceneTest {
         }
     }
 
+    private static boolean hasRuntimeClasspath() {
+        ClassLoader cl = Mc264BlockSceneTest.class.getClassLoader();
+        return cl != null
+            && cl.getResource("org/slf4j/LoggerFactory.class") != null
+            && cl.getResource("com/mojang/logging/LogUtils.class") != null;
+    }
+
     private static void testReviewRegressions() {
         Mc264BlockScene.reset();
         Mc264ClientBlockCollider.reset();
@@ -3018,9 +3025,11 @@ public final class Mc264BlockSceneTest {
             // Small-scale guard & wide-span sparse queries.
             check(Mc264BlockCollider.Pose.create(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0e-6, null) == null,
                 "rev: scale < MIN_SCALE rejected");
+            check(Mc264BlockCollider.Pose.create(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0.0009d, null) == null,
+                "rev: 0.0009d scale rejected");
             Mc264BlockCollider.Pose tinyOk = Mc264BlockCollider.Pose.create(
-                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, ServerPolicyCodec.BLOCK_COLLIDER_MIN_SCALE, null);
-            check(tinyOk != null, "rev: MIN_SCALE accepted");
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0e-3d, null);
+            check(tinyOk != null, "rev: exact 1.0e-3d MIN_SCALE accepted");
             byte[] wide = new byte[32];
             HostCallCodec.putLe16(wide, 0, 32768); // -32768
             HostCallCodec.putLe16(wide, 4, 32768);
@@ -3062,15 +3071,39 @@ public final class Mc264BlockSceneTest {
             uniSlab.ensureBounds(0, 0, 0, slabShapes);
             check(uniSlab.solidCount() == 4096 && uniSlab.minY == 0.0 && uniSlab.maxY == 15.5, "rev: uniform custom-shape bounds exact");
 
-            // 5. Out-of-range stateId caching guard + shapes pruning.
+            // 5. Out-of-range stateId caching guard + MOD_BLOCK_STATE_BIT + shapes pruning.
             int beSizeBefore = Mc264BlockScene.beStateCacheSizeForTest();
             check(!Mc264BlockScene.isEntityBlockStateId(-1), "rev: negative stateId rejected");
-            check(!Mc264BlockScene.isEntityBlockStateId(Integer.MAX_VALUE), "rev: MAX_VALUE stateId rejected");
-            check(Mc264BlockScene.beStateCacheSizeForTest() == beSizeBefore, "rev: BE cache not grown on invalid ids");
             int metaLenBefore = Mc264PosedBlockScene.stateMetaTableLenForTest();
-            check(Mc264PosedBlockScene.stateMeta(-1) == Mc264PosedBlockScene.META_KNOWN
-                && Mc264PosedBlockScene.stateMeta(999_999_999) == Mc264PosedBlockScene.META_KNOWN, "rev: stateMeta invalid sentinel");
-            check(Mc264PosedBlockScene.stateMetaTableLenForTest() == metaLenBefore, "rev: stateMeta table not grown on invalid ids");
+            check(Mc264PosedBlockScene.stateMeta(-1) == Mc264PosedBlockScene.META_KNOWN, "rev: stateMeta negative sentinel");
+            if (hasRuntimeClasspath()) {
+                check(!Mc264BlockScene.isEntityBlockStateId(Integer.MAX_VALUE), "rev: MAX_VALUE stateId rejected");
+                check(Mc264BlockScene.beStateCacheSizeForTest() == beSizeBefore, "rev: BE cache not grown on invalid ids");
+                check(Mc264PosedBlockScene.stateMeta(999_999_999) == Mc264PosedBlockScene.META_KNOWN, "rev: stateMeta invalid sentinel");
+                check(Mc264PosedBlockScene.stateMetaTableLenForTest() == metaLenBefore, "rev: stateMeta table not grown on invalid ids");
+            }
+            // Empty fromSparse must grow cleanly without 0 * 2 = 0 AIOOBE, and EMPTY_BOXES are never cached.
+            it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<double[]> modShapes = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+            Mc264BlockCollider.ColliderSection emptySp = Mc264BlockCollider.ColliderSection.fromSparse(
+                new short[0], new int[0], 0, modShapes, halfSlabResolver, 0L);
+            int modBlockSid = com.marrow.hostcore.HostCoreRuntime.MOD_BLOCK_STATE_BIT | 7;
+            emptySp.setCell(0, modBlockSid, modShapes, halfSlabResolver);
+            check(emptySp.solidCount() == 1,
+                "rev: empty fromSparse grows + MOD_BLOCK_STATE_BIT solid");
+            // Unregistered/empty mod-block ID must not grow shapes cache.
+            Mc264BlockCollider.ShapeResolver emptyModResolver = sid -> Mc264BlockCollider.EMPTY_BOXES;
+            it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<double[]> emptyShapes = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+            check(Mc264BlockCollider.ColliderSection.classifyAndCacheShape(
+                com.marrow.hostcore.HostCoreRuntime.MOD_BLOCK_STATE_BIT | 999, emptyShapes, emptyModResolver)
+                == Mc264BlockCollider.ColliderSection.KIND_NON_SOLID && emptyShapes.isEmpty(),
+                "rev: unregistered MOD_BLOCK_STATE_BIT returns non-solid without caching");
+            // Collider SCENE_APPEND skips stateId == 0 while SCENE_PATCH deletes on stateId == 0.
+            byte[] colAir = new byte[16];
+            check(cw.upsertChunk(1, 30, 0, 1, 0, 1, col2, 0, halfSlabResolver), "rev: col30 init");
+            check(cw.upsertChunk(1, 30, ClientVfxCodec.SCENE_APPEND, 1, 0, 1, colAir, 0, halfSlabResolver), "rev: col30 append air");
+            check(cw.currentGeometry(1, 30).totalBlockCount == 1, "rev: collider SCENE_APPEND sid==0 preserves existing");
+            check(cw.upsertChunk(1, 30, ClientVfxCodec.SCENE_PATCH, 1, 0, 1, colAir, 0, halfSlabResolver), "rev: col30 patch air");
+            check(cw.currentGeometry(1, 30).totalBlockCount == 0, "rev: collider SCENE_PATCH sid==0 deletes existing");
             cw.upsertChunk(1, 30, 0, 1, 0, 1, col2, 0, halfSlabResolver);
             for (int inv = 0; inv < 100; inv++) {
                 byte[] p = new byte[16];

@@ -171,14 +171,15 @@ public final class Mc264ClientBlockCollider {
         if (!snap.changed()) {
             return true;
         }
-        long curGen = Mc264BlockCollider.currentRegistryGen();
+        long curGen = Mc264BlockCollider.currentClientRegistryGen();
         Mc264BlockCollider.VolumeGeometry prevGeom = Mc264BlockCollider.CLIENT.currentGeometry(slot, sceneId);
         boolean canReusePrev = prevGeom != null && prevGeom.matchesResolver(resolver, curGen);
         long[] budget = Mc264BlockCollider.CLIENT.availableBudget(slot, sceneId);
         int maxSecs = (int) Math.min(Integer.MAX_VALUE, budget[0]);
         long maxBytes = budget[1];
+        long maxBlocks = budget[2];
         Long2ObjectOpenHashMap<Mc264BlockScene.SceneSection> srcSecs = snap.sections();
-        if (srcSecs.size() > maxSecs || snap.count() > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS) {
+        if (srcSecs.size() > maxSecs || snap.count() > maxBlocks) {
             return false;
         }
         Long2ObjectOpenHashMap<Mc264BlockCollider.ColliderSection> nextSecs =

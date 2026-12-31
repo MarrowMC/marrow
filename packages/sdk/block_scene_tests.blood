@@ -365,6 +365,10 @@ test "issue_1440_block_collider_codec_flags_and_simhost" {
     let bad_s0: BlockColliderPose = block_collider_pose(1u32, 0i32, [0.0f64, 0.0f64, 0.0f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32])
     bad_s0.scale = 0.0f32
     assert !block_collider_pose_valid(bad_s0)
+    bad_s0.scale = 0.0005f32
+    assert !block_collider_pose_valid(bad_s0)
+    bad_s0.scale = BLOCK_COLLIDER_MIN_SCALE
+    assert block_collider_pose_valid(bad_s0)
     bad_s0.scale = -1.0f32
     assert !block_collider_pose_valid(bad_s0)
     bad_s0.scale = 256.5f32

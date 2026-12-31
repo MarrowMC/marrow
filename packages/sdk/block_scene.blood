@@ -190,7 +190,9 @@ pub const BLOCK_COLLIDER_MAX_TOTAL_BLOCKS: u64 = 16_000_000u64
 pub const BLOCK_COLLIDER_MAX_POSES_PER_CALL: u64 = 4096u64
 /// Fixed little-endian wire size of one `BlockColliderPose` (`76` bytes).
 pub const BLOCK_COLLIDER_POSE_BYTES: u64 = 76u64
-/// Maximum uniform scale accepted by `BlockColliderPose` and `InputWrite.block_scene_collide` (`scale` must be `> 0.0`).
+/// Minimum uniform scale accepted by `BlockColliderPose` and `InputWrite.block_scene_collide`.
+pub const BLOCK_COLLIDER_MIN_SCALE: f32 = 0.001f32
+/// Maximum uniform scale accepted by `BlockColliderPose` and `InputWrite.block_scene_collide` (`BLOCK_COLLIDER_MIN_SCALE <= scale <= BLOCK_COLLIDER_MAX_SCALE`).
 pub const BLOCK_COLLIDER_MAX_SCALE: f32 = 256.0f32
 /// Bitmask of valid `WorldWrite.block_collider_upsert` flags (`SCENE_APPEND` and `SCENE_PATCH` are mutually exclusive).
 pub const BLOCK_COLLIDER_UPSERT_FLAGS_MASK: u32 = SCENE_APPEND | SCENE_PATCH
@@ -233,7 +235,7 @@ pub struct BlockColliderPose {
     pub pivot: [f32; 3]
     /// Unit quaternion `[x, y, z, w]` (`|len_sq - 1.0| <= BLOCK_SCENE_POSE_QUAT_EPS`).
     pub rot: [f32; 4]
-    /// Strictly positive uniform scale (`0.0 < scale <= BLOCK_COLLIDER_MAX_SCALE`).
+    /// Uniform scale (`BLOCK_COLLIDER_MIN_SCALE <= scale <= BLOCK_COLLIDER_MAX_SCALE`).
     pub scale: f32
     /// Target entity for `COLLIDER_POSE_ANCHORED`, otherwise `ai.EntityId.null()`.
     pub anchor: ai.EntityId
@@ -446,7 +448,7 @@ priv fn bs_collider_pose_fields_ok(
         || !bs_f32_finite(rot[2u64]) || !bs_f32_finite(rot[3u64]) {
         return false
     }
-    if !bs_f32_finite(scale) || scale <= 0.0f32 || scale > BLOCK_COLLIDER_MAX_SCALE {
+    if !bs_f32_finite(scale) || scale < BLOCK_COLLIDER_MIN_SCALE || scale > BLOCK_COLLIDER_MAX_SCALE {
         return false
     }
     let qx: f64 = rot[0u64].to_f64()
@@ -459,13 +461,13 @@ priv fn bs_collider_pose_fields_ok(
     diff <= BLOCK_SCENE_POSE_QUAT_EPS
 }
 
-/// Returns `true` when `pose` is a valid `BlockColliderPose` (non-zero `id`, valid `COLLIDER_POSE_*` flags, finite fields, `0 < scale <= 256`, unit quaternion).
+/// Returns `true` when `pose` is a valid `BlockColliderPose` (non-zero `id`, valid `COLLIDER_POSE_*` flags, finite fields, `BLOCK_COLLIDER_MIN_SCALE <= scale <= 256`, unit quaternion).
 @budget(max_heap_allocs: 0)
 pub fn block_collider_pose_valid(pose: BlockColliderPose) -> bool {
     bs_collider_pose_fields_ok(pose.id, pose.flags, pose.pos, pose.pivot, pose.rot, pose.scale, pose.anchor.bits)
 }
 
-/// Returns `true` when `pose` is valid for `InputWrite.block_scene_collide` (non-zero `scene_id`, valid `SCENE_POSE_COLLIDE_FLAGS_MASK` flags, finite fields, `0 < scale <= 256`, unit quaternion).
+/// Returns `true` when `pose` is valid for `InputWrite.block_scene_collide` (non-zero `scene_id`, valid `SCENE_POSE_COLLIDE_FLAGS_MASK` flags, finite fields, `BLOCK_COLLIDER_MIN_SCALE <= scale <= 256`, unit quaternion).
 @budget(max_heap_allocs: 0)
 pub fn block_scene_collide_pose_valid(pose: BlockScenePose) -> bool {
     (pose.flags & (~SCENE_POSE_COLLIDE_FLAGS_MASK)) == 0u32

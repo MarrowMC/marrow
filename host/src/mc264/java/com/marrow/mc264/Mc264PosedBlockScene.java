@@ -319,6 +319,8 @@ public final class Mc264PosedBlockScene {
     private static final Object META_LOCK = new Object();
     private static final int[] EMPTY_INTS = new int[0];
     private static volatile int[] stateMetaTable = EMPTY_INTS;
+    private static BlockStateModelSet lastMetaModelSet;
+    private static FluidStateModelSet lastMetaFluidSet;
     static volatile IntUnaryOperator metaProviderForTest;
     private static double lastCamX;
     private static double lastCamY;
@@ -760,6 +762,7 @@ public final class Mc264PosedBlockScene {
         final Long2ObjectOpenHashMap<SectionGpuMesh> readySections = new Long2ObjectOpenHashMap<>();
         int uploadedTexels;
         boolean evicted;
+        long evictReadyFrame;
         long lastActiveFrame;
         long lastVisibleFrame;
         double lastPoseX, lastPoseY, lastPoseZ;
@@ -1292,9 +1295,11 @@ public final class Mc264PosedBlockScene {
         st.lastScale = scale;
         st.hasLastPose = true;
 
-        if (st.bakedModelSet != null && (st.bakedModelSet != modelSet || st.bakedFluidSet != fluidSet)) {
+        if (lastMetaModelSet != null && (lastMetaModelSet != modelSet || lastMetaFluidSet != fluidSet)) {
             clearStateMetaCache();
         }
+        lastMetaModelSet = modelSet;
+        lastMetaFluidSet = fluidSet;
         boolean formatChanged = st.bakedModelSet != modelSet
             || st.bakedFluidSet != fluidSet
             || st.bakedCompactQuad != compact;
@@ -1362,7 +1367,7 @@ public final class Mc264PosedBlockScene {
             }
         }
 
-        if (st.evicted && pendingRetiredTexels == 0 && st.snapshot != null) {
+        if (st.evicted && frameCounter >= st.evictReadyFrame && st.snapshot != null) {
             st.evicted = false;
             st.pendingSections.addAll(st.occupiedSections);
         }
@@ -1414,11 +1419,9 @@ public final class Mc264PosedBlockScene {
         boolean ao,
         boolean cutoutLeaves
     ) {
-        if (COMPLETED_BUILDS_COUNT.get() >= MAX_COMPLETED_BUILDS) {
-            return;
-        }
         ThreadPoolExecutor pool = ensureExecutor();
-        if (pool.getQueue().remainingCapacity() <= 0) {
+        if (COMPLETED_BUILDS_COUNT.get() + pool.getQueue().size() + pool.getActiveCount() >= MAX_COMPLETED_BUILDS
+            || pool.getQueue().remainingCapacity() <= 0) {
             return;
         }
         long epoch = EPOCH.get();
@@ -1427,7 +1430,8 @@ public final class Mc264PosedBlockScene {
         int pSize = st.pendingSections.size();
         if (pSize == 1 || !hasLastCam || !st.hasLastPose) {
             LongIterator it = st.pendingSections.iterator();
-            while (it.hasNext() && COMPLETED_BUILDS_COUNT.get() < MAX_COMPLETED_BUILDS) {
+            while (it.hasNext()
+                && COMPLETED_BUILDS_COUNT.get() + pool.getQueue().size() + pool.getActiveCount() < MAX_COMPLETED_BUILDS) {
                 long secKey = it.nextLong();
                 long jobId = JOB_SEQ.getAndIncrement();
                 try {
@@ -1466,7 +1470,8 @@ public final class Mc264PosedBlockScene {
             order[i] = i;
         }
         IntArrays.quickSort(order, (a, b) -> Double.compare(distSq[a], distSq[b]));
-        for (int i = 0; i < order.length && COMPLETED_BUILDS_COUNT.get() < MAX_COMPLETED_BUILDS; i++) {
+        for (int i = 0; i < order.length
+            && COMPLETED_BUILDS_COUNT.get() + pool.getQueue().size() + pool.getActiveCount() < MAX_COMPLETED_BUILDS; i++) {
             long secKey = keys[order[i]];
             long jobId = JOB_SEQ.getAndIncrement();
             try {
@@ -2939,7 +2944,12 @@ public final class Mc264PosedBlockScene {
                     int off = allocArena(device, encoder, texels);
                     if (off < 0) {
                         oom = true;
-                        texelsThis = texels;
+                        for (int rli = li; rli < LAYER_COUNT; rli++) {
+                            CompiledLayerData rld = res.layers[rli];
+                            if (rld != null && rld.bytes.length > 0) {
+                                texelsThis += rld.bytes.length / TEXEL_BYTES;
+                            }
+                        }
                         break;
                     }
                     ensureUploadScratch(ld.bytes.length);
@@ -2980,7 +2990,7 @@ public final class Mc264PosedBlockScene {
                 SectionGpuMesh prev = st.readySections.put(res.sectionKey, next);
                 if (prev != null) retireSectionMesh(st, prev);
                 st.uploadedTexels += texelsThis;
-                warnedArenaFull = false;
+                if (texelsThis > 0) warnedArenaFull = false;
                 uploadedBytes += bytesThis;
             }
         }
@@ -3003,6 +3013,7 @@ public final class Mc264PosedBlockScene {
         victim.inFlightJobs.clear();
         victim.pendingSections.clear();
         victim.evicted = true;
+        victim.evictReadyFrame = frameCounter + RETIRE_DELAY_FRAMES;
         return true;
     }
 
@@ -3482,6 +3493,10 @@ public final class Mc264PosedBlockScene {
             hasPreparedDraws = false;
             preparedThisFrame = false;
         }
+        POSES_SCRATCH.clear();
+        SOLID_DRAWS_SCRATCH.clear();
+        CUTOUT_DRAWS_SCRATCH.clear();
+        TRANS_DRAWS_SCRATCH.clear();
     }
 
     /** Clears per-frame pose queues and prepared draw state at the end of each rendered frame. */
@@ -3529,6 +3544,8 @@ public final class Mc264PosedBlockScene {
             hasRetiredRanges = false;
             pendingRetiredTexels = 0;
             clearStateMetaCache();
+            lastMetaModelSet = null;
+            lastMetaFluidSet = null;
             metaProviderForTest = null;
             hasLastCam = false;
             hasActivePoses = false;
@@ -3615,15 +3632,18 @@ public final class Mc264PosedBlockScene {
         }
         if (hasRetiredRanges) {
             synchronized (STATE_LOCK) {
+                int freedTexels = 0;
                 Iterator<RetiredRange> it = RETIRED_RANGES.iterator();
                 while (it.hasNext()) {
                     RetiredRange rr = it.next();
                     if (frameCounter >= rr.retireFrame()) {
                         ARENA_ALLOC.free(rr.offsetTexels(), rr.lengthTexels());
+                        freedTexels += rr.lengthTexels();
                         pendingRetiredTexels = Math.max(0, pendingRetiredTexels - rr.lengthTexels());
                         it.remove();
                     }
                 }
+                if (freedTexels > 0) warnedArenaFull = false;
                 hasRetiredRanges = !RETIRED_RANGES.isEmpty();
             }
         }
