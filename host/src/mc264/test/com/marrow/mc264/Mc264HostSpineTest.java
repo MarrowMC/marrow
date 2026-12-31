@@ -5,6 +5,7 @@ import com.marrow.hostcore.ContainerTransfer;
 import com.marrow.hostcore.HostAbi;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
+import com.marrow.hostcore.InputDpiNormalizer;
 import com.marrow.hostcore.ClassFileHooker;
 import com.marrow.hostcore.Mc264Hooks;
 import com.marrow.hostcore.McntDefs;
@@ -422,6 +423,34 @@ public final class Mc264HostSpineTest {
                 check(Mc264AgentDriver.isWorldClickWaitExpired(t0, t0 + Mc264AgentDriver.WORLD_CLICK_WAIT_TIMEOUT_NS,
                         Mc264AgentDriver.WORLD_CLICK_WAIT_TIMEOUT_NS),
                     "i843: wait expires at deadline");
+                // #4144: screen-open WAIT_TICKS frame barrier & held synthetic mouse modifiers.
+                check(!Mc264AgentDriver.shouldArmFrameBarrier(false, false), "i4144: in-world wait stays tick-only");
+                check(Mc264AgentDriver.shouldArmFrameBarrier(true, false), "i4144: Marrow screen arms frame barrier");
+                check(Mc264AgentDriver.shouldArmFrameBarrier(false, true), "i4144: vanilla screen arms frame barrier");
+                long f0 = Mc264AgentDriver.renderedFrameSeqForTest();
+                check(!Mc264AgentDriver.shouldHoldWaitForFrame(false, f0, f0, 0), "i4144: unarmed never holds");
+                check(Mc264AgentDriver.shouldHoldWaitForFrame(true, f0, f0, 0), "i4144: holds before frame renders");
+                check(Mc264AgentDriver.shouldHoldWaitForFrame(true, f0, f0, Mc264AgentDriver.MAX_WAIT_FRAME_TICKS - 1),
+                    "i4144: holds below safety cap");
+                check(!Mc264AgentDriver.shouldHoldWaitForFrame(true, f0, f0, Mc264AgentDriver.MAX_WAIT_FRAME_TICKS),
+                    "i4144: releases at safety cap");
+                Mc264AgentDriver.onFrameEnd();
+                long f1 = Mc264AgentDriver.renderedFrameSeqForTest();
+                check(f1 == f0 + 1L, "i4144: onFrameEnd increments seq");
+                check(!Mc264AgentDriver.shouldHoldWaitForFrame(true, f0, f1, 1), "i4144: releases after frame renders");
+                Mc264AgentDriver.reset(false);
+                Mc264AgentDriver.setHeldMouseMods(0, InputDpiNormalizer.MOD_SHIFT);
+                Mc264AgentDriver.setHeldMouseMods(1, InputDpiNormalizer.MOD_CTRL | InputDpiNormalizer.MOD_ALT | InputDpiNormalizer.MOD_SUPER);
+                check(Mc264AgentDriver.isSynthKeyDown(225), "i4144: held mouse Shift visible");
+                check(Mc264AgentDriver.isSynthKeyDown(224), "i4144: held mouse Ctrl visible");
+                check(Mc264AgentDriver.isSynthKeyDown(226), "i4144: held mouse Alt visible");
+                check(Mc264AgentDriver.isSynthKeyDown(227), "i4144: held mouse Super visible");
+                Mc264AgentDriver.setHeldMouseMods(0, 0);
+                check(!Mc264AgentDriver.isSynthKeyDown(225), "i4144: releasing btn 0 clears Shift");
+                check(Mc264AgentDriver.isSynthKeyDown(224), "i4144: releasing btn 0 keeps btn 1 Ctrl");
+                Mc264AgentDriver.reset(false);
+                check(!Mc264AgentDriver.isSynthKeyDown(224) && !Mc264AgentDriver.isSynthKeyDown(226)
+                    && !Mc264AgentDriver.isSynthKeyDown(227), "i4144: reset clears held mouse mods");
                 // #1954: driver-only stand-in player validation, wire codec, DriverConnection, and factory bytecode.
                 check(HostCoreRuntime.isValidDriverPlayerName("Bob"), "i1954: Bob valid");
                 check(HostCoreRuntime.isValidDriverPlayerName("A_12345678901234"), "i1954: 16-char valid");

@@ -63,6 +63,9 @@ final class Mc264AgentDriver {
     private static final int MAX_HOLD_TICKS = 1_000_000;
     /** Upper bound for holding a queued world mouse press while awaiting join/teleport readiness (5 s). */
     static final long WORLD_CLICK_WAIT_TIMEOUT_NS = 5_000_000_000L;
+    /** Safety cap (in client ticks) when holding a screen-open {@code WAIT_TICKS} barrier for a rendered frame. */
+    static final int MAX_WAIT_FRAME_TICKS = 20;
+    private static final int MAX_MOUSE_BUTTONS = 8;
 
     private static final int SDL_SCANCODE_LCTRL = 224;
     private static final int SDL_SCANCODE_LSHIFT = 225;
@@ -86,9 +89,15 @@ final class Mc264AgentDriver {
     private static volatile boolean simFocused;
     private static volatile boolean textInputActive;
     private static volatile int transientGlfwMods;
+    private static volatile int heldMouseGlfwMods;
+    private static volatile long renderedFrameSeq;
+    private static final int[] HELD_MOUSE_GLFW_MODS = new int[MAX_MOUSE_BUTTONS];
 
     private static int heldSdlMods;
     private static int waitTicksRemaining;
+    private static boolean waitForFrame;
+    private static long waitStartFrameSeq;
+    private static int waitFrameTicks;
     private static long droppedTextInputChars;
     private static long droppedWorldClicks;
     private static long worldClickBlockedSinceNs;
@@ -134,7 +143,7 @@ final class Mc264AgentDriver {
         if (SYNTH_KEY_DOWN[scancode]) {
             return true;
         }
-        int tm = transientGlfwMods;
+        int tm = transientGlfwMods | heldMouseGlfwMods;
         if (tm == 0) {
             return false;
         }
@@ -145,6 +154,35 @@ final class Mc264AgentDriver {
             case SDL_SCANCODE_LSUPER -> (tm & InputDpiNormalizer.MOD_SUPER) != 0;
             default -> false;
         };
+    }
+
+    /** Records completion of a rendered client frame so screen-open tap barriers span at least one frame. */
+    static void onFrameEnd() {
+        renderedFrameSeq++;
+    }
+
+    static long renderedFrameSeqForTest() {
+        return renderedFrameSeq;
+    }
+
+    static boolean shouldArmFrameBarrier(boolean marrowScreenOpen, boolean hasScreen) {
+        return marrowScreenOpen || hasScreen;
+    }
+
+    static boolean shouldHoldWaitForFrame(boolean armed, long startFrameSeq, long curFrameSeq, int stalledTicks) {
+        return armed && curFrameSeq == startFrameSeq && stalledTicks < MAX_WAIT_FRAME_TICKS;
+    }
+
+    static void setHeldMouseMods(int glfwButton, int glfwMods) {
+        if (glfwButton < 0 || glfwButton >= MAX_MOUSE_BUTTONS) {
+            return;
+        }
+        HELD_MOUSE_GLFW_MODS[glfwButton] = InputDpiNormalizer.maskKeyMods(glfwMods);
+        int combined = 0;
+        for (int m : HELD_MOUSE_GLFW_MODS) {
+            combined |= m;
+        }
+        heldMouseGlfwMods = combined;
     }
 
     static void onTextInputStarted() {
@@ -229,7 +267,12 @@ final class Mc264AgentDriver {
         Arrays.fill(SYNTH_KEY_DOWN, false);
         heldSdlMods = 0;
         transientGlfwMods = 0;
+        Arrays.fill(HELD_MOUSE_GLFW_MODS, 0);
+        heldMouseGlfwMods = 0;
         waitTicksRemaining = 0;
+        waitForFrame = false;
+        waitStartFrameSeq = 0L;
+        waitFrameTicks = 0;
         worldClickBlockedSinceNs = 0L;
         relMovePrimed = false;
         inactiveTextWarnings = 0;
@@ -331,6 +374,12 @@ final class Mc264AgentDriver {
                 return;
             }
         }
+        if (shouldHoldWaitForFrame(waitForFrame, waitStartFrameSeq, renderedFrameSeq, waitFrameTicks)) {
+            waitFrameTicks++;
+            return;
+        }
+        waitForFrame = false;
+        waitFrameTicks = 0;
         if (QUEUE.isEmpty()) {
             worldClickBlockedSinceNs = 0L;
             return;
@@ -395,6 +444,12 @@ final class Mc264AgentDriver {
                     case WaitEv(int ticks) -> {
                         if (ticks > 0) {
                             waitTicksRemaining = ticks;
+                            boolean hasScreen = mc.gui != null && mc.gui.screen() != null;
+                            if (shouldArmFrameBarrier(marrowScreenOpen, hasScreen)) {
+                                waitForFrame = true;
+                                waitStartFrameSeq = renderedFrameSeq;
+                                waitFrameTicks = 0;
+                            }
                             return;
                         }
                     }
@@ -530,8 +585,14 @@ final class Mc264AgentDriver {
         } finally {
             if (resetGen == gen) {
                 transientGlfwMods = prevTransient;
-                if (glfwMods != 0 && mcAction == InputConstants.RELEASE) {
-                    runtime.inputNormalizer().setKeyModsMask(InputDpiNormalizer.sdlMods(heldSdlMods));
+                if (mcAction == InputConstants.PRESS) {
+                    setHeldMouseMods(ev.button(), glfwMods);
+                } else {
+                    setHeldMouseMods(ev.button(), 0);
+                    if (glfwMods != 0) {
+                        runtime.inputNormalizer().setKeyModsMask(
+                            InputDpiNormalizer.sdlMods(heldSdlMods) | heldMouseGlfwMods);
+                    }
                 }
             } else {
                 transientGlfwMods = 0;

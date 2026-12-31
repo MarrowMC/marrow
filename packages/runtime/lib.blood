@@ -4643,8 +4643,14 @@ priv fn sync_frame_keys(mut core: RuntimeCore) {
     if mid_now && !mid_prev {
         core.mouse_middle_clicked = true
     }
+    let rising_mbtns: u32 = mbtns & (~core.prev_mouse_buttons)
+    let frame_mods: u8 = core.frame.bytes[wire.HF_KEY_MODS_MASK] & 0x0Fu8
+    if rising_mbtns != 0u32 {
+        core.mouse_tapped_buttons = core.mouse_tapped_buttons | rising_mbtns
+        core.mouse_tapped_mods = core.mouse_tapped_mods | frame_mods
+    }
     core.prev_mouse_buttons = mbtns
-    core.key_mods = core.frame.bytes[wire.HF_KEY_MODS_MASK] & 0x0Fu8
+    core.key_mods = frame_mods
     let frame_scroll_x: f32 = wire.get_f32_le(core.frame.bytes, wire.HF_SCROLL_DX)
     core.scroll_x = add_scroll_finite(core.scroll_x, frame_scroll_x)
     let frame_scroll: f32 = wire.get_f32_le(core.frame.bytes, wire.HF_SCROLL_DY)
@@ -5858,6 +5864,8 @@ priv fn rt_close_or_pop_marrow_screen(
         core.mouse_clicked = false
         core.mouse_right_clicked = false
         core.mouse_middle_clicked = false
+        core.mouse_tapped_buttons = 0u32
+        core.mouse_tapped_mods = 0u8
         core.typed_slot_actions.clear()
         rt_clear_close_key(mut core, close_key)
         if was_mod_cfg {
@@ -6921,6 +6929,8 @@ priv fn flush_bridge_outputs(
         core.mouse_clicked = false
         core.mouse_right_clicked = false
         core.mouse_middle_clicked = false
+        core.mouse_tapped_buttons = 0u32
+        core.mouse_tapped_mods = 0u8
         core.typed_slot_actions.clear()
     }
 
@@ -12154,6 +12164,8 @@ priv fn rt_init_with_loader_dyn(frame_addr: u64, gl_loader: u64) -> i32 needs {
     core_sl56[0u64].mouse_clicked = false
     core_sl56[0u64].mouse_right_clicked = false
     core_sl56[0u64].mouse_middle_clicked = false
+    core_sl56[0u64].mouse_tapped_buttons = 0u32
+    core_sl56[0u64].mouse_tapped_mods = 0u8
     rt_reset_agent_mouse_mirror()
     rt_reset_runtime_flags()
     write_right_excl_x(mut core_sl56[0u64], frame_addr, 0i32)
@@ -13107,6 +13119,8 @@ priv struct RtDispatchPre {
     pub prev_mouse_clicked: bool
     pub prev_mouse_rclicked: bool
     pub prev_mouse_mclicked: bool
+    pub prev_mouse_tapped_buttons: u32
+    pub prev_mouse_tapped_mods: u8
     pub prev_typed_keys_len: u64
     pub prev_typed_chars_len: u64
     pub prev_slot_actions_len: u64
@@ -13133,6 +13147,8 @@ priv fn rt_dispatch_pre_core(
         prev_mouse_clicked: false,
         prev_mouse_rclicked: false,
         prev_mouse_mclicked: false,
+        prev_mouse_tapped_buttons: 0u32,
+        prev_mouse_tapped_mods: 0u8,
         prev_typed_keys_len: 0u64,
         prev_typed_chars_len: 0u64,
         prev_slot_actions_len: 0u64,
@@ -13207,6 +13223,8 @@ priv fn rt_dispatch_pre_core(
     let prev_mouse_clicked: bool = core.mouse_clicked
     let prev_mouse_rclicked: bool = core.mouse_right_clicked
     let prev_mouse_mclicked: bool = core.mouse_middle_clicked
+    let prev_mouse_tapped_buttons: u32 = core.mouse_tapped_buttons
+    let prev_mouse_tapped_mods: u8 = core.mouse_tapped_mods
     let prev_typed_keys_len: u64 = core.typed_keys.len()
     let prev_typed_chars_len: u64 = core.typed_chars.len()
     let prev_slot_actions_len: u64 = core.typed_slot_actions.len()
@@ -13481,6 +13499,8 @@ priv fn rt_dispatch_pre_core(
         prev_mouse_clicked: prev_mouse_clicked,
         prev_mouse_rclicked: prev_mouse_rclicked,
         prev_mouse_mclicked: prev_mouse_mclicked,
+        prev_mouse_tapped_buttons: prev_mouse_tapped_buttons,
+        prev_mouse_tapped_mods: prev_mouse_tapped_mods,
         prev_typed_keys_len: prev_typed_keys_len,
         prev_typed_chars_len: prev_typed_chars_len,
         prev_slot_actions_len: prev_slot_actions_len,
@@ -13973,11 +13993,15 @@ priv fn rt_dispatch_hud_pre(
     let mclicked: bool = core.mouse_clicked
     let mrclicked: bool = core.mouse_right_clicked
     let mmclicked: bool = core.mouse_middle_clicked
+    let mtapped: u32 = core.mouse_tapped_buttons
+    let mclick_mods: u8 = core.mouse_tapped_mods
     let sx: f32 = core.scroll_x
     let sy: f32 = core.scroll_y
     core.mouse_clicked = false
     core.mouse_right_clicked = false
     core.mouse_middle_clicked = false
+    core.mouse_tapped_buttons = 0u32
+    core.mouse_tapped_mods = 0u8
     let vmouse_active: bool = false
     let vmouse_buttons: u32 = 0u32
     if rt_gl_aux_step_agent_mouse(mx, my) is .Some(vm) {
@@ -13994,13 +14018,14 @@ priv fn rt_dispatch_hud_pre(
     }
     let lmx: f32 = if std.f32.is_finite(mx) { mx / scale_f } else { 0.0f32 }
     let lmy: f32 = if std.f32.is_finite(my) { my / scale_f } else { 0.0f32 }
-    let shift_down: bool = (core.key_mods & marrow.MOD_SHIFT) != 0u8
+    let eff_mods: u8 = if vmouse_active { core.key_mods } else { core.key_mods | mclick_mods }
+    let shift_down: bool = (eff_mods & marrow.MOD_SHIFT) != 0u8
         || bitmap_get(core.keys_down, marrow.KEY_LEFT_SHIFT)
         || bitmap_get(core.keys_down, marrow.KEY_RIGHT_SHIFT)
-    let ctrl_down: bool = (core.key_mods & marrow.MOD_CTRL) != 0u8
+    let ctrl_down: bool = (eff_mods & marrow.MOD_CTRL) != 0u8
         || bitmap_get(core.keys_down, marrow.KEY_LEFT_CONTROL)
         || bitmap_get(core.keys_down, marrow.KEY_RIGHT_CONTROL)
-    let alt_down: bool = (core.key_mods & marrow.MOD_ALT) != 0u8
+    let alt_down: bool = (eff_mods & marrow.MOD_ALT) != 0u8
         || bitmap_get(core.keys_down, marrow.KEY_LEFT_ALT)
         || bitmap_get(core.keys_down, RT_KEY_RIGHT_ALT)
 
@@ -14182,6 +14207,15 @@ priv fn rt_dispatch_hud_pre(
         b_vm_sl69[0u64].mouse_y = lmy
         b_vm_sl69[0u64].mouse_buttons = vmouse_buttons
         rt_box_put<HostBridge>(bh, move b_vm_bx69)
+    } else if !builtin_open_before && core.builtin_screen == 0u16 && (mtapped != 0u32 || mclick_mods != 0u8) {
+        // Expose sub-frame mouse presses and their modifiers for this single HOOK_HUD_2D
+        // frame so mods polling Input.mouse_buttons() / Input.mods_mask() do not miss
+        // clicks that went down and up between two rendered frames (#4144).
+        let b_mt_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_mt_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_mt_bx)
+        b_mt_sl[0u64].mouse_buttons = b_mt_sl[0u64].mouse_buttons | mtapped
+        b_mt_sl[0u64].key_mods = b_mt_sl[0u64].key_mods | mclick_mods
+        rt_box_put<HostBridge>(bh, move b_mt_bx)
     }
     let prev_hud_focus_slot: u32 = core.hud_focus_slot
     // Keep built-in 0xFF00+ modals isolated so mod HUD overlays (such as JEI)
@@ -14481,6 +14515,8 @@ priv fn rt_dispatch_input_boxed(
     prev_mouse_clicked: bool,
     prev_mouse_rclicked: bool,
     prev_mouse_mclicked: bool,
+    prev_mouse_tapped_buttons: u32,
+    prev_mouse_tapped_mods: u8,
     prev_typed_keys_len: u64,
     prev_typed_chars_len: u64,
     prev_slot_actions_len: u64,
@@ -14557,6 +14593,14 @@ priv fn rt_dispatch_input_boxed(
                             if rev.code == 0i32 { core_sl[0u64].mouse_clicked = prev_mouse_clicked }
                             if rev.code == 1i32 { core_sl[0u64].mouse_right_clicked = prev_mouse_rclicked }
                             if rev.code == 2i32 { core_sl[0u64].mouse_middle_clicked = prev_mouse_mclicked }
+                            if rev.code >= 0i32 && rev.code < 32i32 {
+                                let bit: u32 = 1u32 << rev.code.to_u32()
+                                core_sl[0u64].mouse_tapped_buttons = (core_sl[0u64].mouse_tapped_buttons & (~bit))
+                                    | (prev_mouse_tapped_buttons & bit)
+                                if core_sl[0u64].mouse_tapped_buttons == prev_mouse_tapped_buttons {
+                                    core_sl[0u64].mouse_tapped_mods = prev_mouse_tapped_mods
+                                }
+                            }
                         }
                         ri += 1u64
                     }
@@ -15226,6 +15270,12 @@ priv fn rt_dispatch_boxed(
                         if e.button == 0i32 { core_sl[0u64].mouse_clicked = false }
                         if e.button == 1i32 { core_sl[0u64].mouse_right_clicked = false }
                         if e.button == 2i32 { core_sl[0u64].mouse_middle_clicked = false }
+                        if e.button >= 0i32 && e.button < 32i32 {
+                            core_sl[0u64].mouse_tapped_buttons = core_sl[0u64].mouse_tapped_buttons & (~(1u32 << e.button.to_u32()))
+                            if core_sl[0u64].mouse_tapped_buttons == 0u32 {
+                                core_sl[0u64].mouse_tapped_mods = 0u8
+                            }
+                        }
                     }
                 }
             }
@@ -15409,6 +15459,7 @@ priv fn rt_dispatch_boxed(
             ch, domain, bh, frame_addr, pre.input_is_typing_event, pre.input_escape_pressed,
             pre.input_inventory_key,
             pre.prev_mouse_clicked, pre.prev_mouse_rclicked, pre.prev_mouse_mclicked,
+            pre.prev_mouse_tapped_buttons, pre.prev_mouse_tapped_mods,
             pre.prev_typed_keys_len, pre.prev_typed_chars_len, pre.prev_slot_actions_len,
         )
         dyn_dispatched = true

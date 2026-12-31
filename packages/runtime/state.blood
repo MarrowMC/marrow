@@ -2036,6 +2036,10 @@ pub struct RuntimeCore {
     pub mouse_right_clicked: bool
     /// `true` when middle mouse button transitioned from up to down this frame.
     pub mouse_middle_clicked: bool
+    /// Bitmask of mouse buttons (`0..31`) pressed since the last `HOOK_HUD_2D` (cleared alongside `mouse_clicked`).
+    pub mouse_tapped_buttons: u32
+    /// Modifier bitmask (`marrow.MOD_*`) observed on mouse button presses since the last `HOOK_HUD_2D`.
+    pub mouse_tapped_mods: u8
     /// Active modifier key bitmask (`marrow.MOD_*`).
     pub key_mods: u8
     /// Unicode scalar values collected from `EV_CHAR` during the current frame.
@@ -4230,6 +4234,8 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         mouse_clicked: false,
         mouse_right_clicked: false,
         mouse_middle_clicked: false,
+        mouse_tapped_buttons: 0u32,
+        mouse_tapped_mods: 0u8,
         key_mods: 0u8,
         typed_chars: Vec.new<u32>(),
         typed_keys: Vec.with_capacity<u32>(MAX_TYPED_KEYS),
@@ -5611,12 +5617,16 @@ priv fn apply_client_event_ex(
     } else if ev.kind == wire.EV_MOUSE_BTN && ev.a >= 0i32 && ev.a < 32i32 {
         let btn: u32 = ev.a.to_u32()
         let act_code: u32 = wire.unpack_input_event_action(ev.b)
-        if btn == 0u32 && act_code == 1u32 {
-            core.mouse_clicked = true
-        } else if btn == 1u32 && act_code == 1u32 {
-            core.mouse_right_clicked = true
-        } else if btn == 2u32 && act_code == 1u32 {
-            core.mouse_middle_clicked = true
+        if act_code == 1u32 {
+            core.mouse_tapped_buttons = core.mouse_tapped_buttons | (1u32 << btn)
+            core.mouse_tapped_mods = core.mouse_tapped_mods | (ev.mods & 0x0Fu16).to_u8()
+            if btn == 0u32 {
+                core.mouse_clicked = true
+            } else if btn == 1u32 {
+                core.mouse_right_clicked = true
+            } else if btn == 2u32 {
+                core.mouse_middle_clicked = true
+            }
         }
         if btn >= 2u32 && act_code == 1u32 {
             let act_mask: u32 = wire.unpack_input_event_action_mask(ev.b) & ui.SLOT_ACTION_INPUT_MASK
