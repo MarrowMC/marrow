@@ -11312,13 +11312,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 345,
-            "expected 345 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 346,
+            "expected 346 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 346,
-            "expected 346 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 347,
+            "expected 347 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 347, "expected 347 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 348, "expected 348 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MERCHANT_MENU, true), "server targets MerchantMenu");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MERCHANT_MENU, true).size() == 1, "MerchantMenu has 1 common hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");
@@ -12006,6 +12006,18 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SERVER_GAME_NET, false), "client targets ServerGamePacketListenerImpl");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATIVE_MODE_TAB, true), "server targets CreativeModeTab");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATIVE_MODE_TAB, false), "client targets CreativeModeTab");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_UTIL_WORKER, false, false, false), "base client targets the Util worker thread");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_UTIL_WORKER, true), "dedicated server skips the Util worker thread");
+        int[] workerPriority = new int[1];
+        Thread worker = new Thread(() -> {
+            WorkerPriority.lowerCurrentThread();
+            workerPriority[0] = Thread.currentThread().getPriority();
+        });
+        worker.setPriority(Thread.NORM_PRIORITY);
+        worker.start();
+        worker.join();
+        check(workerPriority[0] == (Runtime.getRuntime().availableProcessors() > 4 ? 5 : 4),
+            "worker priority drops only on CPUs with few threads, got " + workerPriority[0]);
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATIVE_SCREEN, false), "client targets CreativeModeInventoryScreen");
         check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CREATIVE_SCREEN, true), "dedicated server skips CreativeModeInventoryScreen");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DYNAMIC_ATLAS_ALLOCATOR, false), "client targets DynamicAtlasAllocator");
@@ -14947,6 +14959,17 @@ public final class Mc264HooksTest {
                     "(Lnet/minecraft/world/item/CreativeModeTab$ItemDisplayParameters;)V")
                     .contains(Mc264Hooks.ADAPTER + ".onBuildCreativeTabContents"),
                 "patched CreativeModeTab.buildContents hooks Mc264Adapter.onBuildCreativeTabContents");
+            check(methodInvokes(patched, "buildContents",
+                    "(Lnet/minecraft/world/item/CreativeModeTab$ItemDisplayParameters;)V")
+                    .contains(Mc264Hooks.CREATIVE_PREWARM + ".install"),
+                "patched CreativeModeTab.buildContents hooks Mc264CreativePrewarm.install");
+            check(ClassFile.of().parse(patched).interfaces().stream()
+                    .anyMatch(ie -> Mc264Hooks.CREATIVE_TAB_ACCESS.equals(ie.asInternalName())),
+                "patched CreativeModeTab implements CreativeModeTabAccess");
+        } else if (Mc264Hooks.CLS_UTIL_WORKER.equals(internal)) {
+            check(methodInvokes(patched, "onStart", "()V")
+                    .contains(Mc264Hooks.WORKER_PRIORITY + ".lowerCurrentThread"),
+                "patched Util worker onStart lowers the thread priority");
         } else if (Mc264Hooks.CLS_CREATIVE_MODE_TABS.equals(internal)) {
             ClassModel cm = ClassFile.of().parse(patched);
             check(cm.methods().stream().anyMatch(mm ->

@@ -10098,6 +10098,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264BlockAppearance.onClientTick(ad, mc);
         Mc264HostAssets.onClientTick(ad, mc);
         Mc264HudPhases.onClientTick(ad, mc);
+        Mc264EmiMenu.prewarmCreativeTabs(mc);
         Mc264Keybinds.sync(mc, ad.runtime, ad.marrowScreenOpen, ad.heldGlfwMouseButtons());
         ad.audio.syncBeforeHooks(mc);
         ad.syncClientAudioPumpSnapshot(mc);

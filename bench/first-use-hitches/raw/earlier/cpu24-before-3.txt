@@ -1,0 +1,41 @@
+title_ms 17173
+step title took_ms 2010 frames 120 avg_fps 59.7 low1_fps 55.8 p50_ms 16.67 p99_ms 17.86 max_ms 17.92 over25ms 0
+step join took_ms 5093 frames 59 avg_fps 11.6 low1_fps 0.3 p50_ms 16.68 p99_ms 2981.53 max_ms 2981.53 over25ms 16
+step settle took_ms 15004 frames 2127 avg_fps 141.8 low1_fps 50.8 p50_ms 6.22 p99_ms 17.70 max_ms 25.35 over25ms 1
+step inventory1 took_ms 1511 frames 147 avg_fps 97.3 low1_fps 3.9 p50_ms 7.90 p99_ms 20.66 max_ms 259.00 over25ms 1
+step close_inventory1 took_ms 505 frames 86 avg_fps 170.2 low1_fps 99.7 p50_ms 5.21 p99_ms 10.03 max_ms 10.03 over25ms 0
+step chat1 took_ms 1505 frames 237 avg_fps 157.5 low1_fps 59.6 p50_ms 5.76 p99_ms 12.66 max_ms 20.85 over25ms 0
+step close_chat1 took_ms 502 frames 92 avg_fps 183.2 low1_fps 97.6 p50_ms 5.01 p99_ms 10.24 max_ms 10.24 over25ms 0
+step pause1 took_ms 1502 frames 219 avg_fps 145.8 low1_fps 78.8 p50_ms 6.46 p99_ms 10.21 max_ms 14.08 over25ms 0
+step close_pause1 took_ms 504 frames 96 avg_fps 190.4 low1_fps 98.0 p50_ms 4.79 p99_ms 10.20 max_ms 10.20 over25ms 0
+step inventory2 took_ms 1501 frames 212 avg_fps 141.2 low1_fps 88.0 p50_ms 6.69 p99_ms 11.22 max_ms 11.42 over25ms 0
+step close_inventory2 took_ms 502 frames 90 avg_fps 179.2 low1_fps 99.3 p50_ms 5.22 p99_ms 10.07 max_ms 10.07 over25ms 0
+step chat2 took_ms 1504 frames 278 avg_fps 184.8 low1_fps 81.6 p50_ms 5.01 p99_ms 10.86 max_ms 12.98 over25ms 0
+step close_chat2 took_ms 500 frames 109 avg_fps 217.8 low1_fps 118.6 p50_ms 4.32 p99_ms 8.40 max_ms 8.43 over25ms 0
+step pause2 took_ms 1501 frames 290 avg_fps 193.2 low1_fps 97.2 p50_ms 4.93 p99_ms 9.58 max_ms 10.30 over25ms 0
+step close_pause2 took_ms 500 frames 114 avg_fps 227.9 low1_fps 127.5 p50_ms 4.17 p99_ms 7.75 max_ms 7.84 over25ms 0
+step fly took_ms 25007 frames 7101 avg_fps 284.0 low1_fps 88.5 p50_ms 3.04 p99_ms 9.16 max_ms 38.59 over25ms 1
+thread 1x Attach Listener prio=5
+thread 1x Common-Cleaner prio=8
+thread 1x Download-N prio=5
+thread 1x Finalizer prio=8
+thread 1x HttpClient-N-SelectorManager prio=5
+thread 7x IO-Worker-N prio=10
+thread 2x IO-Worker-N prio=8
+thread 1x JNA Cleaner prio=5
+thread 1x Minecraft Services Discovery prio=5
+thread 3x Netty Local IO #N prio=5
+thread 1x Notification Thread prio=9
+thread 1x Reference Handler prio=10
+thread 1x Render thread prio=10
+thread 1x Server thread prio=8
+thread 1x Signal Dispatcher prio=9
+thread 1x Signaling prio=5
+thread 1x Sound engine prio=10
+thread 1x Timer hack thread prio=5
+thread 23x Worker-Main-N prio=5
+creative_stacks 8481
+creative_hash 94995788
+cpus 24
+heap_used_mb 1880
+other_game_s 47

@@ -75,6 +75,7 @@ public final class Mc264EmiMenu {
 
     private static final int EFFECTS_MIN_SPACE = 32;
     private static final int EFFECTS_FULL_SPACE = 120;
+    private static final int CREATIVE_PREWARM_DELAY_TICKS = 100;
     private static final int EFFECTS_TEXT_X_OFFSET = 32;
     private static final int EFFECTS_SPACING = 7;
     private static final int EFFECTS_CARD_HEIGHT = 32;
@@ -399,6 +400,17 @@ public final class Mc264EmiMenu {
             && mc.player.canUseGameMasterBlocks()
             && mc.options != null
             && Boolean.TRUE.equals(mc.options.operatorItemsTab().get());
+    }
+
+    /** Prepares the creative tabs in the background once a creative player has settled in a world. */
+    static void prewarmCreativeTabs(Minecraft mc) {
+        if (mc.level == null) {
+            Mc264CreativePrewarm.clear();
+        } else if (mc.player != null && mc.player.hasInfiniteMaterials()
+            && mc.player.tickCount >= CREATIVE_PREWARM_DELAY_TICKS) {
+            Mc264CreativePrewarm.prepare(
+                mc.level.enabledFeatures(), playerHasOperatorTab(mc), mc.level.registryAccess());
+        }
     }
 
     /** Returns the active connection's {@link SessionSearchTrees}, or {@code null} if unavailable. */
