@@ -453,6 +453,25 @@ public final class Mc264EmiMenu {
         boolean rebuildFailed,
         long resetEpochBefore
     ) {
+        finishCreativeTabRebuild(
+            searchTrees, features, hasOp, true, holders, rebuilt, rebuildFailed, resetEpochBefore);
+    }
+
+    /**
+     * Completes a render-thread {@link CreativeModeTabs#tryRebuildTabContents} call that passed
+     * {@code requestedOp}. When {@code requestedOp == hasOp}, skips the redundant second full
+     * {@code tryRebuildTabContents(features, false, holders)} pass across every creative tab.
+     */
+    static void finishCreativeTabRebuild(
+        SessionSearchTrees searchTrees,
+        FeatureFlagSet features,
+        boolean hasOp,
+        boolean requestedOp,
+        HolderLookup.Provider holders,
+        boolean rebuilt,
+        boolean rebuildFailed,
+        long resetEpochBefore
+    ) {
         if (rebuildFailed) {
             // CreativeModeTabs.tryRebuildTabContents assigns CACHED_PARAMETERS before
             // buildAllTabContents runs, so clear it after a failed rebuild.
@@ -460,7 +479,7 @@ public final class Mc264EmiMenu {
             MarrowCreativeReset.resetTabsCache();
             return;
         }
-        if (rebuilt && !hasOp) {
+        if (requestedOp && rebuilt && !hasOp) {
             try {
                 CreativeModeTabs.tryRebuildTabContents(features, false, holders);
             } catch (RuntimeException ignored) {
@@ -469,10 +488,10 @@ public final class Mc264EmiMenu {
                 return;
             }
         }
-        // When !rebuilt && !hasOp, CACHED_PARAMETERS still holds hasPermissions = true. Leave it
-        // for CreativeModeInventoryScreen to rebuild with false instead of indexing operator-only
-        // items into a non-operator session's search tree.
-        if (!rebuilt && !hasOp) {
+        // When requestedOp && !rebuilt && !hasOp, CACHED_PARAMETERS still holds hasPermissions = true.
+        // Leave it for CreativeModeInventoryScreen to rebuild with false instead of indexing
+        // operator-only items into a non-operator session's search tree.
+        if (requestedOp && !rebuilt && !hasOp) {
             return;
         }
         long resetEpoch = MarrowCreativeReset.tabsResetEpoch();
@@ -514,9 +533,22 @@ public final class Mc264EmiMenu {
         long resetEpochBefore = MarrowCreativeReset.tabsResetEpoch();
         boolean rebuilt = false;
         boolean rebuildFailed = false;
+        CreativeModeTab opTab = null;
+        boolean opTabPopulated = false;
         try {
             try {
-                rebuilt = CreativeModeTabs.tryRebuildTabContents(features, true, holders);
+                // Build directly with the player's hasOp (0 full rebuilds when already warm, 1 when
+                // cold instead of rebuilding every tab twice for non-op players). In 26.4.1 only
+                // minecraft:op_blocks reads ItemDisplayParameters.hasPermissions(), so populate just
+                // that single tab temporarily when !hasOp to keep op_blocks labels in VCAT.
+                rebuilt = CreativeModeTabs.tryRebuildTabContents(features, hasOp, holders);
+                if (!hasOp) {
+                    opTab = BuiltInRegistries.CREATIVE_MODE_TAB.getValue(Identifier.withDefaultNamespace("op_blocks"));
+                    if (opTab != null) {
+                        opTab.buildContents(new CreativeModeTab.ItemDisplayParameters(features, true, holders));
+                        opTabPopulated = true;
+                    }
+                }
             } catch (RuntimeException ex) {
                 rebuildFailed = true;
                 throw ex;
@@ -529,8 +561,15 @@ public final class Mc264EmiMenu {
             }
             return Mc264VanillaCatalog.buildVcatWithSnapshot();
         } finally {
+            if (opTabPopulated && opTab != null) {
+                try {
+                    opTab.buildContents(new CreativeModeTab.ItemDisplayParameters(features, false, holders));
+                } catch (RuntimeException ignored) {
+                    rebuildFailed = true;
+                }
+            }
             finishCreativeTabRebuild(
-                searchTreesOf(mc), features, hasOp, holders, rebuilt, rebuildFailed, resetEpochBefore);
+                searchTreesOf(mc), features, hasOp, hasOp, holders, rebuilt, rebuildFailed, resetEpochBefore);
         }
     }
 

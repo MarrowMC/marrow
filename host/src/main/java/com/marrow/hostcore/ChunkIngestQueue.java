@@ -66,6 +66,12 @@ public final class ChunkIngestQueue {
     /** Default maximum section records encoded and pushed per tick drain. */
     public static final int DEFAULT_MAX_SECTIONS_PER_DRAIN = 512;
 
+    /** Default per-tick wall-time budget (3 ms) for server-side {@link #drainFlagged} section work. */
+    public static final long DEFAULT_SERVER_DRAIN_BUDGET_NANOS = 3_000_000L;
+
+    /** Sentinel passed to {@link #drainFlagged} to disable the wall-time budget. */
+    public static final long NO_DRAIN_BUDGET_NANOS = Long.MAX_VALUE;
+
     /**
      * Multiplier on {@code maxSections} bounding non-written section work (stale entries,
      * {@link WriteOutcome#SKIP}, and rejected/deferred column cancellations) per {@link #drainFlagged}
@@ -2125,6 +2131,14 @@ public final class ChunkIngestQueue {
         return drainFlagged(ring, maxUnloads, maxSections, anchors, null, writer);
     }
 
+    /**
+     * Wrap-safe check for whether {@code nowNanos - startNanos} has reached {@code budgetNanos}.
+     * Always returns {@code false} when {@code budgetNanos == NO_DRAIN_BUDGET_NANOS}.
+     */
+    static boolean isDrainBudgetExceeded(long startNanos, long nowNanos, long budgetNanos) {
+        return budgetNanos < NO_DRAIN_BUDGET_NANOS && (nowNanos - startNanos) >= budgetNanos;
+    }
+
     public int drainFlagged(
         OffHeapRegion ring,
         int maxUnloads,
@@ -2133,9 +2147,43 @@ public final class ChunkIngestQueue {
         ForcedColumnPredicate forced,
         FlaggedSectionWriter writer
     ) {
+        return drainFlagged(ring, maxUnloads, maxSections, anchors, forced, NO_DRAIN_BUDGET_NANOS, System::nanoTime, writer);
+    }
+
+    /**
+     * Drains pending column unloads (up to {@code maxUnloads}, unbudgeted so invalidations always
+     * precede section writes) and then queued sections up to {@code maxSections} and {@code maxNanos}
+     * of wall time (measured with wrap-safe {@link System#nanoTime()}). Always processes at least one
+     * queued section when {@code maxSections > 0} and no unloads remain so draining cannot starve.
+     */
+    public int drainFlagged(
+        OffHeapRegion ring,
+        int maxUnloads,
+        int maxSections,
+        List<Anchor> anchors,
+        ForcedColumnPredicate forced,
+        long maxNanos,
+        FlaggedSectionWriter writer
+    ) {
+        return drainFlagged(ring, maxUnloads, maxSections, anchors, forced, maxNanos, System::nanoTime, writer);
+    }
+
+    int drainFlagged(
+        OffHeapRegion ring,
+        int maxUnloads,
+        int maxSections,
+        List<Anchor> anchors,
+        ForcedColumnPredicate forced,
+        long maxNanos,
+        java.util.function.LongSupplier nanoClock,
+        FlaggedSectionWriter writer
+    ) {
         Objects.requireNonNull(ring, "ring");
         Objects.requireNonNull(anchors, "anchors");
+        Objects.requireNonNull(nanoClock, "nanoClock");
         Objects.requireNonNull(writer, "writer");
+        final boolean budgeted = maxNanos < NO_DRAIN_BUDGET_NANOS;
+        final long startNanos = budgeted ? nanoClock.getAsLong() : 0L;
         int anchorCount = anchors.size();
         synchronized (drainLock) {
             int[] prevDim;
@@ -2227,6 +2275,12 @@ public final class ChunkIngestQueue {
             long rejectedForcedDist = Long.MAX_VALUE;
             int rejectedForcedSecs = 0;
             while (sectionsWritten < maxSections && nonWrittenSections < maxNonWrittenSections) {
+                // Check before popping so no section is dropped and column deferral stays atomic;
+                // require at least one processed section per call so the queue can never starve.
+                if (budgeted && (sectionsWritten > 0 || nonWrittenSections > 0)
+                    && isDrainBudgetExceeded(startNanos, nanoClock.getAsLong(), maxNanos)) {
+                    break;
+                }
                 SectionKey key;
                 ColumnKey col;
                 boolean playerEdit;
