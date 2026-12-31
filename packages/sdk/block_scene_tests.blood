@@ -900,16 +900,16 @@ test "issue_4051_ui_block_scene_camera_codec_and_sim" {
 
 test "issue_4124_ui_scene_save_screenshot_flag_and_sim" {
     assert UI_SCENE_SAVE_SCREENSHOT == 4u32
-    assert UI_SCENE_FLAGS_MASK == (UI_SCENE_ORTHO | UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT)
-    assert UI_SCENE_CAMERA_FLAGS_MASK == (UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT)
+    assert (UI_SCENE_FLAGS_MASK & UI_SCENE_SAVE_SCREENSHOT) != 0u32
+    assert (UI_SCENE_CAMERA_FLAGS_MASK & UI_SCENE_SAVE_SCREENSHOT) != 0u32
     assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
 
     let r: Rect = Rect { x: 8.0f32, y: 12.0f32, w: 160.0f32, h: 120.0f32 }
     assert ui_block_scene_args_ok(1u32, r, 35.0f32, 25.0f32, 0.0f32, 0.0f32, 1.0f32, UI_SCENE_ORTHO | UI_SCENE_SAVE_SCREENSHOT)
-    assert !ui_block_scene_args_ok(1u32, r, 35.0f32, 25.0f32, 0.0f32, 0.0f32, 1.0f32, 1u32 << 3u32)
+    assert !ui_block_scene_args_ok(1u32, r, 35.0f32, 25.0f32, 0.0f32, 0.0f32, 1.0f32, 1u32 << 4u32)
     assert ui_block_scene_camera_args_ok(1u32, r, 1.0f32, 2.0f32, 3.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT)
     assert !ui_block_scene_camera_args_ok(1u32, r, 1.0f32, 2.0f32, 3.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_ORTHO | UI_SCENE_SAVE_SCREENSHOT)
-    assert !ui_block_scene_camera_args_ok(1u32, r, 1.0f32, 2.0f32, 3.0f32, 0.0f32, 0.0f32, 70.0f32, 1u32 << 3u32)
+    assert !ui_block_scene_camera_args_ok(1u32, r, 1.0f32, 2.0f32, 3.0f32, 0.0f32, 0.0f32, 70.0f32, 1u32 << 4u32)
 
     let req: [u8; 48] = [0u8; 48]
     encode_ui_block_scene_camera_req(mut req, 5u32, r, 0.0f32, 1.0f32, 2.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_SAVE_SCREENSHOT)
@@ -921,13 +921,49 @@ test "issue_4124_ui_scene_save_screenshot_flag_and_sim" {
         assert Gpu.block_scene_upsert(5u32, [blk], 0u32)
         assert Ui.block_scene("orb", 5u32, r, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, UI_SCENE_SAVE_SCREENSHOT)
         assert Ui.block_scene_camera("cam", 5u32, r, 0.0f32, 1.0f32, 2.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT)
-        assert !Ui.block_scene_camera("cam", 5u32, r, 0.0f32, 1.0f32, 2.0f32, 0.0f32, 0.0f32, 70.0f32, 1u32 << 3u32)
+        assert !Ui.block_scene_camera("cam", 5u32, r, 0.0f32, 1.0f32, 2.0f32, 0.0f32, 0.0f32, 70.0f32, 1u32 << 4u32)
     }
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         assert st.block_scene.ui_draws.len() == 1u64
         assert st.block_scene.ui_draws[0u64].flags == UI_SCENE_SAVE_SCREENSHOT
         assert st.block_scene.ui_camera_draws.len() == 1u64
         assert st.block_scene.ui_camera_draws[0u64].flags == (UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT)
+    })
+    std.sync.Shared.release_mutex<SimState>(move s)
+}
+
+test "issue_4129_ui_scene_block_entities_flag_and_sim" {
+    assert UI_SCENE_BLOCK_ENTITIES == 8u32
+    assert UI_SCENE_FLAGS_MASK == (UI_SCENE_ORTHO | UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT | UI_SCENE_BLOCK_ENTITIES)
+    assert UI_SCENE_CAMERA_FLAGS_MASK == (UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT | UI_SCENE_BLOCK_ENTITIES)
+    assert (UI_SCENE_CAMERA_FLAGS_MASK & UI_SCENE_ORTHO) == 0u32
+    assert SDK_SCHEMA_HASH == wire.sdk_schema_hash(wire.canonical_sdk_schema())
+
+    let r: Rect = Rect { x: 4.0f32, y: 6.0f32, w: 128.0f32, h: 128.0f32 }
+    assert ui_block_scene_args_ok(1u32, r, 35.0f32, 25.0f32, 0.0f32, 0.0f32, 1.0f32, UI_SCENE_ORTHO | UI_SCENE_BLOCK_ENTITIES)
+    assert ui_block_scene_camera_args_ok(1u32, r, 1.0f32, 2.0f32, 3.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_BLOCK_ENTITIES | UI_SCENE_SAVE_SCREENSHOT)
+    assert ui_block_scene_camera_args_ok(1u32, r, 1.0f32, 2.0f32, 3.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_GRAYSCALE | UI_SCENE_BLOCK_ENTITIES)
+    assert !ui_block_scene_camera_args_ok(1u32, r, 1.0f32, 2.0f32, 3.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_ORTHO | UI_SCENE_BLOCK_ENTITIES)
+    assert !ui_block_scene_args_ok(1u32, r, 35.0f32, 25.0f32, 0.0f32, 0.0f32, 1.0f32, 1u32 << 4u32)
+    assert !ui_block_scene_camera_args_ok(1u32, r, 1.0f32, 2.0f32, 3.0f32, 0.0f32, 0.0f32, 70.0f32, 1u32 << 4u32)
+
+    let req: [u8; 48] = [0u8; 48]
+    encode_ui_block_scene_camera_req(mut req, 9u32, r, 0.0f32, 1.0f32, 2.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_BLOCK_ENTITIES)
+    assert wire.get_u32_le(req, 4u64) == UI_SCENE_BLOCK_ENTITIES
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    let blk: SceneBlock = SceneBlock { x: 0i16, y: 0i16, z: 0i16, pad: 0u16, state_id: 1u32, tint_rgba: 0xFFFF_FFFFu32 }
+    provide { SimHost(s) } {
+        assert Gpu.block_scene_upsert(9u32, [blk], 0u32)
+        assert Ui.block_scene("orb", 9u32, r, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, UI_SCENE_BLOCK_ENTITIES)
+        assert Ui.block_scene_camera("cam", 9u32, r, 0.0f32, 1.0f32, 2.0f32, 0.0f32, 0.0f32, 70.0f32, UI_SCENE_GRAYSCALE | UI_SCENE_BLOCK_ENTITIES)
+        assert !Ui.block_scene_camera("cam", 9u32, r, 0.0f32, 1.0f32, 2.0f32, 0.0f32, 0.0f32, 70.0f32, 1u32 << 4u32)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.block_scene.ui_draws.len() == 1u64
+        assert st.block_scene.ui_draws[0u64].flags == UI_SCENE_BLOCK_ENTITIES
+        assert st.block_scene.ui_camera_draws.len() == 1u64
+        assert st.block_scene.ui_camera_draws[0u64].flags == (UI_SCENE_GRAYSCALE | UI_SCENE_BLOCK_ENTITIES)
     })
     std.sync.Shared.release_mutex<SimState>(move s)
 }

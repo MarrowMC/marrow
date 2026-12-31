@@ -6,6 +6,7 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.mojang.blaze3d.ProjectionType;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.blaze3d.platform.Lighting;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
@@ -64,6 +65,10 @@ import net.minecraft.client.renderer.Projection;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
 import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.client.renderer.SubmitNodeCollector;
+import net.minecraft.client.renderer.SubmitNodeStorage;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderDispatcher;
+import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.BlockQuadOutput;
 import net.minecraft.client.renderer.block.BlockStateModelSet;
@@ -94,6 +99,7 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -213,6 +219,8 @@ final class Mc264BlockScene {
     private static boolean warnedUiFail;
     private static boolean warnedGrayscaleFail;
     private static boolean warnedScreenshotFail;
+    private static boolean warnedUiBeFail;
+    private static int uiBeDrawnThisFrame;
 
     /** Safety bound in case a GPU backend drops a fenced screenshot task without invoking the callback. */
     static final long SCREENSHOT_IN_FLIGHT_TIMEOUT_NS = 30_000_000_000L;
@@ -2784,6 +2792,7 @@ final class Mc264BlockScene {
             SCENE_DRAWS.clear();
             UI_SCENES.clear();
             pendingScreenshot = null;
+            uiBeDrawnThisFrame = 0;
         }
         Mc264PosedBlockScene.endFrame();
         drainPendingClose();
@@ -2812,6 +2821,8 @@ final class Mc264BlockScene {
             warnedUiFail = false;
             warnedGrayscaleFail = false;
             warnedScreenshotFail = false;
+            warnedUiBeFail = false;
+            uiBeDrawnThisFrame = 0;
             screenEpoch++;
             pendingScreenshot = null;
             lastGestureScreen = null;
@@ -3945,6 +3956,150 @@ final class Mc264BlockScene {
         }
     }
 
+    /** Returns {@code true} when a UI block-scene draw has terrain geometry or opted-in retained block entities. */
+    static boolean shouldRenderUiScene(int maxIndexCount, int flags, boolean hasBlockEntities) {
+        return maxIndexCount > 0
+            || ((flags & ClientVfxCodec.UI_SCENE_BLOCK_ENTITIES) != 0 && hasBlockEntities);
+    }
+
+    /** Computes the remaining block-entity submission budget for a single UI block-scene preview. */
+    static int computeUiBeBudget(int drawnThisFrame) {
+        int left = ClientVfxCodec.UI_BLOCK_SCENE_BE_MAX_PER_FRAME - Math.max(0, drawnThisFrame);
+        return Math.max(0, Math.min(ClientVfxCodec.UI_BLOCK_SCENE_BE_MAX_PER_PREVIEW, left));
+    }
+
+    /** Builds a scene-local {@link CameraRenderState} matching {@code mv} and {@code proj} without reading the world camera. */
+    static CameraRenderState buildUiCameraRenderState(
+        Matrix4f mv, Projection proj, boolean explicitCam,
+        float eyeX, float eyeY, float eyeZ,
+        float yawDeg, float pitchDeg, float zFar
+    ) {
+        CameraRenderState cam = new CameraRenderState();
+        Vec3 pos;
+        if (explicitCam) {
+            pos = new Vec3(eyeX, eyeY, eyeZ);
+        } else {
+            Matrix4f inv = new Matrix4f(mv).invert();
+            pos = new Vec3(inv.m30(), inv.m31(), inv.m32());
+        }
+        cam.initialized = true;
+        cam.pos = pos;
+        cam.blockPos = BlockPos.containing(pos);
+        cam.xRot = pitchDeg;
+        cam.yRot = yawDeg;
+        cam.depthFar = zFar;
+        if (cam.projectionMatrix == null) cam.projectionMatrix = new Matrix4f();
+        if (proj != null) proj.getMatrix(cam.projectionMatrix);
+        if (cam.viewRotationMatrix == null) cam.viewRotationMatrix = new Matrix4f();
+        cam.viewRotationMatrix.set(mv).setTranslation(0.0f, 0.0f, 0.0f);
+        if (cam.orientation == null) cam.orientation = new org.joml.Quaternionf();
+        cam.orientation.setFromUnnormalized(cam.viewRotationMatrix).conjugate();
+        return cam;
+    }
+
+    private static void warnUiBeFail(HostCoreRuntime runtime, RuntimeException ex) {
+        if (!warnedUiBeFail) {
+            warnedUiBeFail = true;
+            if (runtime != null) {
+                runtime.diagnostics().warn(
+                    "UI_BLOCK_SCENE_BE_FAIL",
+                    "Failed rendering block entity in UI block scene preview: "
+                        + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Submits up to {@code budget} non-ticking, scene-local retained block entities from {@code snap}
+     * into {@code collector}. Never ticks copies and never queries live world blocks at matching
+     * coordinates. Each renderer is isolated so a throwing renderer cannot break the rest of the preview.
+     */
+    static int submitUiBlockEntities(
+        SceneBeSnapshot snap,
+        java.util.function.Function<BlockEntity, BlockEntityRenderer<?, ?>> rendererLookup,
+        CameraRenderState cam,
+        boolean ortho,
+        int budget,
+        SubmitNodeCollector collector,
+        HostCoreRuntime runtime
+    ) {
+        if (snap == null || rendererLookup == null || cam == null || cam.pos == null
+            || collector == null || budget <= 0) {
+            return 0;
+        }
+        SceneBeItem[] items = snap.entries();
+        if (items == null || items.length == 0) return 0;
+        PoseStack poseStack = null;
+        Vec3 camPos = cam.pos;
+        int drawn = 0;
+        for (int i = 0; i < items.length && drawn < budget; i++) {
+            SceneBeItem item = items[i];
+            if (item == null) continue;
+            BlockEntity be = item.be();
+            if (be == null || !be.getType().isValid(be.getBlockState())) continue;
+            BlockEntityRenderer<?, ?> renderer;
+            try {
+                renderer = rendererLookup.apply(be);
+            } catch (RuntimeException ex) {
+                warnUiBeFail(runtime, ex);
+                continue;
+            }
+            if (renderer == null) continue;
+            if (!ortho && !renderer.shouldRenderOffScreen()) {
+                double vd = renderer.getViewDistance();
+                double dx = (item.x() + 0.5) - camPos.x;
+                double dy = (item.y() + 0.5) - camPos.y;
+                double dz = (item.z() + 0.5) - camPos.z;
+                if (dx * dx + dy * dy + dz * dz > vd * vd) continue;
+            }
+            if (poseStack == null) poseStack = new PoseStack();
+            if (submitSingleUiSceneBeUnchecked(renderer, be, item.x(), item.y(), item.z(),
+                camPos, poseStack, collector, cam, runtime)) {
+                drawn++;
+            }
+        }
+        return drawn;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends BlockEntity, S extends BlockEntityRenderState>
+    boolean submitSingleUiSceneBeUnchecked(
+        BlockEntityRenderer<?, ?> rawRenderer,
+        BlockEntity rawBe,
+        int x, int y, int z,
+        Vec3 camPos,
+        PoseStack poseStack,
+        SubmitNodeCollector collector,
+        CameraRenderState cam,
+        HostCoreRuntime runtime
+    ) {
+        BlockEntityRenderer<E, S> renderer = (BlockEntityRenderer<E, S>) rawRenderer;
+        E be = (E) rawBe;
+        try {
+            S rs = renderer.createRenderState();
+            renderer.extractRenderState(be, rs, 0.0f, camPos, null);
+            rs.lightCoords = LightCoordsUtil.FULL_BRIGHT;
+            poseStack.pushPose();
+            try {
+                poseStack.translate((double) x, (double) y, (double) z);
+                renderer.submit(rs, poseStack, collector, cam);
+            } finally {
+                poseStack.popPose();
+            }
+            return true;
+        } catch (RuntimeException ex) {
+            warnUiBeFail(runtime, ex);
+            return false;
+        }
+    }
+
+    static boolean hasCachedBeRegsForTest(int slot, int sceneId) {
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            return sc != null && sc.cachedBeRegs != null;
+        }
+    }
+
     // ---- In-GUI 3D PictureInPictureRenderer (called from Mc264WorldItemText.flushUiEntities) ----
 
     record BlockScenePipState(
@@ -3969,6 +4124,7 @@ final class Mc264BlockScene {
         private GpuTextureView depthView;
         private final Projection proj = new Projection();
         private final ProjectionMatrixBuffer projBuf = new ProjectionMatrixBuffer("marrow_ui_block_scene");
+        private SubmitNodeStorage beStorage;
 
         @Override public Class<BlockScenePipState> getRenderStateClass() { return BlockScenePipState.class; }
         @Override protected String getTextureLabel() { return "marrow_ui_block_scene"; }
@@ -4010,14 +4166,24 @@ final class Mc264BlockScene {
             if (pw <= 0 || ph <= 0) { cancelPendingScreenshotToken(shotToken); return; }
             RetainedScene sc = state.scene();
             int maxIc = sc.maxIndexCount();
-            if (maxIc <= 0) { cancelPendingScreenshotToken(shotToken); return; }
+            boolean wantBe = (state.flags() & ClientVfxCodec.UI_SCENE_BLOCK_ENTITIES) != 0 && frd != null;
             Minecraft mc = state.mc();
             GpuDevice device = RenderSystem.tryGetDevice();
             if (device == null || mc == null || mc.gameRenderer == null) { cancelPendingScreenshotToken(shotToken); return; }
-            GpuTextureView atlasView = blockAtlasView(mc);
+            SceneBeSnapshot beSnap = null;
+            int beBudget = 0;
+            if (wantBe) {
+                beBudget = computeUiBeBudget(uiBeDrawnThisFrame);
+                if (beBudget > 0) {
+                    HolderGetter.Provider regs = mc.level != null ? mc.level.registryAccess() : null;
+                    beSnap = snapshotBlockEntities(sc.slot, sc.sceneId, regs);
+                }
+            }
+            if (maxIc <= 0 && (beSnap == null || beSnap.entries().length == 0)) { cancelPendingScreenshotToken(shotToken); return; }
+            GpuTextureView atlasView = maxIc > 0 ? blockAtlasView(mc) : null;
             GpuTextureView lightView = mc.gameRenderer.lightmap();
             if (lightView == null) lightView = mc.gameRenderer.levelLightmap();
-            if (atlasView == null || lightView == null) { cancelPendingScreenshotToken(shotToken); return; }
+            if ((maxIc > 0 && atlasView == null) || lightView == null) { cancelPendingScreenshotToken(shotToken); return; }
             if (wantShot && (pw > ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_MAX_PX
                 || ph > ClientVfxCodec.UI_BLOCK_SCENE_SCREENSHOT_MAX_PX)) {
                 cancelPendingScreenshotToken(shotToken);
@@ -4031,12 +4197,13 @@ final class Mc264BlockScene {
             float radius = sc.boundingRadius();
             boolean ortho = (state.flags() & ClientVfxCodec.UI_SCENE_ORTHO) != 0;
             boolean gray = (state.flags() & ClientVfxCodec.UI_SCENE_GRAYSCALE) != 0;
+            float zFar;
             Matrix4f mv = new Matrix4f();
             if (state.explicitCam()) {
                 float eyeX = state.panX();
                 float eyeY = state.panY();
                 float eyeZ = state.zoom();
-                float zFar = computeCameraFarPlane(eyeX, eyeY, eyeZ, sc.centerX(), sc.centerY(), sc.centerZ(), radius);
+                zFar = computeCameraFarPlane(eyeX, eyeY, eyeZ, sc.centerX(), sc.centerY(), sc.centerZ(), radius);
                 proj.setupPerspective(UI_SCENE_CAM_Z_NEAR, zFar, state.fovDeg(), pw, ph);
                 RenderSystem.setProjectionMatrix(projBuf.getBuffer(proj), ProjectionType.PERSPECTIVE);
                 buildExplicitCameraView(eyeX, eyeY, eyeZ, state.yawDeg(), state.pitchDeg(), mv);
@@ -4047,13 +4214,14 @@ final class Mc264BlockScene {
                     float ow = aspect >= 1.0f ? span * aspect : span;
                     float oh = aspect >= 1.0f ? span : span / aspect;
                     float zRange = Math.max(100.0f, radius * 8.0f);
+                    zFar = zRange;
                     proj.setupOrtho(-zRange, zRange, ow, oh, false);
                     RenderSystem.setProjectionMatrix(projBuf.getBuffer(proj), ProjectionType.ORTHOGRAPHIC);
                     mv.translate(ow * 0.5f + state.panX(), oh * 0.5f + state.panY(), 0.0f);
                 } else {
                     float dist = computeFitDistance(radius, pw, ph, state.zoom());
                     float zNear = Math.max(0.05f, Math.min(0.25f, dist * 0.05f));
-                    float zFar = Math.max(256.0f, dist + radius * 8.0f);
+                    zFar = Math.max(256.0f, dist + radius * 8.0f);
                     proj.setupPerspective(zNear, zFar, PIP_FOV_DEG, pw, ph);
                     RenderSystem.setProjectionMatrix(projBuf.getBuffer(proj), ProjectionType.PERSPECTIVE);
                     mv.translate(state.panX(), state.panY(), -dist);
@@ -4063,26 +4231,85 @@ final class Mc264BlockScene {
                 mv.translate(-sc.centerX(), -sc.centerY(), -sc.centerZ());
             }
 
-            GpuBufferSlice transform = RenderSystem.getDynamicUniforms().writeTransform(mv);
-            RenderSystem.AutoStorageIndexBuffer seq = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
-            GpuBuffer indexBuf = seq.getBuffer(maxIc);
-            GpuSampler atlasSamp = blockAtlasSampler();
-            GpuSampler lightSamp = lightmapSampler();
-
-            boolean drewAny = false;
-            try (RenderPass pass = encoder.createRenderPass(
-                () -> "marrow_ui_block_scene",
-                RenderPassLayouts.COLOR_DEPTH,
-                colorView, Optional.empty(),
-                depthView, OptionalDouble.empty())) {
-                for (int li = 0; li < LAYER_COUNT; li++) {
-                    GpuBuffer vbo = sc.vbos[li];
-                    int ic = sc.indexCounts[li];
-                    if (vbo == null || ic <= 0) continue;
-                    int dm = li == LAYER_TRANSLUCENT ? DEPTH_NO_WRITE : DEPTH_DEFAULT;
-                    drewAny |= drawVbo(pass, li, dm, gray, transform, vbo, ic, indexBuf, seq,
-                        atlasView, atlasSamp, lightView, lightSamp, state.runtime());
+            FeatureRenderDispatcher.PreparedFrame preparedBe = null;
+            GpuBufferSlice prevLights = null;
+            boolean pushedMv = false;
+            BlockEntityRenderDispatcher beDisp = beSnap != null ? mc.getBlockEntityRenderDispatcher() : null;
+            if (beSnap != null && beDisp != null && beBudget > 0) {
+                CameraRenderState cam = buildUiCameraRenderState(
+                    mv, proj, state.explicitCam(), state.panX(), state.panY(), state.zoom(),
+                    state.yawDeg(), state.pitchDeg(), zFar);
+                if (beStorage == null) beStorage = new SubmitNodeStorage();
+                int submitted = submitUiBlockEntities(
+                    beSnap, beDisp::getRenderer, cam, ortho, beBudget, beStorage, state.runtime());
+                uiBeDrawnThisFrame += submitted;
+                if (submitted > 0) {
+                    try {
+                        prevLights = RenderSystem.getShaderLights();
+                        if (mc.gameRenderer.lighting() != null) {
+                            mc.gameRenderer.lighting().setupFor(Lighting.Entry.LEVEL);
+                        }
+                        org.joml.Matrix4fStack mvStack = RenderSystem.getModelViewStack();
+                        mvStack.pushMatrix();
+                        mvStack.set(mv);
+                        pushedMv = true;
+                        // Prepare outside the RenderPass so StagedVertexBuffer uploads never nest inside a pass.
+                        preparedBe = frd.prepareFrame(beStorage);
+                    } catch (RuntimeException ex) {
+                        beStorage = new SubmitNodeStorage();
+                        if (preparedBe != null) { preparedBe.close(); preparedBe = null; }
+                        warnUiBeFail(state.runtime(), ex);
+                    }
                 }
+            }
+
+            boolean hasPreparedBe = preparedBe != null && !preparedBe.isEmpty();
+            boolean drewAny = false;
+            try {
+                if (maxIc <= 0 && !hasPreparedBe) { cancelPendingScreenshotToken(shotToken); return; }
+                GpuBufferSlice transform = maxIc > 0 ? RenderSystem.getDynamicUniforms().writeTransform(mv) : null;
+                RenderSystem.AutoStorageIndexBuffer seq = maxIc > 0 ? RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS) : null;
+                GpuBuffer indexBuf = maxIc > 0 ? seq.getBuffer(maxIc) : null;
+                GpuSampler atlasSamp = maxIc > 0 ? blockAtlasSampler() : null;
+                GpuSampler lightSamp = maxIc > 0 ? lightmapSampler() : null;
+
+                try (RenderPass pass = encoder.createRenderPass(
+                    () -> "marrow_ui_block_scene",
+                    RenderPassLayouts.COLOR_DEPTH,
+                    colorView, Optional.empty(),
+                    depthView, OptionalDouble.empty())) {
+                    if (maxIc > 0) {
+                        for (int li = 0; li < LAYER_TRANSLUCENT; li++) {
+                            GpuBuffer vbo = sc.vbos[li];
+                            int ic = sc.indexCounts[li];
+                            if (vbo == null || ic <= 0) continue;
+                            drewAny |= drawVbo(pass, li, DEPTH_DEFAULT, gray, transform, vbo, ic, indexBuf, seq,
+                                atlasView, atlasSamp, lightView, lightSamp, state.runtime());
+                        }
+                    }
+                    if (hasPreparedBe) {
+                        RenderSystem.bindDefaultUniforms(pass);
+                        preparedBe.executeSolid(pass);
+                        drewAny = true;
+                    }
+                    if (maxIc > 0) {
+                        GpuBuffer vbo = sc.vbos[LAYER_TRANSLUCENT];
+                        int ic = sc.indexCounts[LAYER_TRANSLUCENT];
+                        if (vbo != null && ic > 0) {
+                            drewAny |= drawVbo(pass, LAYER_TRANSLUCENT, DEPTH_NO_WRITE, gray, transform, vbo, ic, indexBuf, seq,
+                                atlasView, atlasSamp, lightView, lightSamp, state.runtime());
+                        }
+                    }
+                    if (hasPreparedBe) {
+                        RenderSystem.bindDefaultUniforms(pass);
+                        preparedBe.executeTranslucent(pass);
+                        preparedBe.executeTranslucentAfterTerrain(pass);
+                    }
+                }
+            } finally {
+                if (preparedBe != null) preparedBe.close();
+                if (pushedMv) RenderSystem.getModelViewStack().popMatrix();
+                if (prevLights != null) RenderSystem.setShaderLights(prevLights);
             }
             if (wantShot) {
                 if (drewAny) {
@@ -4123,6 +4350,7 @@ final class Mc264BlockScene {
             list = new ArrayList<>(UI_SCENES);
             UI_SCENES.clear();
         }
+        uiBeDrawnThisFrame = 0;
         GpuDevice device = RenderSystem.tryGetDevice();
         if (device == null) {
             for (int i = 0; i < list.size(); i++) cancelPendingScreenshotToken(list.get(i).screenshotToken());
@@ -4159,7 +4387,9 @@ final class Mc264BlockScene {
             if (sc == null) { cancelPendingScreenshotToken(shotToken); continue; }
             try {
                 ensureBaked(wit, mc, device, sc, ax, ay, az);
-                if (sc.maxIndexCount() <= 0) { cancelPendingScreenshotToken(shotToken); continue; }
+                boolean hasBe = (cmd.flags() & ClientVfxCodec.UI_SCENE_BLOCK_ENTITIES) != 0
+                    && sceneHasBlockEntities(sc.slot, sc.sceneId);
+                if (!shouldRenderUiScene(sc.maxIndexCount(), cmd.flags(), hasBe)) { cancelPendingScreenshotToken(shotToken); continue; }
                 ScreenRectangle scissor = new ScreenRectangle(sx0, sy0, sx1 - sx0, sy1 - sy0);
                 ScreenRectangle bounds = PictureInPictureRenderState.getBounds(x0, y0, x1, y1, scissor);
                 guiState.reset();

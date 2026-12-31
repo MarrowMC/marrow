@@ -957,14 +957,22 @@ public final class ClientVfxCodec {
     public static final int UI_SCENE_GRAYSCALE = 1 << 1;
     /** Save the isolated rendered GUI block scene color target via vanilla {@code Screenshot.grab}. */
     public static final int UI_SCENE_SAVE_SCREENSHOT = 1 << 2;
-    public static final int UI_SCENE_FLAGS_MASK = UI_SCENE_ORTHO | UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT;
-    public static final int UI_SCENE_CAMERA_FLAGS_MASK = UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT;
+    /** Render retained scene-local block entities into the UI preview's color and depth target. */
+    public static final int UI_SCENE_BLOCK_ENTITIES = 1 << 3;
+    public static final int UI_SCENE_FLAGS_MASK =
+        UI_SCENE_ORTHO | UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT | UI_SCENE_BLOCK_ENTITIES;
+    public static final int UI_SCENE_CAMERA_FLAGS_MASK =
+        UI_SCENE_GRAYSCALE | UI_SCENE_SAVE_SCREENSHOT | UI_SCENE_BLOCK_ENTITIES;
     /** Maximum framebuffer width or height (in pixels) accepted for {@link #UI_SCENE_SAVE_SCREENSHOT}. */
     public static final int UI_BLOCK_SCENE_SCREENSHOT_MAX_PX = 2048;
     /** Minimum cooldown (1 second) between accepted {@link #UI_SCENE_SAVE_SCREENSHOT} requests. */
     public static final long UI_BLOCK_SCENE_SCREENSHOT_COOLDOWN_NS = 1_000_000_000L;
     /** Maximum age (1 second) of a user mouse/key press authorizing {@link #UI_SCENE_SAVE_SCREENSHOT}. */
     public static final long UI_BLOCK_SCENE_SCREENSHOT_GESTURE_WINDOW_NS = 1_000_000_000L;
+    /** Maximum retained block entities submitted for a single UI block-scene preview. */
+    public static final int UI_BLOCK_SCENE_BE_MAX_PER_PREVIEW = 512;
+    /** Maximum retained block entities submitted across all UI block-scene previews in one frame. */
+    public static final int UI_BLOCK_SCENE_BE_MAX_PER_FRAME = 1024;
 
     /** Returns {@code true} when {@code flags} is a valid {@code WORLD_BLOCK_*} combination. */
     public static boolean isValidWorldBlockFlags(int flags) {

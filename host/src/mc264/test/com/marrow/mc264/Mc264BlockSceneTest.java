@@ -962,7 +962,7 @@ public final class Mc264BlockSceneTest {
         long t0 = 10_000_000_000L;
 
         // Unknown flag bit rejected outright.
-        HostCallCodec.putLe32(cam, 8, 1 << 3);
+        HostCallCodec.putLe32(cam, 8, 1 << 4);
         check(Mc264BlockScene.syncUiBlockSceneForTest(screenA, cam, 68, out1, 1, t0) == 1 && out1[0] == 0, "i4124: unknown flag rejected");
         HostCallCodec.putLe32(cam, 8, ClientVfxCodec.UI_SCENE_SAVE_SCREENSHOT);
 
