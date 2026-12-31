@@ -1341,3 +1341,208 @@ test "cmd_inspect_clot_assets_pagination_rename_and_duplicates" {
         assert install_capture_take(err_cap).len() == 0u64
     }
 }
+
+priv fn cet_make_mrcp2(ids: [str]) -> Vec<u8> {
+    let rc: datapack.RecipeCompiler = datapack.RecipeCompiler.new(wire.MC_26_4_1)
+    let loaded: [u64; 2] = [datapack.id_hash("minecraft"), datapack.id_hash("demo")]
+    let empty_mtag: [u8; 0] = []
+    let warnings: Vec<str> = Vec.new<str>()
+    for id in ids {
+        let json: str = "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"minecraft:dirt\",\"count\":1}}"
+        let _ = rc.add_json(id, json, loaded, empty_mtag, mut warnings)
+    }
+    rc.finish_with_tags(empty_mtag)
+}
+
+test "cli_pack_ships_mrcp2_recipe_graph_and_fuse_no_export_merges_it" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-pack-mrcp2-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+
+        let src: str = pjoin(base, "demo")
+        assert fs_write_text(pjoin(src, "marrow.blood"), "Mod { id: \"demo\", name: \"Demo\", version: \"0.0.1\", sdk: \"^0.3.0\", side: .Both, mc: [\"26.4.1\"], caps: [], hooks: [], deps: [] }")
+        assert fs_write_text(pjoin(src, "package.blood"), "Package { name: \"demo\", caps: [], deps: [] }")
+        assert fs_write_text(pjoin(src, "lib.blood"), "namespace demo\n")
+        let disk_recipe: str = "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:cobblestone\"],\"result\":{\"id\":\"minecraft:gravel\",\"count\":1}}\n"
+        assert fs_write_text(pjoin(src, "data/demo/recipe/disk.json"), disk_recipe)
+
+        // Builder emits 2 compiled MRC2 recipes in SECT_RECIPE_GRAPH (slot 11).
+        let mrcp: Vec<u8> = cet_make_mrcp2(["demo:machine_a", "demo:machine_b"])
+        assert datapack.verify_mrcp2(mrcp.view_of()) && datapack.mrcp2_recipe_count(mrcp.view_of()) == 2u32
+        let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+        cb.set_section_bytes(pack.SECT_RECIPE_GRAPH, 2u32, mrcp.view_of())
+        let clot_raw: Vec<u8> = cb.finish()
+        let clot_path: str = pjoin(base, "gen.clot")
+        assert fs_write_bytes(clot_path, clot_raw.view_of())
+
+        let warnings: Vec<str> = Vec.new<str>()
+        let .Ok { value: generated } = collect_generated_assets(clot_raw.view_of(), "mod 'demo'", mut warnings) else { assert false; return }
+        let .Ok { value: shipped } = collect_generated_recipe_graph(clot_raw.view_of(), "demo", "mod 'demo'", mut generated) else { assert false; return }
+        assert shipped && generated.len() == 1u64 && generated[0u64].path == "assets/demo/data/marrow_recipe_graph.bin"
+        assert collect_non_mcnt_clot_sections(clot_raw.view_of(), true).is_empty()
+        assert collect_non_mcnt_clot_sections(clot_raw.view_of(), false).len() == 1u64
+
+        // Pack into code + assets layers and validate the assets ZIP.
+        let overrides: Vec<PackMcntOverride> = Vec.new<PackMcntOverride>()
+        let stats: PackShrinkStats = PackShrinkStats.empty()
+        let gen_stats: PackGeneratedStats = PackGeneratedStats { shipped: 0u64, kept: 0u64 }
+        let .Ok { value: layers } = pack_mod_layers_with_exports(src, pjoin(base, "dist"), PackOptions { shrink: true, cache_home: "" }, overrides.view_of(), mut generated, mut stats, mut gen_stats, mut warnings) else { assert false; return }
+        assert layers.len() == 2u64 && gen_stats.shipped == 1u64
+        let zip_path: str = layers[1u64].path.clone()
+        let zip_raw: Vec<u8> = fs_read_bytes(zip_path) ?? Vec.new<u8>()
+        assert manifest.validate_assets_archive_detailed(zip_raw.view_of()) == .Ok(2u64)
+        let rg_rel: str = "assets/demo/data/marrow_recipe_graph.bin"
+        let packed_rg: Vec<u8> = pst_read_zip_entry(zip_raw.view_of(), rg_rel)
+        assert std.bytes.eq(packed_rg.view_of(), mrcp.view_of())
+
+        // Extract code and assets like registry build-clot-target.yml.
+        let code: str = pjoin(base, "code/demo")
+        for name in ["marrow.blood", "package.blood", "lib.blood"] {
+            assert fs_write_text(pjoin(code, name), fs_read_text(pjoin(src, name)) ?? "")
+        }
+        let layer_dir: str = pjoin(base, "layer")
+        assert fs_write_bytes(pjoin(layer_dir, "data/demo/recipe/disk.json"), pst_read_zip_entry(zip_raw.view_of(), "data/demo/recipe/disk.json").view_of())
+        assert fs_write_bytes(pjoin(layer_dir, rg_rel), packed_rg.view_of())
+
+        // 1. Registry --assets-dir --no-export-content keeps 1 disk + 2 MRC2 = 3 recipes and omits VFS copy.
+        let reg_opts: FuseExtraOptions = fuse_extra_opts_empty()
+        reg_opts.assets_dirs.push(layer_dir.clone())
+        reg_opts.no_export_content = true
+        let ci: FuseRunResult = fuse_mods_from_dir_with_opts(code, "", "26.4.1", false, false, reg_opts)
+        assert ci.summary.err.is_empty()
+        let ci_s11: [u8] = pack.section_slice(ci.summary.image.view_of(), pack.SECT_RECIPE_GRAPH)
+        assert datapack.verify_mrcp2(ci_s11) && datapack.mrcp2_recipe_count(ci_s11) == 3u32
+        assert pack.lookup_asset(ci.summary.image.view_of(), rg_rel) is .None
+
+        // 2. --assets-zip --no-export-content produces the same 3 recipes without a VFS copy.
+        let zip_opts: FuseExtraOptions = fuse_extra_opts_empty()
+        zip_opts.assets_zips.push(zip_path)
+        zip_opts.no_export_content = true
+        let zres: FuseRunResult = fuse_mods_from_dir_with_opts(code, "", "26.4.1", false, false, zip_opts)
+        assert zres.summary.err.is_empty()
+        assert datapack.mrcp2_recipe_count(pack.section_slice(zres.summary.image.view_of(), pack.SECT_RECIPE_GRAPH)) == 3u32
+        assert pack.lookup_asset(zres.summary.image.view_of(), rg_rel) is .None
+
+        // 3. In-tree mod_dir/assets/demo/data/marrow_recipe_graph.bin also merges without a VFS copy.
+        let intree: str = pjoin(base, "intree/demo")
+        for name in ["marrow.blood", "package.blood", "lib.blood"] {
+            assert fs_write_text(pjoin(intree, name), fs_read_text(pjoin(src, name)) ?? "")
+        }
+        assert fs_write_text(pjoin(intree, "data/demo/recipe/disk.json"), disk_recipe)
+        assert fs_write_bytes(pjoin(intree, rg_rel), packed_rg.view_of())
+        let it_opts: FuseExtraOptions = fuse_extra_opts_empty()
+        it_opts.no_export_content = true
+        let it_res: FuseRunResult = fuse_mods_from_dir_with_opts(intree, "", "26.4.1", false, false, it_opts)
+        assert it_res.summary.err.is_empty()
+        assert datapack.mrcp2_recipe_count(pack.section_slice(it_res.summary.image.view_of(), pack.SECT_RECIPE_GRAPH)) == 3u32
+        assert pack.lookup_asset(it_res.summary.image.view_of(), rg_rel) is .None
+
+        // 4. Official/local build with auto_clot ignores a stale packed recipe graph (1 disk + 1 fresh = 2, not 3 or 4).
+        let fresh_mrcp: Vec<u8> = cet_make_mrcp2(["demo:fresh_only"])
+        let fcb: pack.ClotBuilder = pack.ClotBuilder.new()
+        fcb.set_section_bytes(pack.SECT_RECIPE_GRAPH, 1u32, fresh_mrcp.view_of())
+        let fresh_path: str = pjoin(base, "fresh.clot")
+        assert fs_write_bytes(fresh_path, fcb.finish().view_of())
+        let off_opts: FuseExtraOptions = fuse_extra_opts_empty()
+        off_opts.assets_dirs.push(layer_dir.clone())
+        off_opts.auto_clots.push(fresh_path)
+        let off_res: FuseRunResult = fuse_mods_from_dir_with_opts(code, "", "26.4.1", false, false, off_opts)
+        assert off_res.summary.err.is_empty()
+        assert datapack.mrcp2_recipe_count(pack.section_slice(off_res.summary.image.view_of(), pack.SECT_RECIPE_GRAPH)) == 2u32
+        assert pack.lookup_asset(off_res.summary.image.view_of(), rg_rel) is .None
+
+        // 5. Fail-closed: corrupt MRC2, non-MRC2, foreign namespace, and reserved namespace all fail fuse.
+        for (rel, payload) in [
+            (rg_rel.clone(), std.bytes.of_str("MRC2bad!")),
+            (rg_rel.clone(), std.bytes.of_str("not-a-recipe-graph")),
+            ("assets/other/data/marrow_recipe_graph.bin", mrcp.clone()),
+            ("assets/minecraft/data/marrow_recipe_graph.bin", mrcp.clone()),
+        ] {
+            let bad_dir: str = pjoin(base, "bad-${std.hash.xxh64(rel, payload.len())}")
+            assert fs_write_bytes(pjoin(bad_dir, rel), payload.view_of())
+            let bo: FuseExtraOptions = fuse_extra_opts_empty()
+            bo.assets_dirs.push(bad_dir)
+            bo.no_export_content = true
+            let bres: FuseRunResult = fuse_mods_from_dir_with_opts(code, "", "26.4.1", false, false, bo)
+            assert !bres.summary.err.is_empty()
+        }
+
+        // 6. Symlinked marrow_recipe_graph.bin is rejected on POSIX.
+        if !(std.os.target() is .Windows) {
+            let sym_dir: str = pjoin(base, "sym")
+            let sym_target: str = pjoin(base, "real_rg.bin")
+            assert fs_write_bytes(sym_target, mrcp.view_of())
+            std.sys.Fs.make_dir_all(pjoin(sym_dir, "assets/demo/data"))?
+            std.sys.Fs.symlink(sym_target, pjoin(sym_dir, rg_rel))?
+            let so: FuseExtraOptions = fuse_extra_opts_empty()
+            so.assets_dirs.push(sym_dir)
+            so.no_export_content = true
+            let sres: FuseRunResult = fuse_mods_from_dir_with_opts(code, "", "26.4.1", false, false, so)
+            assert !sres.summary.err.is_empty()
+        }
+    }
+}
+
+test "cli_packed_recipe_graph_validator_rejects_bad_flags_and_amplification" {
+    assert parse_packed_recipe_graph_ns("assets/gtceu/data/marrow_recipe_graph.bin") == .Some("gtceu")
+    assert parse_packed_recipe_graph_ns("assets/a/b/data/marrow_recipe_graph.bin") is .None
+    assert parse_packed_recipe_graph_ns("assets//data/marrow_recipe_graph.bin") is .None
+    assert parse_packed_recipe_graph_ns("assets/gtceu/data/other.bin") is .None
+    assert parse_packed_recipe_graph_ns("data/gtceu/data/marrow_recipe_graph.bin") is .None
+
+    // Empty valid MRC2 is handled without adding an asset entry.
+    let empty_mrcp: Vec<u8> = cet_make_mrcp2([])
+    let ecb: pack.ClotBuilder = pack.ClotBuilder.new()
+    ecb.set_section_bytes(pack.SECT_RECIPE_GRAPH, 0u32, empty_mrcp.view_of())
+    let out: Vec<GeneratedAsset> = Vec.new<GeneratedAsset>()
+    assert collect_generated_recipe_graph(ecb.finish().view_of(), "demo", "demo", mut out) == .Ok(true)
+    assert out.is_empty()
+
+    // Opaque non-MRC2 returns Ok(false) so the existing warning still fires; corrupt MRC2 returns Err.
+    let ocb: pack.ClotBuilder = pack.ClotBuilder.new()
+    ocb.set_section_bytes(pack.SECT_RECIPE_GRAPH, 1u32, "CUSTOM")
+    assert collect_generated_recipe_graph(ocb.finish().view_of(), "demo", "demo", mut out) == .Ok(false)
+    let bcb: pack.ClotBuilder = pack.ClotBuilder.new()
+    bcb.set_section_bytes(pack.SECT_RECIPE_GRAPH, 1u32, "MRC2bad!")
+    assert collect_generated_recipe_graph(bcb.finish().view_of(), "demo", "demo", mut out) is .Err { .. }
+
+    // Unknown header flag bit is rejected.
+    let flagged: Vec<u8> = cet_make_mrcp2(["demo:r1"])
+    let fv = flagged.view_of_mut()
+    wire.put_u32_le(mut fv, 48u64, 1u32 << 5u32)
+    assert validate_packed_recipe_graph(flagged.view_of(), "flagged") is .Err { .. }
+
+    // Overlapping-payload amplification bomb: 200 recipes each referencing the same 512 KiB payload (~100 MiB > 64 MiB).
+    let rn: u64 = 200u64
+    let pln: u64 = 524_288u64
+    let payload_off: u64 = datapack.MRCP2_HEADER_BYTES + rn * datapack.MRCP2_RECIPE_BYTES + 8u64
+    let bomb: Vec<u8> = Vec.filled<u8>(payload_off + pln, 0u8)
+    let bv = bomb.view_of_mut()
+    wire.put_u32_le(mut bv, 0u64, datapack.MRCP2_MAGIC)
+    wire.put_u32_le(mut bv, 4u64, datapack.MRCP2_VERSION)
+    wire.put_u32_le(mut bv, 8u64, rn.to_u32())
+    wire.put_u32_le(mut bv, 44u64, pln.to_u32())
+    wire.put_u32_le(mut bv, 48u64, datapack.MRCP2_FLAG_HAS_PAYLOADS)
+    wire.put_u32_le(mut bv, 56u64, datapack.MRCP2_HEADER_BYTES.to_u32())
+    wire.put_u32_le(mut bv, 60u64, payload_off.to_u32())
+    let i: u64 = 0u64
+    while i < rn {
+        let off: u64 = datapack.MRCP2_HEADER_BYTES + i * datapack.MRCP2_RECIPE_BYTES
+        wire.put_u64_le(mut bv, off, i + 1u64)
+        wire.put_u32_le(mut bv, off + 24u64, datapack.NO_SHAPED_PATTERN)
+        wire.put_u32_le(mut bv, off + 40u64, 0u32)
+        wire.put_u32_le(mut bv, off + 44u64, pln.to_u32())
+        i += 1u64
+    }
+    match validate_packed_recipe_graph(bomb.view_of(), "bomb") {
+        .Err { error } => assert error.contains("expanded MRC2 recipe graph exceeds"),
+        .Ok { .. } => assert false,
+    }
+}

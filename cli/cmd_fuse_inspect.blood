@@ -2150,6 +2150,12 @@ priv fn fuse_mods_from_dir_with_outputs_tasks(
         .Ok { value } => move value,
         .Err { error } => return empty_fuse_run_err(error),
     }
+    if extra.no_export_content || extra.auto_clots.is_empty() {
+        match fuse_stage_apply_data_only_recipe_graphs(mut stage, mods.view_of(), solved.order.view_of()) {
+            .Ok { .. } => (),
+            .Err { error } => return empty_fuse_run_err(error),
+        }
+    }
     match fuse_stage_apply_manifest_keybinds(mut stage, mods.view_of(), solved.order.view_of()) {
         .Ok { .. } => (),
         .Err { error } => return empty_fuse_run_err(error),
@@ -3631,6 +3637,8 @@ priv struct FuseAssetStage {
     pub mtags: Vec<Vec<u8>>
     /// Pre-compiled `MRC2` blobs with non-zero recipe count.
     pub mrcps: Vec<Vec<u8>>
+    /// Pre-exported `assets/<ns>/data/marrow_recipe_graph.bin` blobs buffered for `--no-export-content` builds.
+    pub staged_recipe_graphs: Vec<StagedRecipeGraph>
     /// Pre-compiled `MMDL` blobs with non-zero model or blockstate count.
     pub mmdls: Vec<Vec<u8>>
     /// Whether any merged `.clot` carried a valid `MTAG` section or subtable.
@@ -3747,6 +3755,12 @@ priv struct FuseStageFinal {
     pub top_asset_data_dirs: Vec<FuseInputSize>
 }
 
+priv struct StagedRecipeGraph {
+    pub ns: str
+    pub path: str
+    pub raw: Vec<u8>
+}
+
 priv fn fuse_stage_new(seed_c_tags: bool) -> FuseAssetStage {
     let tc: datapack.TagCompiler = datapack.TagCompiler.new()
     tc.set_oredict_aliases(true)
@@ -3771,6 +3785,7 @@ priv fn fuse_stage_new(seed_c_tags: bool) -> FuseAssetStage {
         staged_marrow_recipes: Vec.new<StagedRecipe>()
         seen_marrow_recipes: Map.new<u64, bool>()
         mrcp_marrow_recipes: Map.new<u64, bool>()
+        staged_recipe_graphs: Vec.new<StagedRecipeGraph>()
         mc: datapack.ModelCompiler.new()
         has_dp_models: false
         mmdl_errors: Vec.new<str>()
@@ -4872,6 +4887,9 @@ priv fn fuse_is_stackable_data_path(ns_path: str) -> bool {
 
 priv fn fuse_stage_add_vfs(mut st: FuseAssetStage, mut cb: pack.ClotBuilder, ns_path: str, data: [u8]) -> bool {
     let canon: str = fuse_unwrap_data_layer_path(ns_path)
+    if parse_packed_recipe_graph_ns(canon).is_some() {
+        return false
+    }
     if !st.saw_c_tag_ref && fuse_data_path_refs_c_tag(canon, data) {
         st.saw_c_tag_ref = true
     }
@@ -6468,10 +6486,18 @@ priv fn fuse_stage_ingest_mod_dirs_with_workers(
                     hash_count += 1u64
                 }
                 let pack_path: str = make_asset_ns_path(plans[mslot].mod_id, rel)
-                st.current_vfs_source = plans[mslot].mod_id.clone()
-                let _ = fuse_stage_add_vfs(mut st, mut cb, pack_path, raw)
-                st.current_vfs_source = ""
-                fuse_stage_datapack_file(mut st, pack_path, raw)
+                if parse_packed_recipe_graph_ns(pack_path) is .Some(rg_ns) {
+                    match check_packed_recipe_graph_file(full, pack_path) {
+                        .Ok { .. } => (),
+                        .Err { error } => return .Err(move error),
+                    }
+                    st.staged_recipe_graphs.push(StagedRecipeGraph { ns: move rg_ns, path: move pack_path, raw: fuse_clone_slice(raw) })
+                } else {
+                    st.current_vfs_source = plans[mslot].mod_id.clone()
+                    let _ = fuse_stage_add_vfs(mut st, mut cb, pack_path, raw)
+                    st.current_vfs_source = ""
+                    fuse_stage_datapack_file(mut st, pack_path, raw)
+                }
             } else if kind == FUSE_ITEM_DATA {
                 let .Some(data) = got else {
                     return .Err("cannot read data file ${full}")
@@ -6595,7 +6621,15 @@ priv fn fuse_stage_ingest_extra_tree(
     while ri < rels.len() {
         let rel: str = rels[ri]
         if !fuse_rel_is_excluded(excluded_rels, rel, ci) {
-            full_paths.push(pjoin(root_dir, rel))
+            let full_rel: str = pjoin(root_dir, rel)
+            let cand_pack: str = pjoin(prefix, rel)
+            if parse_packed_recipe_graph_ns(cand_pack).is_some() {
+                match check_packed_recipe_graph_file(full_rel, cand_pack) {
+                    .Ok { .. } => (),
+                    .Err { error } => return .Err(move error),
+                }
+            }
+            full_paths.push(move full_rel)
             kept_rels.push(rel.clone())
         }
         ri += 1u64
@@ -6612,10 +6646,14 @@ priv fn fuse_stage_ingest_extra_tree(
             match got {
                 .Some(data) => {
                     let pack_path: str = pjoin(prefix, kept_rels[idx])
-                    st.current_vfs_source = doc_normalize_path(root_dir)
-                    let _ = fuse_stage_add_vfs(mut st, mut cb, pack_path, data.view_of())
-                    st.current_vfs_source = ""
-                    fuse_stage_datapack_file(mut st, pack_path, data.view_of())
+                    if parse_packed_recipe_graph_ns(pack_path) is .Some(rg_ns) {
+                        st.staged_recipe_graphs.push(StagedRecipeGraph { ns: move rg_ns, path: move pack_path, raw: move data })
+                    } else {
+                        st.current_vfs_source = doc_normalize_path(root_dir)
+                        let _ = fuse_stage_add_vfs(mut st, mut cb, pack_path, data.view_of())
+                        st.current_vfs_source = ""
+                        fuse_stage_datapack_file(mut st, pack_path, data.view_of())
+                    }
                 },
                 .None => return .Err("cannot read ${err_label} ${full_paths[idx]}"),
             }
@@ -6639,7 +6677,9 @@ priv fn fuse_stage_ingest_assets_zip(
     while i < loaded.entries.len() {
         let pack_path: str = loaded.entries[i].0.clone()
         let data: [u8] = loaded.entries[i].1.view_of()
-        if pack_path.starts_with("assets/") || pack_path.starts_with("data/") {
+        if parse_packed_recipe_graph_ns(pack_path) is .Some(rg_ns) {
+            st.staged_recipe_graphs.push(StagedRecipeGraph { ns: move rg_ns, path: move pack_path, raw: fuse_clone_slice(data) })
+        } else if pack_path.starts_with("assets/") || pack_path.starts_with("data/") {
             st.current_vfs_source = loaded.meta.path.clone()
             let _ = fuse_stage_add_vfs(mut st, mut cb, pack_path, data)
             st.current_vfs_source = ""
@@ -11445,10 +11485,15 @@ priv fn assemble_compiled_clot_with_outputs_tasks(
         .Err { error } => return .Err(move error),
     }
     let data_mcnt: FuseDataMcntOutcome = if extra.no_export_content {
-        match fuse_stage_apply_data_only_mcnt(mut stage, mods.view_of(), mod_dirs.view_of(), solved.order.view_of(), true) {
+        let dm: FuseDataMcntOutcome = match fuse_stage_apply_data_only_mcnt(mut stage, mods.view_of(), mod_dirs.view_of(), solved.order.view_of(), true) {
             .Ok { value } => move value,
             .Err { error } => return .Err(move error),
         }
+        match fuse_stage_apply_data_only_recipe_graphs(mut stage, mods.view_of(), solved.order.view_of()) {
+            .Ok { .. } => (),
+            .Err { error } => return .Err(move error),
+        }
+        move dm
     } else {
         FuseDataMcntOutcome {
             loaded_mods: Vec.new<str>()

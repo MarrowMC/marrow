@@ -906,7 +906,260 @@ priv fn collect_generated_assets(craw: [u8], label: str, mut warnings: Vec<str>)
     .Ok(move out)
 }
 
-priv fn collect_non_mcnt_clot_sections(craw: [u8]) -> Vec<str> {
+priv const PACKED_RECIPE_GRAPH_SUFFIX: str = "/data/marrow_recipe_graph.bin"
+priv const MAX_PACKED_RECIPE_GRAPH_BYTES: u64 = manifest.MAX_ASSETS_ENTRY_BYTES
+priv const MAX_PACKED_RECIPE_GRAPH_TOTAL_BYTES: u64 = 134_217_728u64
+
+/// Canonical `assets` layer path for a mod's pre-exported `MRC2` recipe graph.
+priv fn packed_recipe_graph_path(ns: str) -> str {
+    "assets/${ns}${PACKED_RECIPE_GRAPH_SUFFIX}"
+}
+
+/// Extracts `<ns>` from an exact `assets/<ns>/data/marrow_recipe_graph.bin` path, or `.None`.
+/// Does not filter reserved or foreign namespaces so callers can fail closed on them.
+priv fn parse_packed_recipe_graph_ns(pack_path: str) -> Option<str> {
+    let raw: [u8] = pack_path
+    let pfx: [u8] = "assets/"
+    let sfx: [u8] = PACKED_RECIPE_GRAPH_SUFFIX
+    let n: u64 = raw.len()
+    if n <= pfx.len() + sfx.len() {
+        return .None
+    }
+    if !std.bytes.eq(raw[0u64..pfx.len()], pfx) {
+        return .None
+    }
+    let ns_end: u64 = n - sfx.len()
+    if !std.bytes.eq(raw[ns_end..n], sfx) {
+        return .None
+    }
+    let i: u64 = pfx.len()
+    while i < ns_end {
+        let b: u8 = raw[i]
+        if b == '/' || b == '\\' {
+            return .None
+        }
+        i += 1u64
+    }
+    .Some(pack_path[pfx.len()..ns_end].clone())
+}
+
+/// Strictly checks a pre-exported `MRC2` recipe graph before merging it into `SECT_RECIPE_GRAPH`.
+/// Bounds both raw size and total referenced (expanded) table/payload bytes before calling
+/// `datapack.verify_mrcp2`, preventing overlapping-slice amplification during UTF-8 scanning or
+/// `fuse_merge_mrcp2`. Returns the bounded footprint in bytes.
+priv fn validate_packed_recipe_graph(raw: [u8], label: str) -> Result<u64, str> {
+    let n: u64 = raw.len()
+    if n > MAX_PACKED_RECIPE_GRAPH_BYTES {
+        return .Err("${label}: recipe graph is ${n} bytes, exceeding the ${MAX_PACKED_RECIPE_GRAPH_BYTES}-byte limit")
+    }
+    if n < datapack.MRCP2_HEADER_BYTES {
+        return .Err("${label}: invalid MRC2 recipe graph (truncated header)")
+    }
+    if std.bytes.load_u32_le(raw, 0u64) != datapack.MRCP2_MAGIC
+        || std.bytes.load_u32_le(raw, 4u64) != datapack.MRCP2_VERSION
+        || std.bytes.load_u32_le(raw, 56u64).to_u64() != datapack.MRCP2_HEADER_BYTES
+    {
+        return .Err("${label}: invalid MRC2 recipe graph header")
+    }
+    let known_flags: u32 = datapack.MRCP2_FLAG_TAG_EXPANDED | datapack.MRCP2_FLAG_HAS_PAYLOADS
+    let flags: u32 = std.bytes.load_u32_le(raw, 48u64)
+    if (flags & (0xFFFF_FFFFu32 ^ known_flags)) != 0u32 {
+        return .Err("${label}: invalid MRC2 recipe graph (unsupported header flags)")
+    }
+    let rn: u64 = std.bytes.load_u32_le(raw, 8u64).to_u64()
+    let sln: u64 = std.bytes.load_u32_le(raw, 12u64).to_u64()
+    let an: u64 = std.bytes.load_u32_le(raw, 16u64).to_u64()
+    let on: u64 = std.bytes.load_u32_le(raw, 20u64).to_u64()
+    let shn: u64 = std.bytes.load_u32_le(raw, 24u64).to_u64()
+    let pln: u64 = std.bytes.load_u32_le(raw, 44u64).to_u64()
+    let cur: u64 = datapack.MRCP2_HEADER_BYTES
+    if rn > (n - cur) / datapack.MRCP2_RECIPE_BYTES {
+        return .Err("${label}: invalid MRC2 recipe graph (recipe table out of bounds)")
+    }
+    let slots_off: u64 = cur + rn * datapack.MRCP2_RECIPE_BYTES
+    if sln > (n - slots_off) / datapack.MRCP2_SLOT_BYTES {
+        return .Err("${label}: invalid MRC2 recipe graph (slot table out of bounds)")
+    }
+    let ref_bytes: u64 = cur + rn * datapack.MRCP2_RECIPE_BYTES
+    let i: u64 = 0u64
+    while i < rn {
+        let off: u64 = cur + i * datapack.MRCP2_RECIPE_BYTES
+        let io: u64 = std.bytes.load_u32_le(raw, off + 16u64).to_u64()
+        let oo: u64 = std.bytes.load_u32_le(raw, off + 20u64).to_u64()
+        let sh: u32 = std.bytes.load_u32_le(raw, off + 24u64)
+        let po: u64 = std.bytes.load_u32_le(raw, off + 40u64).to_u64()
+        let pl: u64 = std.bytes.load_u32_le(raw, off + 44u64).to_u64()
+        let il: u64 = raw[off + 49u64].to_u64()
+        let ol: u64 = raw[off + 50u64].to_u64()
+        if io > sln || il > sln - io || oo > on || ol > on - oo || po > pln || pl > pln - po {
+            return .Err("${label}: invalid MRC2 recipe graph (record slice out of bounds)")
+        }
+        let sh_bytes: u64 = if sh != datapack.NO_SHAPED_PATTERN {
+            if sh.to_u64() >= shn {
+                return .Err("${label}: invalid MRC2 recipe graph (shaped index out of bounds)")
+            }
+            datapack.MRCP2_SHAPED_BYTES
+        } else {
+            0u64
+        }
+        let add: u64 = (il * datapack.MRCP2_SLOT_BYTES)
+            .saturating_add(ol * datapack.MRCP2_OUTPUT_BYTES)
+            .saturating_add(sh_bytes)
+            .saturating_add(pl)
+        ref_bytes = ref_bytes.saturating_add(add)
+        if ref_bytes > MAX_PACKED_RECIPE_GRAPH_BYTES {
+            return .Err("${label}: expanded MRC2 recipe graph exceeds the ${MAX_PACKED_RECIPE_GRAPH_BYTES}-byte limit")
+        }
+        let si: u64 = 0u64
+        while si < il {
+            let soff: u64 = slots_off + (io + si) * datapack.MRCP2_SLOT_BYTES
+            let ao: u64 = std.bytes.load_u32_le(raw, soff).to_u64()
+            let al: u64 = std.bytes.load_u16_le(raw, soff + 4u64).to_u64()
+            if ao > an || al > an - ao {
+                return .Err("${label}: invalid MRC2 recipe graph (atom slice out of bounds)")
+            }
+            ref_bytes = ref_bytes.saturating_add(al * datapack.MRCP2_ATOM_BYTES)
+            if ref_bytes > MAX_PACKED_RECIPE_GRAPH_BYTES {
+                return .Err("${label}: expanded MRC2 recipe graph exceeds the ${MAX_PACKED_RECIPE_GRAPH_BYTES}-byte limit")
+            }
+            si += 1u64
+        }
+        i += 1u64
+    }
+    if !datapack.verify_mrcp2(raw) {
+        return .Err("${label}: invalid MRC2 recipe graph")
+    }
+    .Ok(if ref_bytes > n { ref_bytes } else { n })
+}
+
+/// Checks that an on-disk `marrow_recipe_graph.bin` is a regular non-symlink file within the
+/// single-entry size cap before reading or staging it.
+priv fn check_packed_recipe_graph_file(full_path: str, label: str) -> Result<(), str> needs { std.sys.Fs } {
+    match parity_lstat_res(full_path) {
+        .Ok(st) => {
+            if !(st.kind is std.sys.FileKind.File) {
+                return .Err("${label}: recipe graph must be a regular file (symlinks are not allowed)")
+            }
+            if st.len > MAX_PACKED_RECIPE_GRAPH_BYTES {
+                return .Err("${label}: recipe graph is ${st.len} bytes, exceeding the ${MAX_PACKED_RECIPE_GRAPH_BYTES}-byte limit")
+            }
+            .Ok(())
+        },
+        .Err(_) => .Err("cannot stat recipe graph ${full_path}"),
+    }
+}
+
+/// Extracts a valid `MRC2` `SECT_RECIPE_GRAPH` from a builder's `.clot` into `assets` at
+/// `assets/<ns>/data/marrow_recipe_graph.bin`. Returns `.Ok(true)` when the section was handled
+/// (shipped, or valid with 0 recipes), `.Ok(false)` when absent or opaque non-`MRC2`, and `.Err`
+/// when a `MRC2`-tagged section is malformed or exceeds size limits.
+priv fn collect_generated_recipe_graph(
+    craw: [u8],
+    ns: str,
+    label: str,
+    mut assets: Vec<GeneratedAsset>,
+) -> Result<bool, str> {
+    let s11: [u8] = pack.section_slice(craw, pack.SECT_RECIPE_GRAPH)
+    if s11.len() == 0u64 {
+        return .Ok(false)
+    }
+    if s11.len() < 4u64 || std.bytes.load_u32_le(s11, 0u64) != datapack.MRCP2_MAGIC {
+        return .Ok(false)
+    }
+    let _ = match validate_packed_recipe_graph(s11, "${label}: SECT_RECIPE_GRAPH") {
+        .Ok { value } => value,
+        .Err { error } => return .Err(move error),
+    }
+    if datapack.mrcp2_recipe_count(s11) == 0u32 {
+        return .Ok(true)
+    }
+    let path: str = packed_recipe_graph_path(ns)
+    if manifest.asset_entry_path_error(path) is .Some(reason) {
+        return .Err("${label}: cannot pack recipe graph at '${path}': ${reason}")
+    }
+    if assets.len() >= manifest.MAX_ASSETS_ARCHIVE_ENTRIES.to_u64() {
+        return .Err("${label}: generated files plus '${path}' exceed the ${manifest.MAX_ASSETS_ARCHIVE_ENTRIES}-entry limit")
+    }
+    assets.push(GeneratedAsset { path: move path, bytes: fuse_clone_slice(s11) })
+    .Ok(true)
+}
+
+/// Validates and merges pre-exported `assets/<ns>/data/marrow_recipe_graph.bin` files into
+/// `st.mrcps` for `--no-export-content` (and data-only non-compile) builds. Fails closed on
+/// unowned/reserved namespaces, invalid `MRC2`, or oversized/amplifying inputs.
+priv fn fuse_stage_apply_data_only_recipe_graphs(
+    mut st: FuseAssetStage,
+    mods: [manifest.ModManifest],
+    order: [u32],
+) -> Result<(), str> {
+    let graphs: Vec<StagedRecipeGraph> = std.mem.replace(mut st.staged_recipe_graphs, Vec.new<StagedRecipeGraph>())
+    if graphs.is_empty() {
+        return .Ok(())
+    }
+    let owned: Vec<str> = Vec.new<str>()
+    let oi_scan: u64 = 0u64
+    while oi_scan < order.len() {
+        let oi: u64 = order[oi_scan].to_u64()
+        oi_scan += 1u64
+        if oi >= mods.len() {
+            continue
+        }
+        if mod_owned_content_namespaces(mods[oi]) is .Ok { value: nss } {
+            let ni: u64 = 0u64
+            while ni < nss.len() {
+                if !str_vec_contains(owned, nss[ni]) {
+                    owned.push(nss[ni].clone())
+                }
+                ni += 1u64
+            }
+        }
+    }
+    let seen_ns: Map<str, bool> = Map.new<str, bool>()
+    let total_bytes: u64 = 0u64
+    let gi: u64 = 0u64
+    while gi < graphs.len() {
+        let ns: str = graphs[gi].ns.clone()
+        let path: str = graphs[gi].path.clone()
+        let raw_vec: Vec<u8> = std.mem.replace(mut graphs[gi].raw, Vec.new<u8>())
+        gi += 1u64
+        let ns_b: [u8] = ns
+        if !content.is_strict_resource_namespace(ns_b)
+            || content.is_reserved_content_namespace(ns_b)
+            || !str_vec_contains(owned, ns)
+        {
+            return .Err("${path}: recipe graph namespace '${ns}' is not owned by any mod in this build")
+        }
+        let exp_bytes: u64 = match validate_packed_recipe_graph(raw_vec.view_of(), path) {
+            .Ok { value } => value,
+            .Err { error } => return .Err(move error),
+        }
+        if seen_ns.contains(ns) {
+            continue
+        }
+        if exp_bytes > MAX_PACKED_RECIPE_GRAPH_TOTAL_BYTES - total_bytes {
+            return .Err("${path}: combined pre-exported recipe graphs exceed the ${MAX_PACKED_RECIPE_GRAPH_TOTAL_BYTES}-byte limit")
+        }
+        total_bytes += exp_bytes
+        seen_ns.insert(move ns, true)
+        st.saw_mrcp = true
+        let rn: u32 = datapack.mrcp2_recipe_count(raw_vec.view_of())
+        if rn > 0u32 {
+            let ri: u32 = 0u32
+            while ri < rn {
+                if datapack.mrcp2_recipe_at(raw_vec.view_of(), ri) is .Some(rec) {
+                    if !st.seen_recipes.contains(rec.recipe_id_hash) {
+                        st.seen_recipes.insert(rec.recipe_id_hash, true)
+                    }
+                }
+                ri += 1u32
+            }
+            st.mrcps.push(move raw_vec)
+        }
+    }
+    .Ok(())
+}
+
+priv fn collect_non_mcnt_clot_sections(craw: [u8], skip_recipe_graph: bool) -> Vec<str> {
     let out: Vec<str> = Vec.new<str>()
     let slots: [u64; 9] = [
         pack.SECT_BIN_TABLES,
@@ -922,6 +1175,10 @@ priv fn collect_non_mcnt_clot_sections(craw: [u8]) -> Vec<str> {
     let i: u64 = 0u64
     while i < slots.len() {
         let s: u64 = slots[i]
+        if skip_recipe_graph && s == pack.SECT_RECIPE_GRAPH {
+            i += 1u64
+            continue
+        }
         if pack.section_slice(craw, s).len() > 0u64 || pack.section_elem_count(craw, s) > 0u32 {
             out.push(inspect_section_name(s).clone())
         }
@@ -974,7 +1231,7 @@ priv fn export_mod_content_mcnt(
     }
 
     // Validate owned namespaces before spending time compiling.
-    let _owned_pre: Vec<str> = match mod_owned_content_namespaces(man) {
+    let owned_pre: Vec<str> = match mod_owned_content_namespaces(man) {
         .Ok { value } => move value,
         .Err { error } => return .Err(move error),
     }
@@ -1177,15 +1434,21 @@ priv fn export_mod_content_mcnt(
     let warnings: Vec<str> = Vec.new<str>()
     let assets: Vec<GeneratedAsset> = Vec.new<GeneratedAsset>()
     if !is_reg {
+        let shipped_mrcp: bool = false
         if want_assets {
-            match collect_generated_assets(craw, "mod '${man.id}': '${fn_name}'", mut warnings) {
+            let lbl: str = "mod '${man.id}': '${fn_name}'"
+            match collect_generated_assets(craw, lbl, mut warnings) {
                 .Ok { value } => assets = move value,
+                .Err { error } => return .Err(move error),
+            }
+            match collect_generated_recipe_graph(craw, owned_pre[0u64], lbl, mut assets) {
+                .Ok { value } => shipped_mrcp = value,
                 .Err { error } => return .Err(move error),
             }
         } else if pack.asset_count(craw) > 0u32 {
             warnings.push("mod '${man.id}': '${fn_name}' also generated ${pack.asset_count(craw)} file(s) with ClotBuilder.add_asset; content.mcnt does not hold them ('marrow pack' ships them for a single mod, a Pack needs them under its own assets/ and data/)")
         }
-        let extra_secs: Vec<str> = collect_non_mcnt_clot_sections(craw)
+        let extra_secs: Vec<str> = collect_non_mcnt_clot_sections(craw, shipped_mrcp)
         if !extra_secs.is_empty() {
             warnings.push("mod '${man.id}': '${fn_name}' also emitted compiled section(s) [${fuse_join_csv(extra_secs)}], which --no-export-content builds leave out. Add recipes, tags, models, and lang as files with ClotBuilder.add_asset, or ship them under assets/ and data/.")
         }
