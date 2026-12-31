@@ -1,5 +1,6 @@
 {"schema_version": "marrow.receipt/1",
 "receipt_type": "world_join",
+"generated_at": "2026-12-31T20:34:57Z",
 "generator": "tests/bench/WorldJoinBench.java",
 "seed": "marrow-join",
 "command": "java -cp \"$MARROW_MC264_CP\" tests/bench/WorldJoinBench.java games=DIR dll=FILE work=DIR arm=before:AGENT_JAR arm=after:AGENT_JAR runs=7 world=new world=existing out=FILE",

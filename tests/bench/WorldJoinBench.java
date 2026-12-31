@@ -18,6 +18,8 @@ import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.ProtectionDomain;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -248,6 +250,7 @@ public final class WorldJoinBench {
                 + ",\"max_ms\":" + v[v.length - 1] + "}");
         });
         String receipt = "{\"schema_version\":\"marrow.receipt/1\",\"receipt_type\":\"world_join\","
+            + "\"generated_at\":\"" + Instant.now().truncatedTo(ChronoUnit.SECONDS) + "\","
             + "\"generator\":\"tests/bench/WorldJoinBench.java\",\"seed\":\"" + SEED + "\",\n\"summary\":{\n"
             + String.join(",\n", summary) + "},\n\"runs\":[\n" + String.join(",\n", rows) + "]}\n";
         Files.writeString(Path.of(options.get("out").getFirst()), receipt);

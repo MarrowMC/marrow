@@ -981,6 +981,9 @@ pub fn validate_bench_receipt_json(filename: str, raw: str) -> Result<BenchRecei
     } else if rtype == "asset_import" {
         let _t: str = ba_require_obj_field(raw, "totals")?
         let _a: str = ba_require_obj_field(raw, "archives")?
+    } else if rtype == "world_join" {
+        let _s: str = ba_require_obj_field(raw, "summary")?
+        ba_require_arr_field(raw, "runs")?
     } else if rtype == "bench_all_run" {
         let _mach: str = ba_require_str_field(raw, "machine")?
         ba_require_arr_field(raw, "steps")?
