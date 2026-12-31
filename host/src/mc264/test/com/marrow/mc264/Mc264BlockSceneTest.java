@@ -45,6 +45,7 @@ public final class Mc264BlockSceneTest {
             testBoundsFaceCounts3151();
             testGeometryRevisionTintOnly3162();
             testIncrementalPosedDelta3163();
+            testSectionNativeStorageAndScale();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -151,6 +152,16 @@ public final class Mc264BlockSceneTest {
         HostCallCodec.putLe32(in, 20, chunk);
         for (int i = 0; i < chunk; i++) {
             int o = 24 + i * 16;
+            int idx = offset + i;
+            int x = idx % 100;
+            int y = (idx / 100) % 100;
+            int z = idx / 10_000;
+            in[o] = (byte) x;
+            in[o + 1] = (byte) (x >>> 8);
+            in[o + 2] = (byte) y;
+            in[o + 3] = (byte) (y >>> 8);
+            in[o + 4] = (byte) z;
+            in[o + 5] = (byte) (z >>> 8);
             HostCallCodec.putLe32(in, o + 8, stateId);
             HostCallCodec.putLe32(in, o + 12, 0xFFFFFFFF);
         }
@@ -169,11 +180,11 @@ public final class Mc264BlockSceneTest {
             sent += cn;
         }
         check(Mc264BlockScene.retainedSceneCount() == 1, "1 scene committed");
-        check(Mc264BlockScene.retainedTotalBlocks() == 100_000, "100k blocks retained");
-        check(!upsertChunk(1, 10, ClientVfxCodec.SCENE_APPEND, 1, 0, 1, 1), "100,001 rejected");
+        check(Mc264BlockScene.retainedTotalBlocks() == total, "max blocks retained");
+        check(!upsertChunk(1, 10, ClientVfxCodec.SCENE_APPEND, 1, 0, 1, 1), "max+1 rejected");
         check(!upsertChunk(1, 11, 0, 20, 5, 5, 1), "out-of-order chunk rejected");
         check(upsertChunk(2, 10, 0, 4, 0, 4, 2), "slot 2 scene 10 ok");
-        check(Mc264BlockScene.retainedTotalBlocks() == 100_004, "100,004 total");
+        check(Mc264BlockScene.retainedTotalBlocks() == total + 4, "total+4");
         check(Mc264BlockScene.clearSlot(1) == 1, "clearSlot(1) removes 1");
         check(Mc264BlockScene.retainedSceneCount() == 1 && Mc264BlockScene.retainedTotalBlocks() == 4, "slot 2 preserved");
         byte[] freeReq = new byte[8];
@@ -325,7 +336,7 @@ public final class Mc264BlockSceneTest {
             && Mc264BlockScene.sceneBlockState(1, 43, 1, 2, 3) == 0
             && Mc264BlockScene.sceneBlockState(1, 43, 4, 5, 6) == 12, "dup coord fully removed");
 
-        // Full 100,000-block scene: net-neutral replace+remove+add succeeds; net +1 fails without mutation.
+        // Full BLOCK_SCENE_MAX_BLOCKS scene: net-neutral replace+remove+add succeeds; net +1 fails without mutation.
         Mc264BlockScene.reset();
         int max = ClientVfxCodec.BLOCK_SCENE_MAX_BLOCKS;
         int[][] full = new int[max][4];
@@ -335,7 +346,7 @@ public final class Mc264BlockSceneTest {
             full[i][2] = i / 10_000;
             full[i][3] = 1;
         }
-        check(upsertBlocks(1, 99, ClientVfxCodec.SCENE_CULL_NEIGHBORS, full), "upsert full 100k distinct");
+        check(upsertBlocks(1, 99, ClientVfxCodec.SCENE_CULL_NEIGHBORS, full), "upsert full max distinct");
         long revFull = Mc264BlockScene.sceneRevision(1, 99);
         check(!upsertBlocks(1, 99, ClientVfxCodec.SCENE_PATCH, new int[][] {
             { 0, 0, 0, 2 },
@@ -357,7 +368,7 @@ public final class Mc264BlockSceneTest {
             && Mc264BlockScene.sceneBlockState(1, 99, 1, 0, 0) == 0
             && Mc264BlockScene.sceneBlockState(1, 99, 200, 0, 0) == 3, "net-0 patch applied atomically");
 
-        // Multi-chunk patch (> 16,384 entries) replacing 20,000 existing blocks on a full 100k scene.
+        // Multi-chunk patch (> 16,384 entries) replacing 20,000 existing blocks on a full max scene.
         int[][] bigPatch = new int[20_000][4];
         for (int i = 0; i < 20_000; i++) {
             int idx = 10_000 + i;
@@ -2545,23 +2556,25 @@ public final class Mc264BlockSceneTest {
             long g1 = Mc264BlockCollider.CLIENT.sourceRevision(slot, sid);
             check(g1 != g0 && resolves[0] > before, "i3162: state change rebuilt");
 
-            // Insertion rebuilds.
+            // Insertion rebuilds geometry (reusing cached shape for already-known state 1).
             before = resolves[0];
             check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
                 { 2, 0, 0, 1, 0xFFFFFFFF },
             }), "i3162: insert patch");
             check(Mc264ClientBlockCollider.syncSceneGeometry(slot, sid, counting), "i3162: sync after insert");
             long g2 = Mc264BlockCollider.CLIENT.sourceRevision(slot, sid);
-            check(g2 != g1 && resolves[0] > before, "i3162: insert rebuilt");
+            check(g2 != g1 && Mc264BlockCollider.CLIENT.currentGeometry(slot, sid).stateAt(2, 0, 0) == 1
+                && resolves[0] == before, "i3162: insert rebuilt with cached shape");
 
-            // Deletion rebuilds.
+            // Deletion rebuilds geometry (zero resolver calls needed).
             before = resolves[0];
             check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_PATCH, new int[][] {
                 { 2, 0, 0, 0, 0 },
             }), "i3162: delete patch");
             check(Mc264ClientBlockCollider.syncSceneGeometry(slot, sid, counting), "i3162: sync after delete");
             long g3 = Mc264BlockCollider.CLIENT.sourceRevision(slot, sid);
-            check(g3 != g2 && resolves[0] > before, "i3162: delete rebuilt");
+            check(g3 != g2 && Mc264BlockCollider.CLIENT.currentGeometry(slot, sid).stateAt(2, 0, 0) == 0
+                && resolves[0] == before, "i3162: delete rebuilt with zero resolves");
 
             // Append and full replacement rebuild.
             check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_APPEND, new int[][] {
@@ -2767,18 +2780,18 @@ public final class Mc264BlockSceneTest {
             int[] home = Mc264BlockScene.sceneHome(slot, sid);
             check(home != null && home[0] == 32 && home[1] == 64 && home[2] == -16, "i3147: home preserved");
 
-            // Invisible (alpha=0) and stateId=0 appends must not expand bounds; visible negative/positive must.
+            // Invisible (alpha=0) and stateId=0 appends must not expand bounds; section-native drops stateId=0.
             check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_APPEND, new int[][] {
                 { -500, 0, 0, 2, 0xFFFFFF00 },
                 { 500, 0, 0, 0, 0xFFFFFFFF },
                 { -3, 20, -7, 5, 0xFF00FF80 },
             }), "i3147: append bounds probe");
             Mc264BlockScene.PosedSyncDelta d = Mc264BlockScene.pollPosedDelta(slot, sid, -1L, false);
-            check(d != null && d.changed() && d.allDirty() && d.count() == 4099, "i3147: full delta count");
+            check(d != null && d.changed() && d.allDirty() && d.count() == 4098, "i3147: full delta count");
             check(d.hasBounds() && d.minX() == -3 && d.maxX() == 16 && d.minY() == 0 && d.maxY() == 21
                 && d.minZ() == -7 && d.maxZ() == 16, "i3147: incremental bounds exact");
 
-            // Duplicate-coordinate append preserves last-write-wins and invalidates posIndex for later patch.
+            // Duplicate-coordinate append updates cell in place (deduplicated last-write-wins).
             check(upsertBlocks(slot, sid, ClientVfxCodec.SCENE_APPEND, new int[][] {
                 { 0, 0, 0, 77, 0x112233FF },
             }), "i3147: dup append");
@@ -2787,8 +2800,102 @@ public final class Mc264BlockSceneTest {
                 { 0, 0, 0, 88, 0x445566FF },
             }), "i3147: patch after dup append");
             check(Mc264BlockScene.sceneBlockState(slot, sid, 0, 0, 0) == 88, "i3147: patched dup state");
-            check(Mc264BlockScene.sceneBlockCount(slot, sid) == 4099, "i3147: patch collapses dup");
+            check(Mc264BlockScene.sceneBlockCount(slot, sid) == 4098, "i3147: deduped count stays 4098");
         } finally {
+            Mc264BlockScene.reset();
+        }
+    }
+
+    private static void testSectionNativeStorageAndScale() {
+        Mc264BlockScene.reset();
+        Mc264ClientBlockCollider.reset();
+        try {
+            // 1. Uniform compression + byte -> short palette promotion + COW snapshot isolation.
+            Mc264BlockScene.SceneSection sec = new Mc264BlockScene.SceneSection();
+            for (int i = 0; i < Mc264BlockScene.SceneSection.VOL; i++) {
+                sec.setCell(i, 42, Mc264BlockScene.SceneSection.DEFAULT_TINT);
+            }
+            check(sec.count() == 4096 && sec.isUniform() && !sec.hasTintOverrides(), "section uniform compressed");
+            sec.freeze();
+            Mc264BlockScene.SceneSection copy = sec.copy();
+            for (int i = 0; i < 300; i++) {
+                copy.setCell(i, 100 + i, i == 0 ? 0x112233FF : Mc264BlockScene.SceneSection.DEFAULT_TINT);
+            }
+            check(sec.isUniform() && sec.getStateId(0) == 42, "frozen uniform section isolated");
+            check(copy.paletteLen() >= 301 && copy.getStateId(299) == 399 && copy.getTint(0) == 0x112233FF,
+                "byte->short promotion and lazy tint override");
+
+            // 2. 250k single scene + >500k total across 3 scenes + section byte accounting.
+            long t0 = System.nanoTime();
+            int perScene = 250_000;
+            for (int s = 1; s <= 3; s++) {
+                int sent = 0;
+                while (sent < perScene) {
+                    int cn = Math.min(16_384, perScene - sent);
+                    check(upsertChunk(7, s, s == 1 ? 0 : ClientVfxCodec.SCENE_CULL_NEIGHBORS, perScene, sent, cn, 10 + s),
+                        "250k scene " + s + " offset " + sent);
+                    sent += cn;
+                }
+            }
+            long ms = (System.nanoTime() - t0) / 1_000_000L;
+            check(Mc264BlockScene.retainedTotalBlocks() == perScene * 3, "750k total retained");
+            check(Mc264BlockScene.retainedTotalSectionBytes() > 0L, "section bytes tracked");
+
+            // 3. COW reuse in Mc264ClientBlockCollider: 1-block patch reuses all other ColliderSections by identity.
+            int[] resolves = { 0 };
+            Mc264BlockCollider.ShapeResolver resolver = sid -> {
+                resolves[0]++;
+                return sid == 0 ? Mc264BlockCollider.EMPTY_BOXES
+                    : (sid == 999 ? new double[] { 0.0, 0.0, 0.0, 1.0, 0.5, 1.0 } : Mc264BlockCollider.FULL_BLOCK_BOXES);
+            };
+            check(Mc264ClientBlockCollider.syncSceneGeometry(7, 1, resolver), "client collider sync 250k");
+            Mc264BlockCollider.VolumeGeometry g0 = Mc264BlockCollider.CLIENT.currentGeometry(7, 1);
+            check(g0 != null && g0.totalBlockCount == perScene && g0.sections.size() > 10, "250k collider sections");
+            int resolvesAfterInit = resolves[0];
+            check(upsertBlocks(7, 1, ClientVfxCodec.SCENE_PATCH, new int[][] { { 0, 0, 0, 999, 0xFFFFFFFF } }),
+                "patch 1 block in 250k scene");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(7, 1, resolver), "client collider resync after 1-block patch");
+            Mc264BlockCollider.VolumeGeometry g1 = Mc264BlockCollider.CLIENT.currentGeometry(7, 1);
+            check(g1 != null && g1.totalBlockCount == perScene && resolves[0] == resolvesAfterInit + 1,
+                "only new state resolved on 1-block patch");
+            int reusedCount = 0;
+            for (long sk : g1.sections.keySet()) {
+                if (g0.sections.get(sk) == g1.sections.get(sk)) reusedCount++;
+            }
+            check(reusedCount == g1.sections.size() - 1, "all untouched collider sections reused by identity");
+
+            // 4. Incremental server collider append + patch + raycast parity.
+            Mc264BlockCollider.ColliderWorld cw = new Mc264BlockCollider.ColliderWorld(false);
+            byte[] buf = new byte[16 * 4];
+            for (int i = 0; i < 4; i++) {
+                buf[i * 16] = (byte) i;
+                HostCallCodec.putLe32(buf, i * 16 + 8, 1);
+            }
+            check(cw.upsertChunk(1, 5, 0, 4, 0, 4, buf, 0, resolver), "inc collider init");
+            byte[] pbuf = new byte[16];
+            pbuf[0] = 2;
+            HostCallCodec.putLe32(pbuf, 8, 0);
+            check(cw.upsertChunk(1, 5, ClientVfxCodec.SCENE_PATCH, 1, 0, 1, pbuf, 0, resolver), "inc collider delete");
+            Mc264BlockCollider.VolumeGeometry vg = cw.currentGeometry(1, 5);
+            check(vg.totalBlockCount == 3 && vg.stateAt(2, 0, 0) == 0 && vg.stateAt(3, 0, 0) == 1,
+                "inc collider state parity");
+            byte[] abuf = new byte[16];
+            abuf[0] = 4;
+            HostCallCodec.putLe32(abuf, 8, 999);
+            check(cw.upsertChunk(1, 5, ClientVfxCodec.SCENE_APPEND, 1, 0, 1, abuf, 0, resolver), "inc collider append");
+            vg = cw.currentGeometry(1, 5);
+            check(vg.totalBlockCount == 4 && vg.stateAt(4, 0, 0) == 999, "inc collider append parity");
+
+            // 5. Non-sky resolveLightLevels check.
+            check(Mc264PosedBlockScene.resolveLightLevels(100, -64, 320, false, 7, 15) == 7,
+                "!hasSky forces sky=0 and keeps block=7");
+            check(Mc264PosedBlockScene.resolveLightLevels(400, -64, 320, false, 7, 15) == 0,
+                "!hasSky above maxY returns 0");
+
+            System.out.println("[Mc264BlockSceneTest] 750k section-native upsert+COW test: " + ms + " ms, sectionBytes="
+                + Mc264BlockScene.retainedTotalSectionBytes());
+        } finally {
+            Mc264ClientBlockCollider.reset();
             Mc264BlockScene.reset();
         }
     }

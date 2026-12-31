@@ -4789,7 +4789,7 @@ pub shareable service Gpu {
     fn world_block_draw(instances: [WorldBlockInstance]) -> u32
     /// Creates, replaces, appends to (`SCENE_APPEND`), or patches single blocks of (`SCENE_PATCH`) a
     /// mod-slot-scoped retained `BlockState` + `FluidState` scene (`scene_id != 0`, up to
-    /// `BLOCK_SCENE_MAX_BLOCKS = 100_000` blocks/scene, `1024` scenes/slot, `4096` total scenes). With `SCENE_PATCH`, each
+    /// `BLOCK_SCENE_MAX_BLOCKS = 1_000_000` blocks/scene, `1024` scenes/slot, `4096` total scenes). With `SCENE_PATCH`, each
     /// entry replaces the block at the same `(x, y, z)` (`state_id == 0` removes it, last write wins
     /// for duplicates) while keeping all other blocks and stored flags; returns `false` without
     /// mutating for an unknown scene, with `SCENE_APPEND`, or on cap overflow. Baked lazily on the
@@ -10217,9 +10217,9 @@ pub shareable service WorldWrite {
     /// same `SceneBlock` entries as `Gpu.block_scene_upsert`; collision shapes come from each block
     /// state's `getCollisionShape`. Combining `SCENE_APPEND | SCENE_PATCH` or passing any other flag
     /// bit is rejected. Nothing collides with a volume until `block_collider_pose` places it.
-    /// Bounded to `BLOCK_COLLIDER_MAX_BLOCKS` (`100_000`) blocks per volume,
+    /// Bounded to `BLOCK_COLLIDER_MAX_BLOCKS` (`1_000_000`) blocks per volume,
     /// `BLOCK_COLLIDER_MAX_PER_SLOT` (`1_024`) volumes per slot, `BLOCK_COLLIDER_MAX_TOTAL_VOLUMES`
-    /// (`4_096`) volumes total, and `BLOCK_COLLIDER_MAX_TOTAL_BLOCKS` (`500_000`) blocks total.
+    /// (`4_096`) volumes total, and `BLOCK_COLLIDER_MAX_TOTAL_BLOCKS` (`16_000_000`) blocks total.
     /// Freed automatically on mod disable, reload, unload, quarantine, pack swap, world load, server
     /// stop, and adapter uninstall. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
     fn block_collider_upsert(id: u32, blocks: [SceneBlock], flags: u32) -> bool

@@ -180,7 +180,7 @@ pub const SYNC_OP_SET_PLAYER_DISPLAY_NAME: u32 = 941u32
 pub const SYNC_OP_SET_RAID_WAVES: u32 = 942u32
 /// Host sync opcode: set or clear a per-position Marrow block pick-block item override (mutating, server-only).
 pub const SYNC_OP_BLOCK_SET_PICK_ITEM: u32 = 945u32
-/// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 100,000 blocks/volume).
+/// Host sync opcode: chunked `WorldWrite.block_collider_upsert` (per-slot owned, up to 1,000,000 blocks/volume).
 pub const SYNC_OP_BLOCK_COLLIDER_UPSERT: u32 = 910u32
 /// Host sync opcode: chunked `WorldWrite.block_collider_pose` (per-slot owned, up to 4,096 poses/call).
 pub const SYNC_OP_BLOCK_COLLIDER_POSE: u32 = 911u32

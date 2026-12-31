@@ -1,5 +1,5 @@
 // Pillar L PR 3 (GAP-BG2-03): In-world translucent/tinted/UV-clipped BlockState rendering,
-// retained BlockState + FluidState scene cache (up to 100,000 blocks/scene), and in-GUI 3D
+// retained BlockState + FluidState scene cache (up to 1,000,000 blocks/scene), and in-GUI 3D
 // BlockState scene preview (Ui.block_scene).
 //
 // Opcodes (5 additive, 0 new primary HOOK_* bits, Renderpearl-only, zero OpenGL):
@@ -50,13 +50,13 @@ pub const WORLD_BLOCK_FLAGS_MASK: u16 = WORLD_BLOCK_FULLBRIGHT
     | WORLD_BLOCK_GRAYSCALE
 
 /// Maximum `SceneBlock` entries stored in a single retained `block_scene`.
-pub const BLOCK_SCENE_MAX_BLOCKS: u64 = 100_000u64
+pub const BLOCK_SCENE_MAX_BLOCKS: u64 = 1_000_000u64
 /// Maximum retained `block_scene` handles owned by one mod slot.
 pub const BLOCK_SCENE_MAX_PER_SLOT: u64 = 1024u64
 /// Maximum retained `block_scene` handles across all mod slots combined.
 pub const BLOCK_SCENE_MAX_TOTAL_SCENES: u64 = 4096u64
 /// Maximum total `SceneBlock` entries retained across all mod slots.
-pub const BLOCK_SCENE_MAX_TOTAL_BLOCKS: u64 = 500_000u64
+pub const BLOCK_SCENE_MAX_TOTAL_BLOCKS: u64 = 16_000_000u64
 /// Maximum `Gpu.block_scene_draw` submissions accepted per frame.
 pub const BLOCK_SCENE_MAX_DRAWS_PER_FRAME: u64 = 256u64
 /// Maximum `BlockScenePose` entries accepted by `Gpu.block_scene_draw_posed` per frame across all mods.
@@ -179,13 +179,13 @@ pub const SCENE_POSE_COLLIDE_FLAGS_MASK: u32 = SCENE_POSE_ANCHORED
     | SCENE_POSE_INTANGIBLE
 
 /// Maximum `SceneBlock` entries stored in a single server-side `WorldWrite.block_collider_upsert` volume.
-pub const BLOCK_COLLIDER_MAX_BLOCKS: u64 = 100_000u64
+pub const BLOCK_COLLIDER_MAX_BLOCKS: u64 = 1_000_000u64
 /// Maximum moving block collider volumes owned by one mod slot.
 pub const BLOCK_COLLIDER_MAX_PER_SLOT: u64 = 1024u64
 /// Maximum moving block collider volumes across all mod slots combined.
 pub const BLOCK_COLLIDER_MAX_TOTAL_VOLUMES: u64 = 4096u64
 /// Maximum total `SceneBlock` entries stored across all mod slots' moving block colliders.
-pub const BLOCK_COLLIDER_MAX_TOTAL_BLOCKS: u64 = 500_000u64
+pub const BLOCK_COLLIDER_MAX_TOTAL_BLOCKS: u64 = 16_000_000u64
 /// Maximum pose entries processed in one `WorldWrite.block_collider_pose` or `InputWrite.block_scene_collide` call.
 pub const BLOCK_COLLIDER_MAX_POSES_PER_CALL: u64 = 4096u64
 /// Fixed little-endian wire size of one `BlockColliderPose` (`76` bytes).
@@ -1420,7 +1420,7 @@ pub struct SimBlockColliderPoseEntry {
 
 /// Deterministic in-memory `SimHost` state for `WorldWrite.block_collider_{upsert,pose,free}`.
 pub struct SimBlockColliderState {
-    /// Retained volume block storage reusing `SimBlockSceneState` (same `100_000`/`1_024`/`4_096`/`500_000` caps and `SCENE_APPEND`/`SCENE_PATCH` rules).
+    /// Retained volume block storage reusing `SimBlockSceneState` (same `1_000_000`/`1_024`/`4_096`/`16_000_000` caps and `SCENE_APPEND`/`SCENE_PATCH` rules).
     pub store: SimBlockSceneState
     /// Latest accepted `BlockColliderPose` per `(mod_slot, id)`.
     pub poses: Vec<SimBlockColliderPoseEntry>

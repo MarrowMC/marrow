@@ -254,13 +254,13 @@ public final class ServerPolicyCodec {
     public static final int SYNC_OP_BLOCK_COLLIDER_FREE = 912;
 
     /** Maximum {@code SceneBlock} entries stored in one moving block collider volume. */
-    public static final int BLOCK_COLLIDER_MAX_BLOCKS = 100_000;
+    public static final int BLOCK_COLLIDER_MAX_BLOCKS = 1_000_000;
     /** Maximum moving block collider volumes owned by one mod slot. */
     public static final int BLOCK_COLLIDER_MAX_PER_SLOT = 1024;
     /** Maximum moving block collider volumes across all mod slots combined. */
     public static final int BLOCK_COLLIDER_MAX_TOTAL_VOLUMES = 4096;
     /** Maximum total {@code SceneBlock} entries across all mod slots' moving block colliders. */
-    public static final int BLOCK_COLLIDER_MAX_TOTAL_BLOCKS = 500_000;
+    public static final int BLOCK_COLLIDER_MAX_TOTAL_BLOCKS = 16_000_000;
     /** Maximum {@code BlockColliderPose} entries accepted in one {@code block_collider_pose} call. */
     public static final int BLOCK_COLLIDER_MAX_POSES_PER_CALL = 4096;
     /** Maximum {@code SceneBlock} entries carried in one {@link #SYNC_OP_BLOCK_COLLIDER_UPSERT} chunk. */

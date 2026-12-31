@@ -74,15 +74,15 @@ test "block_scene_codecs_and_validators" {
 
 test "block_scene_sim_host_lifecycle_and_slot_isolation" {
     let st: SimBlockSceneState = sim_block_scene_state_new()
-    assert sim_block_scene_upsert_count_locked(mut st, 1u32, 7u32, 60_000u64, SCENE_CULL_NEIGHBORS)
-    assert sim_block_scene_upsert_count_locked(mut st, 1u32, 7u32, 40_000u64, SCENE_CULL_NEIGHBORS | SCENE_APPEND)
+    assert sim_block_scene_upsert_count_locked(mut st, 1u32, 7u32, 600_000u64, SCENE_CULL_NEIGHBORS)
+    assert sim_block_scene_upsert_count_locked(mut st, 1u32, 7u32, 400_000u64, SCENE_CULL_NEIGHBORS | SCENE_APPEND)
     assert !sim_block_scene_upsert_count_locked(mut st, 1u32, 7u32, 1u64, SCENE_APPEND)
-    assert st.total_blocks == 100_000u64
+    assert st.total_blocks == 1_000_000u64
 
     assert !sim_block_scene_draw_locked(mut st, 2u32, 7u32, [0.0f64, 0.0f64, 0.0f64], [1.0f32, 1.0f32, 1.0f32], 0.0f32, 0xFFFF_FFFFu32, 0u32)
     assert !sim_block_scene_free_locked(mut st, 2u32, 7u32)
     assert sim_block_scene_upsert_count_locked(mut st, 2u32, 7u32, 5u64, 0u32)
-    assert st.total_blocks == 100_005u64
+    assert st.total_blocks == 1_000_005u64
 
     assert sim_block_scene_draw_locked(mut st, 1u32, 7u32, [2.0f64, 64.0f64, 3.0f64], [1.0f32, 1.0f32, 1.0f32], 90.0f32, 0xFFFF_FF80u32, SCENE_DRAW_GRAYSCALE)
     assert sim_ui_block_scene_locked(mut st, 1u32, 7u32, Rect { x: 0.0f32, y: 0.0f32, w: 64.0f32, h: 64.0f32 }, 45.0f32, 30.0f32, 0.0f32, 0.0f32, 1.0f32, 0u32)

@@ -880,10 +880,12 @@ public final class ClientVfxCodec {
             | WORLD_BLOCK_CLIP_UV_ADJUST | WORLD_BLOCK_CLIP_UV_BOTTOM_UP
             | WORLD_BLOCK_INCLUDE_FLUID | WORLD_BLOCK_GRAYSCALE;
 
-    public static final int BLOCK_SCENE_MAX_BLOCKS = 100_000;
+    public static final int BLOCK_SCENE_MAX_BLOCKS = 1_000_000;
     public static final int BLOCK_SCENE_MAX_PER_SLOT = 1024;
     public static final int BLOCK_SCENE_MAX_TOTAL_SCENES = 4096;
-    public static final int BLOCK_SCENE_MAX_TOTAL_BLOCKS = 500_000;
+    public static final int BLOCK_SCENE_MAX_TOTAL_BLOCKS = 16_000_000;
+    /** Internal memory guard on total section-storage bytes across all retained block scenes (256 MiB). */
+    public static final long BLOCK_SCENE_MAX_TOTAL_SECTION_BYTES = 256L * 1024L * 1024L;
     public static final int BLOCK_SCENE_MAX_DRAWS_PER_FRAME = 256;
     public static final int BLOCK_SCENE_MAX_POSED_PER_FRAME = 4096;
     public static final int BLOCK_SCENE_POSE_BYTES = 80;

@@ -4,6 +4,10 @@ import com.marrow.hostcore.ClientMediaCodec;
 import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.ServerPolicyCodec;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import net.minecraft.client.Minecraft;
@@ -157,7 +161,7 @@ public final class Mc264ClientBlockCollider {
      */
     static boolean syncSceneGeometry(int slot, int sceneId, Mc264BlockCollider.ShapeResolver resolver) {
         long lastRev = Mc264BlockCollider.CLIENT.sourceRevision(slot, sceneId);
-        Mc264BlockScene.ColliderSnapshot snap = Mc264BlockScene.snapshotForCollider(slot, sceneId, lastRev);
+        Mc264BlockScene.ColliderSectionSnapshot snap = Mc264BlockScene.snapshotSectionsForCollider(slot, sceneId, lastRev);
         if (snap == null) {
             if (lastRev >= 0L) {
                 Mc264BlockCollider.CLIENT.freeVolume(Mc264BlockCollider.volumeKey(slot, sceneId));
@@ -167,8 +171,30 @@ public final class Mc264ClientBlockCollider {
         if (!snap.changed()) {
             return true;
         }
-        Mc264BlockCollider.VolumeGeometry geom = Mc264BlockCollider.VolumeGeometry.buildFromArrays(
-            snap.count(), snap.xs(), snap.ys(), snap.zs(), snap.stateIds(), resolver);
+        Mc264BlockCollider.VolumeGeometry prevGeom = Mc264BlockCollider.CLIENT.currentGeometry(slot, sceneId);
+        Long2ObjectOpenHashMap<Mc264BlockScene.SceneSection> srcSecs = snap.sections();
+        Long2ObjectOpenHashMap<Mc264BlockCollider.ColliderSection> nextSecs =
+            new Long2ObjectOpenHashMap<>(Math.max(4, srcSecs.size()));
+        Int2ObjectOpenHashMap<double[]> nextShapes = prevGeom != null && !prevGeom.shapes.isEmpty()
+            ? prevGeom.shapes.clone()
+            : new Int2ObjectOpenHashMap<>();
+        ObjectIterator<Long2ObjectMap.Entry<Mc264BlockScene.SceneSection>> it =
+            srcSecs.long2ObjectEntrySet().fastIterator();
+        while (it.hasNext()) {
+            Long2ObjectMap.Entry<Mc264BlockScene.SceneSection> e = it.next();
+            long sk = e.getLongKey();
+            Mc264BlockScene.SceneSection ss = e.getValue();
+            if (ss == null || ss.count() == 0) continue;
+            // Zero-work COW reuse: untouched sections share identical SceneSection object identity.
+            Mc264BlockCollider.ColliderSection reused = prevGeom != null ? prevGeom.sections.get(sk) : null;
+            if (reused != null && reused.sourceTag == ss) {
+                nextSecs.put(sk, reused);
+            } else {
+                nextSecs.put(sk, Mc264BlockCollider.ColliderSection.fromPaletted(
+                    ss.paletteCopy(), ss.dataBytesCopy(), ss.dataShortsCopy(), ss.count(), nextShapes, resolver, ss));
+            }
+        }
+        Mc264BlockCollider.VolumeGeometry geom = Mc264BlockCollider.VolumeGeometry.buildFromSections(nextSecs, nextShapes);
         return Mc264BlockCollider.CLIENT.syncFromScene(slot, sceneId, snap.revision(), geom, snap.count());
     }
 

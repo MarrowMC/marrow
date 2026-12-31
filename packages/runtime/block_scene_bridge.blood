@@ -15,7 +15,7 @@ namespace runtime
 
 /// Client-only host sync opcode: queue immediate `Gpu.world_block_draw` instances for this frame.
 pub const SYNC_OP_WORLD_BLOCK_DRAW: u32 = 414u32
-/// Client-only host sync opcode: chunked `Gpu.block_scene_upsert` (up to 100,000 blocks/scene).
+/// Client-only host sync opcode: chunked `Gpu.block_scene_upsert` (up to 1,000,000 blocks/scene).
 pub const SYNC_OP_BLOCK_SCENE_UPSERT: u32 = 415u32
 /// Client-only host sync opcode: queue one `Gpu.block_scene_draw` for this frame.
 pub const SYNC_OP_BLOCK_SCENE_DRAW: u32 = 416u32
