@@ -6017,7 +6017,13 @@ public final class Mc264Hooks {
         // vetoing extractRenderState skips only drawing and cannot stall setOverlay(null).
         Map.entry(CLS_LOADING_OVERLAY, List.of(
             Hook.headVeto("extractRenderState", DESC_TOAST_EXTRACT,
-                HUD_PHASES, "shouldSuppressOverlay", "()Z")
+                HUD_PHASES, "shouldSuppressOverlay", "()Z"),
+            Hook.tail("tick", "()V",
+                SCREEN_HOOKS, "onLoadingOverlayTick",
+                "(Lnet/minecraft/client/gui/screens/LoadingOverlay;ZJ)V",
+                Arg.THIS,
+                Arg.field(CLS_LOADING_OVERLAY, "fadeIn", "Z"),
+                Arg.field(CLS_LOADING_OVERLAY, "fadeOutStart", "J"))
         )),
         Map.entry(CLS_EFFECTS_IN_INVENTORY, List.of(
             Hook.headVeto("extractRenderState", DESC_TOAST_EXTRACT,
@@ -6842,6 +6848,9 @@ public final class Mc264Hooks {
                 Arg.THIS),
             Hook.tailFilterReturn("realmsNotificationsEnabled", "()Z",
                 SCREEN_HOOKS, "filterRealmsNotificationsEnabled", "(Z)Z"),
+            Hook.redirectInvoke("extractRenderState", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",
+                InvokeMatch.first("net/minecraft/util/Util", "getMillis", "()J"),
+                SCREEN_HOOKS, "titleFadeInStart", "()J"),
             Hook.redirectInvoke("extractRenderState", "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",
                 InvokeMatch.first("net/minecraft/client/resources/language/I18n", "get", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"),
                 SCREEN_HOOKS, "onTitleModdedText", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;")

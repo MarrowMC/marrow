@@ -229,6 +229,40 @@ public final class Mc264PillarTPr3Test {
         check(!Mc264ScreenHooks.shouldAcceptMenuButton(modWb, true), "i1781: mod 0xFF01 blocked even in devMode");
         check(Mc264ScreenHooks.shouldAcceptMenuButton(modNormal, false), "i1781: mod normal button allowed");
         check("0xFF01".equals(Mc264ScreenHooks.formatBuiltinScreenId(0xFF01)), "i1781: formatBuiltinScreenId");
+        // #4141: startup fade-skip gate (bare 0-mod vanilla parity, explicit override, vessel, and startup-only latch).
+        check(!Mc264ScreenHooks.resolveSkipTitleFade(null, false, false), "i4141: bare 0-mod keeps fade");
+        check(!Mc264ScreenHooks.resolveSkipTitleFade("", false, false), "i4141: blank prop keeps fade");
+        check(Mc264ScreenHooks.resolveSkipTitleFade("true", false, false), "i4141: explicit true enables on bare");
+        check(Mc264ScreenHooks.resolveSkipTitleFade("true", true, true), "i4141: explicit true overrides parity");
+        check(!Mc264ScreenHooks.resolveSkipTitleFade("false", true, false), "i4141: explicit false overrides vessel");
+        check(!Mc264ScreenHooks.resolveSkipTitleFade("off", true, false), "i4141: explicit off overrides vessel");
+        check(Mc264ScreenHooks.resolveSkipTitleFade(null, true, false), "i4141: local vessel active skips fade");
+        check(!Mc264ScreenHooks.resolveSkipTitleFade(null, true, true), "i4141: vessel vanilla_parity keeps fade");
+        String prevSkip = System.getProperty(com.marrow.hostcore.HostCoreRuntime.PROP_SKIP_TITLE_FADE);
+        try {
+            System.clearProperty(com.marrow.hostcore.HostCoreRuntime.PROP_SKIP_TITLE_FADE);
+            check(!Mc264ScreenHooks.shouldSkipTitleFade(), "i4141: default shouldSkipTitleFade false");
+            System.setProperty(com.marrow.hostcore.HostCoreRuntime.PROP_SKIP_TITLE_FADE, "true");
+            check(Mc264ScreenHooks.shouldSkipTitleFade(), "i4141: prop true shouldSkipTitleFade");
+            System.setProperty(com.marrow.hostcore.HostCoreRuntime.PROP_SKIP_TITLE_FADE, "false");
+            check(!Mc264ScreenHooks.shouldSkipTitleFade(), "i4141: prop false shouldSkipTitleFade");
+        } finally {
+            if (prevSkip == null) {
+                System.clearProperty(com.marrow.hostcore.HostCoreRuntime.PROP_SKIP_TITLE_FADE);
+            } else {
+                System.setProperty(com.marrow.hostcore.HostCoreRuntime.PROP_SKIP_TITLE_FADE, prevSkip);
+            }
+        }
+        Mc264ScreenHooks.resetStartupOverlayLatchForTest();
+        check(!Mc264ScreenHooks.claimStartupOverlaySkip(false, -1L, true), "i4141: unfinished reload ignored");
+        check(!Mc264ScreenHooks.claimStartupOverlaySkip(true, 100L, true), "i4141: fadeIn reload ignored");
+        check(Mc264ScreenHooks.claimStartupOverlaySkip(false, 100L, true), "i4141: first startup overlay skipped");
+        check(!Mc264ScreenHooks.claimStartupOverlaySkip(false, 200L, true), "i4141: later error-recovery reload keeps fade");
+        Mc264ScreenHooks.resetStartupOverlayLatchForTest();
+        check(!Mc264ScreenHooks.claimStartupOverlaySkip(false, 100L, false), "i4141: disabled startup not skipped");
+        check(!Mc264ScreenHooks.claimStartupOverlaySkip(false, 200L, true), "i4141: latch still prevents later skip");
+        Mc264ScreenHooks.resetStartupOverlayLatchForTest();
+        Mc264ScreenHooks.onLoadingOverlayTick(null, false, 100L);
         {
             var vp = new com.marrow.hostcore.VirtualPackV2(com.marrow.hostcore.HostAbi.MC_26_4_1);
             var loc = new net.minecraft.server.packs.PackLocationInfo(

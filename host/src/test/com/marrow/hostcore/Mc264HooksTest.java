@@ -16234,8 +16234,17 @@ public final class Mc264HooksTest {
             check(methodInvokes(raw, "tick", "()V")
                     .contains("java/util/function/Consumer.accept"),
                 "raw 26.4.1 LoadingOverlay.tick runs onFinish.accept");
+            check(invokesBefore(patched, "tick", "()V",
+                    "java/util/function/Consumer.accept",
+                    Mc264Hooks.SCREEN_HOOKS + ".onLoadingOverlayTick"),
+                "patched 26.4.1 LoadingOverlay.tick calls onLoadingOverlayTick after onFinish.accept");
             check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                 "dedicated server skips patching 26.4.1 LoadingOverlay");
+        } else if (Mc264Hooks.CLS_TITLE_SCREEN.equals(internal)) {
+            check(invokesBefore(patched, "extractRenderState", Mc264Hooks.DESC_TOAST_EXTRACT,
+                    Mc264Hooks.SCREEN_HOOKS + ".titleFadeInStart",
+                    "net/minecraft/util/Util.getMillis"),
+                "patched 26.4.1 TitleScreen.extractRenderState takes its fade-in start from titleFadeInStart");
         } else if (Mc264Hooks.CLS_SCREEN.equals(internal)) {
             Set<String> scInv = methodInvokes(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT);
             check(invokesBefore(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT,

@@ -2187,6 +2187,8 @@ public final class HostCoreRuntime {
     public static final String PROP_ALLOW_SOURCE_MODS = "marrow.allow-source-mods";
     /** Host-only opt-in toggle for per-stage Bloodstream ZIP shaderpack GPU profiling. */
     public static final String PROP_BLOODSTREAM_GPU_PROFILE = "marrow.bloodstream.gpu_profile";
+    /** Host-only override to skip ({@code true}) or keep ({@code false}) the initial startup loading and title fade. */
+    public static final String PROP_SKIP_TITLE_FADE = "marrow.skip_title_fade";
     /** Native runtime return code when {@code mrt_try_enter()} detects re-entry (mirrors {@code RT_ERR_REENTRANT}). */
     private static final int RT_ERR_REENTRANT = -8;
     /** Config key used to report a completed {@code POST /assets/reload} outcome back to the agent. */
@@ -4411,7 +4413,8 @@ public final class HostCoreRuntime {
         "marrow.probe.terrainPending",
         "marrow.registry",
         "marrow.server",
-        "marrow.server.manifest"
+        "marrow.server.manifest",
+        PROP_SKIP_TITLE_FADE
     );
 
     /**
@@ -19676,7 +19679,9 @@ public final class HostCoreRuntime {
      * {@code -Dmarrow.chunk_mirror.max_sections} was not explicitly configured.
      */
     public synchronized int loadPremainVesselConfig() {
-        if (!hasLocalVesselUmbrella()) {
+        boolean hasVessel = hasLocalVesselUmbrella();
+        this.localVesselUmbrella = hasVessel;
+        if (!hasVessel) {
             return 0;
         }
         int loaded = PerfAccelConfig.loadVesselPremainConfig(gameDir);
@@ -19694,6 +19699,16 @@ public final class HostCoreRuntime {
             }
         }
         return loaded;
+    }
+
+    private volatile boolean localVesselUmbrella;
+
+    /**
+     * Returns {@code true} when {@link #loadPremainVesselConfig()} observed a locally installed
+     * umbrella {@code vessel} {@code .clot} in {@link #localBaselineClots()} (cached; zero disk I/O).
+     */
+    public boolean isLocalVesselUmbrella() {
+        return localVesselUmbrella;
     }
 
     private synchronized boolean hasLocalVesselUmbrella() {
