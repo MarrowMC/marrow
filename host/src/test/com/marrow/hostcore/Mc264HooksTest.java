@@ -14711,6 +14711,11 @@ public final class Mc264HooksTest {
             check(mainInv.contains(Mc264Hooks.AGENT_BOOT + ".addGameShutdownHook")
                     && !mainInv.contains("java/lang/Runtime.addShutdownHook"),
                 "patched 26.4.1 " + internal + ".main registers its shutdown hook through HostCoreAgent.Boot");
+            if (Mc264Hooks.CLS_CLIENT_MAIN.equals(internal)) {
+                check(mainInv.contains(Mc264Hooks.ADAPTER + ".preloadCrashReport")
+                        && !mainInv.contains("net/minecraft/CrashReport.preload"),
+                    "patched 26.4.1 client Main.main preloads the crash report off the main thread");
+            }
         } else if (Mc264Hooks.CLS_SERVER.equals(internal)) {
             Set<String> srvInitInv = methodInvokes(patched, "<init>", "(Ljava/lang/Thread;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/util/Optional;Ljava/net/Proxy;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/server/Services;Lnet/minecraft/server/level/progress/LevelLoadListener;ZLnet/minecraft/server/notifications/NotificationManager;J)V");
             check(srvInitInv.contains(Mc264Hooks.GAME_RULES + ".computeSavedDataWithDefaults"),
@@ -16234,8 +16239,17 @@ public final class Mc264HooksTest {
             check(methodInvokes(raw, "tick", "()V")
                     .contains("java/util/function/Consumer.accept"),
                 "raw 26.4.1 LoadingOverlay.tick runs onFinish.accept");
+            check(invokesBefore(patched, "tick", "()V",
+                    "java/util/function/Consumer.accept",
+                    Mc264Hooks.SCREEN_HOOKS + ".onLoadingOverlayTick"),
+                "patched 26.4.1 LoadingOverlay.tick calls onLoadingOverlayTick after onFinish.accept");
             check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                 "dedicated server skips patching 26.4.1 LoadingOverlay");
+        } else if (Mc264Hooks.CLS_TITLE_SCREEN.equals(internal)) {
+            check(invokesBefore(patched, "extractRenderState", Mc264Hooks.DESC_TOAST_EXTRACT,
+                    Mc264Hooks.SCREEN_HOOKS + ".titleFadeInStart",
+                    "net/minecraft/util/Util.getMillis"),
+                "patched 26.4.1 TitleScreen.extractRenderState takes its fade-in start from titleFadeInStart");
         } else if (Mc264Hooks.CLS_SCREEN.equals(internal)) {
             Set<String> scInv = methodInvokes(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT);
             check(invokesBefore(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT,

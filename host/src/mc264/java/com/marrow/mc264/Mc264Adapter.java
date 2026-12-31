@@ -167,6 +167,7 @@ import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
+import net.minecraft.CrashReport;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
 import net.minecraft.network.protocol.game.ServerboundSelectTradePacket;
@@ -9673,6 +9674,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Registry<LevelStem> datapackDimensions
     ) {
         return MarrowPackResources.filterBakedDimensions(complete, datapackDimensions, activeVirtualPack());
+    }
+
+    /**
+     * Replaces {@code CrashReport.preload()} in {@code Main.main}. The preload builds a throwaway report, whose
+     * slow hardware and process queries hold up startup although nothing in startup reads them.
+     */
+    public static void preloadCrashReport() {
+        Thread.ofPlatform().daemon().name("marrow-crash-report-preload").start(CrashReport::preload);
     }
 
     /** Tail hook for {@code Bootstrap.wrapStreams()} flushing buffered pre-bootstrap logs into {@code latest.log}. */

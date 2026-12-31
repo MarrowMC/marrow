@@ -59,6 +59,7 @@ import net.minecraft.client.gui.screens.CreditsAndAttributionScreen;
 import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.DisconnectedScreen;
 import net.minecraft.client.gui.screens.InBedChatScreen;
+import net.minecraft.client.gui.screens.LoadingOverlay;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
@@ -80,6 +81,7 @@ import net.minecraft.client.resources.language.I18n;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.Util;
 
 /**
  * Client-only vanilla screen lifecycle, {@code TitleScreen}/{@code PauseScreen} widget injection,
@@ -92,6 +94,7 @@ public final class Mc264ScreenHooks {
     private static final Identifier BADGE_SPRITE = Identifier.withDefaultNamespace("icon/trial_available");
     private static final int MAX_DRAIN_PER_CALL = 64;
     private static final int MAX_MENU_BUTTONS = 64;
+    private static final long TITLE_FADE_IN_MS = 2000L;
     private static final long MAX_DROP_FILE_BYTES = 256L * 1024L * 1024L;
 
     private static final List<MenuButton> MENU_BUTTONS = new ArrayList<>();
@@ -124,6 +127,25 @@ public final class Mc264ScreenHooks {
     static void resetForScreenClosed() {
         acceptModDrop = false;
         requestedCursor = ScreenMetaCodec.CURSOR_DEFAULT;
+    }
+
+    /**
+     * Tail hook on {@code LoadingOverlay.tick()}. The startup overlay ({@code fadeIn == false}) otherwise covers the
+     * loaded title screen and swallows its input for a fixed two seconds. Overlays of later reloads keep their fade.
+     */
+    public static void onLoadingOverlayTick(LoadingOverlay overlay, boolean fadeIn, long fadeOutStart) {
+        if (fadeIn || fadeOutStart == -1L) {
+            return;
+        }
+        Gui gui = Minecraft.getInstance().gui;
+        if (gui.overlay() == overlay) {
+            gui.setOverlay(null);
+        }
+    }
+
+    /** Backdates the first {@code TitleScreen} fade-in so its buttons are visible on the first frame. */
+    public static long titleFadeInStart() {
+        return Util.getMillis() - TITLE_FADE_IN_MS - 1L;
     }
 
     /** Returns {@code "marrow"} for {@code ClientBrandRetriever.getClientModName()}. */
