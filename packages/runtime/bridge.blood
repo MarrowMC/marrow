@@ -2305,9 +2305,11 @@ priv fn step_bot_controller_with_mirror(
         | (if vi.use_hold { 2u32 } else { 0u32 })
     if vi.attack_hold && (prev_btns & 1u32) == 0u32 {
         core.mouse_clicked = true
+        core.mouse_tapped_buttons = core.mouse_tapped_buttons | 1u32
     }
     if vi.use_hold && (prev_btns & 2u32) == 0u32 {
         core.mouse_right_clicked = true
+        core.mouse_tapped_buttons = core.mouse_tapped_buttons | 2u32
     }
     core.prev_mouse_buttons = next_btns
     wire.put_u32_le(mut core.frame.bytes, wire.HF_MOUSE_BUTTONS, next_btns)

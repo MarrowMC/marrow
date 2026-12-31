@@ -13148,6 +13148,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.worldBridge.discardCameraSpaceStreams();
             ad.worldBridge.flushPostGui(ad.client, ad.runtime);
             if (ad.runtime.isAgentEnabled()) {
+                Mc264AgentDriver.onFrameEnd();
                 Mc264ClientTrace.onFrameEnd(ad.client, ad.runtime);
             }
             Mc264WorldItemText witEnd = ad.worldItemText;

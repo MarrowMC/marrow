@@ -398,6 +398,8 @@ priv fn rt_mod_config_ui_close(
     core.mouse_clicked = false
     core.mouse_right_clicked = false
     core.mouse_middle_clicked = false
+    core.mouse_tapped_buttons = 0u32
+    core.mouse_tapped_mods = 0u8
     if !popped {
         let shown_now: u32 = wire.get_u32_le(core.frame.bytes, wire.HF_MC_SCREEN_OPEN)
         wire.put_u32_le(mut core.frame.bytes, wire.HF_MC_SCREEN_OPEN, shown_now & (~RT_MC_SCREEN_MARROW))
@@ -697,6 +699,8 @@ priv fn rt_open_generated_mod_config_boxed(
     core_sl[0u64].mouse_clicked = false
     core_sl[0u64].mouse_right_clicked = false
     core_sl[0u64].mouse_middle_clicked = false
+    core_sl[0u64].mouse_tapped_buttons = 0u32
+    core_sl[0u64].mouse_tapped_mods = 0u8
     core_sl[0u64].hud_focus_slot = NO_ACTIVE_MOD_SLOT
     rt_release_focused_captured_keys(mut core_sl[0u64])
     rt_refresh_active_hooks_mask(mut core_sl[0u64], frame_addr)
