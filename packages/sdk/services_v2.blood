@@ -9586,7 +9586,12 @@ pub shareable service WorldWrite {
     /// Synchronously rolls `Block.getDrops` for `state_id` (`0` reads the live block at `pos`) with a
     /// snapshotted `(tool_item_hash, tool_meta_id)` and `ROLL_LOOT_*` flags, without mutating the
     /// world or spawning items. Interns non-empty component patches on returned stacks and writes up
-    /// to `min(out.len(), LOOT_MAX_STACKS)` entries, returning the count written. Server-only.
+    /// to `min(out.len(), LOOT_MAX_STACKS)` entries, returning the count written.
+    ///
+    /// Fails closed before rolling (never substituting a plain tool) when `tool_item_hash != 0` and
+    /// a non-zero `tool_meta_id` cannot be reconstructed. By default refusals return `0`; pass
+    /// `ROLL_LOOT_CHECKED` (or call `roll_block_loot_checked`) to receive `ROLL_LOOT_REFUSED`
+    /// (`.None`) distinctly from a valid empty roll (`0` / `.Some(0)`). Server-only.
     fn roll_block_loot(dim: i32, x: i32, y: i32, z: i32, state_id: u32, player_id: u32, tool_item_hash: u64, tool_meta_id: u32, flags: u32, mut out: [LootStack]) -> u32
     /// Sets or clears (empty slice or `flags == 0`) a per-item denied enchantment list (up to
     /// `ENCH_FILTER_MAX_HASHES = 64`) on a Marrow-registered item using `ENCH_DENY_PRIMARY` and/or

@@ -13993,8 +13993,10 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_BLOCK_ENTITY_NBT, req.view_of())
     }
     fn roll_block_loot(dim: i32, x: i32, y: i32, z: i32, state_id: u32, player_id: u32, tool_item_hash: u64, tool_meta_id: u32, flags: u32, mut out: [LootStack]) -> u32 {
+        let checked: bool = (flags & ROLL_LOOT_CHECKED) != 0u32
+        let fail: u32 = if checked { ROLL_LOOT_REFUSED } else { 0u32 }
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || out.is_empty() || !roll_block_loot_args_ok(tool_meta_id, flags) {
-            return 0u32
+            return fail
         }
         let want: u64 = if out.len() < LOOT_MAX_STACKS { out.len() } else { LOOT_MAX_STACKS }
         let req: [u8; 44] = [0u8; 44]
@@ -14011,9 +14013,10 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let resp: [u8; 4100] = [0u8; 4100]
         let rcap: u64 = 4u64 + want * LOOT_STACK_WIRE_BYTES
         let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ROLL_BLOCK_LOOT, req, mut resp[0u64..rcap])
-        if rc < 4i32 { return 0u32 }
+        if rc < 4i32 { return fail }
         let n: u64 = rc.to_u64()
-        if n > rcap { return 0u32 }
+        if n > rcap { return fail }
+        if checked && wire.get_u32_le(resp, 0u64) == ROLL_LOOT_REFUSED { return ROLL_LOOT_REFUSED }
         bmod_decode_loot_stacks(resp[0u64..n], want, mut out)
     }
     fn item_set_enchant_filter(item_hash: u64, denied_enchant_hashes: [u64], flags: u32) -> bool {

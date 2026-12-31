@@ -14,7 +14,9 @@ priv fn builder_ops_zero_alloc_validators() {
     assert !block_state_transform_args_ok(0u8, 3u8)
     assert roll_block_loot_args_ok(0u32, ROLL_LOOT_FLAGS_MASK)
     assert !roll_block_loot_args_ok(META_ID_INVALID, 0u32)
-    assert !roll_block_loot_args_ok(0u32, 8u32)
+    assert roll_block_loot_args_ok(0u32, ROLL_LOOT_CHECKED)
+    assert !roll_block_loot_args_ok(0u32, 16u32)
+    assert ROLL_LOOT_REFUSED == 0xFFFF_FFFFu32
     assert item_enchant_filter_args_ok(1u64, [2u64, 3u64], ENCH_DENY_PRIMARY | ENCH_DENY_SUPPORTED)
     assert !item_enchant_filter_args_ok(0u64, [2u64], ENCH_DENY_PRIMARY)
     assert !item_enchant_filter_args_ok(1u64, [0u64], ENCH_DENY_PRIMARY)
@@ -373,4 +375,42 @@ test "issue_1783_enchantment_deny_codec_and_simhost" {
         assert sim_enchant_allow_clear_slot_locked(mut st.builder_ops, 2u32) == 1u32
     })
     assert !sim_enchantment_denied(s, unbr, ENCHANT_SOURCE_TABLE)
+}
+
+test "issue_4121_roll_block_loot_refuses_unknown_tool_meta_and_checked_distinguishes_empty" {
+    let s = sim_new()
+    defer sim_close(move s)
+
+    let axe_h: u64 = prim.id_hash_full("minecraft:diamond_axe")
+    let known_meta: u32 = 0x8000_0042u32
+    let missing_meta: u32 = 0x8000_BEEFu32
+    sim_set_roll_block_loot(s, 300u32, false, [LootStack { item_hash: 11u64, count: 1u32, meta_id: 0u32 }])
+    // State 301 has an explicit valid empty loot roll.
+    sim_set_roll_block_loot(s, 301u32, false, [])
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.interned_components.insert(known_meta, [0x4Du8, 0x43u8, 0x50u8, 0x31u8])
+    })
+
+    provide { SimHost(s) } {
+        let out: [LootStack; 4] = [loot_stack_empty(); 4]
+        // Plain tool (meta 0) and interned tool both succeed.
+        assert roll_block_loot_checked(0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, 0u32, 0u32, mut out) == .Some(1u32)
+        assert out[0u64].item_hash == 11u64
+        assert roll_block_loot_checked(0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, known_meta, 0u32, mut out) == .Some(1u32)
+
+        // Valid empty roll returns .Some(0), distinct from refusal (.None).
+        assert roll_block_loot_checked(0i32, 0i32, 64i32, 0i32, 301u32, 0u32, axe_h, 0u32, 0u32, mut out) == .Some(0u32)
+        assert roll_block_loot_checked(0i32, 0i32, 64i32, 0i32, 301u32, 0u32, axe_h, known_meta, 0u32, mut out) == .Some(0u32)
+
+        // Unknown non-zero meta_id fails closed: 0 unchecked, ROLL_LOOT_REFUSED / .None checked.
+        out[0u64] = LootStack { item_hash: 99u64, count: 7u32, meta_id: 0u32 }
+        assert WorldWrite.roll_block_loot(0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, missing_meta, 0u32, mut out) == 0u32
+        assert out[0u64].item_hash == 99u64
+        assert WorldWrite.roll_block_loot(0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, missing_meta, ROLL_LOOT_CHECKED, mut out) == ROLL_LOOT_REFUSED
+        assert roll_block_loot_checked(0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, missing_meta, 0u32, mut out) is .None
+        assert roll_block_loot_checked(0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, META_ID_INVALID, 0u32, mut out) is .None
+        assert roll_block_loot_checked(0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, 0u32, 16u32, mut out) is .None
+        let empty_out: [LootStack; 0] = []
+        assert roll_block_loot_checked(0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, 0u32, 0u32, mut empty_out) is .None
+    }
 }

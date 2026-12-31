@@ -202,3 +202,63 @@ test "issue_1488_clipboard_set_screenshot_dispatch_gates" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_UI, ui, fl, 0u64, 1u32, op, in_addr, 4u32, out_addr, 1u32, 0u64, bh) == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+test "issue_4121_roll_block_loot_vtable_and_direct_refuse_unknown_tool_meta" {
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let axe_h: u64 = prim.id_hash_full("minecraft:diamond_axe")
+        let known_meta: u32 = 0x8000_0042u32
+        let missing_meta: u32 = 0x8000_BEEFu32
+
+        let b: HostBridge = HostBridge.new()
+        b.sim.builder_ops.loot_tables.push(marrow.SimRollLootEntry {
+            state_id: 300u32,
+            silk_only: false,
+            stacks: [marrow.LootStack { item_hash: 11u64, count: 1u32, meta_id: 0u32 }],
+        })
+        b.sim.interned_components.insert(known_meta, [0x4Du8, 0x43u8, 0x50u8, 0x31u8])
+
+        // Direct runtime path.
+        let lout: [marrow.LootStack; 4] = [marrow.loot_stack_empty(); 4]
+        assert rtw_roll_block_loot(b, 0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, 0u32, marrow.ROLL_LOOT_CHECKED, mut lout) == 1u32
+        assert rtw_roll_block_loot(b, 0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, known_meta, marrow.ROLL_LOOT_CHECKED, mut lout) == 1u32
+        assert rtw_roll_block_loot(b, 0i32, 0i32, 64i32, 0i32, 301u32, 0u32, axe_h, known_meta, marrow.ROLL_LOOT_CHECKED, mut lout) == 0u32
+        assert rtw_roll_block_loot(b, 0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, missing_meta, 0u32, mut lout) == 0u32
+        assert rtw_roll_block_loot(b, 0i32, 0i32, 64i32, 0i32, 300u32, 0u32, axe_h, missing_meta, marrow.ROLL_LOOT_CHECKED, mut lout) == marrow.ROLL_LOOT_REFUSED
+
+        // Raw vtable dispatch path (OP_WW_ROLL_BLOCK_LOOT).
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _d: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let req: [u8; 44] = [0u8; 44]
+        wire.put_u32_le(mut req, 16u64, 300u32)
+        wire.put_u64_le(mut req, 24u64, axe_h)
+        wire.put_u32_le(mut req, 32u64, missing_meta)
+        wire.put_u32_le(mut req, 36u64, marrow.ROLL_LOOT_CHECKED)
+        wire.put_u32_le(mut req, 40u64, 4u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        let r4: [u8; 4] = [0u8; 4]
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WW_ROLL_BLOCK_LOOT, in_addr, 44u32, out_addr, 68u32, 0u64, bh) == 4i32
+        sys.SysC.msys_mem_copy(out_addr, mut r4)
+        assert wire.get_u32_le(r4, 0u64) == marrow.ROLL_LOOT_REFUSED
+
+        // Unchecked missing_meta returns 0.
+        wire.put_u32_le(mut req, 36u64, 0u32)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WW_ROLL_BLOCK_LOOT, in_addr, 44u32, out_addr, 68u32, 0u64, bh) == 4i32
+        sys.SysC.msys_mem_copy(out_addr, mut r4)
+        assert wire.get_u32_le(r4, 0u64) == 0u32
+
+        // Checked known_meta returns 1 stack (20 bytes).
+        wire.put_u32_le(mut req, 32u64, known_meta)
+        wire.put_u32_le(mut req, 36u64, marrow.ROLL_LOOT_CHECKED)
+        sys.SysC.msys_mem_write(in_addr, req)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE, 0u64, 0u32, marrow.OP_WW_ROLL_BLOCK_LOOT, in_addr, 44u32, out_addr, 68u32, 0u64, bh) == 20i32
+        sys.SysC.msys_mem_copy(out_addr, mut r4)
+        assert wire.get_u32_le(r4, 0u64) == 1u32
+    }
+}

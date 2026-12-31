@@ -270,15 +270,18 @@ priv fn rtw_roll_block_loot(
     flags: u32,
     mut out: [marrow.LootStack],
 ) -> u32 needs { sys.SysC } {
-    if out.is_empty() || !marrow.roll_block_loot_args_ok(tool_meta_id, flags) { return 0u32 }
+    let checked: bool = (flags & marrow.ROLL_LOOT_CHECKED) != 0u32
+    let fail: u32 = if checked { marrow.ROLL_LOOT_REFUSED } else { 0u32 }
+    if out.is_empty() || !marrow.roll_block_loot_args_ok(tool_meta_id, flags) { return fail }
     if b.host_sync_call_fn == 0u64 {
-        if rt_bridge_uses_live_world(b) { return 0u32 }
+        if rt_bridge_uses_live_world(b) { return fail }
+        if !marrow.sim_roll_block_loot_tool_ok_locked(b.sim, tool_item_hash, tool_meta_id) { return fail }
         let items: Vec<marrow.LootStack> = marrow.sim_roll_block_loot_locked(b.sim.builder_ops, state_id, tool_meta_id, flags, out.len())
         let i: u64 = 0u64
         while i < items.len() && i < out.len() { out[i] = items[i]; i += 1u64 }
         return items.len().to_u32()
     }
-    if !b.is_server_hook { return 0u32 }
+    if !b.is_server_hook { return fail }
     let want: u64 = if out.len() < marrow.LOOT_MAX_STACKS { out.len() } else { marrow.LOOT_MAX_STACKS }
     let req: [u8; 44] = [0u8; 44]
     wire.put_i32_le(mut req, 0u64, dim)
@@ -294,8 +297,10 @@ priv fn rtw_roll_block_loot(
     let resp: [u8; 4100] = [0u8; 4100]
     let rcap: u64 = 4u64 + want * marrow.LOOT_STACK_WIRE_BYTES
     let rc: i32 = rt_host_sync_call_mut(b, HC_ROLL_BLOCK_LOOT, req, mut resp[0u64..rcap])
-    if rc < 4i32 { return 0u32 }
-    let cnt: u64 = wire.get_u32_le(resp, 0u64).to_u64()
+    if rc < 4i32 { return fail }
+    let raw_cnt: u32 = wire.get_u32_le(resp, 0u64)
+    if raw_cnt == marrow.ROLL_LOOT_REFUSED { return fail }
+    let cnt: u64 = raw_cnt.to_u64()
     let avail: u64 = (rc.to_u64() - 4u64) / marrow.LOOT_STACK_WIRE_BYTES
     let n0: u64 = if cnt < avail { cnt } else { avail }
     let n: u64 = if n0 < want { n0 } else { want }
@@ -645,17 +650,22 @@ priv fn rt_dispatch_ww_builder_raw(
         let req: [u8; 44] = [0u8; 44]
         sys.SysC.msys_mem_copy(in_ptr, mut req)
         let state_id: u32 = wire.get_u32_le(req, 16u64)
+        let tool_hash: u64 = wire.get_u64_le(req, 24u64)
         let tool_meta: u32 = wire.get_u32_le(req, 32u64)
         let flags: u32 = wire.get_u32_le(req, 36u64)
         let want_raw: u64 = wire.get_u32_le(req, 40u64).to_u64()
         if !marrow.roll_block_loot_args_ok(tool_meta, flags) { return abi_vtable.SVC_ERR_BAD_ARG }
+        let fail: u32 = if (flags & marrow.ROLL_LOOT_CHECKED) != 0u32 { marrow.ROLL_LOOT_REFUSED } else { 0u32 }
         let cap_slots: u64 = (out_cap.to_u64() - 4u64) / marrow.LOOT_STACK_WIRE_BYTES
         let want0: u64 = if want_raw < marrow.LOOT_MAX_STACKS { want_raw } else { marrow.LOOT_MAX_STACKS }
         let want: u64 = if want0 < cap_slots { want0 } else { cap_slots }
-        if want == 0u64 { return bo_reply_u32(out_ptr, out_cap, 0u32) }
+        if want == 0u64 { return bo_reply_u32(out_ptr, out_cap, fail) }
         let fn_addr: u64 = b_sl[0u64].host_sync_call_fn
         if fn_addr == 0u64 {
-            if rt_bridge_uses_live_world(b_sl[0u64]) { return bo_reply_u32(out_ptr, out_cap, 0u32) }
+            if rt_bridge_uses_live_world(b_sl[0u64]) { return bo_reply_u32(out_ptr, out_cap, fail) }
+            if !marrow.sim_roll_block_loot_tool_ok_locked(b_sl[0u64].sim, tool_hash, tool_meta) {
+                return bo_reply_u32(out_ptr, out_cap, fail)
+            }
             let items: Vec<marrow.LootStack> = marrow.sim_roll_block_loot_locked(b_sl[0u64].sim.builder_ops, state_id, tool_meta, flags, want)
             let resp: [u8; 4100] = [0u8; 4100]
             wire.put_u32_le(mut resp, 0u64, items.len().to_u32())
@@ -673,7 +683,7 @@ priv fn rt_dispatch_ww_builder_raw(
         let resp: [u8; 4100] = [0u8; 4100]
         let rcap: u64 = 4u64 + want * marrow.LOOT_STACK_WIRE_BYTES
         let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], HC_ROLL_BLOCK_LOOT, req, mut resp[0u64..rcap])
-        if rc < 4i32 { return bo_reply_u32(out_ptr, out_cap, 0u32) }
+        if rc < 4i32 { return bo_reply_u32(out_ptr, out_cap, fail) }
         let nbytes: u64 = rc.to_u64()
         sys.SysC.msys_mem_write(out_ptr, resp[0u64..nbytes])
         return rc

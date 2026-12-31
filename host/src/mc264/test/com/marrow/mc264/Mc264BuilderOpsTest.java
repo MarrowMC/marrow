@@ -142,11 +142,13 @@ public final class Mc264BuilderOpsTest {
         testToolTierExemplarBytecodeContract();
         testChatInputContract();
         testEnchantAllowRulesContract();
+        testRollBlockLootToolContract();
         if (hasBootstrapRuntimeDeps()) {
             ToolTierBootstrapChecks.run();
             AdventurePlaceBootstrapChecks.run();
             ChatInputEditBoxChecks.run();
             EnchantRulesBootstrapChecks.run();
+            RollBlockLootBootstrapChecks.run();
         } else {
             System.out.println("[Mc264BuilderOpsTest] NOTE: skipped ToolTierBootstrapChecks and AdventurePlaceBootstrapChecks (compile-only MARROW_MC264_CP)");
         }
@@ -2261,6 +2263,186 @@ public final class Mc264BuilderOpsTest {
                     case "getBlockEntity" -> null;
                     default -> throw new UnsupportedOperationException(method.toString());
                 });
+        }
+    }
+
+    /**
+     * Issue #4121 pure checks (runs on the 18-JAR compile-only {@code MARROW_MC264_CP}):
+     * flag/sentinel constants, {@code HC_ROLL_BLOCK_LOOT} checked vs unchecked refusal gating,
+     * and bytecode verification that {@code hcRollBlockLoot} delegates tool construction to
+     * {@code resolveRollLootTool} without falling back to {@code new ItemStack(ItemLike)}.
+     */
+    private static void testRollBlockLootToolContract() throws IOException {
+        checkEq(1 << 3, HostCallCodec.ROLL_LOOT_CHECKED, "i4121: ROLL_LOOT_CHECKED");
+        checkEq(0x0F, HostCallCodec.ROLL_LOOT_FLAGS_MASK, "i4121: ROLL_LOOT_FLAGS_MASK");
+        checkEq(0xFFFF_FFFF, HostCallCodec.ROLL_LOOT_REFUSED, "i4121: ROLL_LOOT_REFUSED");
+
+        byte[] req = new byte[44];
+        byte[] out = new byte[20];
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ROLL_BLOCK_LOOT, req, 43, out, 20),
+            "i4121: short inLen");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ROLL_BLOCK_LOOT, req, 44, out, 3),
+            "i4121: short outCap");
+
+        // Null adapter: 0 when unchecked, ROLL_LOOT_REFUSED when ROLL_LOOT_CHECKED is set.
+        HostCallCodec.putLe32(req, 36, 0);
+        HostCallCodec.putLe32(req, 40, 1);
+        checkEq(4, Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ROLL_BLOCK_LOOT, req, 44, out, 20),
+            "i4121: null adapter unchecked rc");
+        checkEq(0, HostCallCodec.getLe32(out, 0), "i4121: null adapter unchecked count");
+
+        HostCallCodec.putLe32(req, 36, HostCallCodec.ROLL_LOOT_CHECKED);
+        checkEq(4, Mc264BlockEntityNbt.handleHostCall(null, HostCallCodec.HC_ROLL_BLOCK_LOOT, req, 44, out, 20),
+            "i4121: null adapter checked rc");
+        checkEq(HostCallCodec.ROLL_LOOT_REFUSED, HostCallCodec.getLe32(out, 0),
+            "i4121: null adapter checked refused");
+
+        // Bytecode contract: hcRollBlockLoot invokes resolveRollLootTool and never calls new ItemStack;
+        // resolveRollLootTool constructs ItemStack at most once (for the synthetic NETHERITE_PICKAXE).
+        byte[] clsBytes;
+        try (InputStream is = Mc264BlockEntityNbt.class.getResourceAsStream("Mc264BlockEntityNbt.class")) {
+            check(is != null, "i4121: Mc264BlockEntityNbt.class readable");
+            clsBytes = is.readAllBytes();
+        }
+        ClassModel cm = ClassFile.of().parse(clsBytes);
+        boolean sawHc = false;
+        boolean hcCallsResolve = false;
+        int hcNewStack = 0;
+        boolean sawResolve = false;
+        int resolveNewStack = 0;
+        for (MethodModel mm : cm.methods()) {
+            String name = mm.methodName().stringValue();
+            if ("hcRollBlockLoot".equals(name) && mm.code().isPresent()) {
+                sawHc = true;
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && "resolveRollLootTool".equals(inv.name().stringValue())) {
+                        hcCallsResolve = true;
+                    } else if (ce instanceof java.lang.classfile.instruction.NewObjectInstruction no
+                        && "net/minecraft/world/item/ItemStack".equals(no.className().asInternalName())) {
+                        hcNewStack++;
+                    }
+                }
+            } else if ("resolveRollLootTool".equals(name) && mm.code().isPresent()) {
+                sawResolve = true;
+                for (CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.NewObjectInstruction no
+                        && "net/minecraft/world/item/ItemStack".equals(no.className().asInternalName())) {
+                        resolveNewStack++;
+                    }
+                }
+            }
+        }
+        check(sawHc && hcCallsResolve, "i4121: hcRollBlockLoot calls resolveRollLootTool");
+        checkEq(0, hcNewStack, "i4121: hcRollBlockLoot has no direct new ItemStack fallback");
+        check(sawResolve, "i4121: resolveRollLootTool present");
+        checkEq(1, resolveNewStack, "i4121: resolveRollLootTool only allocates synthetic pickaxe");
+    }
+
+    /** Issue #4121 bootstrapped checks for {@link Mc264BlockEntityNbt#resolveRollLootTool}. */
+    private static final class RollBlockLootBootstrapChecks {
+        private RollBlockLootBootstrapChecks() {}
+
+        static void run() throws IOException {
+            Path tmp = Files.createTempDirectory("marrow-mc264-i4121-");
+            try {
+                HostCoreRuntime rt = new HostCoreRuntime(
+                    NativeBackend.create(), tmp, HostAbi.MC_26_4_1, true, false, true);
+                Mc264Adapter ad = new Mc264Adapter(rt);
+                net.minecraft.core.RegistryAccess.Frozen regs =
+                    net.minecraft.core.RegistryAccess.fromRegistryOfRegistries(
+                        net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+                Mc264StackSerializer ser = new Mc264StackSerializer(() -> regs, ad::resolveItemByHash, rt.diagnostics());
+                rt.setComponentSerializer(ser);
+
+                long axeHash = com.marrow.hostcore.Xxh64.hash("minecraft:diamond_axe");
+                long airHash = com.marrow.hostcore.Xxh64.hash("minecraft:air");
+                long unknownHash = com.marrow.hostcore.Xxh64.hash("marrow_test:no_such_tool");
+
+                // 1. No tool / synthetic Silk Touch pickaxe.
+                net.minecraft.world.item.ItemStack none = Mc264BlockEntityNbt.resolveRollLootTool(ad, 0L, 0, false);
+                check(none != null && none.isEmpty(), "i4121: toolHash=0 without silk -> EMPTY");
+                net.minecraft.world.item.ItemStack synth = Mc264BlockEntityNbt.resolveRollLootTool(ad, 0L, 0, true);
+                check(synth != null && synth.is(net.minecraft.world.item.Items.NETHERITE_PICKAXE),
+                    "i4121: toolHash=0 with silk -> NETHERITE_PICKAXE");
+
+                // 2. Intentionally plain axe (meta 0) succeeds with empty patch.
+                net.minecraft.world.item.ItemStack plain = Mc264BlockEntityNbt.resolveRollLootTool(ad, axeHash, 0, false);
+                check(plain != null && plain.is(net.minecraft.world.item.Items.DIAMOND_AXE)
+                    && plain.getComponentsPatch().isEmpty(), "i4121: plain axe succeeds");
+
+                // 3. Valid interned patched axe preserves components and returns an independent copy.
+                net.minecraft.world.item.ItemStack patched =
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.DIAMOND_AXE);
+                patched.set(net.minecraft.core.component.DataComponents.DAMAGE, 7);
+                int metaId = ad.internItemStackMeta(patched);
+                check(metaId != com.marrow.hostcore.ComponentInternBridge.META_ID_EMPTY
+                    && metaId != com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID,
+                    "i4121: patched axe interned");
+                net.minecraft.world.item.ItemStack rebuilt =
+                    Mc264BlockEntityNbt.resolveRollLootTool(ad, axeHash, metaId, false);
+                check(rebuilt != null && rebuilt.is(net.minecraft.world.item.Items.DIAMOND_AXE),
+                    "i4121: patched axe rebuilt");
+                checkEq(7, rebuilt.getDamageValue(), "i4121: patched axe keeps DAMAGE=7");
+
+                // 4. Unknown non-zero non-sentinel metaId returns null (never a plain axe) and logs ROLL_LOOT_TOOL.
+                int beforeDiags = countDiag(rt, "ROLL_LOOT_TOOL");
+                check(Mc264BlockEntityNbt.resolveRollLootTool(ad, axeHash, 0x8000_BEEF, false) == null,
+                    "i4121: unknown metaId refused");
+                check(countDiag(rt, "ROLL_LOOT_TOOL") > beforeDiags, "i4121: ROLL_LOOT_TOOL diagnostic recorded");
+
+                // 5. META_ID_INVALID returns null.
+                check(Mc264BlockEntityNbt.resolveRollLootTool(
+                    ad, axeHash, com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID, false) == null,
+                    "i4121: META_ID_INVALID refused");
+
+                // 6. Missing StackSerializer for a known non-empty metaId returns null.
+                rt.setComponentSerializer(null);
+                check(Mc264BlockEntityNbt.resolveRollLootTool(ad, axeHash, metaId, false) == null,
+                    "i4121: missing serializer refused");
+                rt.setComponentSerializer(ser);
+
+                // 7. Unknown/air toolHash: EMPTY when meta == 0, refused (null) when meta != 0.
+                net.minecraft.world.item.ItemStack unkPlain =
+                    Mc264BlockEntityNbt.resolveRollLootTool(ad, unknownHash, 0, false);
+                check(unkPlain != null && unkPlain.isEmpty(), "i4121: unknown hash meta=0 -> EMPTY");
+                check(Mc264BlockEntityNbt.resolveRollLootTool(ad, unknownHash, metaId, false) == null,
+                    "i4121: unknown hash meta!=0 refused");
+                net.minecraft.world.item.ItemStack airPlain =
+                    Mc264BlockEntityNbt.resolveRollLootTool(ad, airHash, 0, false);
+                check(airPlain != null && airPlain.isEmpty(), "i4121: air meta=0 -> EMPTY");
+                check(Mc264BlockEntityNbt.resolveRollLootTool(ad, airHash, metaId, false) == null,
+                    "i4121: air meta!=0 refused");
+
+                // 8. Non-null adapter with null server: 0 unchecked, ROLL_LOOT_REFUSED checked.
+                byte[] req = new byte[44];
+                byte[] out = new byte[20];
+                HostCallCodec.putLe32(req, 40, 1);
+                checkEq(4, Mc264BlockEntityNbt.handleHostCall(ad, HostCallCodec.HC_ROLL_BLOCK_LOOT, req, 44, out, 20),
+                    "i4121: null server unchecked rc");
+                checkEq(0, HostCallCodec.getLe32(out, 0), "i4121: null server unchecked count");
+                HostCallCodec.putLe32(req, 36, HostCallCodec.ROLL_LOOT_CHECKED);
+                checkEq(4, Mc264BlockEntityNbt.handleHostCall(ad, HostCallCodec.HC_ROLL_BLOCK_LOOT, req, 44, out, 20),
+                    "i4121: null server checked rc");
+                checkEq(HostCallCodec.ROLL_LOOT_REFUSED, HostCallCodec.getLe32(out, 0),
+                    "i4121: null server checked refused");
+            } finally {
+                try (Stream<Path> walk = Files.walk(tmp)) {
+                    walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                        try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+                    });
+                }
+            }
+        }
+
+        private static int countDiag(HostCoreRuntime rt, String code) {
+            int n = 0;
+            for (com.marrow.hostcore.HostDiagRing.Entry e : rt.diagnostics().snapshot()) {
+                if (code.equals(e.code())) n++;
+            }
+            return n;
         }
     }
 }

@@ -261,8 +261,15 @@ pub const ROLL_LOOT_INCLUDE_BE: u32 = 1u32 << 0u32
 pub const ROLL_LOOT_FORCE_SILK_TOUCH: u32 = 1u32 << 1u32
 /// `WorldWrite.roll_block_loot` flag: ignore `GameRules.BLOCK_DROPS` (for synthetic item-cost queries).
 pub const ROLL_LOOT_IGNORE_GAMERULE: u32 = 1u32 << 2u32
+/// `WorldWrite.roll_block_loot` flag: return `ROLL_LOOT_REFUSED` instead of `0` when the call is
+/// refused before rolling (for example when `tool_meta_id` cannot be reconstructed, arguments are
+/// invalid, or the chunk is unloaded). Prefer `roll_block_loot_checked` for an `Option<u32>` result.
+pub const ROLL_LOOT_CHECKED: u32 = 1u32 << 3u32
 /// Bitmask of all valid `ROLL_LOOT_*` flags.
-pub const ROLL_LOOT_FLAGS_MASK: u32 = ROLL_LOOT_INCLUDE_BE | ROLL_LOOT_FORCE_SILK_TOUCH | ROLL_LOOT_IGNORE_GAMERULE
+pub const ROLL_LOOT_FLAGS_MASK: u32 = ROLL_LOOT_INCLUDE_BE | ROLL_LOOT_FORCE_SILK_TOUCH | ROLL_LOOT_IGNORE_GAMERULE | ROLL_LOOT_CHECKED
+/// Sentinel returned by `WorldWrite.roll_block_loot` when `ROLL_LOOT_CHECKED` is set and the roll
+/// is refused before calling `Block.getDrops` (distinct from a valid empty roll returning `0`).
+pub const ROLL_LOOT_REFUSED: u32 = 0xFFFF_FFFFu32
 
 /// `WorldWrite.item_set_enchant_filter` flag: deny listed enchantments in `Enchantment.isPrimaryItem` (enchanting table).
 pub const ENCH_DENY_PRIMARY: u32 = 1u32 << 0u32
@@ -818,6 +825,43 @@ pub fn sim_block_state_transform_locked(st: SimBuilderOpsState, state_id: u32, r
         }
     }
     state_id
+}
+
+/// Checked wrapper around `WorldWrite.roll_block_loot` that distinguishes a refusal before rolling
+/// (`.None`, including when a non-zero `tool_meta_id` cannot be reconstructed) from a valid empty
+/// loot roll (`.Some(0)`).
+pub fn roll_block_loot_checked(
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: u32,
+    player_id: u32,
+    tool_item_hash: u64,
+    tool_meta_id: u32,
+    flags: u32,
+    mut out: [LootStack],
+) -> Option<u32> needs { WorldWrite } {
+    if out.is_empty() || !roll_block_loot_args_ok(tool_meta_id, flags) {
+        return .None
+    }
+    let n: u32 = WorldWrite.roll_block_loot(
+        dim, x, y, z, state_id, player_id, tool_item_hash, tool_meta_id,
+        flags | ROLL_LOOT_CHECKED, mut out,
+    )
+    if n == ROLL_LOOT_REFUSED { .None } else { .Some(n) }
+}
+
+/// Returns `true` when `SimHost` can reconstruct `(tool_item_hash, tool_meta_id)` for
+/// `WorldWrite.roll_block_loot` (no tool, plain `meta_id == 0`, or an interned component/SNBT ID).
+pub fn sim_roll_block_loot_tool_ok_locked(st: SimState, tool_item_hash: u64, tool_meta_id: u32) -> bool {
+    if tool_meta_id == META_ID_INVALID {
+        return false
+    }
+    if tool_item_hash == 0u64 || tool_meta_id == 0u32 {
+        return true
+    }
+    st.interned_components.contains(tool_meta_id) || st.world_ops.interned_snbt.contains(tool_meta_id)
 }
 
 /// Locked `SimHost` implementation of `WorldWrite.roll_block_loot`.

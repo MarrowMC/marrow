@@ -557,13 +557,39 @@ public final class Mc264BlockEntityNbt {
         return replyU32(out, outCap, updated != null ? Block.getId(updated) : 0);
     }
 
+    /**
+     * Reconstructs the snapshotted tool stack for {@code roll_block_loot}.
+     *
+     * <p>Returns {@link ItemStack#EMPTY} when no tool was supplied (or {@code toolHash} resolves to
+     * nothing/air with {@link ComponentInternBridge#META_ID_EMPTY}), a synthetic netherite pickaxe
+     * when {@code toolHash == 0 && forceSilk}, a fresh copy of the reconstructed stack on success,
+     * or {@code null} when a non-empty component patch cannot be reconstructed (never falling back
+     * to a plain unpatched tool).
+     */
+    static ItemStack resolveRollLootTool(Mc264Adapter ad, long toolHash, int toolMeta, boolean forceSilk) {
+        if (toolHash != 0L) {
+            Item toolItem = ad.resolveItemByHash(toolHash);
+            if (toolItem == null || toolItem == Items.AIR) {
+                return toolMeta == ComponentInternBridge.META_ID_EMPTY ? ItemStack.EMPTY : null;
+            }
+            ItemStack built = ad.buildItemStack(toolItem, toolHash, 1, toolMeta, "ROLL_LOOT_TOOL");
+            if (built == null || built.isEmpty()) {
+                return null;
+            }
+            return built.copy();
+        }
+        return forceSilk ? new ItemStack(Items.NETHERITE_PICKAXE) : ItemStack.EMPTY;
+    }
+
     // in: dim@0, x@4, y@8, z@12, state_id@16, player_id@20, tool_hash@24, tool_meta@32, flags@36, want@40 (44 B)
     private static int hcRollBlockLoot(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
         if (inLen != 44) return HostCallCodec.HC_ERR_BAD_ARG;
         if (outCap < 4) return HostCallCodec.HC_ERR_TOO_SMALL;
-        if (ad == null) return replyU32(out, outCap, 0);
+        int flags = HostCallCodec.getLe32(in, 36);
+        int refused = (flags & HostCallCodec.ROLL_LOOT_CHECKED) != 0 ? HostCallCodec.ROLL_LOOT_REFUSED : 0;
+        if (ad == null) return replyU32(out, outCap, refused);
         MinecraftServer srv = ad.server();
-        if (srv == null || !srv.isSameThread()) return replyU32(out, outCap, 0);
+        if (srv == null || !srv.isSameThread()) return replyU32(out, outCap, refused);
         int dim = HostCallCodec.getLe32(in, 0);
         int x = HostCallCodec.getLe32(in, 4);
         int y = HostCallCodec.getLe32(in, 8);
@@ -572,39 +598,31 @@ public final class Mc264BlockEntityNbt {
         int playerId = HostCallCodec.getLe32(in, 20);
         long toolHash = HostCallCodec.getLe64(in, 24);
         int toolMeta = HostCallCodec.getLe32(in, 32);
-        int flags = HostCallCodec.getLe32(in, 36);
         int want = HostCallCodec.getLe32(in, 40);
         if ((flags & ~HostCallCodec.ROLL_LOOT_FLAGS_MASK) != 0
             || toolMeta == ComponentInternBridge.META_ID_INVALID
             || want <= 0) {
-            return replyU32(out, outCap, 0);
+            return replyU32(out, outCap, refused);
         }
         ServerLevel lvl = ad.levelForDim(dim);
-        if (lvl == null) return replyU32(out, outCap, 0);
+        if (lvl == null) return replyU32(out, outCap, refused);
         if ((flags & HostCallCodec.ROLL_LOOT_IGNORE_GAMERULE) == 0
             && !Boolean.TRUE.equals(lvl.getGameRules().get(GameRules.BLOCK_DROPS))) {
             return replyU32(out, outCap, 0);
         }
         BlockPos pos = new BlockPos(x, y, z);
-        if (!lvl.isInValidBounds(pos)) return replyU32(out, outCap, 0);
+        if (!lvl.isInValidBounds(pos)) return replyU32(out, outCap, refused);
         boolean includeBe = (flags & HostCallCodec.ROLL_LOOT_INCLUDE_BE) != 0;
         if ((stateId == 0 || includeBe) && !lvl.hasChunk(x >> 4, z >> 4)) {
-            return replyU32(out, outCap, 0);
+            return replyU32(out, outCap, refused);
         }
         BlockState state = stateId == 0 ? lvl.getBlockState(pos) : resolveStateByIdStrict(stateId);
-        if (state == null || state.isAir()) return replyU32(out, outCap, 0);
+        if (state == null) return replyU32(out, outCap, refused);
+        if (state.isAir()) return replyU32(out, outCap, 0);
 
         boolean forceSilk = (flags & HostCallCodec.ROLL_LOOT_FORCE_SILK_TOUCH) != 0;
-        ItemStack tool = ItemStack.EMPTY;
-        if (toolHash != 0L) {
-            Item toolItem = ad.resolveItemByHash(toolHash);
-            if (toolItem != null && toolItem != Items.AIR) {
-                ItemStack built = ad.buildItemStack(toolItem, toolHash, 1, toolMeta, "ROLL_LOOT_TOOL");
-                tool = built != null ? built.copy() : new ItemStack(toolItem);
-            }
-        } else if (forceSilk) {
-            tool = new ItemStack(Items.NETHERITE_PICKAXE);
-        }
+        ItemStack tool = resolveRollLootTool(ad, toolHash, toolMeta, forceSilk);
+        if (tool == null) return replyU32(out, outCap, refused);
         if (forceSilk && !tool.isEmpty()) {
             Optional<Registry<Enchantment>> enchReg = lvl.registryAccess().lookup(Registries.ENCHANTMENT);
             if (enchReg.isPresent()) {

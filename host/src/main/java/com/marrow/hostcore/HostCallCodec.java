@@ -1415,7 +1415,12 @@ public final class HostCallCodec {
     public static final int ROLL_LOOT_INCLUDE_BE = 1 << 0;
     public static final int ROLL_LOOT_FORCE_SILK_TOUCH = 1 << 1;
     public static final int ROLL_LOOT_IGNORE_GAMERULE = 1 << 2;
-    public static final int ROLL_LOOT_FLAGS_MASK = ROLL_LOOT_INCLUDE_BE | ROLL_LOOT_FORCE_SILK_TOUCH | ROLL_LOOT_IGNORE_GAMERULE;
+    /** Opt-in flag: return {@link #ROLL_LOOT_REFUSED} instead of {@code 0} when refused before rolling. */
+    public static final int ROLL_LOOT_CHECKED = 1 << 3;
+    public static final int ROLL_LOOT_FLAGS_MASK =
+        ROLL_LOOT_INCLUDE_BE | ROLL_LOOT_FORCE_SILK_TOUCH | ROLL_LOOT_IGNORE_GAMERULE | ROLL_LOOT_CHECKED;
+    /** Sentinel count returned by {@link #HC_ROLL_BLOCK_LOOT} when {@link #ROLL_LOOT_CHECKED} is set and the roll is refused. */
+    public static final int ROLL_LOOT_REFUSED = 0xFFFF_FFFF;
     public static final int ENCH_DENY_PRIMARY = 1 << 0;
     public static final int ENCH_DENY_SUPPORTED = 1 << 1;
     public static final int ENCH_DENY_FLAGS_MASK = ENCH_DENY_PRIMARY | ENCH_DENY_SUPPORTED;
