@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   isTrustedModArtUrl,
+  isTrustedModVideoUrl,
   normalizeRegistryAboutBlocks,
   normalizeRegistryModAbout,
   normalizeRegistryModShots,
   resolveCatalogModMedia,
+  sniffModVideo,
 } from "../data/catalogSeed";
 
 const gh = (name: string) => `https://raw.githubusercontent.com/alice/demo/v0.0.1/media/${name}`;
@@ -145,5 +147,76 @@ describe("mod gallery and inline comparison media helpers", () => {
     expect(normalizeRegistryAboutBlocks([{ shot: "hero" }, { shot: "nope" }], new Set(["hero"]))).toEqual([
       { shot: "hero" },
     ]);
+  });
+
+  test("enforces trusted video URL allowlist, container sniffing, 4-clip cap, and same-origin display", () => {
+    expect(isTrustedModVideoUrl(gh("clip.webm"))).toBe(true);
+    expect(isTrustedModVideoUrl("https://raw.githubusercontent.com/alice/demo/abcdef01/media/clip.mp4")).toBe(true);
+    expect(isTrustedModVideoUrl("https://raw.githubusercontent.com/alice/demo/refs/tags/v0.0.1/media/clip.webm")).toBe(true);
+    expect(isTrustedModVideoUrl("https://marrowmc.com/media/laserio-beams-loop.webm")).toBe(true);
+    expect(isTrustedModVideoUrl("https://marrowmc.com/media/laserio-beams-loop.mp4")).toBe(true);
+    for (const bad of [
+      "https://evil.example/a.webm",
+      "http://raw.githubusercontent.com/a/b/v1/c.webm",
+      "https://raw.githubusercontent.com/a/b/v1/../c.webm",
+      "https://raw.githubusercontent.com/a/b/v1/%2e%2e/c.webm",
+      "https://raw.githubusercontent.com/a/b/main/c.webm",
+      "https://raw.githubusercontent.com/a/b/refs/heads/main/c.webm",
+      "https://raw.githubusercontent.com/a/b/v1/c.webm?x=1",
+      "https://raw.githubusercontent.com/a/b/v1/c.gif",
+      "https://github.com/a/b/releases/download/v1/c.webm",
+      "https://marrowmc.com/media/sub/x.webm",
+      null,
+    ]) {
+      expect(isTrustedModVideoUrl(bad)).toBe(false);
+    }
+
+    const webm = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d]);
+    const mkv = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x93, 0x42, 0x82, 0x88, ...Buffer.from("matroska", "ascii")]);
+    const mp4 = new Uint8Array(16);
+    mp4[3] = 16;
+    mp4.set(Buffer.from("ftypmp42", "ascii"), 4);
+    const mov = new Uint8Array(16);
+    mov[3] = 16;
+    mov.set(Buffer.from("ftypqt  ", "ascii"), 4);
+    expect(sniffModVideo(webm)).toBe("webm");
+    expect(sniffModVideo(mkv)).toBeNull();
+    expect(sniffModVideo(mp4)).toBe("mp4");
+    expect(sniffModVideo(mov)).toBeNull();
+
+    // normalizeRegistryModShots drops video on comparison shots, untrusted URLs, and past MAX_MOD_VIDEO_SHOTS (4).
+    const norm = normalizeRegistryModShots([
+      { art: gh("0.webp"), video: gh("0.webm"), before: gh("0b.webp") },
+      { art: gh("1.webp"), video: gh("1.webm"), same_spot: true },
+      { art: gh("2.webp"), video: "https://evil.example/x.webm" },
+      ...Array.from({ length: 5 }, (_, i) => ({ art: gh(`v${i}.webp`), video: gh(`v${i}.webm`) })),
+    ]);
+    expect(norm[0].video).toBeUndefined();
+    expect(norm[1].video).toBeUndefined();
+    expect(norm[2].video).toBeUndefined();
+    expect(norm.filter((s) => s.video !== undefined).length).toBe(4);
+    expect(norm[7].video).toBeUndefined();
+
+    // resolveCatalogModMedia emits only same-origin mirrored or marrowmc.com/media videos.
+    const { gallery } = resolveCatalogModMedia(
+      "Demo",
+      [
+        { id: "w", art: "/media/registry/demo-shot-0-abcdef012345.webp", video: "/media/registry/demo-shot-0-abcdef012345.webm" },
+        { id: "m", art: "/media/registry/demo-shot-1-abcdef012345.webp", video: "/media/registry/demo-shot-1-abcdef012345.mp4" },
+        { id: "fp", art: "https://marrowmc.com/media/bs-v2-solstice.webp", video: "https://marrowmc.com/media/demo-loop.webm" },
+        { id: "ext", art: gh("ext.webp"), video: gh("ext.webm") },
+        { id: "cmp", art: "/media/registry/demo-shot-4-abcdef012345.webp", same_spot: true, video: "/media/registry/demo-shot-4-abcdef012345.webm" },
+      ],
+      "https://marrowmc.com/media/standalone-sunset-vanilla.webp",
+      []
+    );
+    expect(gallery[0].videoWebm).toBe("/media/registry/demo-shot-0-abcdef012345.webm");
+    expect(gallery[0].videoMp4).toBeUndefined();
+    expect(gallery[1].videoMp4).toBe("/media/registry/demo-shot-1-abcdef012345.mp4");
+    expect(gallery[1].videoWebm).toBeUndefined();
+    expect(gallery[2].videoWebm).toBe("/media/demo-loop.webm");
+    expect(gallery[3].videoWebm).toBeUndefined();
+    expect(gallery[4].videoWebm).toBeUndefined();
+    expect(gallery[4].beforeSrc).toBe("/media/standalone-sunset-vanilla.webp");
   });
 });

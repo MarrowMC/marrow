@@ -299,12 +299,13 @@ function ModMediaFrame({
   if (item.videoWebm || item.videoMp4) {
     return (
       <DetailStageVideo
-        key={item.src}
+        key={item.videoWebm ?? item.videoMp4 ?? item.src}
         poster={item.src}
         alt={item.alt}
         videoWebm={item.videoWebm}
         videoMp4={item.videoMp4}
         priority={priority}
+        eager={eager}
       />
     );
   }

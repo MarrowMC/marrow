@@ -45,7 +45,7 @@ const NOT_FOUND_HANDLING = "404-page";
 const WORKER_MAIN_MODULE = "worker.mjs";
 const DEFAULT_WORKER_PATH = join(SITE_DIR, WORKER_MAIN_MODULE);
 const WORKER_ASSETS_BINDING = "ASSETS";
-const WORKER_RUN_FIRST_PATTERNS = ["/media/*.webm", "/media/*.mp4", "/media/trailer/*.webm", "/media/trailer/*.mp4", "/registry/v1/*"] as const;
+const WORKER_RUN_FIRST_PATTERNS = ["/media/*.webm", "/media/*.mp4", "/media/trailer/*.webm", "/media/trailer/*.mp4", "/media/registry/*.webm", "/media/registry/*.mp4", "/registry/v1/*"] as const;
 const CF_API_BASE = "https://api.cloudflare.com/client/v4";
 
 const BYTES_PER_MIB = 1024 * 1024;
@@ -1436,7 +1436,7 @@ async function runSelfTest(): Promise<void> {
     const metaWithWorker = buildWorkerMetadata("jwt-worker", expectedHeaders, true);
     assert.equal(metaWithWorker.main_module, "worker.mjs");
     assert.deepEqual(metaWithWorker.bindings, [{ type: "assets", name: "ASSETS" }]);
-    const expectedRunFirst = ["/media/*.webm", "/media/*.mp4", "/media/trailer/*.webm", "/media/trailer/*.mp4", "/registry/v1/*"];
+    const expectedRunFirst = ["/media/*.webm", "/media/*.mp4", "/media/trailer/*.webm", "/media/trailer/*.mp4", "/media/registry/*.webm", "/media/registry/*.mp4", "/registry/v1/*"];
     assert.deepEqual(metaWithWorker.assets.config.run_worker_first, expectedRunFirst);
     const wranglerCfg = JSON.parse(await readFile(join(SITE_DIR, "wrangler.jsonc"), "utf8")) as {
       assets?: { run_worker_first?: string[] };

@@ -13,13 +13,16 @@ export function DetailStageVideo({
   videoWebm,
   videoMp4,
   priority = true,
+  eager = true,
 }: {
   poster: string;
   alt: string;
   videoWebm?: string;
   videoMp4?: string;
   priority?: boolean;
+  eager?: boolean;
 }) {
+  const posterRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [ready, setReady] = useState(false);
   const [hasFrame, setHasFrame] = useState(false);
@@ -34,12 +37,30 @@ export function DetailStageVideo({
 
     const doc = document as PrerenderDocument;
     let raf = 0;
-    const schedule = () => {
+    let observer: IntersectionObserver | null = null;
+    const activate = () => {
       if (doc.prerendering) {
-        doc.addEventListener("prerenderingchange", schedule, { once: true });
+        doc.addEventListener("prerenderingchange", activate, { once: true });
         return;
       }
       raf = window.requestAnimationFrame(() => setReady(true));
+    };
+    const schedule = () => {
+      if (eager || typeof IntersectionObserver === "undefined" || !posterRef.current) {
+        activate();
+        return;
+      }
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries[0]?.isIntersecting) {
+            observer?.disconnect();
+            observer = null;
+            activate();
+          }
+        },
+        { rootMargin: "200px 0px" }
+      );
+      observer.observe(posterRef.current);
     };
 
     if (doc.readyState === "complete") {
@@ -49,10 +70,11 @@ export function DetailStageVideo({
     }
     return () => {
       window.removeEventListener("load", schedule);
-      doc.removeEventListener("prerenderingchange", schedule);
+      doc.removeEventListener("prerenderingchange", activate);
+      observer?.disconnect();
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, []);
+  }, [eager]);
 
   useEffect(() => {
     if (!ready) return;
@@ -65,15 +87,16 @@ export function DetailStageVideo({
   return (
     <>
       <img
+        ref={posterRef}
         src={mediaThumb(poster)}
         srcSet={mediaSrcSet(poster)}
         sizes={DETAIL_MEDIA_SIZES}
         alt={alt}
         width={1280}
         height={720}
-        loading="eager"
+        loading={eager ? "eager" : "lazy"}
         fetchPriority={priority ? "high" : "auto"}
-        decoding="sync"
+        decoding={eager ? "sync" : "async"}
         style={{
           position: "absolute",
           inset: 0,

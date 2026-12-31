@@ -11,7 +11,7 @@
  *   2. site/src/generated/registry.ts (consumed by the React site & SSR prerender
  *      so every merged registry PR shows up on /mods, /packs, and /shaders).
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -19,6 +19,8 @@ import {
   CATALOG_MC_VERSION,
   deriveModMcVersions,
   isTrustedModArtUrl,
+  isTrustedModVideoUrl,
+  MAX_MOD_VIDEO_BYTES,
   MOD_CATEGORIES,
   normalizeModCategories,
   normalizeRegistryAboutBlocks,
@@ -28,6 +30,7 @@ import {
   SEED_PACKS,
   SEED_SHADERS,
   SEED_SIGNATURE_SHADERS,
+  sniffModVideo,
   type ModCategory,
   type RegistryModSide,
 } from "../src/data/catalogSeed";
@@ -133,6 +136,12 @@ if (process.argv.includes("--self-test")) {
           art: "https://marrowmc.com/media/bs-v2-solstice.webp",
           same_spot: true,
           before: "https://evil.example/x.png",
+          video: "https://raw.githubusercontent.com/alice/demo/v0.0.1/media/ignored.webm",
+        },
+        {
+          id: "clip-1",
+          art: "https://raw.githubusercontent.com/alice/demo/v0.0.1/media/clip.webp",
+          video: "https://raw.githubusercontent.com/alice/demo/v0.0.1/media/clip.webm",
         },
         {
           art: "https://evil.example/drop.png",
@@ -382,12 +391,15 @@ if (process.argv.includes("--self-test")) {
       !siteDemo ||
       siteDemo.before !== "https://marrowmc.com/media/standalone-sunset-vanilla.webp" ||
       !Array.isArray(siteDemo.shots) ||
-      siteDemo.shots.length !== 2 ||
+      siteDemo.shots.length !== 3 ||
       siteDemo.shots[0].id !== "sunset-1" ||
       siteDemo.shots[0].before_label !== "Vanilla" ||
       siteDemo.shots[0].after_label !== "Demo" ||
       "id" in siteDemo.shots[1] ||
       "before" in siteDemo.shots[1] ||
+      "video" in siteDemo.shots[1] ||
+      siteDemo.shots[2].id !== "clip-1" ||
+      siteDemo.shots[2].video !== "https://raw.githubusercontent.com/alice/demo/v0.0.1/media/clip.webm" ||
       JSON.stringify(siteDemo.about) !== JSON.stringify(["Plain fallback."]) ||
       JSON.stringify(siteDemo.about_blocks) !== JSON.stringify(["Intro.", { shot: "sunset-1" }])
     ) {
@@ -7674,6 +7686,128 @@ async function mirrorDisplayImage(raw: unknown, slug: string): Promise<string | 
   }
 }
 
+const MAX_TOTAL_MIRRORED_VIDEO_BYTES = 256 * 1024 * 1024;
+const mirroredVideoCache = new Map<string, string>();
+let mirroredVideoCount = 0;
+let mirroredVideoBytes = 0;
+
+async function fetchBoundedVideoOnce(startUrl: string): Promise<Uint8Array> {
+  let current = startUrl;
+  for (let hop = 0; hop <= MAX_MIRROR_REDIRECTS; hop++) {
+    if (!isTrustedModVideoUrl(current)) throw new Error(`disallowed video URL: ${current}`);
+    let res: Response;
+    try {
+      res = await fetch(current, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(20000),
+        headers: { accept: "video/webm,video/mp4,application/octet-stream" },
+      });
+    } catch (err) {
+      throw new RetryableMirrorError(err instanceof Error ? err.message : String(err));
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      await res.body?.cancel().catch(() => {});
+      if (!loc) throw new Error(`redirect without location from ${current}`);
+      current = new URL(loc, current).href;
+      continue;
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      const msg = `HTTP ${res.status} for ${current}`;
+      throw isRetryableMirrorStatus(res.status) ? new RetryableMirrorError(msg) : new Error(msg);
+    }
+    const cl = Number(res.headers.get("content-length") ?? "0");
+    if (Number.isFinite(cl) && cl > MAX_MOD_VIDEO_BYTES) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`video exceeds ${MAX_MOD_VIDEO_BYTES} bytes (${cl})`);
+    }
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error(`empty body for ${current}`);
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      let next: Awaited<ReturnType<typeof reader.read>>;
+      try {
+        next = await reader.read();
+      } catch (err) {
+        throw new RetryableMirrorError(err instanceof Error ? err.message : String(err));
+      }
+      const { done, value } = next;
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_MOD_VIDEO_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`video exceeds ${MAX_MOD_VIDEO_BYTES} bytes`);
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (const c of chunks) {
+      out.set(c, offset);
+      offset += c.byteLength;
+    }
+    return out;
+  }
+  throw new Error(`too many redirects for ${startUrl}`);
+}
+
+/**
+ * Mirrors an allowlisted external `shots[].video` clip verbatim into same-origin
+ * `/media/registry/<slug>-<hash12>.(webm|mp4)` after bounded streaming read and
+ * container magic-byte verification (never runs `ffmpeg`). `public/registry/v1/*.json`
+ * keeps the author's original URL untouched.
+ */
+async function mirrorDisplayVideo(raw: unknown, slug: string): Promise<string | null> {
+  if (!isTrustedModVideoUrl(raw)) return null;
+  if (raw.startsWith(`${ORIGIN}/`)) return raw;
+  if (genTsArgIdx >= 0 && process.env.MIRROR_REGISTRY_MEDIA !== "1") return raw;
+  const cached = mirroredVideoCache.get(raw);
+  if (cached) return cached;
+
+  const ext = raw.endsWith(".mp4") ? "mp4" : "webm";
+  const hasher = new Bun.CryptoHasher("sha256");
+  hasher.update(raw);
+  const hash12 = hasher.digest("hex").slice(0, 12);
+  const safeSlug = slug.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "item";
+  const fileName = `${safeSlug}-${hash12}.${ext}`;
+  const fullOut = join(MEDIA_ROOT, "registry", fileName);
+  const publicUrl = `/media/registry/${fileName}`;
+
+  if (existsSync(fullOut)) {
+    const size = statSync(fullOut).size;
+    if (size > 0 && size <= MAX_MOD_VIDEO_BYTES && mirroredVideoBytes + size <= MAX_TOTAL_MIRRORED_VIDEO_BYTES) {
+      mirroredVideoBytes += size;
+      mirroredVideoCache.set(raw, publicUrl);
+      return publicUrl;
+    }
+  }
+
+  try {
+    const bytes = await withMirrorRetry(() => fetchBoundedVideoOnce(raw));
+    const sniffed = sniffModVideo(bytes);
+    if (sniffed !== ext) {
+      throw new Error(`expected ${ext} container header, got ${sniffed ?? "unknown"}`);
+    }
+    if (mirroredVideoBytes + bytes.byteLength > MAX_TOTAL_MIRRORED_VIDEO_BYTES) {
+      throw new Error(`total mirrored registry videos would exceed ${MAX_TOTAL_MIRRORED_VIDEO_BYTES} bytes`);
+    }
+    mkdirSync(join(MEDIA_ROOT, "registry"), { recursive: true });
+    writeFileSync(fullOut, bytes);
+    mirroredVideoBytes += bytes.byteLength;
+    mirroredVideoCount++;
+    mirroredVideoCache.set(raw, publicUrl);
+    return publicUrl;
+  } catch (err) {
+    rmSync(fullOut, { force: true });
+    const msg = `[gen_registry] failed to mirror video ${raw}: ${err instanceof Error ? err.message : String(err)}`;
+    if (REQUIRE_MEDIA_MIRROR) throw new Error(msg);
+    console.warn(msg);
+    return null;
+  }
+}
+
 // Slim site-bundle copies of registry entries (public/registry/v1/*.json stays untouched and complete).
 const siteMods = await Promise.all(
   mods.map(async (m) => {
@@ -7687,10 +7821,15 @@ const siteMods = await Promise.all(
         const shotBefore = s.before
           ? (await mirrorDisplayImage(s.before, `${slug}-shot-${i}-before`)) ?? s.before
           : undefined;
+        const shotVideo = s.video
+          ? (await mirrorDisplayVideo(s.video, `${slug}-shot-${i}`)) ?? undefined
+          : undefined;
+        const { video: _rawVideo, ...rest } = s;
         return {
-          ...s,
+          ...rest,
           art,
           ...(shotBefore ? { before: shotBefore } : {}),
+          ...(shotVideo ? { video: shotVideo } : {}),
         };
       })
     );
@@ -7802,5 +7941,5 @@ writeFileSync(join(genDir, "changelog.ts"), changelogTs, "utf8");
 
 const indexBytes = Buffer.byteLength(JSON.stringify(index), "utf8");
 console.log(
-  `[gen_registry] source=${useExternal ? REGISTRY_DIR : "catalogSeed.ts"} mods=${mods.length} packs=${packs.length} shaders=${shaders.length} mirrored=${mirroredCount} index=${indexBytes}B total=${totalBytes}B`
+  `[gen_registry] source=${useExternal ? REGISTRY_DIR : "catalogSeed.ts"} mods=${mods.length} packs=${packs.length} shaders=${shaders.length} mirrored=${mirroredCount} mirrored_videos=${mirroredVideoCount} mirrored_video_bytes=${mirroredVideoBytes} index=${indexBytes}B total=${totalBytes}B`
 );

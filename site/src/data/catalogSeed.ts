@@ -161,6 +161,7 @@ export interface CatalogMedia {
 
 export interface RegistryModShot {
   art: string;
+  video?: string;
   id?: string;
   title?: string;
   same_spot?: boolean;
@@ -210,6 +211,86 @@ export function isTrustedModArtUrl(raw: unknown): raw is string {
   return false;
 }
 
+export const MAX_MOD_VIDEO_SHOTS = 4;
+export const MAX_MOD_VIDEO_BYTES = 8 * 1024 * 1024;
+export type ModVideoFormat = "webm" | "mp4";
+const ALLOWED_MP4_BRANDS = new Set(["isom", "mp41", "mp42", "avc1", "M4V "]);
+const MUTABLE_GIT_REFS = new Set(["main", "master", "head"]);
+const LOCAL_VIDEO_PATH_RE = /^\/media\/(?:registry\/)?[a-z0-9][a-z0-9_-]{0,79}\.(?:webm|mp4)$/;
+
+/**
+ * Matches MarrowMC/registry's trusted showcase video allowlist:
+ * `https://marrowmc.com/media/<id>.(webm|mp4)` and pinned tag/commit `.webm`/`.mp4`
+ * files on `raw.githubusercontent.com`.
+ */
+export function isTrustedModVideoUrl(raw: unknown): raw is string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_MOD_ART_URL_LEN) return false;
+  if (raw.includes("..")) return false;
+  if (raw.startsWith(TRUSTED_MARROW_MEDIA_PREFIX)) {
+    const ext = raw.endsWith(".webm") ? ".webm" : raw.endsWith(".mp4") ? ".mp4" : null;
+    if (!ext) return false;
+    return TRUSTED_MARROW_MEDIA_NAME_RE.test(raw.slice(TRUSTED_MARROW_MEDIA_PREFIX.length, -ext.length));
+  }
+  if (raw.startsWith(TRUSTED_RAW_GITHUB_PREFIX)) {
+    const rest = raw.slice(TRUSTED_RAW_GITHUB_PREFIX.length);
+    if (!rest || !TRUSTED_RAW_GITHUB_PATH_RE.test(rest)) return false;
+    if (/%2e/i.test(rest) || rest.includes("//")) return false;
+    if (!rest.endsWith(".webm") && !rest.endsWith(".mp4")) return false;
+    const segs = rest.split("/");
+    if (segs.length < 4 || segs.some((p) => p.length === 0 || p === "." || p === "..")) return false;
+    const ref = segs[2].toLowerCase();
+    if (MUTABLE_GIT_REFS.has(ref)) return false;
+    if (ref === "refs" && (segs.length < 6 || segs[3].toLowerCase() !== "tags")) return false;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Verifies WebM (EBML header + `webm` DocType) or MP4 (`ftyp` box with an allowed
+ * major brand) container magic bytes without invoking external decoders.
+ */
+export function sniffModVideo(bytes: Uint8Array): ModVideoFormat | null {
+  if (bytes.byteLength < 12) return null;
+  if (bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) {
+    const limit = Math.min(bytes.byteLength, 128);
+    for (let i = 4; i + 7 <= limit; i++) {
+      if (
+        bytes[i] === 0x42 &&
+        bytes[i + 1] === 0x82 &&
+        bytes[i + 2] === 0x84 &&
+        bytes[i + 3] === 0x77 &&
+        bytes[i + 4] === 0x65 &&
+        bytes[i + 5] === 0x62 &&
+        bytes[i + 6] === 0x6d
+      ) {
+        return "webm";
+      }
+    }
+    return null;
+  }
+  if (bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    const boxSize = ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0;
+    if (boxSize < 12 || boxSize > bytes.byteLength) return null;
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    return ALLOWED_MP4_BRANDS.has(brand) ? "mp4" : null;
+  }
+  return null;
+}
+
+/**
+ * Only same-origin mirrored or first-party `/media/` videos are emitted to the browser,
+ * avoiding third-party requests and `raw.githubusercontent.com`'s `application/octet-stream`.
+ */
+function toSafeDisplayVideo(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  if (LOCAL_VIDEO_PATH_RE.test(raw)) return raw;
+  if (raw.startsWith(TRUSTED_MARROW_MEDIA_PREFIX) && isTrustedModVideoUrl(raw)) {
+    return raw.slice("https://marrowmc.com".length);
+  }
+  return null;
+}
+
 function cleanPlainText(raw: unknown, maxLen: number): string | undefined {
   if (typeof raw !== "string") return undefined;
   const trimmed = raw.trim();
@@ -222,6 +303,7 @@ export function normalizeRegistryModShots(raw: unknown): RegistryModShot[] {
   if (!Array.isArray(raw)) return [];
   const out: RegistryModShot[] = [];
   const seenIds = new Set<string>();
+  let videoCount = 0;
   for (const item of raw) {
     if (out.length >= MAX_MOD_SHOTS) break;
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
@@ -236,6 +318,10 @@ export function normalizeRegistryModShots(raw: unknown): RegistryModShot[] {
     if (title) shot.title = title;
     if (s.same_spot === true) shot.same_spot = true;
     if (isTrustedModArtUrl(s.before)) shot.before = s.before;
+    if (s.before === undefined && s.same_spot !== true && videoCount < MAX_MOD_VIDEO_SHOTS && isTrustedModVideoUrl(s.video)) {
+      shot.video = s.video;
+      videoCount++;
+    }
     const beforeLabel = cleanPlainText(s.before_label, MAX_SHOT_LABEL_LEN);
     if (beforeLabel) shot.before_label = beforeLabel;
     const afterLabel = cleanPlainText(s.after_label, MAX_SHOT_LABEL_LEN);
@@ -313,6 +399,7 @@ export function resolveCatalogModMedia(
   const topBefore = toSafeDisplayArt(rawBefore);
   const gallery: CatalogMedia[] = [];
   const seenIds = new Set<string>();
+  let videoCount = 0;
   if (Array.isArray(rawShots)) {
     for (const item of rawShots) {
       if (gallery.length >= MAX_MOD_SHOTS) break;
@@ -328,6 +415,13 @@ export function resolveCatalogModMedia(
       const beforeSrc = perShotBefore ?? (s.same_spot === true ? topBefore ?? undefined : undefined);
       const beforeLabel = cleanPlainText(s.before_label, MAX_SHOT_LABEL_LEN);
       const afterLabel = cleanPlainText(s.after_label, MAX_SHOT_LABEL_LEN);
+      const video =
+        !beforeSrc && s.same_spot !== true && videoCount < MAX_MOD_VIDEO_SHOTS
+          ? toSafeDisplayVideo(s.video)
+          : null;
+      if (video) videoCount++;
+      const videoWebm = video && video.endsWith(".webm") ? video : undefined;
+      const videoMp4 = video && video.endsWith(".mp4") ? video : undefined;
       gallery.push({
         ...(id ? { id } : {}),
         src,
@@ -336,6 +430,8 @@ export function resolveCatalogModMedia(
         ...(beforeSrc ? { beforeSrc } : {}),
         ...(beforeLabel ? { beforeLabel } : {}),
         ...(afterLabel ? { afterLabel } : {}),
+        ...(videoWebm ? { videoWebm } : {}),
+        ...(videoMp4 ? { videoMp4 } : {}),
       });
     }
   }
