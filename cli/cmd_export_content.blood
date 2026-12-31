@@ -1049,6 +1049,18 @@ priv fn check_packed_recipe_graph_file(full_path: str, label: str) -> Result<(),
     }
 }
 
+/// `true` for the 128-byte-header, BLAKE3-signed `MRC2` layout that `craft.MrcpBuilder.finish`
+/// writes. It shares magic and version with the compact `datapack` layout but not its header, and
+/// `fuse_merge_mrcp2` cannot merge it, so `marrow pack` keeps it on the "not packed" warning path.
+priv fn is_signed_recipe_graph(raw: [u8]) -> bool {
+    raw.len() >= 128u64
+        && (raw.len() & 63u64) == 0u64
+        && std.bytes.load_u32_le(raw, 0u64) == datapack.MRCP2_MAGIC
+        && std.bytes.load_u32_le(raw, 4u64) == datapack.MRCP2_VERSION
+        && std.bytes.load_u32_le(raw, 12u64) == 1u32
+        && std.bytes.load_u64_le(raw, 16u64) == raw.len()
+}
+
 /// Extracts a valid `MRC2` `SECT_RECIPE_GRAPH` from a builder's `.clot` into `assets` at
 /// `assets/<ns>/data/marrow_recipe_graph.bin`. Returns `.Ok(true)` when the section was handled
 /// (shipped, or valid with 0 recipes), `.Ok(false)` when absent or opaque non-`MRC2`, and `.Err`
@@ -1064,6 +1076,9 @@ priv fn collect_generated_recipe_graph(
         return .Ok(false)
     }
     if s11.len() < 4u64 || std.bytes.load_u32_le(s11, 0u64) != datapack.MRCP2_MAGIC {
+        return .Ok(false)
+    }
+    if is_signed_recipe_graph(s11) {
         return .Ok(false)
     }
     let _ = match validate_packed_recipe_graph(s11, "${label}: SECT_RECIPE_GRAPH") {

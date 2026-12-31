@@ -1546,3 +1546,29 @@ test "cli_packed_recipe_graph_validator_rejects_bad_flags_and_amplification" {
         .Ok { .. } => assert false,
     }
 }
+
+test "cli_pack_keeps_signed_mrcp_builder_graph_on_the_warning_path" {
+    // `craft.MrcpBuilder.finish` layout: 128-byte header, flag 1 (BLAKE3) at 12, total length at 16.
+    let signed: std.bytes.Bytes = std.bytes.Bytes.with_capacity(192u64)
+    let i: u64 = 0u64
+    while i < 192u64 {
+        signed.push_byte(0u8)
+        i += 1u64
+    }
+    signed.put_u32_le(0u64, datapack.MRCP2_MAGIC)
+    signed.put_u32_le(4u64, datapack.MRCP2_VERSION)
+    signed.put_u32_le(8u64, 1u32)
+    signed.put_u32_le(12u64, 1u32)
+    signed.put_u64_le(16u64, 192u64)
+    let scb: pack.ClotBuilder = pack.ClotBuilder.new()
+    scb.set_section_bytes(pack.SECT_RECIPE_GRAPH, 1u32, signed.view_of())
+    let out: Vec<GeneratedAsset> = Vec.new<GeneratedAsset>()
+    assert collect_generated_recipe_graph(scb.finish().view_of(), "demo", "demo", mut out) == .Ok(false)
+    assert out.is_empty()
+
+    // A signed header whose length does not match is still corrupt.
+    signed.put_u64_le(16u64, 128u64)
+    let bcb: pack.ClotBuilder = pack.ClotBuilder.new()
+    bcb.set_section_bytes(pack.SECT_RECIPE_GRAPH, 1u32, signed.view_of())
+    assert collect_generated_recipe_graph(bcb.finish().view_of(), "demo", "demo", mut out) is .Err { .. }
+}
