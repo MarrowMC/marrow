@@ -11912,3 +11912,227 @@ pub fn sim_retarget_breaking_overlay_locked(
     }
     true
 }
+
+// ---------------------------------------------------------------------------
+// .ServerLevelPreTick extended hook (EXT_HOOK_ID = 48, MLT1, 160 B, #4119)
+// ---------------------------------------------------------------------------
+
+/// Fixed little-endian byte size of an `MLT1` `.ServerLevelPreTick` mailbox payload (`160` bytes).
+pub const SERVER_LEVEL_PRE_TICK_BYTES: u64 = wire.SERVER_LEVEL_PRE_TICK_BYTES
+/// Maximum inline UTF-8 byte length of `ServerLevelPreTickEvent.dim_type_bytes` (`128` bytes).
+pub const SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES: u64 = wire.SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES
+/// `MLT1` flag bit: the level's `DimensionType` holder is bound to a registered `ResourceKey`.
+pub const SERVER_LEVEL_TICK_FLAG_TYPE_BOUND: u16 = 1u16
+/// `MLT1` flag bit: `level.tickRateManager().runsNormally()` is `true` (not frozen by `/tick freeze`).
+pub const SERVER_LEVEL_TICK_FLAG_RUNS_NORMALLY: u16 = 2u16
+/// `MLT1` flag bit: the registered dimension type ID exceeded `128` UTF-8 bytes (`dim_type_hash` is still the full ID hash).
+pub const SERVER_LEVEL_TICK_FLAG_TYPE_TRUNCATED: u16 = 4u16
+/// Bitmask of all valid `MLT1` flag bits.
+pub const SERVER_LEVEL_TICK_FLAGS_MASK: u16 = SERVER_LEVEL_TICK_FLAG_TYPE_BOUND | SERVER_LEVEL_TICK_FLAG_RUNS_NORMALLY | SERVER_LEVEL_TICK_FLAG_TYPE_TRUNCATED
+
+/// Server-only, non-cancellable event passed to `on_server_level_pre_tick(ev: marrow.ServerLevelPreTickEvent)`
+/// at the head of each `ServerLevel.tick` on the owning server thread, before `tickTime()` and
+/// `tickBlockEntities()`.
+///
+/// Unbound or inline/direct `DimensionType` holders set `dim_type_bound = false`,
+/// `dim_type_hash = 0`, and `dim_type_len = 0`. Use `server_level_pre_tick_dim_type(ev)` to read
+/// `Option<str>` or `server_level_pre_tick_is_type(ev, "minecraft:overworld")` for a zero-alloc check.
+@derive(Copy)
+pub struct ServerLevelPreTickEvent {
+    /// Dimension handle (`0` Overworld, `-1` Nether, `1` End, or custom dimension ID).
+    pub dim: i32
+    /// Pre-tick `ServerLevel.getGameTime()` (observed before `tickTime()` increments it).
+    pub game_time: i64
+    /// `true` when the level's `DimensionType` holder is bound to a registered `ResourceKey`.
+    pub dim_type_bound: bool
+    /// `true` when `level.tickRateManager().runsNormally()` is `true` (`false` during `/tick freeze`).
+    pub runs_normally: bool
+    /// `true` when the registered `ns:path` exceeded `128` UTF-8 bytes (`dim_type_hash` still covers the full ID).
+    pub dim_type_truncated: bool
+    /// Canonical `xxh64("ns:path", 0)` of the full registered dimension type ID, or `0` when unbound.
+    pub dim_type_hash: u64
+    /// Valid UTF-8 byte length inside `dim_type_bytes` (`0..=128`; `0` when unbound).
+    pub dim_type_len: u16
+    /// Inline UTF-8 registered dimension type ID (`ns:path`), zero-padded to `128` bytes.
+    pub dim_type_bytes: [u8; 128]
+}
+
+/// Computes the canonical `xxh64("ns:path", 0)` hash matching `ServerLevelPreTickEvent.dim_type_hash`.
+@budget(max_heap_allocs: 0)
+pub fn dimension_type_hash(dim_type_id: str) -> u64 {
+    std.hash.xxh64(dim_type_id, 0u64)
+}
+
+/// Returns `true` when `ev` has a bound dimension type matching `dim_type_id` (zero-alloc).
+@budget(max_heap_allocs: 0)
+pub fn server_level_pre_tick_is_type(ev: ServerLevelPreTickEvent, dim_type_id: str) -> bool {
+    if !ev.dim_type_bound { return false }
+    if ev.dim_type_hash != std.hash.xxh64(dim_type_id, 0u64) { return false }
+    if ev.dim_type_truncated { return true }
+    let want: [u8] = dim_type_id
+    let n: u64 = ev.dim_type_len.to_u64()
+    if n != want.len() || n > SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES { return false }
+    let i: u64 = 0u64
+    while i < n {
+        if ev.dim_type_bytes[i] != want[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns the inline registered dimension type ID (`ns:path`), or `.None` when unbound or invalid UTF-8.
+pub fn server_level_pre_tick_dim_type(ev: ServerLevelPreTickEvent) -> Option<str> {
+    if !ev.dim_type_bound { return .None }
+    let n: u64 = ev.dim_type_len.to_u64()
+    if n == 0u64 || n > SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES { return .None }
+    let sl: [u8] = ev.dim_type_bytes[0u64..n]
+    try { .Some(std.text.from_utf8_slice(sl)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Constructs a `ServerLevelPreTickEvent` from an optional registered dimension type ID (`.None` = unbound).
+@budget(max_heap_allocs: 0)
+pub fn server_level_pre_tick_event(
+    dim: i32,
+    game_time: i64,
+    dim_type_id: Option<str>,
+    runs_normally: bool,
+) -> ServerLevelPreTickEvent {
+    let bytes: [u8; 128] = [0u8; 128]
+    if dim_type_id is .Some(id) {
+        let raw: [u8] = id
+        if raw.len() > 0u64 {
+            let n: u64 = if raw.len() > SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES {
+                SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES
+            } else {
+                raw.len()
+            }
+            while n > 0u64 && n < raw.len() && (raw[n] & 0xC0u8) == 0x80u8 {
+                n -= 1u64
+            }
+            let i: u64 = 0u64
+            while i < n {
+                bytes[i] = raw[i]
+                i += 1u64
+            }
+            return ServerLevelPreTickEvent {
+                dim,
+                game_time,
+                dim_type_bound: true,
+                runs_normally,
+                dim_type_truncated: raw.len() > n,
+                dim_type_hash: std.hash.xxh64(id, 0u64),
+                dim_type_len: n.to_u16(),
+                dim_type_bytes: bytes,
+            }
+        }
+    }
+    ServerLevelPreTickEvent {
+        dim,
+        game_time,
+        dim_type_bound: false,
+        runs_normally,
+        dim_type_truncated: false,
+        dim_type_hash: 0u64,
+        dim_type_len: 0u16,
+        dim_type_bytes: bytes,
+    }
+}
+
+/// Encodes `ev` as a 160-byte little-endian `MLT1` `.ServerLevelPreTick` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_server_level_pre_tick_event(mut out: [u8], ev: ServerLevelPreTickEvent) -> bool {
+    if out.len() < SERVER_LEVEL_PRE_TICK_BYTES { return false }
+    let n: u64 = ev.dim_type_len.to_u64()
+    if n > SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES { return false }
+    if !ev.dim_type_bound && (n != 0u64 || ev.dim_type_hash != 0u64 || ev.dim_type_truncated) { return false }
+    if ev.dim_type_bound && (n == 0u64 || !std.bytes.is_valid_utf8(ev.dim_type_bytes[0u64..n])) { return false }
+    let z: u64 = 0u64
+    while z < SERVER_LEVEL_PRE_TICK_BYTES {
+        out[z] = 0u8
+        z += 1u64
+    }
+    let flags: u16 = (if ev.dim_type_bound { SERVER_LEVEL_TICK_FLAG_TYPE_BOUND } else { 0u16 })
+        | (if ev.runs_normally { SERVER_LEVEL_TICK_FLAG_RUNS_NORMALLY } else { 0u16 })
+        | (if ev.dim_type_truncated { SERVER_LEVEL_TICK_FLAG_TYPE_TRUNCATED } else { 0u16 })
+    wire.put_u32_le(mut out, 0u64, wire.SERVER_LEVEL_PRE_TICK_MAGIC)
+    wire.put_u16_le(mut out, 4u64, wire.SERVER_LEVEL_PRE_TICK_VERSION)
+    wire.put_u16_le(mut out, 6u64, flags)
+    wire.put_i32_le(mut out, 8u64, ev.dim)
+    wire.put_u16_le(mut out, 12u64, ev.dim_type_len)
+    wire.put_u16_le(mut out, 14u64, 0u16)
+    wire.put_i64_le(mut out, 16u64, ev.game_time)
+    wire.put_u64_le(mut out, 24u64, ev.dim_type_hash)
+    let i: u64 = 0u64
+    while i < n {
+        out[32u64 + i] = ev.dim_type_bytes[i]
+        i += 1u64
+    }
+    true
+}
+
+/// Decodes and validates a 160-byte little-endian `MLT1` `.ServerLevelPreTick` mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn decode_server_level_pre_tick_event(src: [u8]) -> Option<ServerLevelPreTickEvent> {
+    if src.len() < SERVER_LEVEL_PRE_TICK_BYTES { return .None }
+    if wire.get_u32_le(src, 0u64) != wire.SERVER_LEVEL_PRE_TICK_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.SERVER_LEVEL_PRE_TICK_VERSION
+        || wire.get_u16_le(src, 14u64) != 0u16
+    {
+        return .None
+    }
+    let flags: u16 = wire.get_u16_le(src, 6u64)
+    if (flags & (~SERVER_LEVEL_TICK_FLAGS_MASK)) != 0u16 { return .None }
+    let bound: bool = (flags & SERVER_LEVEL_TICK_FLAG_TYPE_BOUND) != 0u16
+    let runs_normally: bool = (flags & SERVER_LEVEL_TICK_FLAG_RUNS_NORMALLY) != 0u16
+    let truncated: bool = (flags & SERVER_LEVEL_TICK_FLAG_TYPE_TRUNCATED) != 0u16
+    let tlen: u16 = wire.get_u16_le(src, 12u64)
+    let n: u64 = tlen.to_u64()
+    if n > SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES { return .None }
+    let type_hash: u64 = wire.get_u64_le(src, 24u64)
+    if !bound && (n != 0u64 || type_hash != 0u64 || truncated) { return .None }
+    if bound && n == 0u64 { return .None }
+    let p: u64 = 32u64 + n
+    while p < SERVER_LEVEL_PRE_TICK_BYTES {
+        if src[p] != 0u8 { return .None }
+        p += 1u64
+    }
+    if n > 0u64 && !std.bytes.is_valid_utf8(src[32u64..(32u64 + n)]) { return .None }
+    let bytes: [u8; 128] = [0u8; 128]
+    let i: u64 = 0u64
+    while i < n {
+        bytes[i] = src[32u64 + i]
+        i += 1u64
+    }
+    .Some(ServerLevelPreTickEvent {
+        dim: wire.get_i32_le(src, 8u64),
+        game_time: wire.get_i64_le(src, 16u64),
+        dim_type_bound: bound,
+        runs_normally,
+        dim_type_truncated: truncated,
+        dim_type_hash: type_hash,
+        dim_type_len: tlen,
+        dim_type_bytes: bytes,
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_server_level_pre_tick` runs.
+@budget(max_heap_allocs: 0)
+pub fn server_level_pre_tick_event_context(ev: ServerLevelPreTickEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_SERVER_LEVEL_PRE_TICK
+    ctx.dim = ev.dim
+    ctx
+}
+
+/// Installs a simulated `.ServerLevelPreTick` `EventContext` on `SimHost` and clears `event_cancelled`.
+/// While active, `Core.cancel_event()` is a no-op.
+pub fn sim_raise_server_level_pre_tick(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: ServerLevelPreTickEvent,
+) {
+    let next_ev: EventContext = server_level_pre_tick_event_context(ev)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.current_event = next_ev
+        st.event_cancelled = false
+    })
+}

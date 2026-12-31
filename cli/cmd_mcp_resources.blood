@@ -1107,7 +1107,7 @@ test "cli_issue_2374_mcp_sdk_resources_offline_and_validation" {
         let .Some(tl_bad) = mcp_dispatch_line_with_cache("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"resources/templates/list\",\"params\":{\"cursor\":\"p:1\"}}", empty_gd, mut cache) else { assert false; return }
         assert tl_bad.contains("-32602")
 
-        // Paginate through all resources (4 static + 104 hooks + 1 service + 1 method = 110 entries).
+        // Paginate through all resources (4 static + 105 hooks + 1 service + 1 method = 111 entries).
         let seen: Map<str, bool> = Map.new<str, bool>()
         let cursor: str = ""
         let pages: u64 = 0u64
@@ -1141,10 +1141,10 @@ test "cli_issue_2374_mcp_sdk_resources_offline_and_validation" {
                 break
             }
         }
-        assert seen.len() == 110u64 && pages == 4u64
+        assert seen.len() == 111u64 && pages == 4u64
 
         // Invalid cursors -> -32602.
-        for bc in ["", "0", "p:", "p:01", "p:abc", "p:110", "p:99999"] {
+        for bc in ["", "0", "p:", "p:01", "p:abc", "p:111", "p:99999"] {
             let .Some(br) = mcp_dispatch_line_with_cache("{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"resources/list\",\"params\":{\"cursor\":\"${bc}\"}}", empty_gd, mut cache) else { assert false; return }
             assert br.contains("-32602")
         }

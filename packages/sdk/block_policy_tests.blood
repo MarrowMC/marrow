@@ -4658,3 +4658,63 @@ test "issue_4100_block_quads_codec_and_simhost" {
         assert rem == 0u64
     }
 }
+
+test "issue_4119_server_level_pre_tick_codec_and_sim" {
+    assert HOOK_ID_SERVER_LEVEL_PRE_TICK == 1048u16
+    assert SERVER_LEVEL_PRE_TICK_BYTES == 160u64
+    assert SERVER_LEVEL_PRE_TICK_BYTES <= wire.HF_COMBAT_LOOT_MAILBOX_BYTES
+
+    // Two distinct dims sharing minecraft:overworld, one nether (frozen), one unbound.
+    let ev_ow0: ServerLevelPreTickEvent = server_level_pre_tick_event(0i32, 200i64, .Some("minecraft:overworld"), true)
+    let ev_ow1: ServerLevelPreTickEvent = server_level_pre_tick_event(42i32, 200i64, .Some("minecraft:overworld"), true)
+    let ev_ne: ServerLevelPreTickEvent = server_level_pre_tick_event(-1i32, 50i64, .Some("minecraft:the_nether"), false)
+    let ev_ub: ServerLevelPreTickEvent = server_level_pre_tick_event(77i32, 12i64, .None, true)
+
+    let buf: [u8; 160] = [0u8; 160]
+    assert encode_server_level_pre_tick_event(mut buf, ev_ow0)
+    let .Some(d0) = decode_server_level_pre_tick_event(buf) else { assert false; return }
+    assert d0.dim == 0i32 && d0.game_time == 200i64 && d0.dim_type_bound && d0.runs_normally && !d0.dim_type_truncated
+    assert server_level_pre_tick_dim_type(d0) == .Some("minecraft:overworld")
+    assert server_level_pre_tick_is_type(d0, "minecraft:overworld")
+    assert !server_level_pre_tick_is_type(d0, "minecraft:the_nether")
+    assert d0.dim_type_hash == dimension_type_hash("minecraft:overworld")
+
+    assert encode_server_level_pre_tick_event(mut buf, ev_ow1)
+    let .Some(d1) = decode_server_level_pre_tick_event(buf) else { assert false; return }
+    assert d1.dim == 42i32 && d1.dim_type_hash == d0.dim_type_hash && server_level_pre_tick_is_type(d1, "minecraft:overworld")
+
+    assert encode_server_level_pre_tick_event(mut buf, ev_ne)
+    let .Some(dn) = decode_server_level_pre_tick_event(buf) else { assert false; return }
+    assert dn.dim == -1i32 && !dn.runs_normally && server_level_pre_tick_is_type(dn, "minecraft:the_nether")
+
+    assert encode_server_level_pre_tick_event(mut buf, ev_ub)
+    let .Some(du) = decode_server_level_pre_tick_event(buf) else { assert false; return }
+    assert du.dim == 77i32 && !du.dim_type_bound && du.dim_type_hash == 0u64 && du.dim_type_len == 0u16
+    assert server_level_pre_tick_dim_type(du) is .None
+    assert !server_level_pre_tick_is_type(du, "minecraft:overworld")
+
+    // Fail-closed validation: short buffer, bad flag bit, non-zero reserved, non-zero trailing pad.
+    assert decode_server_level_pre_tick_event(buf[0u64..159u64]) is .None
+    let bad: [u8; 160] = buf
+    bad[6u64] = 0x08u8
+    assert decode_server_level_pre_tick_event(bad) is .None
+    let bad_rsv: [u8; 160] = buf
+    bad_rsv[14u64] = 1u8
+    assert decode_server_level_pre_tick_event(bad_rsv) is .None
+    let bad_pad: [u8; 160] = buf
+    bad_pad[159u64] = 1u8
+    assert decode_server_level_pre_tick_event(bad_pad) is .None
+
+    // SimHost dispatch: EventContext carries hook_id + dim, and Core.cancel_event() is a no-op.
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_raise_server_level_pre_tick(s, ev_ow1)
+    provide { SimHost(s) } {
+        let ctx: EventContext = Core.event_context()
+        assert ctx.hook_id == HOOK_ID_SERVER_LEVEL_PRE_TICK
+        assert ctx.dim == 42i32
+        Core.cancel_event()
+    }
+    let cancelled: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool { st.event_cancelled })
+    assert !cancelled
+    sim_close(move s)
+}

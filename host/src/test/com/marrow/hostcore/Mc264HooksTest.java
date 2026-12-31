@@ -13108,6 +13108,23 @@ public final class Mc264HooksTest {
             check(slTickInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onSleepMoveToTimeMarker")
                     && !slTickInv.contains("net/minecraft/world/clock/ServerClockManager.moveToTimeMarker"),
                 "i1852: patched 26.4.1 ServerLevel.tick redirects moveToTimeMarker: " + slTickInv);
+            List<String> slTickOrder = new java.util.ArrayList<>();
+            for (java.lang.classfile.MethodModel mm : java.lang.classfile.ClassFile.of().parse(patched).methods()) {
+                if ("tick".equals(mm.methodName().stringValue())
+                    && "(Ljava/util/function/BooleanSupplier;)V".equals(mm.methodType().stringValue())
+                    && mm.code().isPresent()) {
+                    for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                        if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                            slTickOrder.add(inv.owner().asInternalName() + "." + inv.name().stringValue());
+                        }
+                    }
+                }
+            }
+            int preTickIdx = slTickOrder.indexOf(Mc264Hooks.SERVER_POLICY + ".onServerLevelPreTick");
+            int tickTimeIdx = slTickOrder.indexOf(Mc264Hooks.CLS_SERVER_LEVEL + ".tickTime");
+            int tickBeIdx = slTickOrder.indexOf(Mc264Hooks.CLS_SERVER_LEVEL + ".tickBlockEntities");
+            check(preTickIdx == 0 && tickTimeIdx > preTickIdx && tickBeIdx > preTickIdx,
+                "i4119: ServerLevel.tick calls onServerLevelPreTick at head before tickTime and tickBlockEntities");
             Set<String> wakeAllInv = methodInvokes(patched, "wakeUpAllPlayers", "()V");
             check(wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onBeginWakeUpAllPlayers")
                     && wakeAllInv.contains(Mc264Hooks.BLOCK_LIFECYCLE + ".onEndWakeUpAllPlayers"),

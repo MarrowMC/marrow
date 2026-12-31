@@ -142,6 +142,7 @@ public final class HostCoreRuntimeTest {
             testIssue1488ScreenshotSavedDispatch(tmp);
             testIssue1679ChatLineAddedDispatch(tmp);
             testClientProtocol(tmp);
+            testIssue4119ServerLevelPreTick(tmp);
             testIssue1788AdvancementDispatch(tmp);
             testIssue1852PlayerWakeDispatch(tmp);
             testIssue1873PrecipitationPlaceDispatch(tmp);
@@ -24236,6 +24237,81 @@ public final class HostCoreRuntimeTest {
             }
         } finally {
             rt.shutdown();
+        }
+    }
+
+
+    private static void testIssue4119ServerLevelPreTick(Path tmp) throws Exception {
+        checkEq(48, HostCoreRuntime.EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK, "i4119: ext hook id 48");
+        checkEq(0x3154_4C4D, HostCoreRuntime.SERVER_LEVEL_PRE_TICK_MAGIC, "i4119: MLT1 magic");
+        checkEq(160, HostCoreRuntime.SERVER_LEVEL_PRE_TICK_BYTES, "i4119: MLT1 bytes");
+        for (boolean dedi : new boolean[] { false, true }) {
+            MockBackend be = new MockBackend();
+            HostCoreRuntime rt = new HostCoreRuntime(be,
+                Files.createDirectories(tmp.resolve(dedi ? "slpt-dedi" : "slpt-int")),
+                HostAbi.MC_26_4_1, true, false, dedi);
+            try {
+                check(rt.init(0L), "i4119: init dedi=" + dedi);
+                OffHeapRegion frame = rt.hostFrame();
+                long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+                int before = be.dispatchedHooks.size();
+                // Unsubscribed: skipped with zero dispatches.
+                checkEq(0, rt.dispatchServerLevelPreTick(0, 100L, "minecraft:overworld", true), "i4119: unsub rc");
+                checkEq(before, be.dispatchedHooks.size(), "i4119: unsub skipped");
+
+                be.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+                frame.putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, be.hooksMask);
+                rt.extHooksMaskRegion().storeLongRelease(0L, 1L << 47);
+                rt.syncHooksMask();
+                for (int i = 0; i < 20; i++) frame.putLong(base + 8L * i, 0x5500_0000_0000_0000L | i);
+
+                java.util.List<String> seen = new java.util.ArrayList<>();
+                be.nextDispatchRc = HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT;
+                be.onDispatch = () -> {
+                    checkEq(HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | 48L,
+                        be.dispatchedHooks.getLast().longValue(), "i4119: tag");
+                    checkEq(0x3154_4C4D, frame.getInt(base), "i4119: magic");
+                    checkEq(1, frame.getShort(base + 4L), "i4119: ver");
+                    int fl = frame.getShort(base + 6L) & 0xFFFF;
+                    int dim = frame.getInt(base + 8L);
+                    int tlen = frame.getShort(base + 12L) & 0xFFFF;
+                    checkEq(0, frame.getShort(base + 14L), "i4119: rsv");
+                    long gt = frame.getLong(base + 16L);
+                    long th = frame.getLong(base + 24L);
+                    byte[] tb = new byte[tlen];
+                    for (int i = 0; i < tlen; i++) tb[i] = frame.getByte(base + 32L + i);
+                    for (int i = tlen; i < 128; i++) checkEq(0, frame.getByte(base + 32L + i), "i4119: zero pad");
+                    seen.add(dim + "|" + gt + "|" + fl + "|" + th + "|" + new String(tb, StandardCharsets.UTF_8));
+                    // Re-entrant nested dispatch must be skipped.
+                    rt.dispatchServerLevelPreTick(99, 999L, "minecraft:overworld", true);
+                };
+
+                long owHash = Xxh64.hash("minecraft:overworld");
+                long neHash = Xxh64.hash("minecraft:the_nether");
+                // Two levels sharing overworld type, one nether, one unbound, one frozen, one >128 B type ID.
+                int rc0 = rt.dispatchServerLevelPreTick(0, 100L, "minecraft:overworld", true);
+                checkEq(0, rc0 & (HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT), "i4119: cancel stripped");
+                rt.dispatchServerLevelPreTick(42, 100L, "minecraft:overworld", true);
+                rt.dispatchServerLevelPreTick(-1, 50L, "minecraft:the_nether", false);
+                rt.dispatchServerLevelPreTick(77, 12L, null, true);
+                String longType = "custom:" + "a".repeat(140);
+                rt.dispatchServerLevelPreTick(88, 13L, longType, true);
+                be.onDispatch = null;
+                be.nextDispatchRc = 0;
+
+                checkEq(5, seen.size(), "i4119: 5 dispatches (nested skipped)");
+                check(seen.get(0).equals("0|100|3|" + owHash + "|minecraft:overworld"), "i4119: ow 0 " + seen.get(0));
+                check(seen.get(1).equals("42|100|3|" + owHash + "|minecraft:overworld"), "i4119: ow 42 " + seen.get(1));
+                check(seen.get(2).equals("-1|50|1|" + neHash + "|minecraft:the_nether"), "i4119: nether frozen " + seen.get(2));
+                check(seen.get(3).equals("77|12|2|0|"), "i4119: unbound " + seen.get(3));
+                check(seen.get(4).equals("88|13|7|" + Xxh64.hash(longType) + "|" + longType.substring(0, 128)),
+                    "i4119: truncated keeps full hash");
+                for (int i = 0; i < 20; i++) {
+                    checkEq(0x5500_0000_0000_0000L | i, frame.getLong(base + 8L * i), "i4119: mailbox restored " + i);
+                }
+            } finally {
+                rt.shutdown();
+            }
         }
     }
 

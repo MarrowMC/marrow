@@ -9288,6 +9288,12 @@ priv fn rt_dispatch_ext_hook_with_core(
             .Some(ev) => .Some(marrow.chat_line_added_event_context(ev)),
             .None => .None,
         }
+    } else if ext_id == wire.EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK {
+        let lmbox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.SERVER_LEVEL_PRE_TICK_BYTES)]
+        match marrow.decode_server_level_pre_tick_event(lmbox) {
+            .Some(ev) => .Some(marrow.server_level_pre_tick_event_context(ev)),
+            .None => .None,
+        }
     } else if ext_id == wire.EXT_HOOK_ID_SCREENSHOT_SAVED {
         let smbox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.SCREENSHOT_SAVED_BYTES)]
         match marrow.decode_screenshot_saved_event(smbox) {
@@ -9325,6 +9331,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_PLAYER_WAKE
         || ext_id == wire.EXT_HOOK_ID_CONTAINER_OPEN
         || ext_id == wire.EXT_HOOK_ID_COMMAND_SUGGEST
+        || ext_id == wire.EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK
     sync_bridge_from_core(mut core, is_srv, false, frame_addr)
     rt_set_bridge_current_event(ev_ctx)
     if is_bic {

@@ -1219,6 +1219,13 @@ public final class Mc264PillarOPr1Test {
             check(dsaOut[0] == 1 && Float.intBitsToFloat(HostCallCodec.getLe32(dsaOut, 4)) == 0.0f, "i4057: 360 -> 0");
             Mc264ServerPolicy.encodeSunAngleResp(dsaOut, true, Float.NaN);
             checkEq(0, dsaOut[0], "i4057: NaN -> None");
+            // #4119: Mc264ServerPolicy.onServerLevelPreTick null guard & resolveDimensionTypeId.
+            Mc264ServerPolicy.onServerLevelPreTick(null);
+            check(Mc264ServerPolicy.resolveDimensionTypeId(null) == null, "i4119: null holder -> null");
+            if (hasBootstrapRuntimeDeps()) {
+                check(Mc264ServerPolicy.resolveDimensionTypeId(net.minecraft.core.Holder.direct("inline")) == null,
+                    "i4119: direct/unregistered holder -> null");
+            }
 
             // SYNC_OP_ENTITY_PICK_RADIUS (463, common, read-only): framing, null/bad IDs, and pure encoder.
             {

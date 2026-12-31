@@ -7607,6 +7607,56 @@ public final class Mc264ServerPolicy {
             opened
         );
     }
+
+    /**
+     * Returns the registered {@code ns:path} dimension type ID from {@code holder}, or {@code null}
+     * when {@code holder} is {@code null}, unbound, or an inline/direct holder without a
+     * {@link net.minecraft.resources.ResourceKey}.
+     */
+    static String resolveDimensionTypeId(net.minecraft.core.Holder<?> holder) {
+        if (holder == null || !holder.isBound()) {
+            return null;
+        }
+        var keyOpt = holder.unwrapKey();
+        if (keyOpt == null || keyOpt.isEmpty()) {
+            return null;
+        }
+        var id = keyOpt.get().identifier();
+        return id != null ? id.toString() : null;
+    }
+
+    /**
+     * Head hook on {@code ServerLevel.tick(BooleanSupplier)} for {@code .ServerLevelPreTick}
+     * ({@link HostCoreRuntime#EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK}). Runs on the owning server thread
+     * before {@code tickTime()} and {@code tickBlockEntities()}; zero allocation and zero level or
+     * chunk loads when unsubscribed.
+     */
+    public static void onServerLevelPreTick(ServerLevel sl) {
+        if (sl == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.active();
+        HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK)) {
+            return;
+        }
+        if (rt.isInHostCall() || rt.isInNativeDispatch() || ad.isServerStoppingOrStopped()) {
+            return;
+        }
+        MinecraftServer srv = sl.getServer();
+        if (srv == null || !srv.isSameThread() || !srv.isRunning() || srv.isStopped()) {
+            return;
+        }
+        String dimTypeId = resolveDimensionTypeId(sl.dimensionTypeRegistration());
+        boolean runsNormally = sl.tickRateManager().runsNormally();
+        rt.dispatchServerLevelPreTick(
+            Mc264Adapter.dimensionId(sl),
+            sl.getGameTime(),
+            dimTypeId,
+            runsNormally
+        );
+    }
+
     private static boolean isPrecipPlaceSubscribed() {
         Mc264Adapter ad = Mc264Adapter.active();
         if (ad == null) {

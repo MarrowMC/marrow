@@ -2442,6 +2442,13 @@ public final class Mc264Hooks {
                     + "Lnet/minecraft/world/level/block/state/BlockState;I)Z")
         )),
         Map.entry(CLS_SERVER_LEVEL, List.of(
+            // #4119: opt-in, non-cancellable .ServerLevelPreTick at head of ServerLevel.tick.
+            Hook.head(
+                "tick",
+                "(Ljava/util/function/BooleanSupplier;)V",
+                SERVER_POLICY, "onServerLevelPreTick",
+                "(Lnet/minecraft/server/level/ServerLevel;)V",
+                Arg.THIS),
             Hook.head(
                 "gameEvent",
                 "(Lnet/minecraft/core/Holder;Lnet/minecraft/world/phys/Vec3;Lnet/minecraft/world/level/gameevent/GameEvent$Context;)V",

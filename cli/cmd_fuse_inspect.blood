@@ -18907,7 +18907,7 @@ test "cli_fuse_inspect_ext_hooks_and_audio_tick" {
         let _fs: u32 = fut_cb.add_mod("future", "1.0.0", 1u8, 0u64, 0u64)
         fut_cb.set_topo_order([0u16])
         let fut_mehk: Vec<u8> = manifest.encode_mehk_v1([
-            manifest.MehkModEntry { mod_id: "future", ext_hooks_mask: 1u64 << 47u64, audio_tick: false },
+            manifest.MehkModEntry { mod_id: "future", ext_hooks_mask: 1u64 << 48u64, audio_tick: false },
         ])
         let fut_bt: Vec<u8> = encode_bin_tables_dir([FOURCC_MEHK], [move fut_mehk], 0u32, -1i64)
         fut_cb.set_bin_tables(fut_bt.view_of())
@@ -18915,11 +18915,11 @@ test "cli_fuse_inspect_ext_hooks_and_audio_tick" {
         assert fs_write_bytes(fut_clot, pack.ClotBuilder.finish(move fut_cb).view_of())
         assert cmd_inspect(["inspect", fut_clot.clone()]) == 0u8
         let fut_txt: str = install_capture_take(out_cap)
-        assert fut_txt.contains("  - future 1.0.0 (server) caps=[] hooks=[] ext_hooks=0x0000800000000000\n")
+        assert fut_txt.contains("  - future 1.0.0 (server) caps=[] hooks=[] ext_hooks=0x0001000000000000\n")
         assert cmd_inspect(["inspect", fut_clot, "--json"]) == 0u8
         let fut_json: str = install_capture_take(out_cap)
         assert_valid_json_str(fut_json)
-        assert fut_json.contains("\"ext_hooks_mask\":140737488355328,\"ext_hooks\":\"[]\",\"audio_tick\":false")
+        assert fut_json.contains("\"ext_hooks_mask\":281474976710656,\"ext_hooks\":\"[]\",\"audio_tick\":false")
 
         // 7. Corrupt MEHK subtable degrades cleanly without trapping.
         let bad_cb: pack.ClotBuilder = pack.ClotBuilder.new()

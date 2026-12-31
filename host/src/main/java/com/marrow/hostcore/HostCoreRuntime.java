@@ -996,6 +996,23 @@ public final class HostCoreRuntime {
     public static final int CLIENT_PROTOCOL_MAGIC = 0x3158_504D;
     public static final int CLIENT_PROTOCOL_VERSION = 1;
     public static final int CLIENT_PROTOCOL_BYTES = 32;
+    /** Server-only, non-cancellable pre-tick callback at the head of {@code ServerLevel.tick} ({@code MLT1}, 160 B). */
+    public static final int EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK = 48;
+    /** Little-endian {@code "MLT1"} magic for {@code .ServerLevelPreTick} mailbox payloads. */
+    public static final int SERVER_LEVEL_PRE_TICK_MAGIC = 0x3154_4C4D;
+    /** Wire format version for {@code MLT1} mailbox payloads. */
+    public static final int SERVER_LEVEL_PRE_TICK_VERSION = 1;
+    /** Maximum inline UTF-8 byte length of the registered dimension type ID in {@code MLT1}. */
+    public static final int SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES = 128;
+    /** Fixed little-endian byte size of one {@code MLT1} payload ({@code 32 + 128 = 160 <= 192}). */
+    public static final int SERVER_LEVEL_PRE_TICK_BYTES = 160;
+    /** {@code MLT1} flag: level's {@code DimensionType} holder is bound to a registered {@code ResourceKey}. */
+    public static final int SERVER_LEVEL_TICK_FLAG_TYPE_BOUND = 1;
+    /** {@code MLT1} flag: {@code level.tickRateManager().runsNormally()} is {@code true} (not frozen). */
+    public static final int SERVER_LEVEL_TICK_FLAG_RUNS_NORMALLY = 1 << 1;
+    /** {@code MLT1} flag: registered dimension type ID exceeded 128 UTF-8 bytes ({@code dim_type_hash} stays full). */
+    public static final int SERVER_LEVEL_TICK_FLAG_TYPE_TRUNCATED = 1 << 2;
+    private final long[] serverLevelPreTickSaved = new long[SERVER_LEVEL_PRE_TICK_BYTES / 8];
     /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
     public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
     /** Wire format version for {@code MAD1} mailbox payloads. */
@@ -9352,7 +9369,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_PRECIPITATION_PLACE
             || id == EXT_HOOK_ID_PORTAL_TRAVEL
             || id == EXT_HOOK_ID_CONTAINER_OPEN
-            || id == EXT_HOOK_ID_COMMAND_SUGGEST;
+            || id == EXT_HOOK_ID_COMMAND_SUGGEST
+            || id == EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -12290,6 +12308,64 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 24L, s3);
             }
             return commandSuggestions.endReplyScope();
+        }
+    }
+
+
+    /**
+     * Dispatches the non-cancellable server-side {@code .ServerLevelPreTick} extended hook
+     * ({@link #EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK}, {@code MLT1}, 160 B) immediately before a
+     * {@code ServerLevel.tick} advances time or ticks block entities. Pass {@code null} or empty
+     * {@code dimTypeId} for an unbound/direct {@code DimensionType}. Saves and restores the
+     * 160-byte mailbox slice, skips re-entrant dispatches, and strips cancel bits.
+     */
+    public int dispatchServerLevelPreTick(int dim, long gameTime, String dimTypeId, boolean runsNormally) {
+        if (shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK)) {
+            return 0;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_SERVER_LEVEL_PRE_TICK", EXT_HOOK_ACTIVE_BIT)) {
+            return 0;
+        }
+        final boolean bound = dimTypeId != null && !dimTypeId.isEmpty();
+        final long typeHash = bound ? Xxh64.hash(dimTypeId) : 0L;
+        final byte[] tbytes = bound ? dimTypeId.getBytes(java.nio.charset.StandardCharsets.UTF_8) : null;
+        final int tlen = tbytes != null ? truncateUtf8Len(tbytes, SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES) : 0;
+        int flags = 0;
+        if (bound) flags |= SERVER_LEVEL_TICK_FLAG_TYPE_BOUND;
+        if (runsNormally) flags |= SERVER_LEVEL_TICK_FLAG_RUNS_NORMALLY;
+        if (tbytes != null && tbytes.length > tlen) flags |= SERVER_LEVEL_TICK_FLAG_TYPE_TRUNCATED;
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        final int words = SERVER_LEVEL_PRE_TICK_BYTES / 8; // 20
+        synchronized (eventContextLock) {
+            OffHeapRegion frame = this.hostFrame;
+            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK)) {
+                return 0;
+            }
+            for (int i = 0; i < words; i++) {
+                serverLevelPreTickSaved[i] = frame.getLong(base + (long) i * 8L);
+            }
+            try {
+                for (int i = 0; i < words; i++) {
+                    frame.putLong(base + (long) i * 8L, 0L);
+                }
+                frame.putInt(base, SERVER_LEVEL_PRE_TICK_MAGIC);
+                frame.putShort(base + 4L, (short) SERVER_LEVEL_PRE_TICK_VERSION);
+                frame.putShort(base + 6L, (short) flags);
+                frame.putInt(base + 8L, dim);
+                frame.putShort(base + 12L, (short) tlen);
+                frame.putShort(base + 14L, (short) 0);
+                frame.putLong(base + 16L, gameTime);
+                frame.putLong(base + 24L, typeHash);
+                if (tlen > 0) {
+                    frame.putBytes(base + 32L, tbytes, 0, tlen);
+                }
+                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK));
+                return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
+            } finally {
+                for (int i = 0; i < words; i++) {
+                    frame.putLong(base + (long) i * 8L, serverLevelPreTickSaved[i]);
+                }
+            }
         }
     }
 
