@@ -24,8 +24,28 @@ pub const RT_PLAYER_OP_SCREEN: u16 = 30u16
 /// Byte size of one `RT_PLAYER_OP_SCREEN` record: header, `screen_id: u16`, 2 zero bytes, `dim: i32`,
 /// packed block position `u64`, and `owner_mod_hash: u64`.
 pub const RT_PLAYER_OP_SCREEN_BYTES: u64 = 32u64
+/// `RT_PLAYER_OP_SCREEN` `subFlags` bit 0: open a screen (`PlayerOpsCodec.SCREEN_SUBFLAG_OPEN`).
+pub const RT_PLAYER_OP_SCREEN_FLAG_OPEN: u16 = 1u16
+/// `RT_PLAYER_OP_SCREEN` `subFlags` bit 1: reuse the token pre-armed by `SYNC_OP_SCREEN_RETURN_CARRIED`
+/// (`PlayerOpsCodec.SCREEN_SUBFLAG_PREARMED`).
+pub const RT_PLAYER_OP_SCREEN_FLAG_PREARMED: u16 = 2u16
+/// Mutating synchronous host upcall opcode for `WorldWrite.open_screen_ex` return-carried lifecycle
+/// (`ServerPolicyCodec.SYNC_OP_SCREEN_RETURN_CARRIED`).
+pub const SYNC_OP_SCREEN_RETURN_CARRIED: u32 = 982u32
+/// `SYNC_OP_SCREEN_RETURN_CARRIED` action: settle and disarm one player's opted-in screen.
+pub const RT_SCREEN_RC_SETTLE_PLAYER: u32 = 0u32
+/// `SYNC_OP_SCREEN_RETURN_CARRIED` action: settle prior and arm a local (integrated-server host) screen.
+pub const RT_SCREEN_RC_ARM_LOCAL: u32 = 1u32
+/// `SYNC_OP_SCREEN_RETURN_CARRIED` action: settle prior and pre-arm a remote/LAN screen.
+pub const RT_SCREEN_RC_ARM_REMOTE: u32 = 2u32
+/// `SYNC_OP_SCREEN_RETURN_CARRIED` action: settle and disarm all opted-in screens (optional owner filter).
+pub const RT_SCREEN_RC_SETTLE_ALL: u32 = 3u32
+/// `SYNC_OP_SCREEN_RETURN_CARRIED` action: abort a pre-armed remote screen whose `SUB_SCREEN` push failed.
+pub const RT_SCREEN_RC_ABORT_REMOTE: u32 = 4u32
 
 priv const RT_OPEN_MENU_GEN_MAX: u32 = 0x7FFF_FFFFu32
+priv const RT_OPEN_MENU_PENDING_OWNERS_CAP: u64 = 32u64
+priv const RT_OPEN_MENU_PENDING_PLAYERS_CAP: u64 = 64u64
 
 /// One server-side tracked Marrow mod screen opened for a player via `WorldWrite.open_screen`.
 @derive(Copy, Eq)
@@ -50,6 +70,8 @@ pub struct RtPlayerOpenMenu {
     pub session_gen: u32
     /// Host `menu_seq` snapshot observed when this Marrow screen was opened (`0` when offline).
     pub host_menu_seq: u32
+    /// Whether this session opted into `SERVER_SCREEN_FLAG_RETURN_CARRIED`.
+    pub return_carried: bool
 }
 
 /// Flat per-player server-side Marrow open-menu table stored on `HostBridge`.
@@ -58,6 +80,16 @@ pub struct RtOpenMenuTable {
     pub entries: Vec<RtPlayerOpenMenu>
     /// Next non-zero Marrow-screen `session_gen` (`1..=0x7FFF_FFFF`).
     pub next_gen: u32
+    /// Fixed-capacity queue of unloaded mod `owner_mod_hash` values awaiting host settlement.
+    pub pending_settle_owners: [u64; 32]
+    /// Number of valid entries in `pending_settle_owners`.
+    pub pending_settle_owners_len: u64
+    /// Fixed-capacity queue of player MC IDs (from unnamed mod slots) awaiting host settlement.
+    pub pending_settle_players: [u32; 64]
+    /// Number of valid entries in `pending_settle_players`.
+    pub pending_settle_players_len: u64
+    /// When `true`, the next `rt_open_menu_flush_pending` settles all opted-in screens on the host.
+    pub pending_settle_all: bool
 }
 
 /// Creates an empty `RtOpenMenuTable`.
@@ -65,6 +97,11 @@ pub fn RtOpenMenuTable.new() -> RtOpenMenuTable {
     RtOpenMenuTable {
         entries: Vec.new<RtPlayerOpenMenu>(),
         next_gen: 1u32,
+        pending_settle_owners: [0u64; 32],
+        pending_settle_owners_len: 0u64,
+        pending_settle_players: [0u32; 64],
+        pending_settle_players_len: 0u64,
+        pending_settle_all: false,
     }
 }
 
@@ -263,6 +300,186 @@ pub fn rt_player_is_elsewhere(b: HostBridge, player_eid: u64) -> bool needs { sy
     me != 0u32 && me != (player_eid & 0xFFFF_FFFFu64).to_u32()
 }
 
+/// Issues one synchronous `SYNC_OP_SCREEN_RETURN_CARRIED` (982) upcall to the JVM host.
+@budget(max_heap_allocs: 0)
+pub fn rt_screen_rc_sync(b: HostBridge, action: u32, mc_id: u32, owner_mod_hash: u64) -> bool needs { sys.SysC } {
+    if !rt_host_sync_mut_allowed(b) {
+        return false
+    }
+    let req: [u8; 16] = [0u8; 16]
+    wire.put_u32_le(mut req, 0u64, action)
+    wire.put_u32_le(mut req, 4u64, mc_id)
+    wire.put_u64_le(mut req, 8u64, owner_mod_hash)
+    let resp: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_mut(b, SYNC_OP_SCREEN_RETURN_CARRIED, req, mut resp) == 1i32 && resp[0u64] == 1u8
+}
+
+/// Returns `true` when `player_eid` currently has a tracked opted-in `return_carried` screen.
+@budget(max_heap_allocs: 0)
+pub fn rt_open_menu_has_return_carried(t: RtOpenMenuTable, player_eid: u64) -> bool {
+    match rt_open_menu_find_idx(t, player_eid) {
+        .Some(idx) => t.entries[idx].return_carried,
+        .None => false,
+    }
+}
+
+/// Clears the `return_carried` flag on `player_eid`'s tracked entry without removing the entry.
+@budget(max_heap_allocs: 0)
+pub fn rt_open_menu_disarm_return_carried(mut t: RtOpenMenuTable, player_eid: u64) {
+    if rt_open_menu_find_idx(t, player_eid) is .Some(idx) {
+        t.entries[idx].return_carried = false
+    }
+}
+
+/// Synchronously settles `player_eid`'s opted-in `return_carried` screen on the host (if armed)
+/// and clears its tracked entry from `b.open_menus`.
+@budget(max_heap_allocs: 0)
+pub fn rt_open_menu_settle_and_clear_player(mut b: HostBridge, player_eid: u64) needs { sys.SysC } {
+    if player_eid == 0u64 {
+        return
+    }
+    let was_rc: bool = rt_open_menu_has_return_carried(b.open_menus, player_eid)
+    rt_open_menu_clear_player(mut b.open_menus, player_eid)
+    if was_rc && b.sim_cmd_mode == SIM_CMD_LIVE && b.host_sync_call_fn != 0u64 {
+        let mc_id: u32 = (player_eid & 0xFFFF_FFFFu64).to_u32()
+        if mc_id != 0u32 {
+            let _ok: bool = rt_screen_rc_sync(b, RT_SCREEN_RC_SETTLE_PLAYER, mc_id, 0u64)
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_open_menu_enqueue_settle(mut t: RtOpenMenuTable, mc_id: u32, owner_mod_hash: u64) {
+    if t.pending_settle_all {
+        return
+    }
+    if owner_mod_hash != 0u64 {
+        let i: u64 = 0u64
+        while i < t.pending_settle_owners_len {
+            if t.pending_settle_owners[i] == owner_mod_hash {
+                return
+            }
+            i += 1u64
+        }
+        if t.pending_settle_owners_len < RT_OPEN_MENU_PENDING_OWNERS_CAP {
+            t.pending_settle_owners[t.pending_settle_owners_len] = owner_mod_hash
+            t.pending_settle_owners_len += 1u64
+        } else {
+            t.pending_settle_all = true
+            t.pending_settle_owners_len = 0u64
+            t.pending_settle_players_len = 0u64
+        }
+        return
+    }
+    if mc_id == 0u32 {
+        return
+    }
+    let j: u64 = 0u64
+    while j < t.pending_settle_players_len {
+        if t.pending_settle_players[j] == mc_id {
+            return
+        }
+        j += 1u64
+    }
+    if t.pending_settle_players_len < RT_OPEN_MENU_PENDING_PLAYERS_CAP {
+        t.pending_settle_players[t.pending_settle_players_len] = mc_id
+        t.pending_settle_players_len += 1u64
+    } else {
+        t.pending_settle_all = true
+        t.pending_settle_owners_len = 0u64
+        t.pending_settle_players_len = 0u64
+    }
+}
+
+/// Marks all opted-in virtual screens for host settlement (used on pack swap and shutdown).
+@budget(max_heap_allocs: 0)
+pub fn rt_open_menu_mark_settle_all(mut t: RtOpenMenuTable) {
+    let any_rc: bool = t.pending_settle_all || t.pending_settle_owners_len > 0u64 || t.pending_settle_players_len > 0u64
+    let i: u64 = 0u64
+    while !any_rc && i < t.entries.len() {
+        if t.entries[i].return_carried {
+            any_rc = true
+        }
+        i += 1u64
+    }
+    if any_rc {
+        t.pending_settle_all = true
+        t.pending_settle_owners_len = 0u64
+        t.pending_settle_players_len = 0u64
+    }
+}
+
+/// Flushes queued mod-unload / pack-swap `return_carried` settlements to the JVM host without allocating.
+@budget(max_heap_allocs: 0)
+pub fn rt_open_menu_flush_pending(mut b: HostBridge) needs { sys.SysC } {
+    if b.host_sync_call_fn == 0u64 || b.sim_cmd_mode != SIM_CMD_LIVE {
+        return
+    }
+    if b.open_menus.pending_settle_all {
+        b.open_menus.pending_settle_all = false
+        b.open_menus.pending_settle_owners_len = 0u64
+        b.open_menus.pending_settle_players_len = 0u64
+        let _ok: bool = rt_screen_rc_sync(b, RT_SCREEN_RC_SETTLE_ALL, 0u32, 0u64)
+        return
+    }
+    let on: u64 = b.open_menus.pending_settle_owners_len
+    if on > 0u64 {
+        b.open_menus.pending_settle_owners_len = 0u64
+        let i: u64 = 0u64
+        while i < on {
+            let h: u64 = b.open_menus.pending_settle_owners[i]
+            b.open_menus.pending_settle_owners[i] = 0u64
+            if h != 0u64 {
+                let _ok: bool = rt_screen_rc_sync(b, RT_SCREEN_RC_SETTLE_ALL, 0u32, h)
+            }
+            i += 1u64
+        }
+    }
+    let pn: u64 = b.open_menus.pending_settle_players_len
+    if pn > 0u64 {
+        b.open_menus.pending_settle_players_len = 0u64
+        let j: u64 = 0u64
+        while j < pn {
+            let pid: u32 = b.open_menus.pending_settle_players[j]
+            b.open_menus.pending_settle_players[j] = 0u32
+            if pid != 0u32 {
+                let _ok: bool = rt_screen_rc_sync(b, RT_SCREEN_RC_SETTLE_PLAYER, pid, 0u64)
+            }
+            j += 1u64
+        }
+    }
+}
+
+priv fn rt_push_player_screen_ex(
+    b: HostBridge,
+    player_eid: u64,
+    open: bool,
+    prearmed: bool,
+    screen_id: u16,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    owner_mod_hash: u64,
+) -> bool needs { sys.SysC } {
+    let buf: [u8; 32] = [0u8; 32]
+    let sub_flags: u16 = if open {
+        if prearmed {
+            RT_PLAYER_OP_SCREEN_FLAG_OPEN | RT_PLAYER_OP_SCREEN_FLAG_PREARMED
+        } else {
+            RT_PLAYER_OP_SCREEN_FLAG_OPEN
+        }
+    } else {
+        0u16
+    }
+    rtp_put_hdr(mut buf, RT_PLAYER_OP_SCREEN, sub_flags, (player_eid & 0xFFFF_FFFFu64).to_u32())
+    wire.put_u16_le(mut buf, 8u64, screen_id)
+    wire.put_i32_le(mut buf, 12u64, dim)
+    wire.put_u64_le(mut buf, 16u64, marrow.pack_block_pos(x, y, z))
+    wire.put_u64_le(mut buf, 24u64, if open { owner_mod_hash } else { 0u64 })
+    rtp_push_player_op(b, buf)
+}
+
 priv fn rt_push_player_screen(
     b: HostBridge,
     player_eid: u64,
@@ -274,13 +491,7 @@ priv fn rt_push_player_screen(
     z: i32,
     owner_mod_hash: u64,
 ) -> bool needs { sys.SysC } {
-    let buf: [u8; 32] = [0u8; 32]
-    rtp_put_hdr(mut buf, RT_PLAYER_OP_SCREEN, if open { 1u16 } else { 0u16 }, (player_eid & 0xFFFF_FFFFu64).to_u32())
-    wire.put_u16_le(mut buf, 8u64, screen_id)
-    wire.put_i32_le(mut buf, 12u64, dim)
-    wire.put_u64_le(mut buf, 16u64, marrow.pack_block_pos(x, y, z))
-    wire.put_u64_le(mut buf, 24u64, if open { owner_mod_hash } else { 0u64 })
-    rtp_push_player_op(b, buf)
+    rt_push_player_screen_ex(b, player_eid, open, false, screen_id, dim, x, y, z, owner_mod_hash)
 }
 
 /// Asks the host to open Marrow screen `screen_id` (owned by `owner_mod_hash = xxh64(mod_id, 0)`) in
@@ -313,7 +524,7 @@ pub fn rt_close_screen_elsewhere(b: HostBridge, player_eid: u64) -> bool needs {
         && rt_push_player_screen(b, player_eid, false, 0u16, 0i32, 0i32, 0i32, 0i32, 0u64)
 }
 
-/// Records a Marrow mod screen opened for `player_eid` by `mod_slot` in live mode.
+/// Records a Marrow mod screen opened for `player_eid` by `mod_slot` in live mode (default `return_carried = false`).
 /// No-op during non-live simulation (`Forecast` / `Coalesce`) or when `player_eid == 0`.
 pub fn rt_open_menu_record(
     mut b: HostBridge,
@@ -324,6 +535,22 @@ pub fn rt_open_menu_record(
     x: i32,
     y: i32,
     z: i32,
+) needs { sys.SysC } {
+    rt_open_menu_record_ex(mut b, mod_slot, player_eid, screen_id, dim, x, y, z, false)
+}
+
+/// Records a Marrow mod screen opened for `player_eid` by `mod_slot` in live mode with `return_carried`.
+/// No-op during non-live simulation (`Forecast` / `Coalesce`) or when `player_eid == 0`.
+pub fn rt_open_menu_record_ex(
+    mut b: HostBridge,
+    mod_slot: u32,
+    player_eid: u64,
+    screen_id: u16,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    return_carried: bool,
 ) needs { sys.SysC } {
     if b.sim_cmd_mode != SIM_CMD_LIVE || player_eid == 0u64 {
         return
@@ -350,6 +577,7 @@ pub fn rt_open_menu_record(
         z,
         session_gen: gen,
         host_menu_seq,
+        return_carried,
     }
     if rt_open_menu_find_idx(b.open_menus, player_eid) is .Some(idx) {
         b.open_menus.entries[idx] = rec
@@ -387,6 +615,11 @@ pub fn rt_open_menu_clear_slot(mut t: RtOpenMenuTable, owner_slot: u32) {
     let i: u64 = 0u64
     while i < t.entries.len() {
         if t.entries[i].owner_slot == owner_slot {
+            if t.entries[i].return_carried {
+                let mc_id: u32 = (t.entries[i].player_eid & 0xFFFF_FFFFu64).to_u32()
+                let oh: u64 = t.entries[i].owner_mod_hash
+                rt_open_menu_enqueue_settle(mut t, mc_id, oh)
+            }
             rt_open_menu_swap_remove(mut t, i)
         } else {
             i += 1u64

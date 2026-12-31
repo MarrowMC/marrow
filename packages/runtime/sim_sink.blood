@@ -1819,6 +1819,7 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_DISPENSE_ITEM
         || op == SYNC_OP_DAMAGE_STACK
         || op == SYNC_OP_PLAYER_TOSS
+        || op == SYNC_OP_SCREEN_RETURN_CARRIED
         || op == SYNC_OP_PLAYER_SLEEP_AT
         || op == SYNC_OP_WEAPON_AMMO_RULE
         || op == SYNC_OP_WORLD_BACKUP_START

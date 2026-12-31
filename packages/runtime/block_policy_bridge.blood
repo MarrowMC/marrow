@@ -5696,7 +5696,12 @@ pub fn rtw_open_merchant_menu(mut b: HostBridge, player_id: u32, entity: ai.Enti
     }
     if !rt_host_sync_mut_allowed(b) { return false }
     let out: [u8; 1] = [0u8; 1]
-    rt_host_sync_call_mut(b, SYNC_OP_OPEN_MERCHANT_MENU, req, mut out) == 1i32 && out[0u64] == 1u8
+    let ok: bool = rt_host_sync_call_mut(b, SYNC_OP_OPEN_MERCHANT_MENU, req, mut out) == 1i32 && out[0u64] == 1u8
+    if ok {
+        let eid: u64 = rt_resolve_player_entity_id(b, player_id)
+        rt_open_menu_clear_player(mut b.open_menus, eid)
+    }
+    ok
 }
 
 /// Runtime implementation of server-only, mutating `WorldWrite.fishing_set_bite`.

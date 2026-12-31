@@ -10116,6 +10116,31 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn open_screen_ex(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
+        if screen_id >= 0xFF00u16 || !server_screen_flags_valid(flags) {
+            return false
+        }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let owner_hash: u64 = sim_active_mod_hash_locked(st)
+            if !sim_open_screen_ex_locked(mut st, player_id, owner_hash, screen_id, dim, x, y, z, flags) {
+                return false
+            }
+            st.screens.push(ScreenEvent { player_id, screen_id, dim, x, y, z, opened: true })
+            sim_reset_screen_owner_locked(mut st)
+            st.screen_meta.active_screen_owner = st.active_mod_slot.to_u32()
+            st.screen_meta.active_screen_owner_hash = owner_hash
+            st.screen_meta.has_parent_screen = false
+            st.screen_meta.suspended_for_vanilla_child = false
+            st.screen_meta.accept_mod_drop = false
+            st.screen_meta.screen_flags = 0u32
+            st.screen_menu_flags = 0u32
+            st.screen_menu_carried = item_view_empty()
+            st.gui_screen_open = true
+            st.gui_screen_id = screen_id.to_u32()
+            st.cursor_grabbed = false
+            true
+        })
+    }
     fn port_register(
         dim: i32,
         x: i32,

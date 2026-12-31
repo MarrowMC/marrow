@@ -5595,6 +5595,7 @@ priv fn reload_slot_with_dyn(
             let _crf: u64 = rt_flush_pending_cmd_result_clears(mut b_sl32[0u64])
             let _csf: u64 = rt_flush_pending_cmd_suggest_clears(mut b_sl32[0u64])
             rt_block_policy_flush_pending(mut b_sl32[0u64])
+            rt_open_menu_flush_pending(mut b_sl32[0u64])
             let _bnf: u64 = rt_flush_pending_bulk_net(mut b_sl32[0u64])
             let _wqf: u64 = rt_flush_pending_world_query(mut b_sl32[0u64])
         }
@@ -6375,6 +6376,7 @@ priv fn drain_agent_actions(
                     rt_rwe_clear_slot(mut tb_sl35[0u64], slot)
                     rt_rwe_flush_pending(mut tb_sl35[0u64])
                     rt_block_policy_flush_pending(mut tb_sl35[0u64])
+                    rt_open_menu_flush_pending(mut tb_sl35[0u64])
                     rt_hud_phase_clear_slot(mut tb_sl35[0u64], slot)
                     rt_hud_ctrl_flush(mut tb_sl35[0u64])
                     rt_screen_meta_clear_slot(mut tb_sl35[0u64], slot)
@@ -6901,6 +6903,7 @@ priv fn flush_bridge_outputs(
     rt_client_media_flush_pending(mut b_sl37[0u64])
     rt_rwe_flush_pending(mut b_sl37[0u64])
     rt_block_policy_flush_pending(mut b_sl37[0u64])
+    rt_open_menu_flush_pending(mut b_sl37[0u64])
     b_sl37[0u64].is_server_hook = false
     let sb_traps: Vec<ServicePendingTrap> = rt_sb_take_pending_traps(mut b_sl37[0u64])
     let sb_now_ns: u64 = b_sl37[0u64].time_ns
@@ -6988,6 +6991,7 @@ priv fn flush_bridge_outputs(
                 rt_rwe_clear_slot(mut tb_sl38[0u64], s)
                 rt_rwe_flush_pending(mut tb_sl38[0u64])
                 rt_block_policy_flush_pending(mut tb_sl38[0u64])
+                rt_open_menu_flush_pending(mut tb_sl38[0u64])
                 rt_hud_phase_clear_slot(mut tb_sl38[0u64], s)
                 rt_hud_ctrl_flush(mut tb_sl38[0u64])
                 rt_screen_meta_clear_slot(mut tb_sl38[0u64], s)
@@ -8679,6 +8683,7 @@ priv fn rt_sync_after_dyn_quarantine(mut core: RuntimeCore, frame_addr: u64) nee
         }
         rt_rwe_flush_pending(mut b_sl49[0u64])
         rt_block_policy_flush_pending(mut b_sl49[0u64])
+        rt_open_menu_flush_pending(mut b_sl49[0u64])
         let _cs49: u64 = rt_flush_pending_cmd_suggest_clears(mut b_sl49[0u64])
         let (next_hooks, next_caps): (u64, u64) = rt_compute_active_masks_for_bridge(core, b_sl49[0u64])
         core.active_hooks_mask = next_hooks
@@ -12703,6 +12708,8 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     rt_rwe_flush_pending(mut b_sl62[0u64])
     rt_block_policy_clear_all(mut b_sl62[0u64])
     rt_block_policy_flush_pending(mut b_sl62[0u64])
+    rt_open_menu_mark_settle_all(mut b_sl62[0u64].open_menus)
+    rt_open_menu_flush_pending(mut b_sl62[0u64])
     b_sl62[0u64].redstone_wire.buf_addr = 0u64
     marrow.sim_container_clear_all_locked(mut b_sl62[0u64].sim)
     world_mirror.sense_clear(mut b_sl62[0u64].world_mirror.senses)

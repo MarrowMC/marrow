@@ -118,6 +118,10 @@ public final class PlayerOpsCodec {
     }
     /** Exact byte length of {@link #SUB_SCREEN}: header, {@code screen:u16, pad:u16, dim:i32, pos64:u64, owner_mod_hash:u64}. */
     public static final int SCREEN_CMD_BYTES = 32;
+    /** {@link #SUB_SCREEN} {@code subFlags} bit 0: open a screen (clear to close). */
+    public static final int SCREEN_SUBFLAG_OPEN = 1;
+    /** {@link #SUB_SCREEN} {@code subFlags} bit 1: reuse the token pre-armed by {@link ServerPolicyCodec#SYNC_OP_SCREEN_RETURN_CARRIED} (valid only with {@link #SCREEN_SUBFLAG_OPEN}). */
+    public static final int SCREEN_SUBFLAG_PREARMED = 2;
     /** Fixed header byte length of {@link #SUB_JIGSAW_POOL_ADD} (28 B). */
     public static final int JIGSAW_POOL_ADD_HDR_BYTES = 28;
     /** Fixed header byte length of {@link #SUB_SPAWN_ENTITY_NBT} (56 B). */

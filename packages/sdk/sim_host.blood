@@ -1574,6 +1574,8 @@ pub struct SimPlayer {
     pub open_screen: Option<(u16, i32, i32, i32, i32)>
     /// Currently open Marrow screen or vanilla container menu returned by `WorldRead.player_open_menu`.
     pub open_menu: Option<PlayerOpenMenu>
+    /// Whether the currently open virtual screen returns/drops `cursor` once on close (`SERVER_SCREEN_FLAG_RETURN_CARRIED`).
+    pub open_menu_return_carried: bool
     /// Backing entity handle inside `SimState.entities` (or `ai.ENTITY_NULL`).
     pub entity_id: ai.EntityId
 }
@@ -1628,6 +1630,7 @@ pub fn SimPlayer.new(id: u32, dim: i32, pos: Vec3d, entity_id: ai.EntityId) -> S
         active_effects: []
         open_screen: .None
         open_menu: .None
+        open_menu_return_carried: false
         entity_id
     }
 }

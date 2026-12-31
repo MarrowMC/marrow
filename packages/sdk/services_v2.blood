@@ -8546,6 +8546,15 @@ pub shareable service WorldWrite {
     /// `Net` messages sent before it. Returns `false` when the player is gone, plays without Marrow, or
     /// is somebody else and the call comes from client code.
     fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool
+    /// Opens a cursor-ungrabbed Marrow UI screen `(screen_id, dim, x, y, z)` for `player_id` with
+    /// `SERVER_SCREEN_FLAG_*` options. Rejects unknown flag bits (returns `false`). When `flags == 0`,
+    /// matches `open_screen` and leaves `return_carried` disabled. When
+    /// `SERVER_SCREEN_FLAG_RETURN_CARRIED` is set, this call is server-only: it synchronously settles
+    /// any prior opted-in virtual screen for `player_id`, requires the player to be alive, connected,
+    /// backed by `inventoryMenu` (no open vanilla container), and holding an empty cursor, and then
+    /// returns (or drops when removed, disconnected, or full) the carried stack once when the screen
+    /// closes, is replaced, or ends on death, disconnect, respawn, server stop, or mod unload.
+    fn open_screen_ex(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool
     /// Registers or updates a `PortBus` endpoint at `(dim, x, y, z, face, domain)` with `access`
     /// (`PORT_ACCESS_*`) and `capacity` (`>= 0`). Registering a port the mod already has empties it.
     /// After a live reload, `on_init` and `on_state_load` get the ports that the previous build left

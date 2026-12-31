@@ -34,6 +34,74 @@ pub const PLAYER_OPEN_MENU_SYNC_REQ_BYTES: u64 = 4u64
 /// Fixed response byte size for the internal read-only `SYNC_OP_PLAYER_OPEN_MENU` host upcall.
 pub const PLAYER_OPEN_MENU_SYNC_RESP_BYTES: u64 = 28u64
 
+/// `WorldWrite.open_screen_ex` flag bit 0: opt the opened server-side virtual screen into returning
+/// (or dropping when removed/disconnected/full) the player's `inventoryMenu` carried stack once when
+/// the screen closes, is replaced, or ends (death, disconnect, respawn, server stop, or mod unload).
+pub const SERVER_SCREEN_FLAG_RETURN_CARRIED: u32 = 1u32 << 0u32
+/// Bitmask of all valid `WorldWrite.open_screen_ex` flag bits.
+pub const SERVER_SCREEN_FLAG_MASK: u32 = SERVER_SCREEN_FLAG_RETURN_CARRIED
+/// Fixed little-endian request byte size for `OP_WW_OPEN_SCREEN_EX`
+/// (`player_id: u32, screen_id: u16, pad: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32`).
+pub const OPEN_SCREEN_EX_REQ_WIRE_BYTES: u64 = 28u64
+
+/// Returns `true` when `flags` contains only known `SERVER_SCREEN_FLAG_*` bits.
+@budget(max_heap_allocs: 0)
+pub fn server_screen_flags_valid(flags: u32) -> bool {
+    (flags & (~SERVER_SCREEN_FLAG_MASK)) == 0u32
+}
+
+/// Encodes a `WorldWrite.open_screen_ex` request into `out` (`28` bytes).
+/// Rejects short buffers and unknown `flags` bits.
+@budget(max_heap_allocs: 0)
+pub fn encode_open_screen_ex_req(
+    mut out: [u8],
+    player_id: u32,
+    screen_id: u16,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    flags: u32,
+) -> bool {
+    if !prim.has_range(out.len(), 0u64, OPEN_SCREEN_EX_REQ_WIRE_BYTES) || !server_screen_flags_valid(flags) {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u16_le(mut out, 4u64, screen_id)
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    wire.put_i32_le(mut out, 8u64, dim)
+    wire.put_i32_le(mut out, 12u64, x)
+    wire.put_i32_le(mut out, 16u64, y)
+    wire.put_i32_le(mut out, 20u64, z)
+    wire.put_u32_le(mut out, 24u64, flags)
+    true
+}
+
+/// Decodes an exact 28-byte `WorldWrite.open_screen_ex` request
+/// `(player_id, screen_id, dim, x, y, z, flags)`. Rejects non-zero padding and unknown `flags` bits.
+@budget(max_heap_allocs: 0)
+pub fn decode_open_screen_ex_req(src: [u8]) -> Option<(u32, u16, i32, i32, i32, i32, u32)> {
+    if src.len() != OPEN_SCREEN_EX_REQ_WIRE_BYTES {
+        return .None
+    }
+    if wire.get_u16_le(src, 6u64) != 0u16 {
+        return .None
+    }
+    let flags: u32 = wire.get_u32_le(src, 24u64)
+    if !server_screen_flags_valid(flags) {
+        return .None
+    }
+    .Some((
+        wire.get_u32_le(src, 0u64),
+        wire.get_u16_le(src, 4u64),
+        wire.get_i32_le(src, 8u64),
+        wire.get_i32_le(src, 12u64),
+        wire.get_i32_le(src, 16u64),
+        wire.get_i32_le(src, 20u64),
+        flags,
+    ))
+}
+
 priv const NET_PEEK_SEQ_GEN_MOD: u64 = 0xF_FFFF_FFFFu64
 priv const NET_PEEK_SEQ_OFF_MASK: u64 = 0xF_FFFFu64
 priv const OPEN_MENU_GEN_MAX: u32 = 0x7FFF_FFFFu32
@@ -292,9 +360,119 @@ priv fn sim_alloc_open_menu_gen_locked(mut st: SimState) -> u32 {
     g
 }
 
-/// Records an open menu for `player_id` on a locked `SimState` with a fresh non-zero `session_gen`.
-@budget(max_heap_allocs: 0)
-pub fn sim_record_open_menu_locked(
+/// Settles and disarms `st.players[idx]`'s opted-in virtual screen carried stack at most once.
+/// Clears `open_menu_return_carried` and `cursor` before merging into `inv[0..36]` and pushing
+/// any overflow (or the whole stack when the player is dead) to `st.dropped_items`.
+pub fn sim_settle_return_carried_locked(mut st: SimState, idx: u64) {
+    if idx >= st.players.len() || !st.players[idx].open_menu_return_carried {
+        return
+    }
+    st.players[idx].open_menu_return_carried = false
+    let carried: StackHandle = st.players[idx].cursor
+    st.players[idx].cursor = stack_handle_empty()
+    if stack_handle_is_empty(carried) {
+        return
+    }
+    let rem: i64 = carried.amount
+    let player_id: u32 = st.players[idx].id
+    let alive: bool = st.players[idx].hp > 0.0f32
+    if alive {
+        let meta_id: u32 = (carried.aux_val & 0xFFFF_FFFFu64).to_u32()
+        let max_stack: i64 = if sim_player_inv_item_valid(carried.key.bits, meta_id) {
+            sim_player_inv_max_stack_locked(st, idx, player_id, STORAGE_SLOT_ANY, carried.key.bits, meta_id).to_i64()
+        } else {
+            let lim: i64 = st.players[idx].inv_slot_limit
+            if lim > 0i64 { lim } else { 64i64 }
+        }
+        let inv_len: u64 = st.players[idx].inv.len()
+        let main_slots: u64 = if inv_len < 36u64 { inv_len } else { 36u64 }
+        let s: u64 = 0u64
+        while s < main_slots && rem > 0i64 {
+            let cur: StackHandle = st.players[idx].inv[s]
+            if !stack_handle_is_empty(cur)
+                && cur.key.bits == carried.key.bits
+                && cur.aux_val == carried.aux_val
+                && cur.amount < max_stack
+            {
+                let room: i64 = max_stack - cur.amount
+                let take: i64 = if rem < room { rem } else { room }
+                st.players[idx].inv[s] = StackHandle {
+                    key: cur.key,
+                    amount: cur.amount + take,
+                    aux_val: cur.aux_val,
+                }
+                rem -= take
+            }
+            s += 1u64
+        }
+        let e: u64 = 0u64
+        while e < main_slots && rem > 0i64 {
+            let cur: StackHandle = st.players[idx].inv[e]
+            if stack_handle_is_empty(cur) {
+                let take: i64 = if rem < max_stack { rem } else { max_stack }
+                st.players[idx].inv[e] = StackHandle {
+                    key: carried.key,
+                    amount: take,
+                    aux_val: carried.aux_val,
+                }
+                rem -= take
+            }
+            e += 1u64
+        }
+    }
+    if rem > 0i64 {
+        let dim: i32 = st.players[idx].dim
+        let pos: Vec3d = st.players[idx].pos
+        st.dropped_items.push(DroppedItem {
+            entity_id: ai.ENTITY_NULL,
+            dim,
+            pos,
+            stack: resource.ResourceStack { key: carried.key, amount: rem },
+        })
+    }
+}
+
+/// Validates and records a `WorldWrite.open_screen_ex` open on a locked `SimState`.
+/// Settles any prior opted-in virtual screen first; when `SERVER_SCREEN_FLAG_RETURN_CARRIED` is set,
+/// requires no open vanilla container and an empty `cursor` before arming the new session.
+pub fn sim_open_screen_ex_locked(
+    mut st: SimState,
+    player_id: u32,
+    owner_mod_hash: u64,
+    screen_id: u16,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    flags: u32,
+) -> bool {
+    if screen_id >= 0xFF00u16 || !server_screen_flags_valid(flags) {
+        return false
+    }
+    let .Some(idx) = find_player_idx(st, player_id) else {
+        return false
+    }
+    let return_carried: bool = (flags & SERVER_SCREEN_FLAG_RETURN_CARRIED) != 0u32
+    sim_settle_return_carried_locked(mut st, idx)
+    if return_carried {
+        if st.players[idx].hp <= 0.0f32 {
+            return false
+        }
+        if st.players[idx].open_menu is .Some(prev) {
+            if prev.is_vanilla_container {
+                return false
+            }
+        }
+        if !stack_handle_is_empty(st.players[idx].cursor) {
+            return false
+        }
+    }
+    sim_record_open_menu_ex_locked(mut st, player_id, owner_mod_hash, screen_id, false, true, dim, x, y, z, return_carried)
+}
+
+/// Records an open menu for `player_id` on a locked `SimState` with a fresh non-zero `session_gen`
+/// and optional `return_carried` opt-in (ignored for vanilla containers).
+pub fn sim_record_open_menu_ex_locked(
     mut st: SimState,
     player_id: u32,
     owner_mod_hash: u64,
@@ -305,10 +483,12 @@ pub fn sim_record_open_menu_locked(
     x: i32,
     y: i32,
     z: i32,
+    return_carried: bool,
 ) -> bool {
     let .Some(idx) = find_player_idx(st, player_id) else {
         return false
     }
+    sim_settle_return_carried_locked(mut st, idx)
     sim_drop_player_inv_session_locked(mut st, player_id)
     let gen: u32 = sim_alloc_open_menu_gen_locked(mut st)
     st.players[idx].open_menu = .Some(PlayerOpenMenu {
@@ -322,6 +502,7 @@ pub fn sim_record_open_menu_locked(
         z: if has_pos { z } else { 0i32 },
         session_gen: gen,
     })
+    st.players[idx].open_menu_return_carried = !is_vanilla_container && return_carried
     if is_vanilla_container {
         st.players[idx].open_screen = .None
     } else {
@@ -330,22 +511,40 @@ pub fn sim_record_open_menu_locked(
     true
 }
 
-/// Clears any tracked open menu and `open_screen` for `player_id` on a locked `SimState`.
-@budget(max_heap_allocs: 0)
+/// Records an open menu for `player_id` on a locked `SimState` with a fresh non-zero `session_gen`.
+pub fn sim_record_open_menu_locked(
+    mut st: SimState,
+    player_id: u32,
+    owner_mod_hash: u64,
+    screen_id: u16,
+    is_vanilla_container: bool,
+    has_pos: bool,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> bool {
+    sim_record_open_menu_ex_locked(mut st, player_id, owner_mod_hash, screen_id, is_vanilla_container, has_pos, dim, x, y, z, false)
+}
+
+/// Clears any tracked open menu and `open_screen` for `player_id` on a locked `SimState`,
+/// settling an opted-in return-carried stack once before clearing.
 pub fn sim_clear_open_menu_locked(mut st: SimState, player_id: u32) {
     sim_drop_player_inv_session_locked(mut st, player_id)
     if find_player_idx(st, player_id) is .Some(idx) {
+        sim_settle_return_carried_locked(mut st, idx)
         st.players[idx].open_menu = .None
         st.players[idx].open_screen = .None
     }
 }
 
-/// Clears all tracked open menus and `open_screen` entries across every player on a locked `SimState`.
-@budget(max_heap_allocs: 0)
+/// Clears all tracked open menus and `open_screen` entries across every player on a locked `SimState`,
+/// settling any opted-in return-carried stacks once before clearing.
 pub fn sim_clear_all_open_menus_locked(mut st: SimState) {
     sim_clear_all_player_inv_sessions_locked(mut st)
     let i: u64 = 0u64
     while i < st.players.len() {
+        sim_settle_return_carried_locked(mut st, i)
         st.players[i].open_menu = .None
         st.players[i].open_screen = .None
         i += 1u64
@@ -377,6 +576,7 @@ pub fn sim_set_player_open_menu(
         let .Some(idx) = find_player_idx(st, player_id) else {
             return false
         }
+        sim_settle_return_carried_locked(mut st, idx)
         sim_drop_player_inv_session_locked(mut st, player_id)
         st.players[idx].open_menu = menu
         match menu {

@@ -247,6 +247,11 @@ public final class Mc264PillarKPwTest {
         check(Mc264PlayerOps.decodeScreenCommand(1, subCmd, 0, 24, second) == null, "SUB_SCREEN 24B rejected");
         check(Mc264PlayerOps.decodeScreenCommand(1, subCmd, 1, subCmd.length, second) == null, "SUB_SCREEN oob offset rejected");
         check(Mc264PlayerOps.decodeScreenCommand(2, subCmd, 0, subCmd.length, second) == null, "SUB_SCREEN bad flags rejected");
+        check(Mc264PlayerOps.decodeScreenCommand(4, subCmd, 0, subCmd.length, second) == null, "SUB_SCREEN flag 4 rejected");
+        check(new ScreenFrame(true, second, 0x4501, -1, 0x1234_5678_9ABCL, ownerHash)
+            .equals(Mc264PlayerOps.decodeScreenCommand(
+                PlayerOpsCodec.SCREEN_SUBFLAG_OPEN | PlayerOpsCodec.SCREEN_SUBFLAG_PREARMED,
+                subCmd, 0, subCmd.length, second)), "SUB_SCREEN prearmed open decodes");
         PlayerOpsCodec.putLe16(subCmd, 10, 1);
         check(Mc264PlayerOps.decodeScreenCommand(1, subCmd, 0, subCmd.length, second) == null, "SUB_SCREEN non-zero pad rejected");
         PlayerOpsCodec.putLe16(subCmd, 10, 0);
@@ -267,6 +272,75 @@ public final class Mc264PillarKPwTest {
             "isBlockedForServerScreen", "hasParent"), "applyServerScreen checks blocked and parented screens");
         check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "applyOpenScreen",
             "isBlockedForServerScreen"), "applyOpenScreen re-checks blocked screens");
+
+        // #4122: return-carried virtual screen lifecycle, settle-once, FIFO pre-arm, and drop parity.
+        check(!Mc264PlayerOps.shouldDropCarriedOnClose(false, false, false), "i4122: live player places back");
+        check(!Mc264PlayerOps.shouldDropCarriedOnClose(true, true, false), "i4122: CHANGED_DIMENSION places back");
+        check(Mc264PlayerOps.shouldDropCarriedOnClose(true, false, false), "i4122: removed player drops");
+        check(Mc264PlayerOps.shouldDropCarriedOnClose(false, false, true), "i4122: disconnected player drops");
+        check(Mc264PlayerOps.shouldDropCarriedOnClose(true, true, true), "i4122: disconnected CHANGED_DIMENSION drops");
+
+        long ownerA = Xxh64.hash("mod_a");
+        long ownerB = Xxh64.hash("mod_b");
+        int plainTok = ops.recordScreenOpened(30);
+        check(!ops.isReturnCarriedArmed(30), "i4122: plain open leaves returnCarried false");
+        check(!ops.consumeScreenClosed(30, plainTok), "i4122: plain close does not settle");
+
+        int rc1 = ops.armReturnCarriedScreen(30, false, ownerA);
+        check(rc1 != 0 && ops.isReturnCarriedArmed(30) && ops.hasPendingPrearmedOpen(30), "i4122: remote arm sets pending");
+        int rc2 = ops.armReturnCarriedScreen(30, false, ownerA);
+        check(rc2 != rc1 && ops.consumePrearmedRemoteOpen(30) == 0, "i4122: superseded same-hook prearmed open skipped");
+        check(ops.consumePrearmedRemoteOpen(30) == rc2 && !ops.hasPendingPrearmedOpen(30), "i4122: latest prearmed open keeps token");
+        check(!ops.consumeScreenClosed(30, rc1), "i4122: stale token does not settle");
+        check(!ops.consumeScreenClosed(30, 0), "i4122: zero token does not settle");
+        check(!ops.disarmReturnCarriedForOwner(30, ownerB), "i4122: wrong owner does not disarm");
+        check(ops.consumeScreenClosed(30, rc2), "i4122: matching token settles once");
+        check(!ops.consumeScreenClosed(30, rc2) && !ops.isReturnCarriedArmed(30), "i4122: duplicate close does not double-settle");
+
+        int rcAbort = ops.armReturnCarriedScreen(31, false, ownerA);
+        check(rcAbort != 0 && ops.abortPrearmedRemoteScreen(31), "i4122: abort disarms prearmed remote");
+        check(!ops.hasPendingPrearmedOpen(31) && !ops.isReturnCarriedArmed(31), "i4122: abort clears pending count");
+        check(ops.consumePrearmedRemoteOpen(31) == 0, "i4122: aborted remote yields 0");
+
+        int rcVan = ops.armReturnCarriedScreen(32, true, ownerA);
+        ops.recordVanillaMenuOpen(32, 7, false, 0, 0, 0, 0);
+        check(!ops.isReturnCarriedArmed(32) && !ops.consumeScreenClosed(32, rcVan), "i4122: vanilla open clears token and disarms");
+
+        ops.armReturnCarriedScreen(33, true, ownerA);
+        ops.armReturnCarriedScreen(34, true, ownerB);
+        ops.settleAllReturnCarried(null, ownerA, false);
+        check(!ops.isReturnCarriedArmed(33) && ops.isReturnCarriedArmed(34), "i4122: owner-filtered settleAll");
+        ops.settleAllReturnCarried(null, 0L, false);
+        check(!ops.isReturnCarriedArmed(34), "i4122: unfiltered settleAll");
+
+        byte[] rcReq = new byte[com.marrow.hostcore.ServerPolicyCodec.SCREEN_RETURN_CARRIED_REQ_BYTES];
+        byte[] rcOut = new byte[1];
+        check(Mc264PlayerOps.hcScreenReturnCarried(null, rcReq, 15, rcOut, 1) == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "i4122: short req rejected");
+        check(Mc264PlayerOps.hcScreenReturnCarried(null, rcReq, 16, rcOut, 0) == com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL, "i4122: small out rejected");
+        check(!Mc264PlayerOps.isValidScreenReturnCarriedReq(0, 0, 0L), "i4122: settle_player requires pid");
+        check(Mc264PlayerOps.isValidScreenReturnCarriedReq(0, 5, ownerA), "i4122: settle_player accepts owner filter");
+        check(!Mc264PlayerOps.isValidScreenReturnCarriedReq(1, 0, 0L), "i4122: arm_local requires pid");
+        check(!Mc264PlayerOps.isValidScreenReturnCarriedReq(2, 0, 0L), "i4122: arm_remote requires pid");
+        check(!Mc264PlayerOps.isValidScreenReturnCarriedReq(3, 5, 0L), "i4122: settle_all requires pid 0");
+        check(Mc264PlayerOps.isValidScreenReturnCarriedReq(3, 0, ownerA), "i4122: settle_all accepts owner filter");
+        check(!Mc264PlayerOps.isValidScreenReturnCarriedReq(4, 5, ownerA), "i4122: abort_remote requires owner 0");
+        check(Mc264PlayerOps.isValidScreenReturnCarriedReq(4, 5, 0L), "i4122: abort_remote valid");
+        check(!Mc264PlayerOps.isValidScreenReturnCarriedReq(99, 5, 0L), "i4122: unknown action rejected");
+        PlayerOpsCodec.putLe32(rcReq, 0, com.marrow.hostcore.ServerPolicyCodec.SCREEN_RC_ACTION_ARM_LOCAL);
+        PlayerOpsCodec.putLe32(rcReq, 4, 5);
+        check(Mc264PlayerOps.hcScreenReturnCarried(null, rcReq, 16, rcOut, 1) == 1 && rcOut[0] == 0, "i4122: null adapter fails closed");
+
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "returnCarriedFromMenu",
+            "setCarried", "shouldDropCarriedOnClose", "CHANGED_DIMENSION", "hasDisconnected", "placeItemBackInInventory"),
+            "i4122: returnCarriedFromMenu mirrors dropOrPlaceInInventory");
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "settleInventoryMenuCarried",
+            "inventoryMenu", "returnCarriedFromMenu", "broadcastChanges", "forceRepublishServerPlayerInventory"),
+            "i4122: settleInventoryMenuCarried targets inventoryMenu and republishes");
+        check(methodReferences("com/marrow/mc264/Mc264Adapter.class", "syncScreenOpenFlag",
+            "suspendedForVanillaChild", "dispatchLocalServerScreenClosed"),
+            "i4122: syncScreenOpenFlag dispatches singleplayer close and respects suspension");
+        check(methodReferences("com/marrow/mc264/Mc264PlayerOps.class", "onInitMenu",
+            "settleReturnCarried"), "i4122: onInitMenu settles opted-in inventoryMenu");
 
         // onWorldLoad clears all tracked entries; handleSyncCall rejects null server.
         ops.onWorldLoad();

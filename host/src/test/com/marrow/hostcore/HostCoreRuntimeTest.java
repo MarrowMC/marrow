@@ -23640,6 +23640,16 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-1056.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xACCC2E3913EBA3D7L, 0L, 5141, "0.3.28"),
             HostAbi.MC_26_4_1, true).ok(), "i4120: prior 1056-op SDK_SCHEMA_HASH stays compatible");
+        checkEq(982, ServerPolicyCodec.SYNC_OP_SCREEN_RETURN_CARRIED, "i4122: SYNC_OP_SCREEN_RETURN_CARRIED == 982");
+        checkEq(16, ServerPolicyCodec.SCREEN_RETURN_CARRIED_REQ_BYTES, "i4122: req bytes");
+        checkEq(1, ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES, "i4122: resp bytes");
+        checkEq(1, ServerPolicyCodec.SERVER_SCREEN_FLAG_RETURN_CARRIED, "i4122: return carried flag");
+        checkEq(1, ServerPolicyCodec.SERVER_SCREEN_FLAG_MASK, "i4122: flag mask");
+        checkEq(1, PlayerOpsCodec.SCREEN_SUBFLAG_OPEN, "i4122: subflag open");
+        checkEq(2, PlayerOpsCodec.SCREEN_SUBFLAG_PREARMED, "i4122: subflag prearmed");
+        check(VersionPolicy.checkClotCompat("prev-1057.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFF2E53DBCE241E47L, 0L, 5141, "0.3.28"),
+            HostAbi.MC_26_4_1, true).ok(), "i4122: prior 1057-op SDK_SCHEMA_HASH stays compatible");
         checkEq(461, ClientVfxCodec.SYNC_OP_RETARGET_BREAKING_OVERLAY, "i4055: SYNC_OP_RETARGET_BREAKING_OVERLAY == 461");
         check(ClientVfxCodec.isClientSyncOp(461) && !ClientVfxCodec.isCommonSyncOp(461), "i4055: client-only 461");
         checkEq(64, HostQueryCodec.OP_COMPONENT_PREVIEW_CLIENT, "i4063: OP_COMPONENT_PREVIEW_CLIENT == 64");

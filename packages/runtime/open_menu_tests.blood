@@ -947,3 +947,69 @@ test "rt_issue_1406_open_player_inventory_gates_and_dispatch" {
         assert !rt_host_sync_op_is_read_only(SYNC_OP_OPEN_PLAYER_INVENTORY)
     }
 }
+
+test "rt_issue_4122_open_screen_ex_gates_and_pending_settle" {
+    provide { sys.SysC, RtC } {
+        assert SYNC_OP_SCREEN_RETURN_CARRIED == 982u32
+        assert rt_host_sync_op_is_mutating(SYNC_OP_SCREEN_RETURN_CARRIED)
+        assert !rt_host_sync_op_is_read_only(SYNC_OP_SCREEN_RETURN_CARRIED)
+
+        let b: HostBridge = HostBridge.new()
+        b.is_headless_sim = false
+        b.is_server_hook = true
+        let pos: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 }
+        b.sim.players.push(marrow.SimPlayer.new(10u32, 0i32, pos, ai.EntityId { bits: 10u64 }))
+
+        // Unknown flags and reserved screen IDs fail closed.
+        assert !rtw_open_screen_ex_for(mut b, 1u32, 10u32, 5u16, 0i32, 0i32, 64i32, 0i32, 2u32)
+        assert !rtw_open_screen_ex_for(mut b, 1u32, 10u32, 0xFF00u16, 0i32, 0i32, 64i32, 0i32, marrow.SERVER_SCREEN_FLAG_RETURN_CARRIED)
+
+        // Non-live simulation mode suppresses RETURN_CARRIED opt-in.
+        b.sim_cmd_mode = SIM_CMD_FORECAST
+        assert !rtw_open_screen_ex_for(mut b, 1u32, 10u32, 5u16, 0i32, 0i32, 64i32, 0i32, marrow.SERVER_SCREEN_FLAG_RETURN_CARRIED)
+        b.sim_cmd_mode = SIM_CMD_LIVE
+
+        // Offline sim open_screen_ex arms and settles on close_screen.
+        assert rtw_open_screen_ex_for(mut b, 1u32, 10u32, 5u16, 0i32, 0i32, 64i32, 0i32, marrow.SERVER_SCREEN_FLAG_RETURN_CARRIED)
+        let key: resource.ResourceKey = resource.key_from_bits(std.hash.xxh64("minecraft:cobblestone", 0u64))
+        b.sim.players[0u64].cursor = marrow.StackHandle { key, amount: 12i64, aux_val: 0u64 }
+        assert rtw_close_screen_for(mut b, 1u32, 10u32)
+        assert marrow.stack_handle_is_empty(b.sim.players[0u64].cursor)
+        assert b.sim.players[0u64].inv[0u64].amount == 12i64
+
+        // Live mode rejects RETURN_CARRIED on client hook, remote_session, or unbound sync callback.
+        b.world_borrowed = true
+        b.is_server_hook = false
+        assert !rtw_open_screen_ex_for(mut b, 1u32, 10u32, 6u16, 0i32, 0i32, 64i32, 0i32, marrow.SERVER_SCREEN_FLAG_RETURN_CARRIED)
+        b.is_server_hook = true
+        b.mod_cfg.remote_session = true
+        assert !rtw_open_screen_ex_for(mut b, 1u32, 10u32, 6u16, 0i32, 0i32, 64i32, 0i32, marrow.SERVER_SCREEN_FLAG_RETURN_CARRIED)
+        b.mod_cfg.remote_session = false
+        assert !rtw_open_screen_ex_for(mut b, 1u32, 10u32, 6u16, 0i32, 0i32, 64i32, 0i32, marrow.SERVER_SCREEN_FLAG_RETURN_CARRIED)
+
+        // Mod-slot unload queues owner-filtered (named) and player-scoped (unnamed) pending settlements.
+        rt_slot_mod_id_set(mut b, 3u32, "mod_alpha")
+        let h_alpha: u64 = std.hash.xxh64("mod_alpha", 0u64)
+        rt_open_menu_record_ex(mut b, 3u32, 101u64, 7u16, 0i32, 0i32, 0i32, 0i32, true)
+        rt_open_menu_record_ex(mut b, 3u32, 102u64, 8u16, 0i32, 0i32, 0i32, 0i32, true)
+        rt_open_menu_record_ex(mut b, 4u32, 103u64, 9u16, 0i32, 0i32, 0i32, 0i32, true)
+        rt_open_menu_record_ex(mut b, 5u32, 104u64, 10u16, 0i32, 0i32, 0i32, 0i32, false)
+        assert rt_open_menu_has_return_carried(b.open_menus, 101u64)
+        assert !rt_open_menu_has_return_carried(b.open_menus, 104u64)
+
+        rt_open_menu_clear_slot(mut b.open_menus, 3u32)
+        assert b.open_menus.pending_settle_owners_len == 1u64
+        assert b.open_menus.pending_settle_owners[0u64] == h_alpha
+        rt_open_menu_clear_slot(mut b.open_menus, 4u32)
+        assert b.open_menus.pending_settle_players_len == 1u64
+        assert b.open_menus.pending_settle_players[0u64] == 103u32
+        rt_open_menu_clear_slot(mut b.open_menus, 5u32)
+        assert b.open_menus.pending_settle_players_len == 1u64
+        assert !b.open_menus.pending_settle_all
+
+        rt_open_menu_mark_settle_all(mut b.open_menus)
+        assert b.open_menus.pending_settle_all
+        assert b.open_menus.pending_settle_owners_len == 0u64
+        assert b.open_menus.pending_settle_players_len == 0u64
+    }
+}

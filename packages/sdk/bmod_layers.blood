@@ -12036,6 +12036,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_SCREEN, req)
     }
+    fn open_screen_ex(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !server_screen_flags_valid(flags) {
+            return false
+        }
+        let req: [u8; 28] = [0u8; 28]
+        if !encode_open_screen_ex_req(mut req, player_id, screen_id, dim, x, y, z, flags) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_SCREEN_EX, req)
+    }
     fn port_register(
         dim: i32,
         x: i32,

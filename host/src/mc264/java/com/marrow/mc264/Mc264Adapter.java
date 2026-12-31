@@ -980,6 +980,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private int serverScreen;
     private int serverScreenId;
     private boolean serverScreenShown;
+    /** Integrated-server host player ID and token for an armed {@code open_screen_ex(RETURN_CARRIED)} screen. */
+    private volatile int localServerScreenPlayerId;
+    private volatile int localServerScreenToken;
+    /** Client-thread latch of {@link #localServerScreenToken} once {@code applyOpenScreen(true)} opens it. */
+    private int localServerScreenShownToken;
     private boolean closingMarrowScreen;
     /** True on the client thread while {@link #onClientSendCommand(String)} is dispatching. */
     private boolean inClientSendCommand;
@@ -1085,7 +1090,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         this.packSync = new Mc264PackSync(this.runtime);
         this.packSyncClient = this.runtime.isDedicatedServer() ? null : new Mc264PackSyncClient(this);
         this.acts = new WorldActs(this.runtime);
-        this.playerOps = new Mc264PlayerOps(this.runtime);
+        this.playerOps = new Mc264PlayerOps(this.runtime, this);
         this.xpOrbBridge = new Mc264XpOrbBridge(this.runtime);
         this.publishedContainers = new Mc264PublishedContainers(this.runtime, this);
         this.entityInspect = new Mc264EntityInspect(this.runtime);
@@ -2003,6 +2008,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         // Never hijack DeathScreen, ConfirmLinkScreen, or an unapproved editor screen.
                         marrowScreenOpen = false;
                         activeMarrowScreenId = 0;
+                        int rejectedLocal = localServerScreenToken;
+                        if (rejectedLocal != 0) {
+                            int rejectedPid = localServerScreenPlayerId;
+                            localServerScreenToken = 0;
+                            localServerScreenShownToken = 0;
+                            dispatchLocalServerScreenClosed(rejectedPid, rejectedLocal);
+                        }
                         syncScreenOpenFlag(mc);
                         return;
                     }
@@ -2025,6 +2037,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 }
             } else if (mc != null && mc.mouseHandler != null) {
                 mc.mouseHandler.releaseMouse();
+            }
+            int pendingLocal = localServerScreenToken;
+            if (pendingLocal != 0) {
+                localServerScreenShownToken = pendingLocal;
             }
         } else if (mc != null) {
             suspendedForVanillaChild = false;
@@ -2146,6 +2162,33 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         serverScreen = 0;
         serverScreenId = 0;
         serverScreenShown = false;
+        localServerScreenShownToken = 0;
+    }
+
+    /** Records an armed integrated-server {@code open_screen_ex(RETURN_CARRIED)} token (server thread). */
+    void armLocalServerScreen(int playerId, int token) {
+        localServerScreenPlayerId = playerId;
+        localServerScreenToken = token;
+    }
+
+    /** Clears {@link #localServerScreenToken} when {@code token} matches (server thread). */
+    void clearLocalServerScreen(int token) {
+        if (token != 0 && localServerScreenToken == token) {
+            localServerScreenToken = 0;
+        }
+    }
+
+    private void dispatchLocalServerScreenClosed(int playerId, int token) {
+        MinecraftServer srv = this.server;
+        if (srv == null || !srv.isRunning() || srv.isStopped() || playerId == 0 || token == 0) {
+            return;
+        }
+        srv.execute(() -> {
+            if (srv.isStopped()) {
+                return;
+            }
+            playerOps.onScreenClosed(srv, playerId, token);
+        });
     }
 
     /**
@@ -2237,6 +2280,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             serverScreen = 0;
             serverScreenId = 0;
             serverScreenShown = false;
+        }
+        if (onClientThread && localServerScreenShownToken != 0 && !marrowOpen && !suspendedForVanillaChild) {
+            int closedToken = localServerScreenShownToken;
+            int closedPid = localServerScreenPlayerId;
+            localServerScreenShownToken = 0;
+            if (localServerScreenToken == closedToken) {
+                localServerScreenToken = 0;
+            }
+            dispatchLocalServerScreenClosed(closedPid, closedToken);
         }
         OffHeapRegion frame = runtime.hostFrame();
         if (frame != null && frame.address() != 0L) {
@@ -17171,6 +17223,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.runtime.publishJavaBlockEntities("", -1L);
                 ad.runtime.publishPlayerTraceJson("");
             }
+            if (!alreadyStopped && srv != null) {
+                ad.playerOps.settleAllReturnCarried(srv, 0L, false);
+            }
             ad.publishedContainers.flushAll();
             if (flushSave) {
                 ad.timelineSidecar.onServerSave(srv, ad.runtime);
@@ -17204,6 +17259,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264WorldgenRemovals.reset();
             Mc264CustomFeatures.reset();
             ad.playerOps.onServerStop();
+            ad.localServerScreenToken = 0;
+            ad.localServerScreenPlayerId = 0;
             ad.attributes.reset();
             Mc264BlockExtras.reset();
             Mc264RedstoneWire.reset();
@@ -17949,7 +18006,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     if (token == 0) {
                         ad.playerOps.onScreenClient(live);
                     } else {
-                        ad.playerOps.onScreenClosed(live.getId(), token);
+                        ad.playerOps.onScreenClosed(live, token);
                     }
                 });
             }
@@ -20100,9 +20157,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return returnCarriedInventoryMenuItem(player, sendPacket, false);
     }
 
-    private static boolean returnCarriedInventoryMenuItem(ServerPlayer player, boolean sendPacket, boolean allowAnyMenu) {
-        AbstractContainerMenu menu = player.containerMenu;
-        if (menu == null || (!allowAnyMenu && menu != player.inventoryMenu)) {
+    /**
+     * Clears {@code menu}'s carried stack to {@link ItemStack#EMPTY} before dropping or placing it
+     * back in {@code player}'s inventory with vanilla {@code dropOrPlaceInInventory} semantics.
+     */
+    static boolean returnCarriedFromMenu(ServerPlayer player, AbstractContainerMenu menu, boolean sendPacket) {
+        if (player == null || menu == null) {
             return false;
         }
         ItemStack carried = menu.getCarried();
@@ -20110,7 +20170,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return false;
         }
         menu.setCarried(ItemStack.EMPTY);
-        if (player.isRemoved()) {
+        boolean changedDim = player.getRemovalReason() == Entity.RemovalReason.CHANGED_DIMENSION;
+        if (Mc264PlayerOps.shouldDropCarriedOnClose(player.isRemoved(), changedDim, player.hasDisconnected())) {
             player.drop(carried, false, Prediction.SERVER_ONLY);
         } else {
             player.getInventory().placeItemBackInInventory(
@@ -20118,6 +20179,28 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             );
         }
         return true;
+    }
+
+    /** Settles {@code player.inventoryMenu}'s carried stack and syncs/republishes when live. */
+    void settleInventoryMenuCarried(ServerPlayer player, boolean sendPacket) {
+        if (player == null) {
+            return;
+        }
+        AbstractContainerMenu menu = player.inventoryMenu;
+        if (returnCarriedFromMenu(player, menu, sendPacket) && sendPacket) {
+            if (menu != null && player.connection != null && !player.hasDisconnected()) {
+                menu.broadcastChanges();
+            }
+            forceRepublishServerPlayerInventory(player, liveEntityId(player.getId()));
+        }
+    }
+
+    private static boolean returnCarriedInventoryMenuItem(ServerPlayer player, boolean sendPacket, boolean allowAnyMenu) {
+        AbstractContainerMenu menu = player.containerMenu;
+        if (menu == null || (!allowAnyMenu && menu != player.inventoryMenu)) {
+            return false;
+        }
+        return returnCarriedFromMenu(player, menu, sendPacket);
     }
 
     private static boolean hasOnlineServerPlayer(MinecraftServer srv, int playerId) {

@@ -9990,6 +9990,16 @@ priv fn svc_dispatch_world_write(
         let ok: bool = rtw_open_screen_for(mut b_sl_os[0u64], mod_slot, player_id, screen_id, dim, x, y, z)
         rt_box_put<HostBridge>(bh, move b_bx_os)
         svc_reply_bool(out_ptr, out_cap, ok)
+    } else if op == marrow.OP_WW_OPEN_SCREEN_EX {
+        if in_bytes.len() != marrow.OPEN_SCREEN_EX_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let .Some((player_id, screen_id, dim, x, y, z, flags)) = marrow.decode_open_screen_ex_req(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let b_bx_osx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl_osx: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx_osx)
+        let ok: bool = rtw_open_screen_ex_for(mut b_sl_osx[0u64], mod_slot, player_id, screen_id, dim, x, y, z, flags)
+        rt_box_put<HostBridge>(bh, move b_bx_osx)
+        svc_reply_bool(out_ptr, out_cap, ok)
     } else if op == marrow.OP_WW_PORT_REGISTER {
         if in_bytes.len() != marrow.PORT_REGISTER_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
         let .Some(req) = marrow.decode_port_register_req(in_bytes) else {

@@ -1019,6 +1019,29 @@ public final class ServerPolicyCodec {
     public static final int PLAYER_TOSS_MAX_COUNT = HostCallCodec.PLAYER_INV_MAX_STACK_SIZE;
     /** Vanilla pickup delay in ticks applied by {@code LivingEntity.createItemStackToDrop}. */
     public static final int PLAYER_TOSS_PICKUP_DELAY = 40;
+    /**
+     * Synchronous virtual-screen return-carried lifecycle upcall for {@code WorldWrite.open_screen_ex}
+     * (server-only, mutating; {@code 16 B} -> {@code 1 B} bool).
+     */
+    public static final int SYNC_OP_SCREEN_RETURN_CARRIED = 982;
+    /** Exact request byte size for {@link #SYNC_OP_SCREEN_RETURN_CARRIED} ({@code action:u32, player_id:u32, owner_mod_hash:u64}). */
+    public static final int SCREEN_RETURN_CARRIED_REQ_BYTES = 16;
+    /** Exact response byte size for {@link #SYNC_OP_SCREEN_RETURN_CARRIED} ({@code ok:u8}). */
+    public static final int SCREEN_RETURN_CARRIED_RESP_BYTES = 1;
+    /** {@link #SYNC_OP_SCREEN_RETURN_CARRIED} action: settle and disarm one player's opted-in screen (filtered by {@code owner_mod_hash} when non-zero). */
+    public static final int SCREEN_RC_ACTION_SETTLE_PLAYER = 0;
+    /** {@link #SYNC_OP_SCREEN_RETURN_CARRIED} action: settle any prior opted-in screen and arm a local (integrated-server host) session. */
+    public static final int SCREEN_RC_ACTION_ARM_LOCAL = 1;
+    /** {@link #SYNC_OP_SCREEN_RETURN_CARRIED} action: settle any prior opted-in screen and pre-arm a remote/LAN session for FIFO {@code SUB_SCREEN}. */
+    public static final int SCREEN_RC_ACTION_ARM_REMOTE = 2;
+    /** {@link #SYNC_OP_SCREEN_RETURN_CARRIED} action: settle and disarm all opted-in screens (filtered by {@code owner_mod_hash} when non-zero). */
+    public static final int SCREEN_RC_ACTION_SETTLE_ALL = 3;
+    /** {@link #SYNC_OP_SCREEN_RETURN_CARRIED} action: abort a pre-armed remote session whose {@code SUB_SCREEN} push failed. */
+    public static final int SCREEN_RC_ACTION_ABORT_REMOTE = 4;
+    /** {@code WorldWrite.open_screen_ex} flag bit 0: return or drop the carried {@code inventoryMenu} stack once on close. */
+    public static final int SERVER_SCREEN_FLAG_RETURN_CARRIED = 1;
+    /** Bitmask of all valid {@code WorldWrite.open_screen_ex} flag bits. */
+    public static final int SERVER_SCREEN_FLAG_MASK = SERVER_SCREEN_FLAG_RETURN_CARRIED;
     /** Request byte size for {@link #SYNC_OP_WORLD_BACKUP_START} ({@code keep:u32, label_len:u32, label:[u8;32]}). */
     public static final int WORLD_BACKUP_START_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_WORLD_BACKUP_STATUS}. */

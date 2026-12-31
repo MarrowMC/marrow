@@ -15,6 +15,7 @@ import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.PackSyncCodec;
 import com.marrow.hostcore.PlayerInvSync;
 import com.marrow.hostcore.PlayerOpsCodec;
+import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.ServerPolicyCodec;
 import com.marrow.hostcore.ScreenMetaCodec;
 import com.marrow.hostcore.ScreenMetaCodec.ScreenFrame;
@@ -144,6 +145,7 @@ public final class Mc264PlayerOps {
     private static final ThreadLocal<int[]> LOCAL_USE_BLOCK_DEPTH = ThreadLocal.withInitial(() -> new int[1]);
 
     private final HostCoreRuntime runtime;
+    private final Mc264Adapter adapter;
     private final Int2LongOpenHashMap gameRuleHashes = new Int2LongOpenHashMap();
     private final Int2LongOpenHashMap dimBoundsHashes = new Int2LongOpenHashMap();
     private final IntOpenHashSet seenDims = new IntOpenHashSet();
@@ -289,7 +291,12 @@ public final class Mc264PlayerOps {
     }
 
     Mc264PlayerOps(HostCoreRuntime runtime) {
+        this(runtime, null);
+    }
+
+    Mc264PlayerOps(HostCoreRuntime runtime, Mc264Adapter adapter) {
         this.runtime = runtime;
+        this.adapter = adapter;
     }
 
     private byte[] ensureMetaScratch() {
@@ -739,6 +746,7 @@ public final class Mc264PlayerOps {
         if (player == null) {
             return;
         }
+        settleReturnCarried(player, false);
         int pid = player.getId();
         openMenus.remove(pid);
         UUID uuid = player.getUUID();
@@ -781,10 +789,15 @@ public final class Mc264PlayerOps {
     private static final class OpenMenuEntry {
         boolean vanillaOpen;
         boolean hasPos;
+        boolean returnCarried;
+        boolean returnCarriedLocal;
         int containerId;
         int vanillaGen;
         int menuSeq;
         int screenToken;
+        int pendingRemoteToken;
+        int pendingPrearmedOpens;
+        long screenOwnerHash;
         int dim;
         int x;
         int y;
@@ -883,12 +896,17 @@ public final class Mc264PlayerOps {
             y = pendingUseY;
             z = pendingUseZ;
         }
+        // Vanilla ServerPlayer.openMenu skips closeContainer() when containerMenu == inventoryMenu,
+        // and player.containerMenu is already the new menu here; settle player.inventoryMenu explicitly.
+        settleReturnCarried(player, true);
         recordVanillaMenuOpen(pid, menu.containerId, hasPos, dim, x, y, z);
     }
 
     /** Package-private core of {@link #onInitMenu} for direct unit testing without a live server. */
     void recordVanillaMenuOpen(int playerId, int containerId, boolean hasPos, int dim, int x, int y, int z) {
         OpenMenuEntry e = getOrCreateOpenMenu(playerId);
+        disarmReturnCarried(e);
+        e.screenToken = 0;
         e.vanillaOpen = true;
         e.hasPos = hasPos;
         e.containerId = containerId & 0xFFFF;
@@ -905,12 +923,14 @@ public final class Mc264PlayerOps {
         if (player == null) {
             return;
         }
+        settleReturnCarried(player, true);
         recordMenuClosed(player.getId());
     }
 
     /** Package-private core of {@link #onCloseContainer} and {@link #onPlayerDie}. */
     void recordMenuClosed(int playerId) {
         OpenMenuEntry e = getOrCreateOpenMenu(playerId);
+        disarmReturnCarried(e);
         e.vanillaOpen = false;
         e.hasPos = false;
         e.containerId = 0;
@@ -927,11 +947,15 @@ public final class Mc264PlayerOps {
         if (player == null) {
             return;
         }
+        settleReturnCarried(player, true);
         recordMenuClosed(player.getId());
     }
 
     /** Clears the old player's tracked menu and invalidates the respawned player's menu state. */
     void onPlayerRespawn(ServerPlayer newPlayer, ServerPlayer oldPlayer) {
+        if (oldPlayer != null) {
+            settleReturnCarried(oldPlayer, false);
+        }
         if (oldPlayer != null && (newPlayer == null || oldPlayer.getId() != newPlayer.getId())) {
             int oldId = oldPlayer.getId();
             openMenus.remove(oldId);
@@ -940,6 +964,7 @@ public final class Mc264PlayerOps {
             }
         }
         if (newPlayer != null) {
+            settleReturnCarried(newPlayer, true);
             recordMenuClosed(newPlayer.getId());
         }
     }
@@ -970,12 +995,15 @@ public final class Mc264PlayerOps {
 
     /** Strictly decodes one 32-byte {@link PlayerOpsCodec#SUB_SCREEN} command payload, or {@code null}. */
     static ScreenFrame decodeScreenCommand(int subFlags, byte[] payload, int offset, int length, int token) {
+        int validMask = PlayerOpsCodec.SCREEN_SUBFLAG_OPEN | PlayerOpsCodec.SCREEN_SUBFLAG_PREARMED;
+        boolean open = (subFlags & PlayerOpsCodec.SCREEN_SUBFLAG_OPEN) != 0;
+        boolean prearmed = (subFlags & PlayerOpsCodec.SCREEN_SUBFLAG_PREARMED) != 0;
         if (payload == null || offset < 0 || length != PlayerOpsCodec.SCREEN_CMD_BYTES
-            || offset > payload.length - length || (subFlags & ~1) != 0
+            || offset > payload.length - length || (subFlags & ~validMask) != 0
+            || (prearmed && !open)
             || PlayerOpsCodec.le16(payload, offset + 10) != 0) {
             return null;
         }
-        boolean open = subFlags == 1;
         int screenId = PlayerOpsCodec.le16(payload, offset + 8);
         int dim = PlayerOpsCodec.le32(payload, offset + 12);
         long pos64 = PlayerOpsCodec.le64(payload, offset + 16);
@@ -987,17 +1015,68 @@ public final class Mc264PlayerOps {
         return new ScreenFrame(open, open ? token : 0, screenId, dim, pos64, ownerModHash);
     }
 
+    /**
+     * Consumes one queued pre-armed remote {@code SUB_SCREEN} open for {@code playerId}.
+     * Returns the non-zero pre-armed token to send, or {@code 0} when superseded or already settled.
+     */
+    int consumePrearmedRemoteOpen(int playerId) {
+        OpenMenuEntry e = openMenus.get(playerId);
+        if (e == null) {
+            return 0;
+        }
+        if (e.pendingPrearmedOpens > 0) {
+            e.pendingPrearmedOpens--;
+        }
+        if (e.pendingPrearmedOpens > 0) {
+            // A newer pre-armed open was queued later in the same hook; skip this superseded open.
+            return 0;
+        }
+        int token = e.pendingRemoteToken;
+        e.pendingRemoteToken = 0;
+        return token;
+    }
+
+    /** Returns {@code true} when a newer pre-armed remote open is still waiting in {@code serverCmd}. */
+    boolean hasPendingPrearmedOpen(int playerId) {
+        OpenMenuEntry e = openMenus.get(playerId);
+        return e != null && e.pendingPrearmedOpens > 0;
+    }
+
     private boolean handleScreen(ServerPlayer sp, int subFlags, byte[] payload, int offset, int length) {
         ScreenFrame parsed = decodeScreenCommand(subFlags, payload, offset, length, 0);
         if (parsed == null) {
             return false;
         }
+        int pid = sp.getId();
+        boolean prearmed = (subFlags & PlayerOpsCodec.SCREEN_SUBFLAG_PREARMED) != 0;
+        if (prearmed) {
+            int token = consumePrearmedRemoteOpen(pid);
+            if (token == 0) {
+                return true;
+            }
+            if (sp.connection == null || !canShowScreens(sp)) {
+                settleReturnCarried(sp, true);
+                return true;
+            }
+            ScreenFrame frame = new ScreenFrame(
+                true, token, parsed.screenId(), parsed.dim(), parsed.pos64(), parsed.ownerModHash()
+            );
+            sp.connection.send(new ClientboundCustomPayloadPacket(
+                new MarrowPayload(MarrowPayload.typeFor(PackSyncCodec.CHANNEL_SCREEN), frame.encode())
+            ));
+            return true;
+        }
+        if (hasPendingPrearmedOpen(pid)) {
+            // A later open_screen_ex(RETURN_CARRIED) in the same hook already superseded this command.
+            return true;
+        }
+        settleReturnCarried(sp, true);
         if (sp.connection == null || !canShowScreens(sp)) {
             return true;
         }
-        int token = parsed.open() ? recordScreenOpened(sp.getId()) : 0;
+        int token = parsed.open() ? recordScreenOpened(pid) : 0;
         if (!parsed.open()) {
-            OpenMenuEntry e = openMenus.get(sp.getId());
+            OpenMenuEntry e = openMenus.get(pid);
             if (e != null) {
                 e.screenToken = 0;
             }
@@ -1011,11 +1090,144 @@ public final class Mc264PlayerOps {
         return true;
     }
 
-    /** Remembers a mod screen sent to {@code playerId} and returns its non-zero token. */
+    /** Remembers a plain (non-opted-in) mod screen sent to {@code playerId} and returns its non-zero token. */
     int recordScreenOpened(int playerId) {
+        OpenMenuEntry e = getOrCreateOpenMenu(playerId);
+        disarmReturnCarried(e);
         lastScreenToken = nextMenuSeq(lastScreenToken);
-        getOrCreateOpenMenu(playerId).screenToken = lastScreenToken;
+        e.screenToken = lastScreenToken;
         return lastScreenToken;
+    }
+
+    /**
+     * Arms a settle-once return-carried virtual screen session for {@code playerId} and returns its
+     * fresh non-zero token. Callers must settle any prior session and validate player state first.
+     */
+    int armReturnCarriedScreen(int playerId, boolean local, long ownerModHash) {
+        OpenMenuEntry e = getOrCreateOpenMenu(playerId);
+        disarmReturnCarried(e);
+        lastScreenToken = nextMenuSeq(lastScreenToken);
+        int token = lastScreenToken;
+        e.screenToken = token;
+        e.returnCarried = true;
+        e.returnCarriedLocal = local;
+        e.screenOwnerHash = ownerModHash;
+        if (local) {
+            e.pendingRemoteToken = 0;
+            if (adapter != null) {
+                adapter.armLocalServerScreen(playerId, token);
+            }
+        } else {
+            e.pendingRemoteToken = token;
+            e.pendingPrearmedOpens++;
+        }
+        return token;
+    }
+
+    /** Aborts a pre-armed remote session whose {@code SUB_SCREEN} push failed. */
+    boolean abortPrearmedRemoteScreen(int playerId) {
+        OpenMenuEntry e = openMenus.get(playerId);
+        if (e == null) {
+            return false;
+        }
+        if (e.pendingPrearmedOpens > 0) {
+            e.pendingPrearmedOpens--;
+        }
+        return disarmReturnCarried(e);
+    }
+
+    /** Returns {@code true} when {@code playerId} currently has an armed return-carried virtual screen. */
+    boolean isReturnCarriedArmed(int playerId) {
+        OpenMenuEntry e = openMenus.get(playerId);
+        return e != null && e.returnCarried;
+    }
+
+    /**
+     * Clears {@code returnCarried} and {@code screenToken} (when armed) before any item return or drop.
+     * Returns {@code true} iff a return-carried session was armed and should now be settled once.
+     */
+    private boolean disarmReturnCarried(OpenMenuEntry e) {
+        if (e == null) {
+            return false;
+        }
+        boolean was = e.returnCarried;
+        boolean wasLocal = e.returnCarriedLocal;
+        int tok = e.screenToken;
+        e.returnCarried = false;
+        e.returnCarriedLocal = false;
+        e.screenOwnerHash = 0L;
+        e.pendingRemoteToken = 0;
+        if (was) {
+            e.screenToken = 0;
+        }
+        if (wasLocal && tok != 0 && adapter != null) {
+            adapter.clearLocalServerScreen(tok);
+        }
+        return was;
+    }
+
+    /**
+     * Disarms {@code playerId}'s return-carried session if {@code ownerFilter == 0} or matches the
+     * recorded owner hash. Returns {@code true} iff a session was disarmed.
+     */
+    boolean disarmReturnCarriedForOwner(int playerId, long ownerFilter) {
+        OpenMenuEntry e = openMenus.get(playerId);
+        if (e == null || !e.returnCarried) {
+            return false;
+        }
+        if (ownerFilter != 0L && e.screenOwnerHash != ownerFilter) {
+            return false;
+        }
+        return disarmReturnCarried(e);
+    }
+
+    /** Settles and disarms {@code player}'s opted-in virtual screen carried stack at most once. */
+    void settleReturnCarried(ServerPlayer player, boolean sendPacket) {
+        settleReturnCarried(player, 0L, sendPacket);
+    }
+
+    /** Settles and disarms {@code player}'s opted-in virtual screen when {@code ownerFilter} matches (or is 0). */
+    void settleReturnCarried(ServerPlayer player, long ownerFilter, boolean sendPacket) {
+        if (player == null) {
+            return;
+        }
+        if (disarmReturnCarriedForOwner(player.getId(), ownerFilter) && adapter != null) {
+            adapter.settleInventoryMenuCarried(player, sendPacket);
+        }
+    }
+
+    /** Settles and disarms all opted-in virtual screens on {@code srv} (filtered by {@code ownerFilter} when non-zero). */
+    void settleAllReturnCarried(MinecraftServer srv, long ownerFilter, boolean sendPacket) {
+        if (openMenus.isEmpty()) {
+            return;
+        }
+        if (srv != null && srv.getPlayerList() != null) {
+            for (ServerPlayer sp : srv.getPlayerList().getPlayers()) {
+                if (sp != null) {
+                    settleReturnCarried(sp, ownerFilter, sendPacket);
+                }
+            }
+        }
+        for (OpenMenuEntry e : openMenus.values()) {
+            if (e != null && e.returnCarried && (ownerFilter == 0L || e.screenOwnerHash == ownerFilter)) {
+                disarmReturnCarried(e);
+            }
+        }
+    }
+
+    /**
+     * Invalidates the mod screen of {@code playerId} once their game has closed it. A late answer about an
+     * older screen changes nothing. Returns {@code true} when an opted-in return-carried session was disarmed.
+     */
+    boolean consumeScreenClosed(int playerId, int token) {
+        OpenMenuEntry e = openMenus.get(playerId);
+        if (e != null && token != 0 && e.screenToken == token) {
+            boolean settle = disarmReturnCarried(e);
+            e.screenToken = 0;
+            e.menuSeq = nextMenuSeq(e.menuSeq);
+            return settle;
+        }
+        return false;
     }
 
     /**
@@ -1023,11 +1235,152 @@ public final class Mc264PlayerOps {
      * older screen changes nothing.
      */
     void onScreenClosed(int playerId, int token) {
-        OpenMenuEntry e = openMenus.get(playerId);
-        if (e != null && token != 0 && e.screenToken == token) {
-            e.screenToken = 0;
-            e.menuSeq = nextMenuSeq(e.menuSeq);
+        consumeScreenClosed(playerId, token);
+    }
+
+    /** Invalidates {@code player}'s matching mod screen and settles its carried stack when opted in. */
+    void onScreenClosed(ServerPlayer player, int token) {
+        if (player == null) {
+            return;
         }
+        if (consumeScreenClosed(player.getId(), token) && adapter != null) {
+            adapter.settleInventoryMenuCarried(player, true);
+        }
+    }
+
+    /** Resolves {@code playerId} on {@code srv} (server thread) and closes/settles its matching mod screen. */
+    void onScreenClosed(MinecraftServer srv, int playerId, int token) {
+        ServerPlayer sp = findPlayerByMcId(srv, playerId);
+        if (sp != null) {
+            onScreenClosed(sp, token);
+        } else {
+            consumeScreenClosed(playerId, token);
+        }
+    }
+
+    /**
+     * Mirrors vanilla {@code 26.4.1} {@code AbstractContainerMenu.dropOrPlaceInInventory}: drops when
+     * the player is removed for any reason other than {@code CHANGED_DIMENSION}, or has disconnected.
+     */
+    static boolean shouldDropCarriedOnClose(boolean isRemoved, boolean isChangedDimension, boolean hasDisconnected) {
+        return (isRemoved && !isChangedDimension) || hasDisconnected;
+    }
+
+    /**
+     * Pure request validator for {@link ServerPolicyCodec#SYNC_OP_SCREEN_RETURN_CARRIED}
+     * ({@code action:u32, player_id:u32, owner_mod_hash:u64}).
+     */
+    static boolean isValidScreenReturnCarriedReq(int action, int playerId, long ownerModHash) {
+        return switch (action) {
+            case ServerPolicyCodec.SCREEN_RC_ACTION_SETTLE_PLAYER,
+                 ServerPolicyCodec.SCREEN_RC_ACTION_ARM_LOCAL,
+                 ServerPolicyCodec.SCREEN_RC_ACTION_ARM_REMOTE -> playerId != 0;
+            case ServerPolicyCodec.SCREEN_RC_ACTION_ABORT_REMOTE -> playerId != 0 && ownerModHash == 0L;
+            case ServerPolicyCodec.SCREEN_RC_ACTION_SETTLE_ALL -> playerId == 0;
+            default -> false;
+        };
+    }
+
+    /**
+     * Synchronous handler for {@link ServerPolicyCodec#SYNC_OP_SCREEN_RETURN_CARRIED} (982).
+     * {@code ARM_*} and {@code ABORT_REMOTE} require the server thread and fail closed otherwise;
+     * {@code SETTLE_*} executes inline on the server thread or dispatches onto {@code srv.execute}
+     * when triggered by an off-thread mod unload or pack swap.
+     */
+    static int hcScreenReturnCarried(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.SCREEN_RETURN_CARRIED_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int action = HostCallCodec.getLe32(in, 0);
+        int playerId = HostCallCodec.getLe32(in, 4);
+        long ownerModHash = HostCallCodec.getLe64(in, 8);
+        if (!isValidScreenReturnCarriedReq(action, playerId, ownerModHash)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        out[0] = 0;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        MinecraftServer srv = ad.server();
+        Mc264PlayerOps ops = ad.playerOps();
+        if (srv == null || ops == null || srv.getPlayerList() == null) {
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        boolean isSettle = action == ServerPolicyCodec.SCREEN_RC_ACTION_SETTLE_PLAYER
+            || action == ServerPolicyCodec.SCREEN_RC_ACTION_SETTLE_ALL;
+        if (!srv.isSameThread()) {
+            if (isSettle && srv.isRunning() && !srv.isStopped()) {
+                srv.execute(() -> {
+                    if (srv.isStopped()) {
+                        return;
+                    }
+                    if (action == ServerPolicyCodec.SCREEN_RC_ACTION_SETTLE_ALL) {
+                        ops.settleAllReturnCarried(srv, ownerModHash, true);
+                    } else {
+                        ServerPlayer sp = findPlayerByMcId(srv, playerId);
+                        if (sp != null) {
+                            ops.settleReturnCarried(sp, ownerModHash, true);
+                        } else {
+                            ops.disarmReturnCarriedForOwner(playerId, ownerModHash);
+                        }
+                    }
+                });
+                out[0] = 1;
+            }
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        if (action == ServerPolicyCodec.SCREEN_RC_ACTION_SETTLE_ALL) {
+            ops.settleAllReturnCarried(srv, ownerModHash, true);
+            out[0] = 1;
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        ServerPlayer sp = findPlayerByMcId(srv, playerId);
+        if (action == ServerPolicyCodec.SCREEN_RC_ACTION_SETTLE_PLAYER) {
+            if (sp != null) {
+                ops.settleReturnCarried(sp, ownerModHash, true);
+            } else {
+                ops.disarmReturnCarriedForOwner(playerId, ownerModHash);
+            }
+            out[0] = 1;
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        if (action == ServerPolicyCodec.SCREEN_RC_ACTION_ABORT_REMOTE) {
+            boolean was = ops.abortPrearmedRemoteScreen(playerId);
+            if (was && sp != null) {
+                ad.settleInventoryMenuCarried(sp, true);
+            }
+            out[0] = 1;
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        // ARM_LOCAL or ARM_REMOTE: settle any prior opted-in session first, then require an alive,
+        // connected player backed by an empty inventoryMenu cursor before arming the new session.
+        if (sp == null || sp.isRemoved() || !sp.isAlive() || sp.hasDisconnected() || sp.connection == null) {
+            if (sp != null) {
+                ops.settleReturnCarried(sp, true);
+            } else {
+                ops.disarmReturnCarriedForOwner(playerId, 0L);
+            }
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        boolean local = action == ServerPolicyCodec.SCREEN_RC_ACTION_ARM_LOCAL;
+        ops.settleReturnCarried(sp, true);
+        if (!local && !ops.canShowScreens(sp)) {
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        AbstractContainerMenu invMenu = sp.inventoryMenu;
+        if (invMenu == null || sp.containerMenu != invMenu) {
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        ItemStack carried = invMenu.getCarried();
+        if (carried != null && !carried.isEmpty()) {
+            return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
+        }
+        ops.armReturnCarriedScreen(sp.getId(), local, ownerModHash);
+        out[0] = 1;
+        return ServerPolicyCodec.SCREEN_RETURN_CARRIED_RESP_BYTES;
     }
 
     /** Clears all tracked per-player open-menu entries across a world load. */

@@ -10712,6 +10712,7 @@ pub fn sim_open_merchant_menu_locked(mut st: SimState, player_id: u32, entity: a
         if eb == entity.bits { return false }
         oi += 1u64
     }
+    sim_clear_open_menu_locked(mut st, player_id)
     st.block_policy.opened_merchant_menus.push((player_id, entity.bits))
     true
 }

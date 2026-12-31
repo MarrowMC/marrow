@@ -432,3 +432,120 @@ test "issue_2465_sim_inbox_head_cursor_fifo_compaction_and_zero_alloc" {
         assert sid == 9u32 && ln == 1u64 && out[0u64] == 9u8
     }
 }
+
+test "issue_4122_open_screen_ex_codec_and_sim_return_carried" {
+    // 1. Wire codec round-trip and strict validation.
+    assert SERVER_SCREEN_FLAG_RETURN_CARRIED == 1u32
+    assert SERVER_SCREEN_FLAG_MASK == 1u32
+    assert server_screen_flags_valid(0u32)
+    assert server_screen_flags_valid(SERVER_SCREEN_FLAG_RETURN_CARRIED)
+    assert !server_screen_flags_valid(2u32)
+    assert !server_screen_flags_valid(0x8000_0000u32)
+
+    let buf: [u8; 28] = [0u8; 28]
+    let short: [u8; 24] = [0u8; 24]
+    assert !encode_open_screen_ex_req(mut short, 7u32, 42u16, -1i32, 10i32, 64i32, -5i32, 1u32)
+    assert !encode_open_screen_ex_req(mut buf, 7u32, 42u16, -1i32, 10i32, 64i32, -5i32, 2u32)
+    assert encode_open_screen_ex_req(mut buf, 7u32, 42u16, -1i32, 10i32, 64i32, -5i32, SERVER_SCREEN_FLAG_RETURN_CARRIED)
+    let .Some((pid, sid, dim, x, y, z, fl)) = decode_open_screen_ex_req(buf) else { assert false; return }
+    assert pid == 7u32 && sid == 42u16 && dim == -1i32 && x == 10i32 && y == 64i32 && z == -5i32 && fl == 1u32
+    assert decode_open_screen_ex_req(buf[0u64..27u64]) is .None
+    let bad_pad: [u8; 28] = buf
+    bad_pad[6u64] = 1u8
+    assert decode_open_screen_ex_req(bad_pad) is .None
+    let bad_fl: [u8; 28] = buf
+    wire.put_u32_le(mut bad_fl, 24u64, 3u32)
+    assert decode_open_screen_ex_req(bad_fl) is .None
+
+    // 2. SimHost parity: default preserved, opt-in settle-once, merge + overflow drop,
+    //    non-empty cursor & vanilla-menu rejection, and replacement settlement.
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = std.sync.Shared.new_mutex<SimState>(SimState.new())
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let stone_key: resource.ResourceKey = resource.key_from_bits(std.hash.xxh64("minecraft:stone", 0u64))
+    let dirt_key: resource.ResourceKey = resource.key_from_bits(std.hash.xxh64("minecraft:dirt", 0u64))
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.players.push(SimPlayer.new(1u32, 0i32, Vec3d { x: 1.0f64, y: 64.0f64, z: 2.0f64 }, ai.EntityId { bits: 1u64 }))
+    })
+
+    provide { SimHost(s) } {
+        // Unknown flag and reserved built-in screen ID rejected.
+        assert !WorldWrite.open_screen_ex(1u32, 10u16, 0i32, 0i32, 64i32, 0i32, 2u32)
+        assert !WorldWrite.open_screen_ex(1u32, 0xFF00u16, 0i32, 0i32, 64i32, 0i32, SERVER_SCREEN_FLAG_RETURN_CARRIED)
+
+        // Plain open_screen and flags == 0 preserve cursor on close (no return_carried).
+        assert WorldWrite.open_screen(1u32, 10u16, 0i32, 0i32, 64i32, 0i32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.players[0u64].cursor = StackHandle { key: stone_key, amount: 5i64, aux_val: 0u64 }
+        })
+        assert WorldWrite.close_screen(1u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.players[0u64].cursor.amount == 5i64
+            assert stack_handle_is_empty(st.players[0u64].inv[0u64])
+        })
+
+        // Non-empty cursor without a prior opted-in screen is rejected without touching cursor.
+        assert !WorldWrite.open_screen_ex(1u32, 11u16, 0i32, 0i32, 64i32, 0i32, SERVER_SCREEN_FLAG_RETURN_CARRIED)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.players[0u64].cursor.amount == 5i64
+            st.players[0u64].cursor = stack_handle_empty()
+        })
+
+        // Open vanilla container blocks RETURN_CARRIED opt-in.
+        assert sim_set_player_open_menu(s, 1u32, .Some(PlayerOpenMenu {
+            owner_mod_hash: 0u64,
+            screen_id: 1u16,
+            is_vanilla_container: true,
+            has_pos: false,
+            dim: 0i32,
+            x: 0i32,
+            y: 0i32,
+            z: 0i32,
+            session_gen: 1u32,
+        }))
+        assert !WorldWrite.open_screen_ex(1u32, 11u16, 0i32, 0i32, 64i32, 0i32, SERVER_SCREEN_FLAG_RETURN_CARRIED)
+        assert sim_set_player_open_menu(s, 1u32, .None)
+
+        // Opt-in opens, merges cursor into matching slot on close, and settles only once.
+        assert WorldWrite.open_screen_ex(1u32, 11u16, 0i32, 0i32, 64i32, 0i32, SERVER_SCREEN_FLAG_RETURN_CARRIED)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert st.players[0u64].open_menu_return_carried
+            st.players[0u64].inv[0u64] = StackHandle { key: stone_key, amount: 60i64, aux_val: 0u64 }
+            st.players[0u64].cursor = StackHandle { key: stone_key, amount: 10i64, aux_val: 0u64 }
+        })
+        assert WorldWrite.close_screen(1u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert !st.players[0u64].open_menu_return_carried
+            assert stack_handle_is_empty(st.players[0u64].cursor)
+            assert st.players[0u64].inv[0u64].amount == 64i64
+            assert st.players[0u64].inv[1u64].amount == 6i64
+            assert st.dropped_items.len() == 0u64
+        })
+
+        // Replacing an opted-in screen with another opted-in screen settles the old cursor first.
+        assert WorldWrite.open_screen_ex(1u32, 12u16, 0i32, 0i32, 64i32, 0i32, SERVER_SCREEN_FLAG_RETURN_CARRIED)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            st.players[0u64].cursor = StackHandle { key: stone_key, amount: 4i64, aux_val: 0u64 }
+        })
+        assert WorldWrite.open_screen_ex(1u32, 13u16, 0i32, 0i32, 64i32, 0i32, SERVER_SCREEN_FLAG_RETURN_CARRIED)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert stack_handle_is_empty(st.players[0u64].cursor)
+            assert st.players[0u64].inv[1u64].amount == 10i64
+            // Fill all 36 main slots so next settlement overflows to dropped_items.
+            let i: u64 = 0u64
+            while i < 36u64 {
+                st.players[0u64].inv[i] = StackHandle { key: dirt_key, amount: 64i64, aux_val: 0u64 }
+                i += 1u64
+            }
+            st.players[0u64].cursor = StackHandle { key: stone_key, amount: 7i64, aux_val: 0u64 }
+        })
+        // Replacing with plain open_screen (flags == 0) settles the overflow and disarms.
+        assert WorldWrite.open_screen_ex(1u32, 14u16, 0i32, 0i32, 64i32, 0i32, 0u32)
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            assert !st.players[0u64].open_menu_return_carried
+            assert stack_handle_is_empty(st.players[0u64].cursor)
+            assert st.dropped_items.len() == 1u64
+            assert st.dropped_items[0u64].stack.key.bits == stone_key.bits
+            assert st.dropped_items[0u64].stack.amount == 7i64
+        })
+    }
+}

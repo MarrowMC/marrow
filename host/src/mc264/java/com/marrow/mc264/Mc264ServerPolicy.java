@@ -1872,6 +1872,8 @@ public final class Mc264ServerPolicy {
                 hcDamageStack(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_TOSS ->
                 Mc264FakePlayer.hcPlayerToss(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SCREEN_RETURN_CARRIED ->
+                Mc264PlayerOps.hcScreenReturnCarried(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT ->
                 hcPlayerSleepAt(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE ->

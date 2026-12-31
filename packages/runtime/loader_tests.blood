@@ -737,7 +737,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 1057u32
+        assert total_ops == 1058u32
         assert marrow.op_count_for_service(abi_vtable.SVC_INPUT_WRITE) == 23u32
         let adm_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_ADMIN)
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_START) == adm_bit
@@ -1556,7 +1556,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_WEAPON_AMMO_RULE) == ww_bit
         assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_DAMAGE_STACK) == ww_bit
         assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_PLAYER_TOSS) == ww_bit
-        assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, 0x010815u32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, marrow.OP_WW_OPEN_SCREEN_EX) == ww_bit
+        assert required_cap_for_op(abi_vtable.SVC_WORLD_WRITE, 0x010816u32) == 0u64
 
         // Contiguous Save opcodes through OP_SAVE_LIST_BLOB_KEYS (0x0907) and bounds check at 0x0908.
         let save_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_SAVE)
