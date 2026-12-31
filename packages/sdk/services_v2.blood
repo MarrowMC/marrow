@@ -10123,6 +10123,24 @@ pub shareable service WorldWrite {
     /// synthetic players with `false` and zero mutation. Server-only (`SVC_ERR_DENIED` on client
     /// hooks and `remote_session`).
     fn player_give(player_id: u32, item_hash: u64, meta_id: u32, count: u32) -> bool
+    /// Tosses a single validated, mod-owned `stack` from `player_id` using vanilla's
+    /// non-random-direction player drop path (`LivingEntity.createItemStackToDrop(stack, false, true)`:
+    /// spawned at `(x, eyeY - 0.3, z)` with look-directed velocity, `40`-tick pickup delay, and
+    /// `ItemEntity.setThrower(player)`), preserving all interned `MCP1` data components, swinging
+    /// the main hand, and awarding `Stats.ITEM_DROPPED` / `Stats.DROP` once the level accepts the
+    /// spawned `ItemEntity`.
+    ///
+    /// Pass the full 64-bit `XXH64` item hash in `stack.key.bits` and the interned `meta_id` in
+    /// `stack.aux_val` (`0..=0xFFFF_FFFE`; `0` for plain items). Does not debit any player inventory
+    /// slot, synthesize input, or accept a caller-supplied position; the caller owns its own cursor
+    /// or slot reservation and replay protection. Rejects `player_id == 0`, empty stacks,
+    /// `stack.amount > min(max_stack_size, 99)` (no splitting), `stack.aux_val >= META_ID_INVALID`,
+    /// `minecraft:air`, unknown items or `meta_id`, UI-only `ClientRenderStack` render keys, and
+    /// missing, dead, removed, disconnected, spectator, or synthetic players with `false` and zero
+    /// mutation. Returns `true` only when `Level.addFreshEntity` accepts the drop. Server-only
+    /// (`SVC_ERR_DENIED` on client hooks and `remote_session`). Test offline with
+    /// `sim_player_toss_drops` and `sim_clear_player_toss_drops`.
+    fn player_toss(player_id: u32, stack: StackHandle) -> bool
     /// Pays stored smelting experience and unlocks used recipes from a loaded furnace, blast furnace,
     /// or smoker (`AbstractFurnaceBlockEntity`) at `(dim, x, y, z)` to `player_id` via
     /// `awardUsedRecipesAndPopExperience(ServerPlayer)`, then calls `setChanged()` so the cleared

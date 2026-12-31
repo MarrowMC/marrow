@@ -449,6 +449,56 @@ test "issue_1239_player_inventory_transfer_and_give_codecs_and_simhost" {
         assert WorldWrite.player_inventory_transfer(pid, STORAGE_SLOT_ANY, pearl_h, 0u32, -1i64, 0u16, false).moved == 0i64
     }
     assert sim_player_give_drops(s).len() == 3u64
+
+    // #4120: WorldWrite.player_toss codec, validation, and SimHost parity (no inventory mutation).
+    assert PLAYER_TOSS_REQ_WIRE_BYTES == 20u64 && PLAYER_TOSS_MAX_COUNT == 99u32 && PLAYER_TOSS_PICKUP_DELAY == 40i32
+    let sh_one: StackHandle = StackHandle { key: resource.key_from_bits(pearl_h), amount: 1i64, aux_val: 7u64 }
+    let sh_full: StackHandle = StackHandle { key: resource.key_from_bits(pearl_h), amount: 16i64, aux_val: 0u64 }
+    let tbuf: [u8; 20] = [0u8; 20]
+    let tshort: [u8; 19] = [0u8; 19]
+    assert !encode_player_toss_req(mut tshort, pid, sh_one)
+    assert encode_player_toss_req(mut tbuf, pid, sh_one)
+    assert decode_player_toss_req(tbuf) == .Some((pid, pearl_h, 7u32, 1u32))
+    assert decode_player_toss_req(tbuf[0u64..19u64]) is .None
+    // Still missing WorldWrite cap -> denied.
+    provide { SimHost(s) } {
+        assert !WorldWrite.player_toss(pid, sh_one)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.host_caps_mask = st.host_caps_mask | abi_vtable.SVC_BIT_WORLD_WRITE
+    })
+    provide { SimHost(s) } {
+        let before_s3: StackHandle = WorldRead.player_slot_get(pid, 3u16)
+        assert !WorldWrite.player_toss(0u32, sh_one)
+        assert !WorldWrite.player_toss(999u32, sh_one)
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(0u64), amount: 1i64, aux_val: 0u64 })
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(air_h), amount: 1i64, aux_val: 0u64 })
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(render_k), amount: 1i64, aux_val: 0u64 })
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(pearl_h), amount: 0i64, aux_val: 0u64 })
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(pearl_h), amount: -1i64, aux_val: 0u64 })
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(pearl_h), amount: 17i64, aux_val: 0u64 })
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(pearl_h), amount: 100i64, aux_val: 0u64 })
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(bowl_h), amount: 2i64, aux_val: 0u64 })
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(pearl_h), amount: 1i64, aux_val: META_ID_INVALID.to_u64() })
+        assert !WorldWrite.player_toss(pid, StackHandle { key: resource.key_from_bits(pearl_h), amount: 1i64, aux_val: 0x1_0000_0000u64 })
+        assert sim_player_toss_drops(s).is_empty()
+        assert WorldWrite.player_toss(pid, sh_one)
+        assert WorldWrite.player_toss(pid, sh_full)
+        assert WorldRead.player_slot_get(pid, 3u16) == before_s3
+    }
+    let td: Vec<SimPlayerTossDrop> = sim_player_toss_drops(s)
+    assert td.len() == 2u64
+    assert td[0u64].player_id == pid && td[0u64].count == 1u32 && td[0u64].meta_id == 7u32 && td[0u64].pickup_delay == 40i32
+    assert td[0u64].thrower_uuid_hi == (0x4D52_5750_0000_0000u64 | pid.to_u64())
+    assert td[1u64].count == 16u32 && td[1u64].meta_id == 0u32 && td[1u64].pickup_delay == 40i32
+    sim_set_player_vitals(s, pid, .Some(spec))
+    provide { SimHost(s) } { assert !WorldWrite.player_toss(pid, sh_one) }
+    sim_set_player_vitals(s, pid, .None)
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.players[0u64].hp = 0.0f32 })
+    provide { SimHost(s) } { assert !WorldWrite.player_toss(pid, sh_one) }
+    assert sim_player_toss_drops(s).len() == 2u64
+    sim_clear_player_toss_drops(s)
+    assert sim_player_toss_drops(s).is_empty()
 }
 
 test "issue_1305_furnace_award_experience_codec_and_simhost" {

@@ -14622,6 +14622,16 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_GIVE, req)
     }
+    fn player_toss(player_id: u32, stack: StackHandle) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !player_toss_args_ok(player_id, stack) {
+            return false
+        }
+        let req: [u8; 20] = [0u8; 20]
+        if !encode_player_toss_req(mut req, player_id, stack) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_TOSS, req)
+    }
     fn furnace_award_experience(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 {
             return false

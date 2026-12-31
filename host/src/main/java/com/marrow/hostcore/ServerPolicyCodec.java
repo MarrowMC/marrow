@@ -1007,6 +1007,16 @@ public final class ServerPolicyCodec {
     public static final int DIMENSION_SUN_ANGLE_REQ_BYTES = 4;
     /** Response byte size for {@link #SYNC_OP_DIMENSION_SUN_ANGLE}. */
     public static final int DIMENSION_SUN_ANGLE_RESP_BYTES = 8;
+    /** {@code WorldWrite.player_toss} (server-only, mutating; {@code 20 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_PLAYER_TOSS = 981;
+    /** Exact request byte size for {@link #SYNC_OP_PLAYER_TOSS} ({@code player_id:u32, count:u32, item_hash:u64, meta_id:u32}). */
+    public static final int PLAYER_TOSS_REQ_BYTES = 20;
+    /** Exact response byte size for {@link #SYNC_OP_PLAYER_TOSS} ({@code ok:u8}). */
+    public static final int PLAYER_TOSS_RESP_BYTES = 1;
+    /** Hard upper bound on a single {@link #SYNC_OP_PLAYER_TOSS} stack count ({@code 99}). */
+    public static final int PLAYER_TOSS_MAX_COUNT = HostCallCodec.PLAYER_INV_MAX_STACK_SIZE;
+    /** Vanilla pickup delay in ticks applied by {@code LivingEntity.createItemStackToDrop}. */
+    public static final int PLAYER_TOSS_PICKUP_DELAY = 40;
     /** Request byte size for {@link #SYNC_OP_WORLD_BACKUP_START} ({@code keep:u32, label_len:u32, label:[u8;32]}). */
     public static final int WORLD_BACKUP_START_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_WORLD_BACKUP_STATUS}. */

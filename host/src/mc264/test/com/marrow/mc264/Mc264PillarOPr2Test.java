@@ -800,9 +800,11 @@ public final class Mc264PillarOPr2Test {
             }
 
             List<net.minecraft.world.entity.Entity> spawned;
+            boolean rejectSpawn;
 
             @Override
             public boolean addFreshEntity(net.minecraft.world.entity.Entity entity) {
+                if (rejectSpawn) return false;
                 if (spawned != null) spawned.add(entity);
                 return true;
             }
@@ -1349,6 +1351,65 @@ public final class Mc264PillarOPr2Test {
             check(rc == 8 && HostCallCodec.getLe64(out, 0) == 0L && invBroadcasts[0] == ibFull,
                 "i1239: creative full inv returns 0 with no broadcast");
 
+            // 6b. #4120: player_toss single, full stack, component round-trip, thrower, 40-tick delay,
+            //     zero inventory mutation, and fail-closed rejections.
+            overworld.spawned.clear();
+            int tcToss0 = inv.getTimesChanged();
+            int ibToss0 = invBroadcasts[0];
+            for (int bc : new int[] { 0, 17, 100, -1, Integer.MIN_VALUE }) {
+                check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(77, pearlH, 0, bc), 20, out, 1) == 1
+                    && out[0] == 0, "i4120: rejects count=" + bc);
+            }
+            check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(77, stewH, 0, 2), 20, out, 1) == 1
+                && out[0] == 0, "i4120: rejects 2 unstackable");
+            check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(0, pearlH, 0, 1), 20, out, 1) == 1
+                && out[0] == 0, "i4120: rejects player_id=0");
+            check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(999, pearlH, 0, 1), 20, out, 1) == 1
+                && out[0] == 0, "i4120: rejects missing player");
+            check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(77, airH, 0, 1), 20, out, 1) == 1
+                && out[0] == 0, "i4120: rejects air");
+            check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(77, unknownH, 0, 1), 20, out, 1) == 1
+                && out[0] == 0, "i4120: rejects unknown item");
+            check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(77, renderKey, 0, 1), 20, out, 1) == 1
+                && out[0] == 0, "i4120: rejects render key");
+            check(Mc264FakePlayer.hcPlayerToss(adapter,
+                pgReq(77, pearlH, com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID, 1), 20, out, 1) == 1
+                && out[0] == 0, "i4120: rejects META_ID_INVALID");
+            check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(77, pearlH, 0x123456, 1), 20, out, 1) == 1
+                && out[0] == 0, "i4120: rejects unknown meta_id");
+            check(overworld.spawned.isEmpty(), "i4120: rejected tosses spawned nothing");
+
+            // Component-preserving single-item toss (direct template) + full-stack wire toss + rejected-spawn check.
+            check(Mc264FakePlayer.tossFromPlayer(sp, namedPearl, 1), "i4120: toss 1 named pearl ok");
+            check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(77, pearlH, 0, 16), 20, out, 1) == 1
+                && out[0] == 1, "i4120: toss full stack 16 pearls ok");
+            overworld.rejectSpawn = true;
+            check(Mc264FakePlayer.hcPlayerToss(adapter, pgReq(77, pearlH, 0, 1), 20, out, 1) == 1
+                && out[0] == 0, "i4120: addFreshEntity=false returns false");
+            overworld.rejectSpawn = false;
+            check(inv.getTimesChanged() == tcToss0 && invBroadcasts[0] == ibToss0,
+                "i4120: zero inventory mutation or broadcast");
+            check(overworld.spawned.size() == 2, "i4120: spawned 2 tossed entities");
+            Field delayField = net.minecraft.world.entity.item.ItemEntity.class.getDeclaredField("pickupDelay");
+            delayField.setAccessible(true);
+            Field throwerField = net.minecraft.world.entity.item.ItemEntity.class.getDeclaredField("thrower");
+            throwerField.setAccessible(true);
+            net.minecraft.world.entity.item.ItemEntity toss0 =
+                (net.minecraft.world.entity.item.ItemEntity) overworld.spawned.get(0);
+            net.minecraft.world.entity.item.ItemEntity toss1 =
+                (net.minecraft.world.entity.item.ItemEntity) overworld.spawned.get(1);
+            check(toss0.getItem().getCount() == 1
+                && "Special".equals(toss0.getItem().getHoverName().getString()),
+                "i4120: toss 0 preserves count and CUSTOM_NAME component");
+            check(toss1.getItem().getCount() == 16, "i4120: toss 1 full stack count 16");
+            check(delayField.getInt(toss0) == 40 && delayField.getInt(toss1) == 40,
+                "i4120: vanilla 40-tick pickup delay");
+            check(targetField.get(toss0) == null && targetField.get(toss1) == null,
+                "i4120: toss leaves target unset");
+            Object th0 = throwerField.get(toss0);
+            check(th0 instanceof net.minecraft.world.entity.EntityReference<?> ref
+                && spUuid.equals(ref.getUUID()), "i4120: toss 0 thrower UUID matches player");
+
             // 7. Off-thread, spectator, disconnected, removed, and dead player all fail closed.
             overworld.spawned.clear();
             final boolean[] offThreadOk = { false };
@@ -1358,7 +1419,10 @@ public final class Mc264PillarOPr2Test {
                     pgReq(77, pearlH, 0, 1), 20, to, 1);
                 int r2 = Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
                     pitReq(77, 3, pearlH, 0, -1L, 0, false), 32, to, 8);
-                offThreadOk[0] = r1 == 1 && to[0] == 0 && r2 == 8 && HostCallCodec.getLe64(to, 0) == 0L;
+                byte[] tt = new byte[1];
+                int r3 = Mc264FakePlayer.hcPlayerToss(adapter, pgReq(77, pearlH, 0, 1), 20, tt, 1);
+                offThreadOk[0] = r1 == 1 && to[0] == 0 && r2 == 8 && HostCallCodec.getLe64(to, 0) == 0L
+                    && r3 == 1 && tt[0] == 0;
             }, "i1239-off-thread");
             t.start();
             t.join();
@@ -1368,6 +1432,8 @@ public final class Mc264PillarOPr2Test {
                 net.minecraft.world.level.GameType.SPECTATOR);
             check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
                 pgReq(77, pearlH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: spectator rejected");
+            check(Mc264FakePlayer.hcPlayerToss(adapter,
+                pgReq(77, pearlH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i4120: spectator rejected");
             setField(gm, net.minecraft.server.level.ServerPlayerGameMode.class, "gameModeForPlayer",
                 net.minecraft.world.level.GameType.SURVIVAL);
 
@@ -1385,6 +1451,8 @@ public final class Mc264PillarOPr2Test {
             hpSrc.setHealth(0.0f);
             check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_GIVE,
                 pgReq(77, pearlH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i1239: dead rejected");
+            check(Mc264FakePlayer.hcPlayerToss(adapter,
+                pgReq(77, pearlH, 0, 1), 20, out, 1) == 1 && out[0] == 0, "i4120: dead rejected");
             check(Mc264FakePlayer.handleHostCall(adapter, HostCallCodec.HC_PLAYER_INVENTORY_TRANSFER,
                 pitReq(77, 3, pearlH, 0, -1L, 0, false), 32, out, 8) == 8
                 && HostCallCodec.getLe64(out, 0) == 0L, "i1239: pit dead rejected");
@@ -1910,6 +1978,13 @@ public final class Mc264PillarOPr2Test {
             == HostCallCodec.HC_ERR_TOO_SMALL, "i1239: pg small outCap");
         check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_GIVE, pg, 20, null, 1)
             == HostCallCodec.HC_ERR_TOO_SMALL, "i1239: pg null out");
+        // #4120: SYNC_OP_PLAYER_TOSS slim-CP wire validation.
+        check(Mc264FakePlayer.hcPlayerToss(null, pg, 20, out, 64) == 1 && out[0] == 0, "i4120: null adapter");
+        check(Mc264FakePlayer.hcPlayerToss(null, null, 20, out, 64) == HostCallCodec.HC_ERR_BAD_ARG, "i4120: null in");
+        check(Mc264FakePlayer.hcPlayerToss(null, pg, 19, out, 64) == HostCallCodec.HC_ERR_BAD_ARG, "i4120: short in");
+        check(Mc264FakePlayer.hcPlayerToss(null, pg, 21, out, 64) == HostCallCodec.HC_ERR_BAD_ARG, "i4120: long in");
+        check(Mc264FakePlayer.hcPlayerToss(null, pg, 20, out, 0) == HostCallCodec.HC_ERR_TOO_SMALL, "i4120: small out");
+        check(Mc264FakePlayer.hcPlayerToss(null, pg, 20, null, 1) == HostCallCodec.HC_ERR_TOO_SMALL, "i4120: null out");
 
         // Bytecode check: new methods never call Inventory.add (creative voiding), reflection, or client classes.
         try (var in = Mc264PillarOPr2Test.class.getResourceAsStream("Mc264FakePlayer.class")) {

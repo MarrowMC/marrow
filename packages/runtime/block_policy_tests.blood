@@ -861,6 +861,58 @@ test "issue_1239_player_inventory_transfer_and_give_dispatch_and_gates" {
             0u64, 2u32, marrow.OP_WW_PLAYER_GIVE, p_in, 20u32, p_out, 1u32, 0u64, bh
         ) == 1i32
         assert tlt_spy_read(spy_mem) == (1u64, HC_PLAYER_GIVE)
+
+        // #4120: OP_WW_PLAYER_TOSS routes to SYNC_OP_PLAYER_TOSS (981), rejects render keys, client hooks, and remote_session.
+        assert rt_is_ww_automation_op(marrow.OP_WW_PLAYER_TOSS)
+        assert SYNC_OP_PLAYER_TOSS == 981u32
+        assert rt_host_sync_op_is_mutating(SYNC_OP_PLAYER_TOSS)
+        assert !rt_host_sync_op_is_read_only(SYNC_OP_PLAYER_TOSS)
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_PLAYER_TOSS, p_in, 19u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_PLAYER_TOSS, p_in, 20u32, p_out, 0u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, 0u64, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_PLAYER_TOSS, p_in, 20u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        sys.SysC.msys_mem_write(p_in, rreq)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_PLAYER_TOSS, p_in, 20u32, p_out, 1u32, 0u64, bh
+        ) == 1i32
+        assert tlt_spy_read(spy_mem) == (0u64, 0u32)
+        sys.SysC.msys_mem_write(p_in, greq)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_PLAYER_TOSS, p_in, 20u32, p_out, 1u32, 0u64, bh
+        ) == 1i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_PLAYER_TOSS)
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_PLAYER_TOSS, p_in, 20u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
+        {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].is_server_hook = true
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_WORLD_WRITE, abi_vtable.SVC_BIT_WORLD_WRITE, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, 2u32, marrow.OP_WW_PLAYER_TOSS, p_in, 20u32, p_out, 1u32, 0u64, bh
+        ) == abi_vtable.SVC_ERR_DENIED
     }
 }
 

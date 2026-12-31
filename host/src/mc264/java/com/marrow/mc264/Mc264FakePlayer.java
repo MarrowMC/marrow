@@ -1636,6 +1636,83 @@ public final class Mc264FakePlayer {
         return HostCallCodec.PLAYER_GIVE_RESP_WIRE_BYTES;
     }
 
+    /**
+     * Tosses a single validated stack from {@code sp} using vanilla's non-random-direction player
+     * drop path ({@code createItemStackToDrop(stack, false, true)}: {@code eyeY - 0.3}, 40-tick
+     * pickup delay, thrower attribution, look-directed velocity) without mutating any inventory
+     * slot. Returns {@code true} only when {@code Level.addFreshEntity} accepts the drop.
+     */
+    static boolean tossFromPlayer(ServerPlayer sp, ItemStack template, int count) {
+        if (!isEligibleInventoryPlayer(sp) || sp.level() == null || sp.level().isClientSide()
+            || template == null || template.isEmpty()) {
+            return false;
+        }
+        int maxStack = Math.min(template.getMaxStackSize(),
+            com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_MAX_COUNT);
+        if (!template.isStackable() && maxStack > 1) {
+            maxStack = 1;
+        }
+        if (count < 1 || count > maxStack) {
+            return false;
+        }
+        ItemStack toDrop = template.copyWithCount(count);
+        ItemEntity drop = sp.createItemStackToDrop(toDrop, false, true);
+        if (drop == null || drop.level() == null || !drop.level().addFreshEntity(drop)) {
+            return false;
+        }
+        ServerLevel sl = sp.level();
+        if (sl.getChunkSource() != null && sp.connection != null) {
+            sp.swing(InteractionHand.MAIN_HAND,
+                net.minecraft.world.item.component.SwingAnimation.DEFAULT, true);
+        }
+        ItemStack dropped = drop.getItem();
+        if (!dropped.isEmpty() && sp.getStats() != null && sl.getScoreboard() != null) {
+            sp.awardStat(net.minecraft.stats.Stats.ITEM_DROPPED.get(dropped.getItem()), count);
+            sp.awardStat(net.minecraft.stats.Stats.DROP);
+        }
+        return true;
+    }
+
+    /** Server-only, mutating handler for {@link com.marrow.hostcore.ServerPolicyCodec#SYNC_OP_PLAYER_TOSS}. */
+    static int hcPlayerToss(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_REQ_BYTES
+            || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_RESP_BYTES
+            || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        MinecraftServer srv = ad != null && !ad.isServerStoppingOrStopped() ? ad.server() : null;
+        if (srv == null || !srv.isSameThread() || srv.getPlayerList() == null) {
+            return com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_RESP_BYTES;
+        }
+        int playerId = HostCallCodec.getLe32(in, 0);
+        long count = Integer.toUnsignedLong(HostCallCodec.getLe32(in, 4));
+        long itemHash = HostCallCodec.getLe64(in, 8);
+        int metaId = HostCallCodec.getLe32(in, 16);
+        if (playerId == 0 || count == 0L || count > com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_MAX_COUNT
+            || itemHash == 0L || HostCallCodec.isClientRenderStackKey(itemHash)
+            || metaId == ComponentInternBridge.META_ID_INVALID) {
+            return com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_RESP_BYTES;
+        }
+        ServerPlayer sp = Mc264BlockOps.findServerPlayer(srv, playerId);
+        if (!isEligibleInventoryPlayer(sp) || sp.level() == null || sp.level().isClientSide()) {
+            return com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_RESP_BYTES;
+        }
+        Item item = ad.resolveItemByHash(itemHash);
+        if (item == null || item == Items.AIR) {
+            return com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_RESP_BYTES;
+        }
+        ItemStack template = ad.buildItemStack(item, itemHash, 1, metaId, "PLAYER_TOSS_META");
+        if (template == null || template.isEmpty()) {
+            return com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_RESP_BYTES;
+        }
+        out[0] = (byte) (tossFromPlayer(sp, template, (int) count) ? 1 : 0);
+        return com.marrow.hostcore.ServerPolicyCodec.PLAYER_TOSS_RESP_BYTES;
+    }
+
     // -----------------------------------------------------------------------
     // HC_BLOCK_TOOL_CHECK_FOR & HC_BLOCK_SPAWN_AFTER_BREAK
     // -----------------------------------------------------------------------

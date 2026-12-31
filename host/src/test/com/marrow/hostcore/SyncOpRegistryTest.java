@@ -489,6 +489,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_STATUS), "world_backup_status routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SHOULD_TICK_BLOCKS_AT), "should_tick_blocks_at routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DAMAGE_STACK), "damage_stack routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_TOSS), "player_toss routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DIMENSION_SUN_ANGLE), "dimension_sun_angle routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT), "player_has_advancement routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE), "dragon_killed_before routed to serverPolicy");
@@ -782,6 +783,7 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_FISHING_SET_BITE"), "fishing_set_bite must be mutating");
         check(mutatingOps.contains("SYNC_OP_DISPENSE_ITEM"), "dispense_item must be mutating");
         check(mutatingOps.contains("SYNC_OP_DAMAGE_STACK"), "damage_stack must be mutating");
+        check(mutatingOps.contains("SYNC_OP_PLAYER_TOSS"), "player_toss must be mutating");
         check(mutatingOps.contains("SYNC_OP_PLAYER_SLEEP_AT"), "player_sleep_at must be mutating");
         check(mutatingOps.contains("SYNC_OP_WEAPON_AMMO_RULE"), "weapon_ammo_rule must be mutating");
         check(mutatingOps.contains("SYNC_OP_WORLD_BACKUP_START"), "world_backup_start must be mutating");

@@ -23631,6 +23631,14 @@ public final class HostCoreRuntimeTest {
         checkEq(979, ServerPolicyCodec.SYNC_OP_DAMAGE_STACK, "i4050: SYNC_OP_DAMAGE_STACK == 979");
         checkEq(68, ClientVfxCodec.UI_BLOCK_SCENE_CAM_SYNC_BYTES, "i4051: UI_BLOCK_SCENE_CAM_SYNC_BYTES == 68");
         checkEq(980, ServerPolicyCodec.SYNC_OP_DIMENSION_SUN_ANGLE, "i4057: SYNC_OP_DIMENSION_SUN_ANGLE == 980");
+        checkEq(981, ServerPolicyCodec.SYNC_OP_PLAYER_TOSS, "i4120: SYNC_OP_PLAYER_TOSS == 981");
+        checkEq(20, ServerPolicyCodec.PLAYER_TOSS_REQ_BYTES, "i4120: req bytes");
+        checkEq(1, ServerPolicyCodec.PLAYER_TOSS_RESP_BYTES, "i4120: resp bytes");
+        checkEq(99, ServerPolicyCodec.PLAYER_TOSS_MAX_COUNT, "i4120: max count");
+        checkEq(40, ServerPolicyCodec.PLAYER_TOSS_PICKUP_DELAY, "i4120: pickup delay");
+        check(VersionPolicy.checkClotCompat("prev-1056.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xACCC2E3913EBA3D7L, 0L, 5141, "0.3.28"),
+            HostAbi.MC_26_4_1, true).ok(), "i4120: prior 1056-op SDK_SCHEMA_HASH stays compatible");
         checkEq(461, ClientVfxCodec.SYNC_OP_RETARGET_BREAKING_OVERLAY, "i4055: SYNC_OP_RETARGET_BREAKING_OVERLAY == 461");
         check(ClientVfxCodec.isClientSyncOp(461) && !ClientVfxCodec.isCommonSyncOp(461), "i4055: client-only 461");
         checkEq(64, HostQueryCodec.OP_COMPONENT_PREVIEW_CLIENT, "i4063: OP_COMPONENT_PREVIEW_CLIENT == 64");

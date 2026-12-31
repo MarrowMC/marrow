@@ -157,6 +157,12 @@ pub const PLAYER_GIVE_REQ_WIRE_BYTES: u64 = 20u64
 pub const PLAYER_GIVE_MAX_STACKS: u32 = 100u32
 /// Hard upper bound on `WorldWrite.player_give` `count` (`PLAYER_INV_MAX_STACK_SIZE * PLAYER_GIVE_MAX_STACKS = 9900`).
 pub const PLAYER_GIVE_MAX_COUNT: u32 = 9_900u32
+/// Fixed little-endian request size for `WorldWrite.player_toss` (`20` bytes: `player_id:u32, count:u32, item_hash:u64, meta_id:u32`).
+pub const PLAYER_TOSS_REQ_WIRE_BYTES: u64 = 20u64
+/// Hard upper bound on a single `WorldWrite.player_toss` stack count (`PLAYER_INV_MAX_STACK_SIZE = 99`; further capped by the item's effective `max_stack_size`).
+pub const PLAYER_TOSS_MAX_COUNT: u32 = 99u32
+/// Vanilla pickup delay in ticks applied by `LivingEntity.createItemStackToDrop` (`40` ticks).
+pub const PLAYER_TOSS_PICKUP_DELAY: i32 = 40i32
 
 /// Fixed little-endian request size for `WorldWrite.furnace_award_experience` (`20` bytes: `dim:i32, x:i32, y:i32, z:i32, player_id:u32`).
 pub const FURNACE_AWARD_XP_REQ_WIRE_BYTES: u64 = 20u64
@@ -309,6 +315,29 @@ pub struct SimPlayerGiveDrop {
     pub pickup_delay: i32
 }
 
+/// Recorded player-directed item toss emitted by `WorldWrite.player_toss` in `SimHost`.
+@derive(Copy)
+pub struct SimPlayerTossDrop {
+    /// Throwing player entity ID.
+    pub player_id: u32
+    /// High 64 bits of the throwing player's UUID (`ItemEntity.setThrower`).
+    pub thrower_uuid_hi: u64
+    /// Low 64 bits of the throwing player's UUID (`ItemEntity.setThrower`).
+    pub thrower_uuid_lo: u64
+    /// Dimension identifier where the tossed entity spawned.
+    pub dim: i32
+    /// Throwing player position snapshot when the toss occurred.
+    pub pos: Vec3d
+    /// Full 64-bit `xxh64("namespace:path", 0)` item identifier hash.
+    pub item_hash: u64
+    /// Interned `MCP1` component-patch ID (`0` for plain items).
+    pub meta_id: u32
+    /// Stack size of the tossed entity (`1..=max_stack`).
+    pub count: u32
+    /// Pickup delay in ticks (`PLAYER_TOSS_PICKUP_DELAY = 40`).
+    pub pickup_delay: i32
+}
+
 /// Returns `true` when `slot` is valid for `WorldWrite.player_inventory_transfer` (`0..=35`, `40`, `41`, or `STORAGE_SLOT_ANY`).
 @budget(max_heap_allocs: 0)
 pub fn is_valid_player_inv_transfer_slot(slot: u16) -> bool {
@@ -397,6 +426,44 @@ pub fn encode_player_give_req(
 @budget(max_heap_allocs: 0)
 pub fn decode_player_give_req(raw: [u8]) -> Option<(u32, u64, u32, u32)> {
     if raw.len() != PLAYER_GIVE_REQ_WIRE_BYTES {
+        return .None
+    }
+    .Some((
+        wire.get_u32_le(raw, 0u64),
+        wire.get_u64_le(raw, 8u64),
+        wire.get_u32_le(raw, 16u64),
+        wire.get_u32_le(raw, 4u64),
+    ))
+}
+
+/// Validates `WorldWrite.player_toss` arguments before encoding or host dispatch.
+@budget(max_heap_allocs: 0)
+pub fn player_toss_args_ok(player_id: u32, stack: StackHandle) -> bool {
+    player_id != 0u32
+        && stack.amount >= 1i64
+        && stack.amount <= PLAYER_TOSS_MAX_COUNT.to_i64()
+        && stack.aux_val < META_ID_INVALID.to_u64()
+        && stack.key.bits != 0u64
+        && !is_client_render_stack_key(stack.key.bits)
+}
+
+/// Encodes a 20-byte little-endian `WorldWrite.player_toss` request (`player_id`, `count`, `item_hash`, `meta_id`) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_player_toss_req(mut out: [u8], player_id: u32, stack: StackHandle) -> bool {
+    if out.len() < PLAYER_TOSS_REQ_WIRE_BYTES || !player_toss_args_ok(player_id, stack) {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, player_id)
+    wire.put_u32_le(mut out, 4u64, stack.amount.to_u32())
+    wire.put_u64_le(mut out, 8u64, stack.key.bits)
+    wire.put_u32_le(mut out, 16u64, stack.aux_val.to_u32())
+    true
+}
+
+/// Decodes an exact 20-byte `WorldWrite.player_toss` request into `(player_id, item_hash, meta_id, count)`.
+@budget(max_heap_allocs: 0)
+pub fn decode_player_toss_req(raw: [u8]) -> Option<(u32, u64, u32, u32)> {
+    if raw.len() != PLAYER_TOSS_REQ_WIRE_BYTES {
         return .None
     }
     .Some((
@@ -814,6 +881,8 @@ pub struct SimAutomationState {
     pub item_max_stacks: Vec<(u64, u32, u32)>
     /// Recorded overflow drops emitted by `WorldWrite.player_give`.
     pub player_give_drops: Vec<SimPlayerGiveDrop>
+    /// Recorded player-directed tosses emitted by `WorldWrite.player_toss`.
+    pub player_toss_drops: Vec<SimPlayerTossDrop>
     /// Programmed simulated furnace stored-XP fixtures for `WorldWrite.furnace_award_experience`.
     pub furnace_xp: Vec<SimFurnaceXp>
     /// Recorded `WorldWrite.furnace_award_experience` payouts.
@@ -841,6 +910,7 @@ pub fn sim_automation_state_new() -> SimAutomationState {
         carriers: Vec.new<SimEntityCarrier>(),
         item_max_stacks: Vec.new<(u64, u32, u32)>(),
         player_give_drops: Vec.new<SimPlayerGiveDrop>(),
+        player_toss_drops: Vec.new<SimPlayerTossDrop>(),
         furnace_xp: Vec.new<SimFurnaceXp>(),
         furnace_xp_awards: Vec.new<SimFurnaceXpAward>(),
         anger_piglins_calls: Vec.new<SimAngerPiglinsCall>(),
@@ -1063,6 +1133,26 @@ pub fn sim_player_give_drops(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Ve
             i += 1u64
         }
         out
+    })
+}
+
+/// Returns a copy of all tossed drops recorded by `WorldWrite.player_toss` on `s`.
+pub fn sim_player_toss_drops(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimPlayerTossDrop> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimPlayerTossDrop>>(s, |mut st: SimState| -> Vec<SimPlayerTossDrop> {
+        let out: Vec<SimPlayerTossDrop> = Vec.with_capacity<SimPlayerTossDrop>(st.automation.player_toss_drops.len())
+        let i: u64 = 0u64
+        while i < st.automation.player_toss_drops.len() {
+            out.push(st.automation.player_toss_drops[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears all tossed drops recorded by `WorldWrite.player_toss` on `s`.
+pub fn sim_clear_player_toss_drops(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.automation.player_toss_drops.clear()
     })
 }
 
@@ -1453,6 +1543,45 @@ pub fn sim_player_give_locked(
             rem -= chunk
         }
     }
+    true
+}
+
+/// Executes `WorldWrite.player_toss` against `SimState.players` without mutating any inventory slot,
+/// recording accepted tosses in `SimState.automation.player_toss_drops`.
+pub fn sim_player_toss_locked(
+    mut st: SimState,
+    player_id: u32,
+    stack: StackHandle,
+) -> bool {
+    if !player_toss_args_ok(player_id, stack) {
+        return false
+    }
+    let item_hash: u64 = stack.key.bits
+    let meta_id: u32 = stack.aux_val.to_u32()
+    let count: u32 = stack.amount.to_u32()
+    if !sim_player_inv_item_valid(item_hash, meta_id) {
+        return false
+    }
+    let .Some(idx) = find_player_idx(st, player_id) else { return false }
+    if !sim_player_inv_eligible_locked(st, idx) {
+        return false
+    }
+    let max_stack: u32 = sim_player_inv_max_stack_locked(st, idx, player_id, STORAGE_SLOT_ANY, item_hash, meta_id)
+    let cap: u32 = if max_stack < PLAYER_TOSS_MAX_COUNT { max_stack } else { PLAYER_TOSS_MAX_COUNT }
+    if cap == 0u32 || count > cap {
+        return false
+    }
+    st.automation.player_toss_drops.push(SimPlayerTossDrop {
+        player_id,
+        thrower_uuid_hi: st.players[idx].uuid_hi,
+        thrower_uuid_lo: st.players[idx].uuid_lo,
+        dim: st.players[idx].dim,
+        pos: st.players[idx].pos,
+        item_hash,
+        meta_id,
+        count,
+        pickup_delay: PLAYER_TOSS_PICKUP_DELAY,
+    })
     true
 }
 

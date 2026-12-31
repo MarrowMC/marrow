@@ -44,6 +44,8 @@ pub const HC_ANGER_PIGLINS: u32 = 197u32
 pub const SYNC_OP_SYNTH_ACT_LATER: u32 = 965u32
 /// Host sync opcode: poll and consume a deferred synthetic-player action result (`ServerPolicyCodec`).
 pub const SYNC_OP_SYNTH_ACT_TAKE: u32 = 966u32
+/// Host sync opcode: server-side vanilla player-directed item toss (`ServerPolicyCodec`).
+pub const SYNC_OP_PLAYER_TOSS: u32 = 981u32
 
 /// Returns `true` when `op` is a PR 2 `WorldRead` automation opcode.
 @budget(max_heap_allocs: 0)
@@ -57,6 +59,7 @@ pub fn rt_is_ww_automation_op(op: u32) -> bool {
     (op >= marrow.OP_WW_SYNTHETIC_PLAYER_ACT && op <= marrow.OP_WW_FLUID_PLACE_BLOCK)
         || op == marrow.OP_WW_PLAYER_INVENTORY_TRANSFER
         || op == marrow.OP_WW_PLAYER_GIVE
+        || op == marrow.OP_WW_PLAYER_TOSS
         || op == marrow.OP_WW_FURNACE_AWARD_EXPERIENCE
         || op == marrow.OP_WW_ANGER_PIGLINS
         || op == marrow.OP_WW_SYNTHETIC_PLAYER_ACT_LATER
@@ -303,6 +306,32 @@ priv fn rtw_player_give(
     }
     let out: [u8; 1] = [0u8; 1]
     rt_host_sync_call_mut(b, HC_PLAYER_GIVE, req, mut out) == 1i32 && out[0u64] == 1u8
+}
+
+priv fn rtw_player_toss(
+    mut b: HostBridge,
+    player_id: u32,
+    stack: marrow.StackHandle,
+) -> bool needs { sys.SysC } {
+    if b.mod_cfg.remote_session { return false }
+    if !marrow.player_toss_args_ok(player_id, stack) {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return false }
+        if b.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(b.sim_sink_handle)
+            return false
+        }
+        return marrow.sim_player_toss_locked(mut b.sim, player_id, stack)
+    }
+    if !b.is_server_hook || !rt_host_sync_mut_allowed(b) { return false }
+    let req: [u8; 20] = [0u8; 20]
+    if !marrow.encode_player_toss_req(mut req, player_id, stack) {
+        return false
+    }
+    let out: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_mut(b, SYNC_OP_PLAYER_TOSS, req, mut out) == 1i32 && out[0u64] == 1u8
 }
 
 priv fn rtw_furnace_award_experience(
@@ -653,6 +682,27 @@ pub fn rt_dispatch_ww_automation_raw(
             return abi_vtable.SVC_ERR_BAD_ARG
         }
         let ok: bool = rtw_player_give(mut b_sl[0u64], player_id, item_hash, meta_id, count)
+        return bp_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_PLAYER_TOSS {
+        if b_sl[0u64].mod_cfg.remote_session
+            || (b_sl[0u64].host_sync_call_fn != 0u64 && !b_sl[0u64].is_server_hook)
+        {
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < 1u32 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 20u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let raw: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let .Some((player_id, item_hash, meta_id, count)) = marrow.decode_player_toss_req(raw) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let stack: marrow.StackHandle = marrow.StackHandle {
+            key: resource.key_from_bits(item_hash),
+            amount: count.to_i64(),
+            aux_val: meta_id.to_u64(),
+        }
+        let ok: bool = rtw_player_toss(mut b_sl[0u64], player_id, stack)
         return bp_reply_bool(out_ptr, out_cap, ok)
     }
     if op == marrow.OP_WW_FURNACE_AWARD_EXPERIENCE {
