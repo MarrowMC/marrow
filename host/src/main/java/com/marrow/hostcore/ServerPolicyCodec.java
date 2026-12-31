@@ -277,6 +277,22 @@ public final class ServerPolicyCodec {
     public static final int BLOCK_COLLIDER_FREE_REQ_BYTES = 8;
     /** Maximum uniform scale accepted by {@code BlockColliderPose} and {@code InputWrite.block_scene_collide}. */
     public static final float BLOCK_COLLIDER_MAX_SCALE = 256.0f;
+    /** Minimum uniform scale accepted by {@code BlockColliderPose} and {@code InputWrite.block_scene_collide}. */
+    public static final float BLOCK_COLLIDER_MIN_SCALE = 1.0e-3f;
+    /** Internal cap on retained {@code 16x16x16} collider sections per single volume. */
+    public static final int BLOCK_COLLIDER_MAX_SECTIONS_PER_VOLUME = 4_096;
+    /** Internal cap on retained {@code 16x16x16} collider sections across all volumes in one {@code ColliderWorld}. */
+    public static final int BLOCK_COLLIDER_MAX_TOTAL_SECTIONS = 32_768;
+    /** Internal memory guard on section-storage bytes per single collider volume (32 MiB). */
+    public static final long BLOCK_COLLIDER_MAX_VOLUME_SECTION_BYTES = 32L * 1024L * 1024L;
+    /** Internal memory guard on total section-storage bytes across one {@code ColliderWorld} (128 MiB). */
+    public static final long BLOCK_COLLIDER_MAX_TOTAL_SECTION_BYTES = 128L * 1024L * 1024L;
+    /** Internal cap on concurrent in-flight chunked {@code block_collider_upsert} staging entries. */
+    public static final int BLOCK_COLLIDER_MAX_STAGING_ENTRIES = 64;
+    /** Internal cap on total staged upload buffer bytes across concurrent {@code block_collider_upsert} streams (64 MiB). */
+    public static final long BLOCK_COLLIDER_MAX_STAGING_BYTES = 64L * 1024L * 1024L;
+    /** Internal TTL for abandoned partial {@code block_collider_upsert} staging uploads (15 seconds). */
+    public static final long BLOCK_COLLIDER_STAGING_TTL_NANOS = 15_000_000_000L;
     /** Maximum allowed {@code |lenSq(rot) - 1.0|} for a collider pose unit quaternion. */
     public static final double BLOCK_COLLIDER_QUAT_EPS = 0.01;
     /** Valid {@code block_collider_upsert} flags ({@code SCENE_APPEND} and {@code SCENE_PATCH}, mutually exclusive). */

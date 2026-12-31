@@ -4789,7 +4789,9 @@ pub shareable service Gpu {
     fn world_block_draw(instances: [WorldBlockInstance]) -> u32
     /// Creates, replaces, appends to (`SCENE_APPEND`), or patches single blocks of (`SCENE_PATCH`) a
     /// mod-slot-scoped retained `BlockState` + `FluidState` scene (`scene_id != 0`, up to
-    /// `BLOCK_SCENE_MAX_BLOCKS = 1_000_000` blocks/scene, `1024` scenes/slot, `4096` total scenes). With `SCENE_PATCH`, each
+    /// `BLOCK_SCENE_MAX_BLOCKS = 1_000_000` blocks/scene, `1024` scenes/slot, `4096` total scenes).
+    /// On create/replace and `SCENE_APPEND`, `state_id == 0` entries are skipped (never deleting
+    /// existing blocks) and duplicate coordinates keep the last write. With `SCENE_PATCH`, each
     /// entry replaces the block at the same `(x, y, z)` (`state_id == 0` removes it, last write wins
     /// for duplicates) while keeping all other blocks and stored flags; returns `false` without
     /// mutating for an unknown scene, with `SCENE_APPEND`, or on cap overflow. Baked lazily on the

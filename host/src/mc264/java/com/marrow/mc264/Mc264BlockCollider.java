@@ -18,10 +18,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.world.entity.projectile.Projectile;
-import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
@@ -113,6 +113,36 @@ public final class Mc264BlockCollider {
     private static volatile WeakReference<Entity> clientTargetRef;
 
     private static final ConcurrentHashMap<ResourceKey<Level>, Integer> CUSTOM_DIMS = new ConcurrentHashMap<>();
+    private static final AtomicLong REGISTRY_GEN = new AtomicLong(1L);
+    private static final Object RESOLVER_LOCK = new Object();
+    private static WeakReference<Mc264Adapter> cachedResolverAdapter;
+    private static AdapterShapeResolver cachedResolver;
+
+    static long currentRegistryGen() {
+        return REGISTRY_GEN.get();
+    }
+
+    static void bumpRegistryGen() {
+        REGISTRY_GEN.incrementAndGet();
+    }
+
+    private static final class AdapterShapeResolver implements ShapeResolver {
+        private final WeakReference<Mc264Adapter> adapterRef;
+
+        AdapterShapeResolver(Mc264Adapter ad) {
+            this.adapterRef = new WeakReference<>(ad);
+        }
+
+        @Override
+        public double[] resolve(int stateId) {
+            Mc264Adapter ad = adapterRef.get();
+            if (ad == null || stateId <= 0) return EMPTY_BOXES;
+            int regSize = Block.BLOCK_STATE_REGISTRY.size();
+            if (regSize > 0 && stateId >= regSize) return EMPTY_BOXES;
+            BlockState st = ad.resolveBlockStateQuiet(stateId);
+            return extractCollisionBoxes(st);
+        }
+    }
 
     static final ColliderWorld SERVER = new ColliderWorld(false);
     static final ColliderWorld CLIENT = new ColliderWorld(true);
@@ -244,11 +274,16 @@ public final class Mc264BlockCollider {
     }
 
     static ShapeResolver adapterShapeResolver(Mc264Adapter ad) {
-        return stateId -> {
-            if (ad == null || stateId == 0 || stateId == -1) return EMPTY_BOXES;
-            BlockState st = ad.resolveBlockStateQuiet(stateId);
-            return extractCollisionBoxes(st);
-        };
+        if (ad == null) return null;
+        synchronized (RESOLVER_LOCK) {
+            if (cachedResolver != null && cachedResolverAdapter != null && cachedResolverAdapter.get() == ad) {
+                return cachedResolver;
+            }
+            AdapterShapeResolver r = new AdapterShapeResolver(ad);
+            cachedResolverAdapter = new WeakReference<>(ad);
+            cachedResolver = r;
+            return r;
+        }
     }
 
     static double[] extractCollisionBoxes(BlockState st) {
@@ -456,6 +491,7 @@ public final class Mc264BlockCollider {
             || !ServerPolicyCodec.isValidColliderUpsertFlags(flags)
             || totalCount < 0 || totalCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS
             || offset < 0 || chunkCount < 0
+            || (totalCount > 0 && chunkCount == 0)
             || chunkCount > ServerPolicyCodec.BLOCK_COLLIDER_UPSERT_CHUNK_BLOCKS
             || offset > totalCount - chunkCount
             || inLen != ServerPolicyCodec.BLOCK_COLLIDER_UPSERT_HDR_BYTES + chunkCount * ClientVfxCodec.SCENE_BLOCK_BYTES) {
@@ -645,6 +681,7 @@ public final class Mc264BlockCollider {
 
     /** Thread-safely clears all server-side volumes, staged uploads, and cached dimension IDs. */
     public static void resetServer() {
+        REGISTRY_GEN.incrementAndGet();
         SERVER.reset();
         CUSTOM_DIMS.clear();
         MOVE_SCRATCH.get().clearResult();
@@ -652,6 +689,7 @@ public final class Mc264BlockCollider {
 
     /** Thread-safely clears all client-side volumes and clears the tracked local-player reference. */
     static void resetClient() {
+        REGISTRY_GEN.incrementAndGet();
         CLIENT.reset();
         clientTargetRef = null;
         MOVE_SCRATCH.get().clearResult();
@@ -670,7 +708,7 @@ public final class Mc264BlockCollider {
         if (!ServerPolicyCodec.isValidColliderPoseFlags(flags, anchorBits)) return false;
         if (!Double.isFinite(px) || !Double.isFinite(py) || !Double.isFinite(pz)) return false;
         if (!Float.isFinite(pivX) || !Float.isFinite(pivY) || !Float.isFinite(pivZ)) return false;
-        if (!Float.isFinite(scale) || scale <= 0.0f || scale > ServerPolicyCodec.BLOCK_COLLIDER_MAX_SCALE) {
+        if (!Float.isFinite(scale) || scale < ServerPolicyCodec.BLOCK_COLLIDER_MIN_SCALE || scale > ServerPolicyCodec.BLOCK_COLLIDER_MAX_SCALE) {
             return false;
         }
         return ClientVfxCodec.isValidUnitQuaternion(qx, qy, qz, qw);
@@ -698,24 +736,6 @@ public final class Mc264BlockCollider {
     private static void carryAndPushServer(ServerLevel level, PoseTransition tr) {
         AABB swept = tr.sweptWorldBox();
         if (swept == null) return;
-        int cx0 = (int) Math.floor(swept.minX) >> 4;
-        int cz0 = (int) Math.floor(swept.minZ) >> 4;
-        int cx1 = (int) Math.floor(swept.maxX) >> 4;
-        int cz1 = (int) Math.floor(swept.maxZ) >> 4;
-        long chunkCount = (long) (cx1 - cx0 + 1) * (cz1 - cz0 + 1);
-        if (chunkCount > 0L && chunkCount <= 256L) {
-            boolean anyLoaded = false;
-            outer:
-            for (int cx = cx0; cx <= cx1; cx++) {
-                for (int cz = cz0; cz <= cz1; cz++) {
-                    if (level.areEntitiesLoaded(ChunkPos.pack(cx, cz))) {
-                        anyLoaded = true;
-                        break outer;
-                    }
-                }
-            }
-            if (!anyLoaded) return;
-        }
         List<Entity> candidates = level.getEntities((Entity) null, swept, e ->
             e != null
                 && !(e instanceof ServerPlayer)
@@ -1576,7 +1596,7 @@ public final class Mc264BlockCollider {
                 return null;
             }
             if (!Double.isFinite(pivX) || !Double.isFinite(pivY) || !Double.isFinite(pivZ)) return null;
-            if (!Double.isFinite(scale) || scale <= 0.0 || scale > ServerPolicyCodec.BLOCK_COLLIDER_MAX_SCALE) {
+            if (!Double.isFinite(scale) || scale < ServerPolicyCodec.BLOCK_COLLIDER_MIN_SCALE || scale > ServerPolicyCodec.BLOCK_COLLIDER_MAX_SCALE) {
                 return null;
             }
             double invScale = 1.0 / scale;
@@ -1783,13 +1803,31 @@ public final class Mc264BlockCollider {
             && boxes[3] == 1.0 && boxes[4] == 1.0 && boxes[5] == 1.0;
     }
 
+    static long safeMul3(long a, long b, long c) {
+        if (a <= 0L || b <= 0L || c <= 0L) return 0L;
+        if (a > Long.MAX_VALUE / b) return Long.MAX_VALUE;
+        long ab = a * b;
+        if (ab > Long.MAX_VALUE / c) return Long.MAX_VALUE;
+        return ab * c;
+    }
+
     static final class ColliderSection {
         static final int VOL = 4096;
+        static final int SPARSE_THRESHOLD = 64;
         static final byte KIND_AIR = 0;
         static final byte KIND_FULL_CUBE = 1;
         static final byte KIND_CUSTOM_SOLID = 2;
         static final byte KIND_NON_SOLID = 3;
+        private static final int BASE_OVERHEAD_BYTES = 64;
+        private static final int MAX_SHAPES_CACHE = 65_536;
+        private static final int COMPACT_MIN_PALETTE = 32;
+        private static final int COMPACT_MAX_PALETTE_SOFT = 4097;
 
+        // Sparse mode (non-null iff sparse).
+        private short[] sparseIdx;
+        private int[] sparseState;
+        private byte[] sparseKind;
+        // Dense / uniform mode (active iff sparseIdx == null).
         private int[] palette;
         private byte[] paletteKind;
         private int paletteLen;
@@ -1800,8 +1838,8 @@ public final class Mc264BlockCollider {
         private int solidCount;
         private int nonSolidCount;
         private boolean frozen;
-        /** Opaque identity token used by client bridges to reuse unchanged COW sections (never dereferenced here). */
-        final Object sourceTag;
+        /** Monotonic section geometry ID from client scene snapshots (0 for server volumes; holds zero strong refs). */
+        final long sourceSectionId;
 
         // Cached section-local bounds computed once before freezing/publishing.
         boolean boundsValid;
@@ -1813,18 +1851,21 @@ public final class Mc264BlockCollider {
         double overNegX, overNegY, overNegZ, overPosX, overPosY, overPosZ;
 
         ColliderSection() {
-            this.palette = new int[4];
-            this.paletteKind = new byte[4];
-            this.paletteLen = 1;
-            this.dataBytes = new byte[VOL];
-            this.sourceTag = null;
+            this.sparseIdx = new short[4];
+            this.sparseState = new int[4];
+            this.sparseKind = new byte[4];
+            this.sourceSectionId = 0L;
         }
 
         private ColliderSection(
+            short[] sparseIdx, int[] sparseState, byte[] sparseKind,
             int[] palette, byte[] paletteKind, int paletteLen, Int2IntOpenHashMap paletteLookup,
             byte[] dataBytes, short[] dataShorts, int count, int solidCount, int nonSolidCount,
-            Object sourceTag
+            long sourceSectionId
         ) {
+            this.sparseIdx = sparseIdx;
+            this.sparseState = sparseState;
+            this.sparseKind = sparseKind;
             this.palette = palette;
             this.paletteKind = paletteKind;
             this.paletteLen = paletteLen;
@@ -1834,34 +1875,92 @@ public final class Mc264BlockCollider {
             this.count = count;
             this.solidCount = solidCount;
             this.nonSolidCount = nonSolidCount;
-            this.sourceTag = sourceTag;
+            this.sourceSectionId = sourceSectionId;
         }
 
         static int cellIndex(int lx, int ly, int lz) {
             return ((ly & 15) << 8) | ((lz & 15) << 4) | (lx & 15);
         }
 
+        boolean isSparse() { return sparseIdx != null; }
+        int sparseCount() { return count; }
+        int sparseIndexAt(int i) { return sparseIdx[i]; }
+        int sparseStateAt(int i) { return sparseState[i]; }
+        byte sparseKindAt(int i) { return sparseKind[i]; }
+
+        int sectionBytes() {
+            if (sparseIdx != null) {
+                return BASE_OVERHEAD_BYTES
+                    + sparseIdx.length * 2
+                    + sparseState.length * 4
+                    + sparseKind.length;
+            }
+            return BASE_OVERHEAD_BYTES
+                + palette.length * 5
+                + (dataBytes != null ? VOL : 0)
+                + (dataShorts != null ? VOL * 2 : 0)
+                + (paletteLookup != null ? paletteLookup.size() * 16 : 0);
+        }
+
         static byte classifyAndCacheShape(
             int stateId, Int2ObjectOpenHashMap<double[]> shapes, ShapeResolver resolver
         ) {
             if (stateId == 0) return KIND_AIR;
+            if (stateId < 0) return KIND_NON_SOLID;
+            if (resolver instanceof AdapterShapeResolver) {
+                int regSize = Block.BLOCK_STATE_REGISTRY.size();
+                if (regSize > 0 && stateId >= regSize) return KIND_NON_SOLID;
+            }
             double[] boxes = shapes.get(stateId);
             if (boxes == null) {
                 boxes = resolver != null ? resolver.resolve(stateId) : EMPTY_BOXES;
                 if (boxes == null) boxes = EMPTY_BOXES;
-                shapes.put(stateId, boxes);
+                if (shapes.size() < MAX_SHAPES_CACHE) {
+                    shapes.put(stateId, boxes);
+                }
             }
             if (boxes.length == 0) return KIND_NON_SOLID;
             return isFullCubeBoxes(boxes) ? KIND_FULL_CUBE : KIND_CUSTOM_SOLID;
         }
 
+        /** Bulk factory converting a sparse section snapshot directly without allocating dense arrays. */
+        static ColliderSection fromSparse(
+            short[] idxCopy, int[] stateCopy, int cellCount,
+            Int2ObjectOpenHashMap<double[]> shapes, ShapeResolver resolver, long sourceSectionId
+        ) {
+            if (idxCopy == null || stateCopy == null || cellCount <= 0) {
+                return new ColliderSection(new short[0], new int[0], new byte[0],
+                    null, null, 0, null, null, null, 0, 0, 0, sourceSectionId);
+            }
+            int n = Math.min(cellCount, Math.min(idxCopy.length, stateCopy.length));
+            byte[] kinds = new byte[n];
+            int solid = 0;
+            int nonSolid = 0;
+            for (int i = 0; i < n; i++) {
+                byte k = classifyAndCacheShape(stateCopy[i], shapes, resolver);
+                kinds[i] = k;
+                if (k == KIND_FULL_CUBE || k == KIND_CUSTOM_SOLID) solid++;
+                else if (k == KIND_NON_SOLID) nonSolid++;
+            }
+            return new ColliderSection(
+                idxCopy, stateCopy, kinds,
+                null, null, 0, null, null, null,
+                n, solid, nonSolid, sourceSectionId
+            );
+        }
+
         /** Bulk factory converting a paletted section snapshot directly without per-voxel hashing. */
         static ColliderSection fromPaletted(
             int[] paletteCopy, byte[] bytesCopy, short[] shortsCopy, int cellCount,
-            Int2ObjectOpenHashMap<double[]> shapes, ShapeResolver resolver, Object sourceTag
+            Int2ObjectOpenHashMap<double[]> shapes, ShapeResolver resolver, long sourceSectionId
         ) {
+            if (paletteCopy == null || paletteCopy.length == 0 || cellCount <= 0) {
+                return new ColliderSection(new short[0], new int[0], new byte[0],
+                    null, null, 0, null, null, null, 0, 0, 0, sourceSectionId);
+            }
             int plen = paletteCopy.length;
             byte[] pKind = new byte[Math.max(4, plen)];
+            pKind[0] = KIND_AIR;
             int[] pal = paletteCopy.length >= 4 ? paletteCopy : Arrays.copyOf(paletteCopy, 4);
             for (int p = 1; p < plen; p++) {
                 pKind[p] = classifyAndCacheShape(pal[p], shapes, resolver);
@@ -1885,26 +1984,24 @@ public final class Mc264BlockCollider {
                     else if (k == KIND_NON_SOLID) nonSolid++;
                 }
             }
-            Int2IntOpenHashMap lookup = null;
-            if (plen > 8) {
-                lookup = new Int2IntOpenHashMap(plen * 2);
-                lookup.defaultReturnValue(-1);
-                for (int p = 1; p < plen; p++) lookup.put(pal[p], p);
-            }
-            return new ColliderSection(pal, pKind, plen, lookup, bytesCopy, shortsCopy, cellCount, solid, nonSolid, sourceTag);
+            // Do not eagerly allocate paletteLookup; sections are frozen on publish and build lookup lazily on COW copy+mutate.
+            return new ColliderSection(null, null, null, pal, pKind, plen, null, bytesCopy, shortsCopy, cellCount, solid, nonSolid, sourceSectionId);
         }
 
         int count() { return count; }
         int solidCount() { return solidCount; }
         int nonSolidCount() { return nonSolidCount; }
-        boolean isUniform() { return dataBytes == null && dataShorts == null && count == VOL && paletteLen == 2; }
+        boolean isUniform() { return sparseIdx == null && dataBytes == null && dataShorts == null && count == VOL && paletteLen == 2; }
         boolean isFrozen() { return frozen; }
         void freeze() { this.frozen = true; }
 
         ColliderSection copy() {
-            ColliderSection c = new ColliderSection(
-                palette.clone(),
-                paletteKind.clone(),
+            return new ColliderSection(
+                sparseIdx != null ? sparseIdx.clone() : null,
+                sparseState != null ? sparseState.clone() : null,
+                sparseKind != null ? sparseKind.clone() : null,
+                palette != null ? palette.clone() : null,
+                paletteKind != null ? paletteKind.clone() : null,
                 paletteLen,
                 paletteLookup != null ? paletteLookup.clone() : null,
                 dataBytes != null ? dataBytes.clone() : null,
@@ -1912,23 +2009,35 @@ public final class Mc264BlockCollider {
                 count,
                 solidCount,
                 nonSolidCount,
-                null
+                0L
             );
-            return c;
+        }
+
+        private int findSparseSlot(int idx) {
+            return Arrays.binarySearch(sparseIdx, 0, count, (short) idx);
         }
 
         int getPaletteIndex(int idx) {
+            if (sparseIdx != null) return 0;
             if (dataBytes != null) return dataBytes[idx] & 0xFF;
             if (dataShorts != null) return dataShorts[idx] & 0xFFFF;
             return count == VOL && paletteLen >= 2 ? 1 : 0;
         }
 
         int getStateId(int idx) {
+            if (sparseIdx != null) {
+                int s = findSparseSlot(idx);
+                return s >= 0 ? sparseState[s] : 0;
+            }
             int p = getPaletteIndex(idx);
             return p == 0 ? 0 : palette[p];
         }
 
         byte getKind(int idx) {
+            if (sparseIdx != null) {
+                int s = findSparseSlot(idx);
+                return s >= 0 ? sparseKind[s] : KIND_AIR;
+            }
             int p = getPaletteIndex(idx);
             return p == 0 ? KIND_AIR : paletteKind[p];
         }
@@ -1937,13 +2046,37 @@ public final class Mc264BlockCollider {
             return getStateId(cellIndex(lx, ly, lz));
         }
 
+        private void promoteSparseToDense(Int2ObjectOpenHashMap<double[]> shapes, ShapeResolver resolver) {
+            if (sparseIdx == null) return;
+            short[] sIdx = sparseIdx;
+            int[] sState = sparseState;
+            byte[] sKind = sparseKind;
+            int n = count;
+            sparseIdx = null;
+            sparseState = null;
+            sparseKind = null;
+            palette = new int[8];
+            paletteKind = new byte[8];
+            paletteLen = 1;
+            paletteLookup = null;
+            dataBytes = new byte[VOL];
+            dataShorts = null;
+            for (int i = 0; i < n; i++) {
+                int cell = sIdx[i];
+                int p = internPalette(sState[i], sKind[i], shapes, resolver);
+                if (dataBytes != null) dataBytes[cell] = (byte) p;
+                else dataShorts[cell] = (short) p;
+            }
+        }
+
         private void expandFromUniform() {
-            if (dataBytes != null || dataShorts != null) return;
+            if (sparseIdx != null || dataBytes != null || dataShorts != null) return;
             dataBytes = new byte[VOL];
             if (count == VOL && paletteLen >= 2) Arrays.fill(dataBytes, (byte) 1);
         }
 
         private void compactPalette() {
+            if (sparseIdx != null) return;
             int[] remap = new int[paletteLen];
             Arrays.fill(remap, -1);
             remap[0] = 0;
@@ -1996,28 +2129,32 @@ public final class Mc264BlockCollider {
             }
         }
 
-        private int internPalette(int stateId, Int2ObjectOpenHashMap<double[]> shapes, ShapeResolver resolver) {
+        private int lookupPalette(int stateId) {
+            if (paletteLookup != null) return paletteLookup.get(stateId);
+            for (int p = 1; p < paletteLen; p++) {
+                if (palette[p] == stateId) return p;
+            }
+            return -1;
+        }
+
+        private int internPalette(int stateId, byte preKind, Int2ObjectOpenHashMap<double[]> shapes, ShapeResolver resolver) {
             if (stateId == 0) return 0;
-            if (paletteLookup != null) {
-                int hit = paletteLookup.get(stateId);
-                if (hit >= 0) return hit;
-            } else {
-                for (int p = 1; p < paletteLen; p++) {
-                    if (palette[p] == stateId) return p;
-                }
+            if (paletteLookup == null && paletteLen > 8) {
+                paletteLookup = new Int2IntOpenHashMap(paletteLen * 2);
+                paletteLookup.defaultReturnValue(-1);
+                for (int p = 1; p < paletteLen; p++) paletteLookup.put(palette[p], p);
             }
-            if (paletteLen >= 65_535) {
+            int hit = lookupPalette(stateId);
+            if (hit >= 0) return hit;
+            if ((paletteLen >= COMPACT_MIN_PALETTE && paletteLen > count * 2 + 16)
+                || paletteLen >= COMPACT_MAX_PALETTE_SOFT
+                || paletteLen >= 65_535
+                || (paletteLen == 256 && dataShorts == null)) {
                 compactPalette();
-                if (paletteLookup != null) {
-                    int hit = paletteLookup.get(stateId);
-                    if (hit >= 0) return hit;
-                } else {
-                    for (int p = 1; p < paletteLen; p++) {
-                        if (palette[p] == stateId) return p;
-                    }
-                }
+                hit = lookupPalette(stateId);
+                if (hit >= 0) return hit;
             }
-            byte kind = classifyAndCacheShape(stateId, shapes, resolver);
+            byte kind = preKind != -1 ? preKind : classifyAndCacheShape(stateId, shapes, resolver);
             int idx = paletteLen;
             if (idx == palette.length) {
                 int nc = Math.min(65_535, Math.max(4, palette.length * 2));
@@ -2045,12 +2182,19 @@ public final class Mc264BlockCollider {
         }
 
         void setCell(int idx, int stateId, Int2ObjectOpenHashMap<double[]> shapes, ShapeResolver resolver) {
+            if (frozen) {
+                throw new IllegalStateException("ColliderSection is frozen");
+            }
+            if (sparseIdx != null) {
+                setCellSparse(idx, stateId, shapes, resolver);
+                return;
+            }
             int oldP = getPaletteIndex(idx);
             int oldState = oldP == 0 ? 0 : palette[oldP];
             if (oldState == stateId) return;
             byte oldKind = oldP == 0 ? KIND_AIR : paletteKind[oldP];
             expandFromUniform();
-            int newP = internPalette(stateId, shapes, resolver);
+            int newP = internPalette(stateId, (byte) -1, shapes, resolver);
             byte newKind = newP == 0 ? KIND_AIR : paletteKind[newP];
             if (dataBytes != null) dataBytes[idx] = (byte) newP;
             else dataShorts[idx] = (short) newP;
@@ -2061,6 +2205,63 @@ public final class Mc264BlockCollider {
             if (newKind == KIND_FULL_CUBE || newKind == KIND_CUSTOM_SOLID) solidCount++;
             else if (newKind == KIND_NON_SOLID) nonSolidCount++;
             if (count == VOL && paletteLen == 2 && dataBytes != null) dataBytes = null;
+            else if (paletteLen >= COMPACT_MIN_PALETTE && paletteLen > count * 2 + 16) compactPalette();
+            boundsValid = false;
+        }
+
+        private void setCellSparse(int idx, int stateId, Int2ObjectOpenHashMap<double[]> shapes, ShapeResolver resolver) {
+            int pos = findSparseSlot(idx);
+            if (pos >= 0) {
+                int oldState = sparseState[pos];
+                if (oldState == stateId) return;
+                byte oldKind = sparseKind[pos];
+                if (oldKind == KIND_FULL_CUBE || oldKind == KIND_CUSTOM_SOLID) solidCount--;
+                else if (oldKind == KIND_NON_SOLID) nonSolidCount--;
+                if (stateId == 0) {
+                    int tail = count - pos - 1;
+                    if (tail > 0) {
+                        System.arraycopy(sparseIdx, pos + 1, sparseIdx, pos, tail);
+                        System.arraycopy(sparseState, pos + 1, sparseState, pos, tail);
+                        System.arraycopy(sparseKind, pos + 1, sparseKind, pos, tail);
+                    }
+                    count--;
+                    boundsValid = false;
+                    return;
+                }
+                byte newKind = classifyAndCacheShape(stateId, shapes, resolver);
+                sparseState[pos] = stateId;
+                sparseKind[pos] = newKind;
+                if (newKind == KIND_FULL_CUBE || newKind == KIND_CUSTOM_SOLID) solidCount++;
+                else if (newKind == KIND_NON_SOLID) nonSolidCount++;
+                boundsValid = false;
+                return;
+            }
+            if (stateId == 0) return;
+            if (count >= SPARSE_THRESHOLD) {
+                promoteSparseToDense(shapes, resolver);
+                setCell(idx, stateId, shapes, resolver);
+                return;
+            }
+            byte newKind = classifyAndCacheShape(stateId, shapes, resolver);
+            int ins = -pos - 1;
+            if (count == sparseIdx.length) {
+                int nc = Math.min(SPARSE_THRESHOLD, sparseIdx.length * 2);
+                sparseIdx = Arrays.copyOf(sparseIdx, nc);
+                sparseState = Arrays.copyOf(sparseState, nc);
+                sparseKind = Arrays.copyOf(sparseKind, nc);
+            }
+            int tail = count - ins;
+            if (tail > 0) {
+                System.arraycopy(sparseIdx, ins, sparseIdx, ins + 1, tail);
+                System.arraycopy(sparseState, ins, sparseState, ins + 1, tail);
+                System.arraycopy(sparseKind, ins, sparseKind, ins + 1, tail);
+            }
+            sparseIdx[ins] = (short) idx;
+            sparseState[ins] = stateId;
+            sparseKind[ins] = newKind;
+            if (newKind == KIND_FULL_CUBE || newKind == KIND_CUSTOM_SOLID) solidCount++;
+            else if (newKind == KIND_NON_SOLID) nonSolidCount++;
+            count++;
             boundsValid = false;
         }
 
@@ -2135,52 +2336,106 @@ public final class Mc264BlockCollider {
             double ax0 = Double.POSITIVE_INFINITY, ay0 = Double.POSITIVE_INFINITY, az0 = Double.POSITIVE_INFINITY;
             double ax1 = Double.NEGATIVE_INFINITY, ay1 = Double.NEGATIVE_INFINITY, az1 = Double.NEGATIVE_INFINITY;
             boolean anySolid = false;
-            for (int idx = 0; idx < VOL; idx++) {
-                int p = getPaletteIndex(idx);
-                if (p == 0) continue;
-                byte k = paletteKind[p];
-                int bx = baseX + (idx & 15);
-                int bz = baseZ + ((idx >>> 4) & 15);
-                int by = baseY + (idx >>> 8);
-                if (bx < ax0) ax0 = bx;
-                if (by < ay0) ay0 = by;
-                if (bz < az0) az0 = bz;
-                if (bx + 1.0 > ax1) ax1 = bx + 1.0;
-                if (by + 1.0 > ay1) ay1 = by + 1.0;
-                if (bz + 1.0 > az1) az1 = bz + 1.0;
-                if (k == KIND_NON_SOLID) continue;
-                anySolid = true;
-                if (bx < bx0) bx0 = bx;
-                if (by < by0) by0 = by;
-                if (bz < bz0) bz0 = bz;
-                if (bx > bx1) bx1 = bx;
-                if (by > by1) by1 = by;
-                if (bz > bz1) bz1 = bz;
-                if (k == KIND_FULL_CUBE) {
-                    if (bx < x0) x0 = bx;
-                    if (by < y0) y0 = by;
-                    if (bz < z0) z0 = bz;
-                    if (bx + 1.0 > x1) x1 = bx + 1.0;
-                    if (by + 1.0 > y1) y1 = by + 1.0;
-                    if (bz + 1.0 > z1) z1 = bz + 1.0;
-                } else {
-                    double[] boxes = shapes.get(palette[p]);
-                    if (boxes != null) {
-                        for (int o = 0; o < boxes.length; o += 6) {
-                            double sx0 = bx + boxes[o], sy0 = by + boxes[o + 1], sz0 = bz + boxes[o + 2];
-                            double sx1 = bx + boxes[o + 3], sy1 = by + boxes[o + 4], sz1 = bz + boxes[o + 5];
-                            if (sx0 < x0) x0 = sx0;
-                            if (sy0 < y0) y0 = sy0;
-                            if (sz0 < z0) z0 = sz0;
-                            if (sx1 > x1) x1 = sx1;
-                            if (sy1 > y1) y1 = sy1;
-                            if (sz1 > z1) z1 = sz1;
-                            if (-boxes[o] > overNegX) overNegX = -boxes[o];
-                            if (-boxes[o + 1] > overNegY) overNegY = -boxes[o + 1];
-                            if (-boxes[o + 2] > overNegZ) overNegZ = -boxes[o + 2];
-                            if (boxes[o + 3] - 1.0 > overPosX) overPosX = boxes[o + 3] - 1.0;
-                            if (boxes[o + 4] - 1.0 > overPosY) overPosY = boxes[o + 4] - 1.0;
-                            if (boxes[o + 5] - 1.0 > overPosZ) overPosZ = boxes[o + 5] - 1.0;
+            if (sparseIdx != null) {
+                for (int si = 0; si < count; si++) {
+                    byte k = sparseKind[si];
+                    if (k == KIND_AIR) continue;
+                    int idx = sparseIdx[si];
+                    int bx = baseX + (idx & 15);
+                    int bz = baseZ + ((idx >>> 4) & 15);
+                    int by = baseY + (idx >>> 8);
+                    if (bx < ax0) ax0 = bx;
+                    if (by < ay0) ay0 = by;
+                    if (bz < az0) az0 = bz;
+                    if (bx + 1.0 > ax1) ax1 = bx + 1.0;
+                    if (by + 1.0 > ay1) ay1 = by + 1.0;
+                    if (bz + 1.0 > az1) az1 = bz + 1.0;
+                    if (k == KIND_NON_SOLID) continue;
+                    anySolid = true;
+                    if (bx < bx0) bx0 = bx;
+                    if (by < by0) by0 = by;
+                    if (bz < bz0) bz0 = bz;
+                    if (bx > bx1) bx1 = bx;
+                    if (by > by1) by1 = by;
+                    if (bz > bz1) bz1 = bz;
+                    if (k == KIND_FULL_CUBE) {
+                        if (bx < x0) x0 = bx;
+                        if (by < y0) y0 = by;
+                        if (bz < z0) z0 = bz;
+                        if (bx + 1.0 > x1) x1 = bx + 1.0;
+                        if (by + 1.0 > y1) y1 = by + 1.0;
+                        if (bz + 1.0 > z1) z1 = bz + 1.0;
+                    } else {
+                        double[] boxes = shapes.get(sparseState[si]);
+                        if (boxes != null) {
+                            for (int o = 0; o < boxes.length; o += 6) {
+                                double sx0 = bx + boxes[o], sy0 = by + boxes[o + 1], sz0 = bz + boxes[o + 2];
+                                double sx1 = bx + boxes[o + 3], sy1 = by + boxes[o + 4], sz1 = bz + boxes[o + 5];
+                                if (sx0 < x0) x0 = sx0;
+                                if (sy0 < y0) y0 = sy0;
+                                if (sz0 < z0) z0 = sz0;
+                                if (sx1 > x1) x1 = sx1;
+                                if (sy1 > y1) y1 = sy1;
+                                if (sz1 > z1) z1 = sz1;
+                                if (-boxes[o] > overNegX) overNegX = -boxes[o];
+                                if (-boxes[o + 1] > overNegY) overNegY = -boxes[o + 1];
+                                if (-boxes[o + 2] > overNegZ) overNegZ = -boxes[o + 2];
+                                if (boxes[o + 3] - 1.0 > overPosX) overPosX = boxes[o + 3] - 1.0;
+                                if (boxes[o + 4] - 1.0 > overPosY) overPosY = boxes[o + 4] - 1.0;
+                                if (boxes[o + 5] - 1.0 > overPosZ) overPosZ = boxes[o + 5] - 1.0;
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (int idx = 0; idx < VOL; idx++) {
+                    int p = getPaletteIndex(idx);
+                    if (p == 0) continue;
+                    byte k = paletteKind[p];
+                    if (k == KIND_AIR) continue;
+                    int bx = baseX + (idx & 15);
+                    int bz = baseZ + ((idx >>> 4) & 15);
+                    int by = baseY + (idx >>> 8);
+                    if (bx < ax0) ax0 = bx;
+                    if (by < ay0) ay0 = by;
+                    if (bz < az0) az0 = bz;
+                    if (bx + 1.0 > ax1) ax1 = bx + 1.0;
+                    if (by + 1.0 > ay1) ay1 = by + 1.0;
+                    if (bz + 1.0 > az1) az1 = bz + 1.0;
+                    if (k == KIND_NON_SOLID) continue;
+                    anySolid = true;
+                    if (bx < bx0) bx0 = bx;
+                    if (by < by0) by0 = by;
+                    if (bz < bz0) bz0 = bz;
+                    if (bx > bx1) bx1 = bx;
+                    if (by > by1) by1 = by;
+                    if (bz > bz1) bz1 = bz;
+                    if (k == KIND_FULL_CUBE) {
+                        if (bx < x0) x0 = bx;
+                        if (by < y0) y0 = by;
+                        if (bz < z0) z0 = bz;
+                        if (bx + 1.0 > x1) x1 = bx + 1.0;
+                        if (by + 1.0 > y1) y1 = by + 1.0;
+                        if (bz + 1.0 > z1) z1 = bz + 1.0;
+                    } else {
+                        double[] boxes = shapes.get(palette[p]);
+                        if (boxes != null) {
+                            for (int o = 0; o < boxes.length; o += 6) {
+                                double sx0 = bx + boxes[o], sy0 = by + boxes[o + 1], sz0 = bz + boxes[o + 2];
+                                double sx1 = bx + boxes[o + 3], sy1 = by + boxes[o + 4], sz1 = bz + boxes[o + 5];
+                                if (sx0 < x0) x0 = sx0;
+                                if (sy0 < y0) y0 = sy0;
+                                if (sz0 < z0) z0 = sz0;
+                                if (sx1 > x1) x1 = sx1;
+                                if (sy1 > y1) y1 = sy1;
+                                if (sz1 > z1) z1 = sz1;
+                                if (-boxes[o] > overNegX) overNegX = -boxes[o];
+                                if (-boxes[o + 1] > overNegY) overNegY = -boxes[o + 1];
+                                if (-boxes[o + 2] > overNegZ) overNegZ = -boxes[o + 2];
+                                if (boxes[o + 3] - 1.0 > overPosX) overPosX = boxes[o + 3] - 1.0;
+                                if (boxes[o + 4] - 1.0 > overPosY) overPosY = boxes[o + 4] - 1.0;
+                                if (boxes[o + 5] - 1.0 > overPosZ) overPosZ = boxes[o + 5] - 1.0;
+                            }
                         }
                     }
                 }
@@ -2207,10 +2462,17 @@ public final class Mc264BlockCollider {
     static final class VolumeGeometry {
         static final VolumeGeometry EMPTY = new VolumeGeometry(
             new Long2ObjectOpenHashMap<>(0), new Int2ObjectOpenHashMap<>(0),
-            0, 0, false, false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+            null, 0L, 0L,
+            0, 0, false, false, 0, 0, 0, 0, 0, 0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
 
         final Long2ObjectOpenHashMap<ColliderSection> sections;
         final Int2ObjectOpenHashMap<double[]> shapes;
+        final WeakReference<ShapeResolver> resolverRef;
+        final long registryGen;
+        final long sectionBytes;
         final int totalBlockCount;
         final int solidBlockCount;
         final boolean hasSolid;
@@ -2223,6 +2485,9 @@ public final class Mc264BlockCollider {
         private VolumeGeometry(
             Long2ObjectOpenHashMap<ColliderSection> sections,
             Int2ObjectOpenHashMap<double[]> shapes,
+            WeakReference<ShapeResolver> resolverRef,
+            long registryGen,
+            long sectionBytes,
             int totalBlockCount,
             int solidBlockCount,
             boolean hasSolid,
@@ -2236,6 +2501,9 @@ public final class Mc264BlockCollider {
         ) {
             this.sections = sections;
             this.shapes = shapes;
+            this.resolverRef = resolverRef;
+            this.registryGen = registryGen;
+            this.sectionBytes = sectionBytes;
             this.totalBlockCount = totalBlockCount;
             this.solidBlockCount = solidBlockCount;
             this.hasSolid = hasSolid;
@@ -2266,29 +2534,76 @@ public final class Mc264BlockCollider {
             this.overPosZ = overPosZ;
         }
 
+        boolean matchesResolver(ShapeResolver resolver, long curGen) {
+            return registryGen == curGen && resolverRef != null && resolverRef.get() == resolver;
+        }
+
         static VolumeGeometry buildFromArrays(
             int count, short[] xs, short[] ys, short[] zs, int[] stateIds, ShapeResolver resolver
         ) {
             if (count <= 0) return EMPTY;
-            return buildIncremental(null, count, xs, ys, zs, stateIds, resolver);
+            return buildIncremental(null, count, xs, ys, zs, stateIds, resolver,
+                ServerPolicyCodec.BLOCK_COLLIDER_MAX_SECTIONS_PER_VOLUME,
+                ServerPolicyCodec.BLOCK_COLLIDER_MAX_VOLUME_SECTION_BYTES);
         }
 
         static VolumeGeometry buildIncremental(
             VolumeGeometry prev, int count, short[] xs, short[] ys, short[] zs, int[] stateIds, ShapeResolver resolver
         ) {
+            return buildIncremental(prev, count, xs, ys, zs, stateIds, resolver,
+                ServerPolicyCodec.BLOCK_COLLIDER_MAX_SECTIONS_PER_VOLUME,
+                ServerPolicyCodec.BLOCK_COLLIDER_MAX_VOLUME_SECTION_BYTES);
+        }
+
+        /**
+         * Incrementally builds a new immutable {@link VolumeGeometry} using COW section clones.
+         * Returns {@code null} (without mutating {@code prev}) if {@code maxSections} or {@code maxBytes} would be exceeded.
+         */
+        static VolumeGeometry buildIncremental(
+            VolumeGeometry prev, int count, short[] xs, short[] ys, short[] zs, int[] stateIds,
+            ShapeResolver resolver, int maxSections, long maxBytes
+        ) {
+            long curGen = REGISTRY_GEN.get();
+            boolean canReusePrev = prev != null && !prev.sections.isEmpty() && prev.matchesResolver(resolver, curGen);
             Long2ObjectOpenHashMap<ColliderSection> nextSecs;
             Int2ObjectOpenHashMap<double[]> nextShapes;
-            if (prev != null && !prev.sections.isEmpty()) {
-                ObjectIterator<ColliderSection> fit = prev.sections.values().iterator();
-                while (fit.hasNext()) fit.next().freeze();
+            long runningBytes = 0L;
+            if (canReusePrev) {
                 nextSecs = prev.sections.clone();
                 nextShapes = prev.shapes.clone();
+                runningBytes = prev.sectionBytes;
+            } else if (prev != null && !prev.sections.isEmpty()) {
+                // Resolver or registry changed: rebuild sections cleanly without reusing stale shapes.
+                nextSecs = new Long2ObjectOpenHashMap<>(Math.max(4, prev.sections.size()));
+                nextShapes = new Int2ObjectOpenHashMap<>();
+                ObjectIterator<Long2ObjectMap.Entry<ColliderSection>> pit = prev.sections.long2ObjectEntrySet().fastIterator();
+                while (pit.hasNext()) {
+                    Long2ObjectMap.Entry<ColliderSection> pe = pit.next();
+                    ColliderSection oldS = pe.getValue();
+                    if (oldS == null || oldS.count() == 0) continue;
+                    if (nextSecs.size() >= maxSections) return null;
+                    ColliderSection fresh = new ColliderSection();
+                    if (oldS.isSparse()) {
+                        for (int si = 0; si < oldS.sparseCount(); si++) {
+                            fresh.setCell(oldS.sparseIndexAt(si), oldS.sparseStateAt(si), nextShapes, resolver);
+                        }
+                    } else {
+                        for (int idx = 0; idx < ColliderSection.VOL; idx++) {
+                            int sid = oldS.getStateId(idx);
+                            if (sid != 0) fresh.setCell(idx, sid, nextShapes, resolver);
+                        }
+                    }
+                    runningBytes += fresh.sectionBytes();
+                    if (runningBytes > maxBytes) return null;
+                    nextSecs.put(pe.getLongKey(), fresh);
+                }
             } else {
                 nextSecs = new Long2ObjectOpenHashMap<>();
                 nextShapes = new Int2ObjectOpenHashMap<>();
             }
             long lastSk = Long.MIN_VALUE;
             ColliderSection curSec = null;
+            long curPrevBytes = 0L;
             for (int i = 0; i < count; i++) {
                 int x = xs[i];
                 int y = ys[i];
@@ -2296,42 +2611,101 @@ public final class Mc264BlockCollider {
                 int sid = stateIds[i];
                 long sk = packSectionKey(x >> 4, y >> 4, z >> 4);
                 if (sk != lastSk) {
+                    if (curSec != null) {
+                        if (curSec.count() == 0) {
+                            nextSecs.remove(lastSk);
+                            runningBytes = Math.max(0L, runningBytes - curPrevBytes);
+                        } else {
+                            runningBytes += curSec.sectionBytes() - curPrevBytes;
+                        }
+                        if (runningBytes > maxBytes) return null;
+                    }
                     lastSk = sk;
                     curSec = nextSecs.get(sk);
                     if (curSec == null) {
-                        if (sid == 0) continue;
+                        if (sid == 0) { curPrevBytes = 0L; continue; }
+                        if (nextSecs.size() >= maxSections) return null;
                         curSec = new ColliderSection();
                         nextSecs.put(sk, curSec);
-                    } else if (curSec.isFrozen()) {
-                        if (curSec.getStateIdLocal(x & 15, y & 15, z & 15) == sid) continue;
-                        curSec = curSec.copy();
-                        nextSecs.put(sk, curSec);
+                        curPrevBytes = 0L;
+                    } else {
+                        curPrevBytes = curSec.sectionBytes();
                     }
                 } else if (curSec == null) {
                     if (sid == 0) continue;
+                    if (nextSecs.size() >= maxSections) return null;
                     curSec = new ColliderSection();
                     nextSecs.put(sk, curSec);
-                } else if (curSec.isFrozen()) {
-                    if (curSec.getStateIdLocal(x & 15, y & 15, z & 15) == sid) continue;
+                    curPrevBytes = 0L;
+                }
+                int idx = ColliderSection.cellIndex(x & 15, y & 15, z & 15);
+                if (curSec.isFrozen()) {
+                    if (curSec.getStateId(idx) == sid) continue;
                     curSec = curSec.copy();
                     nextSecs.put(sk, curSec);
                 }
-                int idx = ColliderSection.cellIndex(x & 15, y & 15, z & 15);
                 curSec.setCell(idx, sid, nextShapes, resolver);
                 if (curSec.count() == 0) {
                     nextSecs.remove(sk);
+                    runningBytes = Math.max(0L, runningBytes - curPrevBytes);
                     curSec = null;
+                    curPrevBytes = 0L;
                 }
             }
-            return buildFromSections(nextSecs, nextShapes);
+            if (curSec != null) {
+                runningBytes += curSec.sectionBytes() - curPrevBytes;
+                if (runningBytes > maxBytes) return null;
+            }
+            return buildFromSections(nextSecs, nextShapes, resolver, curGen);
+        }
+
+        private static Int2ObjectOpenHashMap<double[]> pruneShapesIfNeeded(
+            Long2ObjectOpenHashMap<ColliderSection> sections, Int2ObjectOpenHashMap<double[]> shapes
+        ) {
+            if (shapes.size() <= 64) return shapes;
+            Int2ObjectOpenHashMap<double[]> pruned = new Int2ObjectOpenHashMap<>(Math.min(shapes.size(), 64));
+            ObjectIterator<ColliderSection> it = sections.values().iterator();
+            while (it.hasNext()) {
+                ColliderSection sec = it.next();
+                if (sec == null || sec.count() == 0) continue;
+                if (sec.isSparse()) {
+                    for (int i = 0; i < sec.sparseCount(); i++) {
+                        int sid = sec.sparseStateAt(i);
+                        if (sid > 0 && !pruned.containsKey(sid)) {
+                            double[] b = shapes.get(sid);
+                            if (b != null) pruned.put(sid, b);
+                        }
+                    }
+                } else {
+                    for (int p = 1; p < sec.paletteLen; p++) {
+                        int sid = sec.palette[p];
+                        if (sid > 0 && !pruned.containsKey(sid)) {
+                            double[] b = shapes.get(sid);
+                            if (b != null) pruned.put(sid, b);
+                        }
+                    }
+                }
+            }
+            return pruned;
         }
 
         static VolumeGeometry buildFromSections(
             Long2ObjectOpenHashMap<ColliderSection> sections, Int2ObjectOpenHashMap<double[]> shapes
         ) {
+            return buildFromSections(sections, shapes, null, REGISTRY_GEN.get());
+        }
+
+        static VolumeGeometry buildFromSections(
+            Long2ObjectOpenHashMap<ColliderSection> sections,
+            Int2ObjectOpenHashMap<double[]> shapes,
+            ShapeResolver resolver,
+            long registryGen
+        ) {
             if (sections == null || sections.isEmpty()) return EMPTY;
+            Int2ObjectOpenHashMap<double[]> activeShapes = pruneShapesIfNeeded(sections, shapes);
             int total = 0;
             int solid = 0;
+            long secBytes = 0L;
             boolean anySolid = false;
             boolean anyNonSolid = false;
             int bx0 = Integer.MAX_VALUE, by0 = Integer.MAX_VALUE, bz0 = Integer.MAX_VALUE;
@@ -2351,8 +2725,9 @@ public final class Mc264BlockCollider {
                     continue;
                 }
                 long sk = e.getLongKey();
-                sec.ensureBounds(unpackSectionX(sk), unpackSectionY(sk), unpackSectionZ(sk), shapes);
+                sec.ensureBounds(unpackSectionX(sk), unpackSectionY(sk), unpackSectionZ(sk), activeShapes);
                 sec.freeze();
+                secBytes += sec.sectionBytes();
                 total += sec.count();
                 solid += sec.solidCount();
                 if (sec.hasNonSolid) anyNonSolid = true;
@@ -2389,8 +2764,9 @@ public final class Mc264BlockCollider {
                 bx0 = 0; by0 = 0; bz0 = 0; bx1 = 0; by1 = 0; bz1 = 0;
                 x0 = 0.0; y0 = 0.0; z0 = 0.0; x1 = 0.0; y1 = 0.0; z1 = 0.0;
             }
+            WeakReference<ShapeResolver> ref = resolver != null ? new WeakReference<>(resolver) : null;
             return new VolumeGeometry(
-                sections, shapes, total, solid, anySolid, anyNonSolid,
+                sections, activeShapes, ref, registryGen, secBytes, total, solid, anySolid, anyNonSolid,
                 bx0, by0, bz0, bx1, by1, bz1, x0, y0, z0, x1, y1, z1,
                 ax0, ay0, az0, ax1, ay1, az1, onx, ony, onz, opx, opy, opz);
         }
@@ -2412,6 +2788,22 @@ public final class Mc264BlockCollider {
             return (int) Math.floor(v);
         }
 
+        private static boolean secOverlapsBox(ColliderSection sec, double[] b) {
+            return sec.hasSolid
+                && b[3] > sec.minX + EPS && b[0] < sec.maxX - EPS
+                && b[4] > sec.minY + EPS && b[1] < sec.maxY - EPS
+                && b[5] > sec.minZ + EPS && b[2] < sec.maxZ - EPS;
+        }
+
+        private static boolean secOverlapsBounds(
+            ColliderSection sec, double qx0, double qy0, double qz0, double qx1, double qy1, double qz1
+        ) {
+            return sec.hasSolid
+                && qx1 > sec.minX + EPS && qx0 < sec.maxX - EPS
+                && qy1 > sec.minY + EPS && qy0 < sec.maxY - EPS
+                && qz1 > sec.minZ + EPS && qz0 < sec.maxZ - EPS;
+        }
+
         int findSupportingState(double[] b, int upAxis, int upSign, double[] outTop) {
             if (!hasSolid) return 0;
             if (b[3] <= minX + EPS || b[0] >= maxX - EPS
@@ -2425,46 +2817,82 @@ public final class Mc264BlockCollider {
             int x1 = clampFloor(b[3] + overNegX + EPS, bMinX, bMaxX);
             int y1 = clampFloor(b[4] + overNegY + EPS, bMinY, bMaxY);
             int z1 = clampFloor(b[5] + overNegZ + EPS, bMinZ, bMaxZ);
-            int bestSid = 0;
-            double bestTop = Double.NEGATIVE_INFINITY;
-            for (int sy = y0 >> 4; sy <= (y1 >> 4); sy++) {
-                int ly0 = Math.max(y0, sy << 4) & 15;
-                int ly1 = Math.min(y1, (sy << 4) + 15) & 15;
-                for (int sz = z0 >> 4; sz <= (z1 >> 4); sz++) {
-                    int lz0 = Math.max(z0, sz << 4) & 15;
-                    int lz1 = Math.min(z1, (sz << 4) + 15) & 15;
-                    for (int sx = x0 >> 4; sx <= (x1 >> 4); sx++) {
-                        ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
-                        if (sec == null || !sec.hasSolid) continue;
-                        int lx0 = Math.max(x0, sx << 4) & 15;
-                        int lx1 = Math.min(x1, (sx << 4) + 15) & 15;
-                        int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
-                        for (int ly = ly0; ly <= ly1; ly++) {
-                            int y = bsy + ly;
-                            int yOff = ly << 8;
-                            for (int lz = lz0; lz <= lz1; lz++) {
-                                int z = bsz + lz;
-                                int zOff = yOff | (lz << 4);
-                                for (int lx = lx0; lx <= lx1; lx++) {
-                                    int idx = zOff | lx;
-                                    byte k = sec.getKind(idx);
-                                    if (k != ColliderSection.KIND_FULL_CUBE && k != ColliderSection.KIND_CUSTOM_SOLID) continue;
-                                    int x = bsx + lx;
-                                    double top = k == ColliderSection.KIND_FULL_CUBE
-                                        ? highestFullCubeTop(b, x, y, z, upAxis, upSign)
-                                        : highestIntersectingTop(b, x, y, z, shapes.get(sec.getStateId(idx)), upAxis, upSign);
-                                    if (top > bestTop) {
-                                        bestTop = top;
-                                        bestSid = sec.getStateId(idx);
-                                    }
-                                }
-                            }
+            if (x0 > x1 || y0 > y1 || z0 > z1) return 0;
+            int sx0 = x0 >> 4, sx1 = x1 >> 4;
+            int sy0 = y0 >> 4, sy1 = y1 >> 4;
+            int sz0 = z0 >> 4, sz1 = z1 >> 4;
+            long secSpan = safeMul3((long) sx1 - sx0 + 1L, (long) sy1 - sy0 + 1L, (long) sz1 - sz0 + 1L);
+            long[] bestOut = { 0L, Double.doubleToRawLongBits(Double.NEGATIVE_INFINITY) };
+            if (secSpan <= sections.size()) {
+                for (int sy = sy0; sy <= sy1; sy++) {
+                    for (int sz = sz0; sz <= sz1; sz++) {
+                        for (int sx = sx0; sx <= sx1; sx++) {
+                            ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
+                            if (sec != null) scanSupportingSection(sec, sx, sy, sz, x0, y0, z0, x1, y1, z1, b, upAxis, upSign, bestOut);
+                        }
+                    }
+                }
+            } else {
+                ObjectIterator<Long2ObjectMap.Entry<ColliderSection>> it = sections.long2ObjectEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2ObjectMap.Entry<ColliderSection> e = it.next();
+                    long sk = e.getLongKey();
+                    int sx = unpackSectionX(sk), sy = unpackSectionY(sk), sz = unpackSectionZ(sk);
+                    if (sx < sx0 || sx > sx1 || sy < sy0 || sy > sy1 || sz < sz0 || sz > sz1) continue;
+                    scanSupportingSection(e.getValue(), sx, sy, sz, x0, y0, z0, x1, y1, z1, b, upAxis, upSign, bestOut);
+                }
+            }
+            int bestSid = (int) bestOut[0];
+            if (bestSid != 0) outTop[0] = Double.longBitsToDouble(bestOut[1]);
+            return bestSid;
+        }
+
+        private void scanSupportingSection(
+            ColliderSection sec, int sx, int sy, int sz,
+            int x0, int y0, int z0, int x1, int y1, int z1,
+            double[] b, int upAxis, int upSign, long[] bestOut
+        ) {
+            if (!secOverlapsBox(sec, b)) return;
+            double bestTop = Double.longBitsToDouble(bestOut[1]);
+            int bestSid = (int) bestOut[0];
+            int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
+            if (sec.isSparse()) {
+                for (int si = 0, sn = sec.sparseCount(); si < sn; si++) {
+                    byte k = sec.sparseKindAt(si);
+                    if (k != ColliderSection.KIND_FULL_CUBE && k != ColliderSection.KIND_CUSTOM_SOLID) continue;
+                    int idx = sec.sparseIndexAt(si);
+                    int x = bsx + (idx & 15), z = bsz + ((idx >>> 4) & 15), y = bsy + (idx >>> 8);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    int sid = sec.sparseStateAt(si);
+                    double top = k == ColliderSection.KIND_FULL_CUBE
+                        ? highestFullCubeTop(b, x, y, z, upAxis, upSign)
+                        : highestIntersectingTop(b, x, y, z, shapes.get(sid), upAxis, upSign);
+                    if (top > bestTop) { bestTop = top; bestSid = sid; }
+                }
+            } else {
+                int lx0 = Math.max(x0, bsx) & 15, lx1 = Math.min(x1, bsx + 15) & 15;
+                int ly0 = Math.max(y0, bsy) & 15, ly1 = Math.min(y1, bsy + 15) & 15;
+                int lz0 = Math.max(z0, bsz) & 15, lz1 = Math.min(z1, bsz + 15) & 15;
+                for (int ly = ly0; ly <= ly1; ly++) {
+                    int y = bsy + ly, yOff = ly << 8;
+                    for (int lz = lz0; lz <= lz1; lz++) {
+                        int z = bsz + lz, zOff = yOff | (lz << 4);
+                        for (int lx = lx0; lx <= lx1; lx++) {
+                            int idx = zOff | lx;
+                            byte k = sec.getKind(idx);
+                            if (k != ColliderSection.KIND_FULL_CUBE && k != ColliderSection.KIND_CUSTOM_SOLID) continue;
+                            int x = bsx + lx;
+                            int sid = sec.getStateId(idx);
+                            double top = k == ColliderSection.KIND_FULL_CUBE
+                                ? highestFullCubeTop(b, x, y, z, upAxis, upSign)
+                                : highestIntersectingTop(b, x, y, z, shapes.get(sid), upAxis, upSign);
+                            if (top > bestTop) { bestTop = top; bestSid = sid; }
                         }
                     }
                 }
             }
-            if (bestSid != 0) outTop[0] = bestTop;
-            return bestSid;
+            bestOut[0] = bestSid;
+            bestOut[1] = Double.doubleToRawLongBits(bestTop);
         }
 
         private static double highestFullCubeTop(double[] b, int bx, int by, int bz, int upAxis, int upSign) {
@@ -2508,41 +2936,77 @@ public final class Mc264BlockCollider {
             int x1 = clampFloor(b[3] + overNegX + EPS, bMinX, bMaxX);
             int y1 = clampFloor(b[4] + overNegY + EPS, bMinY, bMaxY);
             int z1 = clampFloor(b[5] + overNegZ + EPS, bMinZ, bMaxZ);
-            for (int sy = y0 >> 4; sy <= (y1 >> 4); sy++) {
-                int ly0 = Math.max(y0, sy << 4) & 15;
-                int ly1 = Math.min(y1, (sy << 4) + 15) & 15;
-                for (int sz = z0 >> 4; sz <= (z1 >> 4); sz++) {
-                    int lz0 = Math.max(z0, sz << 4) & 15;
-                    int lz1 = Math.min(z1, (sz << 4) + 15) & 15;
-                    for (int sx = x0 >> 4; sx <= (x1 >> 4); sx++) {
-                        ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
-                        if (sec == null || !sec.hasSolid) continue;
-                        int lx0 = Math.max(x0, sx << 4) & 15;
-                        int lx1 = Math.min(x1, (sx << 4) + 15) & 15;
-                        int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
-                        for (int ly = ly0; ly <= ly1; ly++) {
-                            int y = bsy + ly;
-                            int yOff = ly << 8;
-                            for (int lz = lz0; lz <= lz1; lz++) {
-                                int z = bsz + lz;
-                                int zOff = yOff | (lz << 4);
-                                for (int lx = lx0; lx <= lx1; lx++) {
-                                    int idx = zOff | lx;
-                                    byte k = sec.getKind(idx);
-                                    if (k == ColliderSection.KIND_FULL_CUBE) {
-                                        int x = bsx + lx;
-                                        if (b[3] > x + EPS && b[0] < x + 1.0 - EPS
-                                            && b[4] > y + EPS && b[1] < y + 1.0 - EPS
-                                            && b[5] > z + EPS && b[2] < z + 1.0 - EPS) {
-                                            return true;
-                                        }
-                                    } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
-                                        if (boxesIntersect(b, bsx + lx, y, z, shapes.get(sec.getStateId(idx)))) {
-                                            return true;
-                                        }
-                                    }
-                                }
+            if (x0 > x1 || y0 > y1 || z0 > z1) return false;
+            int sx0 = x0 >> 4, sx1 = x1 >> 4;
+            int sy0 = y0 >> 4, sy1 = y1 >> 4;
+            int sz0 = z0 >> 4, sz1 = z1 >> 4;
+            long secSpan = safeMul3((long) sx1 - sx0 + 1L, (long) sy1 - sy0 + 1L, (long) sz1 - sz0 + 1L);
+            if (secSpan <= sections.size()) {
+                for (int sy = sy0; sy <= sy1; sy++) {
+                    for (int sz = sz0; sz <= sz1; sz++) {
+                        for (int sx = sx0; sx <= sx1; sx++) {
+                            ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
+                            if (sec != null && scanIntersectsSection(sec, sx, sy, sz, x0, y0, z0, x1, y1, z1, b)) {
+                                return true;
                             }
+                        }
+                    }
+                }
+            } else {
+                ObjectIterator<Long2ObjectMap.Entry<ColliderSection>> it = sections.long2ObjectEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2ObjectMap.Entry<ColliderSection> e = it.next();
+                    long sk = e.getLongKey();
+                    int sx = unpackSectionX(sk), sy = unpackSectionY(sk), sz = unpackSectionZ(sk);
+                    if (sx < sx0 || sx > sx1 || sy < sy0 || sy > sy1 || sz < sz0 || sz > sz1) continue;
+                    if (scanIntersectsSection(e.getValue(), sx, sy, sz, x0, y0, z0, x1, y1, z1, b)) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private boolean scanIntersectsSection(
+            ColliderSection sec, int sx, int sy, int sz,
+            int x0, int y0, int z0, int x1, int y1, int z1, double[] b
+        ) {
+            if (!secOverlapsBox(sec, b)) return false;
+            int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
+            if (sec.isSparse()) {
+                for (int si = 0, sn = sec.sparseCount(); si < sn; si++) {
+                    byte k = sec.sparseKindAt(si);
+                    if (k != ColliderSection.KIND_FULL_CUBE && k != ColliderSection.KIND_CUSTOM_SOLID) continue;
+                    int idx = sec.sparseIndexAt(si);
+                    int x = bsx + (idx & 15), z = bsz + ((idx >>> 4) & 15), y = bsy + (idx >>> 8);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    if (k == ColliderSection.KIND_FULL_CUBE) {
+                        if (b[3] > x + EPS && b[0] < x + 1.0 - EPS
+                            && b[4] > y + EPS && b[1] < y + 1.0 - EPS
+                            && b[5] > z + EPS && b[2] < z + 1.0 - EPS) return true;
+                    } else if (boxesIntersect(b, x, y, z, shapes.get(sec.sparseStateAt(si)))) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            int lx0 = Math.max(x0, bsx) & 15, lx1 = Math.min(x1, bsx + 15) & 15;
+            int ly0 = Math.max(y0, bsy) & 15, ly1 = Math.min(y1, bsy + 15) & 15;
+            int lz0 = Math.max(z0, bsz) & 15, lz1 = Math.min(z1, bsz + 15) & 15;
+            for (int ly = ly0; ly <= ly1; ly++) {
+                int y = bsy + ly, yOff = ly << 8;
+                for (int lz = lz0; lz <= lz1; lz++) {
+                    int z = bsz + lz, zOff = yOff | (lz << 4);
+                    for (int lx = lx0; lx <= lx1; lx++) {
+                        int idx = zOff | lx;
+                        byte k = sec.getKind(idx);
+                        if (k == ColliderSection.KIND_FULL_CUBE) {
+                            int x = bsx + lx;
+                            if (b[3] > x + EPS && b[0] < x + 1.0 - EPS
+                                && b[4] > y + EPS && b[1] < y + 1.0 - EPS
+                                && b[5] > z + EPS && b[2] < z + 1.0 - EPS) return true;
+                        } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
+                            if (boxesIntersect(b, bsx + lx, y, z, shapes.get(sec.getStateId(idx)))) return true;
                         }
                     }
                 }
@@ -2581,38 +3045,79 @@ public final class Mc264BlockCollider {
             int x1 = clampFloor(qx1 + overNegX + EPS, bMinX, bMaxX);
             int y1 = clampFloor(qy1 + overNegY + EPS, bMinY, bMaxY);
             int z1 = clampFloor(qz1 + overNegZ + EPS, bMinZ, bMaxZ);
+            if (x0 > x1 || y0 > y1 || z0 > z1) return delta;
             int u = (axis + 1) % 3;
             int v = (axis + 2) % 3;
-            for (int sy = y0 >> 4; sy <= (y1 >> 4); sy++) {
-                int ly0 = Math.max(y0, sy << 4) & 15;
-                int ly1 = Math.min(y1, (sy << 4) + 15) & 15;
-                for (int sz = z0 >> 4; sz <= (z1 >> 4); sz++) {
-                    int lz0 = Math.max(z0, sz << 4) & 15;
-                    int lz1 = Math.min(z1, (sz << 4) + 15) & 15;
-                    for (int sx = x0 >> 4; sx <= (x1 >> 4); sx++) {
-                        ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
-                        if (sec == null || !sec.hasSolid) continue;
-                        int lx0 = Math.max(x0, sx << 4) & 15;
-                        int lx1 = Math.min(x1, (sx << 4) + 15) & 15;
-                        int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
-                        for (int ly = ly0; ly <= ly1; ly++) {
-                            int y = bsy + ly;
-                            int yOff = ly << 8;
-                            for (int lz = lz0; lz <= lz1; lz++) {
-                                int z = bsz + lz;
-                                int zOff = yOff | (lz << 4);
-                                for (int lx = lx0; lx <= lx1; lx++) {
-                                    int idx = zOff | lx;
-                                    byte k = sec.getKind(idx);
-                                    if (k == ColliderSection.KIND_FULL_CUBE) {
-                                        delta = collideFullCubeAxis(axis, u, v, b, bsx + lx, y, z, delta);
-                                        if (Math.abs(delta) < EPS) return 0.0;
-                                    } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
-                                        delta = collideBoxesAxis(axis, u, v, b, bsx + lx, y, z, shapes.get(sec.getStateId(idx)), delta);
-                                        if (Math.abs(delta) < EPS) return 0.0;
-                                    }
-                                }
+            int sx0 = x0 >> 4, sx1 = x1 >> 4;
+            int sy0 = y0 >> 4, sy1 = y1 >> 4;
+            int sz0 = z0 >> 4, sz1 = z1 >> 4;
+            long secSpan = safeMul3((long) sx1 - sx0 + 1L, (long) sy1 - sy0 + 1L, (long) sz1 - sz0 + 1L);
+            if (secSpan <= sections.size()) {
+                for (int sy = sy0; sy <= sy1; sy++) {
+                    for (int sz = sz0; sz <= sz1; sz++) {
+                        for (int sx = sx0; sx <= sx1; sx++) {
+                            ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
+                            if (sec != null) {
+                                delta = scanCollideAxisSection(sec, sx, sy, sz, x0, y0, z0, x1, y1, z1, qx0, qy0, qz0, qx1, qy1, qz1, axis, u, v, b, delta);
+                                if (Math.abs(delta) < EPS) return 0.0;
                             }
+                        }
+                    }
+                }
+            } else {
+                ObjectIterator<Long2ObjectMap.Entry<ColliderSection>> it = sections.long2ObjectEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2ObjectMap.Entry<ColliderSection> e = it.next();
+                    long sk = e.getLongKey();
+                    int sx = unpackSectionX(sk), sy = unpackSectionY(sk), sz = unpackSectionZ(sk);
+                    if (sx < sx0 || sx > sx1 || sy < sy0 || sy > sy1 || sz < sz0 || sz > sz1) continue;
+                    delta = scanCollideAxisSection(e.getValue(), sx, sy, sz, x0, y0, z0, x1, y1, z1, qx0, qy0, qz0, qx1, qy1, qz1, axis, u, v, b, delta);
+                    if (Math.abs(delta) < EPS) return 0.0;
+                }
+            }
+            return delta;
+        }
+
+        private double scanCollideAxisSection(
+            ColliderSection sec, int sx, int sy, int sz,
+            int x0, int y0, int z0, int x1, int y1, int z1,
+            double qx0, double qy0, double qz0, double qx1, double qy1, double qz1,
+            int axis, int u, int v, double[] b, double delta
+        ) {
+            if (!secOverlapsBounds(sec, qx0, qy0, qz0, qx1, qy1, qz1)) return delta;
+            int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
+            if (sec.isSparse()) {
+                for (int si = 0, sn = sec.sparseCount(); si < sn; si++) {
+                    byte k = sec.sparseKindAt(si);
+                    if (k != ColliderSection.KIND_FULL_CUBE && k != ColliderSection.KIND_CUSTOM_SOLID) continue;
+                    int idx = sec.sparseIndexAt(si);
+                    int x = bsx + (idx & 15), z = bsz + ((idx >>> 4) & 15), y = bsy + (idx >>> 8);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    if (k == ColliderSection.KIND_FULL_CUBE) {
+                        delta = collideFullCubeAxis(axis, u, v, b, x, y, z, delta);
+                    } else {
+                        delta = collideBoxesAxis(axis, u, v, b, x, y, z, shapes.get(sec.sparseStateAt(si)), delta);
+                    }
+                    if (Math.abs(delta) < EPS) return 0.0;
+                }
+                return delta;
+            }
+            int lx0 = Math.max(x0, bsx) & 15, lx1 = Math.min(x1, bsx + 15) & 15;
+            int ly0 = Math.max(y0, bsy) & 15, ly1 = Math.min(y1, bsy + 15) & 15;
+            int lz0 = Math.max(z0, bsz) & 15, lz1 = Math.min(z1, bsz + 15) & 15;
+            for (int ly = ly0; ly <= ly1; ly++) {
+                int y = bsy + ly, yOff = ly << 8;
+                for (int lz = lz0; lz <= lz1; lz++) {
+                    int z = bsz + lz, zOff = yOff | (lz << 4);
+                    for (int lx = lx0; lx <= lx1; lx++) {
+                        int idx = zOff | lx;
+                        byte k = sec.getKind(idx);
+                        if (k == ColliderSection.KIND_FULL_CUBE) {
+                            delta = collideFullCubeAxis(axis, u, v, b, bsx + lx, y, z, delta);
+                            if (Math.abs(delta) < EPS) return 0.0;
+                        } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
+                            delta = collideBoxesAxis(axis, u, v, b, bsx + lx, y, z, shapes.get(sec.getStateId(idx)), delta);
+                            if (Math.abs(delta) < EPS) return 0.0;
                         }
                     }
                 }
@@ -2678,40 +3183,77 @@ public final class Mc264BlockCollider {
             int y1 = clampFloor(q[4] + overNegY + EPS, bMinY, bMaxY);
             int z1 = clampFloor(q[5] + overNegZ + EPS, bMinZ, bMaxZ);
             double foot = upSign > 0 ? base[upAxis] : base[3 + upAxis];
+            if (x0 > x1 || y0 > y1 || z0 > z1) return 0;
+            int sx0 = x0 >> 4, sx1 = x1 >> 4;
+            int sy0 = y0 >> 4, sy1 = y1 >> 4;
+            int sz0 = z0 >> 4, sz1 = z1 >> 4;
+            long secSpan = safeMul3((long) sx1 - sx0 + 1L, (long) sy1 - sy0 + 1L, (long) sz1 - sz0 + 1L);
             int n = 0;
-            for (int sy = y0 >> 4; sy <= (y1 >> 4); sy++) {
-                int ly0 = Math.max(y0, sy << 4) & 15;
-                int ly1 = Math.min(y1, (sy << 4) + 15) & 15;
-                for (int sz = z0 >> 4; sz <= (z1 >> 4); sz++) {
-                    int lz0 = Math.max(z0, sz << 4) & 15;
-                    int lz1 = Math.min(z1, (sz << 4) + 15) & 15;
-                    for (int sx = x0 >> 4; sx <= (x1 >> 4); sx++) {
-                        ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
-                        if (sec == null || !sec.hasSolid) continue;
-                        int lx0 = Math.max(x0, sx << 4) & 15;
-                        int lx1 = Math.min(x1, (sx << 4) + 15) & 15;
-                        int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
-                        for (int ly = ly0; ly <= ly1; ly++) {
-                            int y = bsy + ly;
-                            int yOff = ly << 8;
-                            for (int lz = lz0; lz <= lz1; lz++) {
-                                int z = bsz + lz;
-                                int zOff = yOff | (lz << 4);
-                                for (int lx = lx0; lx <= lx1; lx++) {
-                                    int idx = zOff | lx;
-                                    byte k = sec.getKind(idx);
-                                    if (k == ColliderSection.KIND_FULL_CUBE) {
-                                        n = addStepHeights(FULL_BLOCK_BOXES, bsx + lx, y, z, upAxis, upSign, foot, maxStep, out, n);
-                                    } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
-                                        n = addStepHeights(shapes.get(sec.getStateId(idx)), bsx + lx, y, z, upAxis, upSign, foot, maxStep, out, n);
-                                    }
-                                }
+            if (secSpan <= sections.size()) {
+                for (int sy = sy0; sy <= sy1; sy++) {
+                    for (int sz = sz0; sz <= sz1; sz++) {
+                        for (int sx = sx0; sx <= sx1; sx++) {
+                            ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
+                            if (sec != null) {
+                                n = scanStepHeightsSection(sec, sx, sy, sz, x0, y0, z0, x1, y1, z1, q, upAxis, upSign, foot, maxStep, out, n);
                             }
                         }
                     }
                 }
+            } else {
+                ObjectIterator<Long2ObjectMap.Entry<ColliderSection>> it = sections.long2ObjectEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2ObjectMap.Entry<ColliderSection> e = it.next();
+                    long sk = e.getLongKey();
+                    int sx = unpackSectionX(sk), sy = unpackSectionY(sk), sz = unpackSectionZ(sk);
+                    if (sx < sx0 || sx > sx1 || sy < sy0 || sy > sy1 || sz < sz0 || sz > sz1) continue;
+                    n = scanStepHeightsSection(e.getValue(), sx, sy, sz, x0, y0, z0, x1, y1, z1, q, upAxis, upSign, foot, maxStep, out, n);
+                }
             }
             if (n > 1) Arrays.sort(out, 0, n);
+            return n;
+        }
+
+        private int scanStepHeightsSection(
+            ColliderSection sec, int sx, int sy, int sz,
+            int x0, int y0, int z0, int x1, int y1, int z1,
+            double[] q, int upAxis, int upSign, double foot, double maxStep, double[] out, int n
+        ) {
+            if (!secOverlapsBox(sec, q)) return n;
+            int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
+            if (sec.isSparse()) {
+                for (int si = 0, sn = sec.sparseCount(); si < sn; si++) {
+                    byte k = sec.sparseKindAt(si);
+                    if (k != ColliderSection.KIND_FULL_CUBE && k != ColliderSection.KIND_CUSTOM_SOLID) continue;
+                    int idx = sec.sparseIndexAt(si);
+                    int x = bsx + (idx & 15), z = bsz + ((idx >>> 4) & 15), y = bsy + (idx >>> 8);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    if (k == ColliderSection.KIND_FULL_CUBE) {
+                        n = addStepHeights(FULL_BLOCK_BOXES, x, y, z, upAxis, upSign, foot, maxStep, out, n);
+                    } else {
+                        n = addStepHeights(shapes.get(sec.sparseStateAt(si)), x, y, z, upAxis, upSign, foot, maxStep, out, n);
+                    }
+                }
+                return n;
+            }
+            int lx0 = Math.max(x0, bsx) & 15, lx1 = Math.min(x1, bsx + 15) & 15;
+            int ly0 = Math.max(y0, bsy) & 15, ly1 = Math.min(y1, bsy + 15) & 15;
+            int lz0 = Math.max(z0, bsz) & 15, lz1 = Math.min(z1, bsz + 15) & 15;
+            for (int ly = ly0; ly <= ly1; ly++) {
+                int y = bsy + ly, yOff = ly << 8;
+                for (int lz = lz0; lz <= lz1; lz++) {
+                    int z = bsz + lz, zOff = yOff | (lz << 4);
+                    for (int lx = lx0; lx <= lx1; lx++) {
+                        int idx = zOff | lx;
+                        byte k = sec.getKind(idx);
+                        if (k == ColliderSection.KIND_FULL_CUBE) {
+                            n = addStepHeights(FULL_BLOCK_BOXES, bsx + lx, y, z, upAxis, upSign, foot, maxStep, out, n);
+                        } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
+                            n = addStepHeights(shapes.get(sec.getStateId(idx)), bsx + lx, y, z, upAxis, upSign, foot, maxStep, out, n);
+                        }
+                    }
+                }
+            }
             return n;
         }
 
@@ -2821,35 +3363,74 @@ public final class Mc264BlockCollider {
             int x1 = clampFloor(b[3] + overNegX + EPS, bMinX, bMaxX);
             int y1 = clampFloor(b[4] + overNegY + EPS, bMinY, bMaxY);
             int z1 = clampFloor(b[5] + overNegZ + EPS, bMinZ, bMaxZ);
+            if (x0 > x1 || y0 > y1 || z0 > z1) return false;
+            int sx0 = x0 >> 4, sx1 = x1 >> 4;
+            int sy0 = y0 >> 4, sy1 = y1 >> 4;
+            int sz0 = z0 >> 4, sz1 = z1 >> 4;
+            long secSpan = safeMul3((long) sx1 - sx0 + 1L, (long) sy1 - sy0 + 1L, (long) sz1 - sz0 + 1L);
             boolean hit = false;
-            for (int sy = y0 >> 4; sy <= (y1 >> 4); sy++) {
-                int ly0 = Math.max(y0, sy << 4) & 15;
-                int ly1 = Math.min(y1, (sy << 4) + 15) & 15;
-                for (int sz = z0 >> 4; sz <= (z1 >> 4); sz++) {
-                    int lz0 = Math.max(z0, sz << 4) & 15;
-                    int lz1 = Math.min(z1, (sz << 4) + 15) & 15;
-                    for (int sx = x0 >> 4; sx <= (x1 >> 4); sx++) {
-                        ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
-                        if (sec == null || !sec.hasSolid) continue;
-                        int lx0 = Math.max(x0, sx << 4) & 15;
-                        int lx1 = Math.min(x1, (sx << 4) + 15) & 15;
-                        int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
-                        for (int ly = ly0; ly <= ly1; ly++) {
-                            int y = bsy + ly;
-                            int yOff = ly << 8;
-                            for (int lz = lz0; lz <= lz1; lz++) {
-                                int z = bsz + lz;
-                                int zOff = yOff | (lz << 4);
-                                for (int lx = lx0; lx <= lx1; lx++) {
-                                    int idx = zOff | lx;
-                                    byte k = sec.getKind(idx);
-                                    if (k == ColliderSection.KIND_FULL_CUBE) {
-                                        if (accumulateBoxNeeds(b, bsx + lx, y, z, FULL_BLOCK_BOXES, outNeed)) hit = true;
-                                    } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
-                                        if (accumulateBoxNeeds(b, bsx + lx, y, z, shapes.get(sec.getStateId(idx)), outNeed)) hit = true;
-                                    }
-                                }
+            if (secSpan <= sections.size()) {
+                for (int sy = sy0; sy <= sy1; sy++) {
+                    for (int sz = sz0; sz <= sz1; sz++) {
+                        for (int sx = sx0; sx <= sx1; sx++) {
+                            ColliderSection sec = sections.get(packSectionKey(sx, sy, sz));
+                            if (sec != null && scanOverlapSection(sec, sx, sy, sz, x0, y0, z0, x1, y1, z1, b, outNeed)) {
+                                hit = true;
                             }
+                        }
+                    }
+                }
+            } else {
+                ObjectIterator<Long2ObjectMap.Entry<ColliderSection>> it = sections.long2ObjectEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    Long2ObjectMap.Entry<ColliderSection> e = it.next();
+                    long sk = e.getLongKey();
+                    int sx = unpackSectionX(sk), sy = unpackSectionY(sk), sz = unpackSectionZ(sk);
+                    if (sx < sx0 || sx > sx1 || sy < sy0 || sy > sy1 || sz < sz0 || sz > sz1) continue;
+                    if (scanOverlapSection(e.getValue(), sx, sy, sz, x0, y0, z0, x1, y1, z1, b, outNeed)) {
+                        hit = true;
+                    }
+                }
+            }
+            return hit;
+        }
+
+        private boolean scanOverlapSection(
+            ColliderSection sec, int sx, int sy, int sz,
+            int x0, int y0, int z0, int x1, int y1, int z1, double[] b, double[] outNeed
+        ) {
+            if (!secOverlapsBox(sec, b)) return false;
+            boolean hit = false;
+            int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
+            if (sec.isSparse()) {
+                for (int si = 0, sn = sec.sparseCount(); si < sn; si++) {
+                    byte k = sec.sparseKindAt(si);
+                    if (k != ColliderSection.KIND_FULL_CUBE && k != ColliderSection.KIND_CUSTOM_SOLID) continue;
+                    int idx = sec.sparseIndexAt(si);
+                    int x = bsx + (idx & 15), z = bsz + ((idx >>> 4) & 15), y = bsy + (idx >>> 8);
+                    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                    if (k == ColliderSection.KIND_FULL_CUBE) {
+                        if (accumulateBoxNeeds(b, x, y, z, FULL_BLOCK_BOXES, outNeed)) hit = true;
+                    } else if (accumulateBoxNeeds(b, x, y, z, shapes.get(sec.sparseStateAt(si)), outNeed)) {
+                        hit = true;
+                    }
+                }
+                return hit;
+            }
+            int lx0 = Math.max(x0, bsx) & 15, lx1 = Math.min(x1, bsx + 15) & 15;
+            int ly0 = Math.max(y0, bsy) & 15, ly1 = Math.min(y1, bsy + 15) & 15;
+            int lz0 = Math.max(z0, bsz) & 15, lz1 = Math.min(z1, bsz + 15) & 15;
+            for (int ly = ly0; ly <= ly1; ly++) {
+                int y = bsy + ly, yOff = ly << 8;
+                for (int lz = lz0; lz <= lz1; lz++) {
+                    int z = bsz + lz, zOff = yOff | (lz << 4);
+                    for (int lx = lx0; lx <= lx1; lx++) {
+                        int idx = zOff | lx;
+                        byte k = sec.getKind(idx);
+                        if (k == ColliderSection.KIND_FULL_CUBE) {
+                            if (accumulateBoxNeeds(b, bsx + lx, y, z, FULL_BLOCK_BOXES, outNeed)) hit = true;
+                        } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
+                            if (accumulateBoxNeeds(b, bsx + lx, y, z, shapes.get(sec.getStateId(idx)), outNeed)) hit = true;
                         }
                     }
                 }
@@ -2911,15 +3492,19 @@ public final class Mc264BlockCollider {
     private static final class StagingUpload {
         final int flags;
         final int totalCount;
+        final long estBytes;
+        long lastTouchNanos;
         int received;
         final short[] xs;
         final short[] ys;
         final short[] zs;
         final int[] stateIds;
 
-        StagingUpload(int flags, int totalCount) {
+        StagingUpload(int flags, int totalCount, long nowNanos) {
             this.flags = flags;
             this.totalCount = totalCount;
+            this.estBytes = (long) totalCount * 10L;
+            this.lastTouchNanos = nowNanos;
             this.xs = new short[totalCount];
             this.ys = new short[totalCount];
             this.zs = new short[totalCount];
@@ -2991,8 +3576,59 @@ public final class Mc264BlockCollider {
         private final Long2ObjectOpenHashMap<StagingUpload> staging = new Long2ObjectOpenHashMap<>();
         private final int[] slotCounts = new int[ServerPolicyCodec.MAX_MOD_SLOTS];
         private final Int2ObjectOpenHashMap<DimGrid> grids = new Int2ObjectOpenHashMap<>();
-        private int totalBlocks;
+        private long totalBlocks;
+        private int totalSections;
+        private long totalSectionBytes;
+        private long totalStagingBytes;
+        volatile long maxTotalSectionBytesForTest = -1L;
+        volatile int maxSectionsPerVolumeForTest = -1;
+        volatile int maxStagingEntriesForTest = -1;
+        volatile long maxStagingBytesForTest = -1L;
         private int indexedCount;
+
+        private long maxTotalSectionBytes() {
+            long ov = maxTotalSectionBytesForTest;
+            return ov >= 0L ? ov : ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_SECTION_BYTES;
+        }
+
+        private int maxSectionsPerVolume() {
+            int ov = maxSectionsPerVolumeForTest;
+            return ov >= 0 ? ov : ServerPolicyCodec.BLOCK_COLLIDER_MAX_SECTIONS_PER_VOLUME;
+        }
+
+        private long maxVolumeSectionBytes() {
+            long ov = maxTotalSectionBytesForTest;
+            return ov >= 0L ? ov : ServerPolicyCodec.BLOCK_COLLIDER_MAX_VOLUME_SECTION_BYTES;
+        }
+
+        private int maxStagingEntries() {
+            int ov = maxStagingEntriesForTest;
+            return ov >= 0 ? ov : ServerPolicyCodec.BLOCK_COLLIDER_MAX_STAGING_ENTRIES;
+        }
+
+        private long maxStagingBytes() {
+            long ov = maxStagingBytesForTest;
+            return ov >= 0L ? ov : ServerPolicyCodec.BLOCK_COLLIDER_MAX_STAGING_BYTES;
+        }
+
+        private void removeStagingLocked(long key) {
+            StagingUpload prev = staging.remove(key);
+            if (prev != null) {
+                totalStagingBytes = Math.max(0L, totalStagingBytes - prev.estBytes);
+            }
+        }
+
+        private void evictExpiredStagingLocked(long nowNanos) {
+            if (staging.isEmpty()) return;
+            ObjectIterator<Long2ObjectMap.Entry<StagingUpload>> it = staging.long2ObjectEntrySet().fastIterator();
+            while (it.hasNext()) {
+                StagingUpload s = it.next().getValue();
+                if (nowNanos - s.lastTouchNanos > ServerPolicyCodec.BLOCK_COLLIDER_STAGING_TTL_NANOS) {
+                    totalStagingBytes = Math.max(0L, totalStagingBytes - s.estBytes);
+                    it.remove();
+                }
+            }
+        }
         private int projectileVolumeCount;
         private CompressionEvent[] compRing;
         private int compHead;
@@ -3296,13 +3932,39 @@ public final class Mc264BlockCollider {
 
         int totalBlocks() {
             synchronized (lock) {
+                return (int) Math.min(Integer.MAX_VALUE, totalBlocks);
+            }
+        }
+
+        long totalBlocksLong() {
+            synchronized (lock) {
                 return totalBlocks;
             }
         }
 
-        int indexedCount() {
+        long totalSectionBytes() {
             synchronized (lock) {
-                return indexedCount;
+                return totalSectionBytes;
+            }
+        }
+
+        int totalSections() {
+            synchronized (lock) {
+                return totalSections;
+            }
+        }
+
+        /** Returns {@code [availSections, availBytes]} for updating {@code (slot, sceneId)} without exceeding budgets. */
+        long[] availableBudget(int slot, int sceneId) {
+            synchronized (lock) {
+                Volume v = volumes.get(volumeKey(slot, sceneId));
+                int oldSecs = v != null ? v.geom.sections.size() : 0;
+                long oldBytes = v != null ? v.geom.sectionBytes : 0L;
+                int availSecs = Math.min(maxSectionsPerVolume(),
+                    ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_SECTIONS - Math.max(0, totalSections - oldSecs));
+                long availBytes = Math.min(maxVolumeSectionBytes(),
+                    maxTotalSectionBytes() - Math.max(0L, totalSectionBytes - oldBytes));
+                return new long[] { Math.max(0, availSecs), Math.max(0L, availBytes) };
             }
         }
 
@@ -3315,10 +3977,24 @@ public final class Mc264BlockCollider {
 
         /** Updates or inserts a client-side volume backed directly by a {@code Mc264BlockScene} snapshot. */
         boolean syncFromScene(int slot, int sceneId, long revision, VolumeGeometry geom, int blockCount) {
-            if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS || sceneId == 0) return false;
+            if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS || sceneId == 0 || blockCount < 0) return false;
+            VolumeGeometry effGeom = geom != null ? geom : VolumeGeometry.EMPTY;
             long key = volumeKey(slot, sceneId);
             synchronized (lock) {
                 Volume v = volumes.get(key);
+                int oldBlocks = v != null ? v.blockCount : 0;
+                int oldSecs = v != null ? v.geom.sections.size() : 0;
+                long oldBytes = v != null ? v.geom.sectionBytes : 0L;
+                int newSecs = effGeom.sections.size();
+                long newBytes = effGeom.sectionBytes;
+                if (blockCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS
+                    || (totalBlocks - oldBlocks) + blockCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS
+                    || newSecs > maxSectionsPerVolume()
+                    || (totalSections - oldSecs) + newSecs > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_SECTIONS
+                    || newBytes > maxVolumeSectionBytes()
+                    || (totalSectionBytes - oldBytes) + newBytes > maxTotalSectionBytes()) {
+                    return false;
+                }
                 if (v == null) {
                     if (slotCounts[slot] >= ServerPolicyCodec.BLOCK_COLLIDER_MAX_PER_SLOT
                         || volumes.size() >= ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_VOLUMES) {
@@ -3328,10 +4004,12 @@ public final class Mc264BlockCollider {
                     volumes.put(key, v);
                     slotCounts[slot]++;
                 }
-                totalBlocks = Math.max(0, totalBlocks - v.blockCount) + blockCount;
+                totalBlocks = Math.max(0L, totalBlocks - oldBlocks) + blockCount;
+                totalSections = Math.max(0, totalSections - oldSecs) + newSecs;
+                totalSectionBytes = Math.max(0L, totalSectionBytes - oldBytes) + newBytes;
                 v.blockCount = blockCount;
                 v.sourceRevision = revision;
-                v.geom = geom != null ? geom : VolumeGeometry.EMPTY;
+                v.geom = effGeom;
                 if (!v.geom.hasSolid && hasAirCarry && airCarryVolumeKey == key) {
                     clearAirCarryLocked();
                 }
@@ -3348,32 +4026,46 @@ public final class Mc264BlockCollider {
         ) {
             if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS || id == 0) return false;
             if (!ServerPolicyCodec.isValidColliderUpsertFlags(flags)) return false;
+            if (totalCount < 0 || totalCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS
+                || offset < 0 || chunkCount < 0 || offset > totalCount - chunkCount
+                || (totalCount > 0 && chunkCount == 0)) {
+                return false;
+            }
             long key = volumeKey(slot, id);
             synchronized (lock) {
+                long nowNanos = System.nanoTime();
                 if (totalCount == 0) {
-                    staging.remove(key);
+                    removeStagingLocked(key);
                     return commitUpsertLocked(slot, id, flags, 0, null, null, null, null, resolver);
                 }
                 StagingUpload st;
                 if (offset == 0) {
-                    st = new StagingUpload(flags, totalCount);
+                    evictExpiredStagingLocked(nowNanos);
+                    removeStagingLocked(key);
+                    long estBytes = (long) totalCount * 10L;
+                    if (chunkCount < totalCount
+                        && (staging.size() >= maxStagingEntries()
+                            || totalStagingBytes + estBytes > maxStagingBytes())) {
+                        return false;
+                    }
+                    st = new StagingUpload(flags, totalCount, nowNanos);
                     if (chunkCount < totalCount) {
                         staging.put(key, st);
-                    } else {
-                        staging.remove(key);
+                        totalStagingBytes += st.estBytes;
                     }
                 } else {
                     st = staging.get(key);
                     if (st == null || st.flags != flags || st.totalCount != totalCount || st.received != offset) {
-                        staging.remove(key);
+                        removeStagingLocked(key);
                         return false;
                     }
+                    st.lastTouchNanos = nowNanos;
                 }
                 for (int i = 0; i < chunkCount; i++) {
                     int o = dataOff + i * ClientVfxCodec.SCENE_BLOCK_BYTES;
                     int pad = (buf[o + 6] & 0xFF) | ((buf[o + 7] & 0xFF) << 8);
                     if (pad != 0) {
-                        staging.remove(key);
+                        removeStagingLocked(key);
                         return false;
                     }
                     int dst = offset + i;
@@ -3386,7 +4078,7 @@ public final class Mc264BlockCollider {
                 if (st.received < st.totalCount) {
                     return true;
                 }
-                staging.remove(key);
+                removeStagingLocked(key);
                 return commitUpsertLocked(slot, id, flags, st.totalCount, st.xs, st.ys, st.zs, st.stateIds, resolver);
             }
         }
@@ -3400,7 +4092,13 @@ public final class Mc264BlockCollider {
             boolean append = (flags & ClientVfxCodec.SCENE_APPEND) != 0;
             boolean patch = (flags & ClientVfxCodec.SCENE_PATCH) != 0;
             Volume existing = volumes.get(key);
-
+            int oldBlocks = existing != null ? existing.blockCount : 0;
+            int oldSecs = existing != null ? existing.geom.sections.size() : 0;
+            long oldBytes = existing != null ? existing.geom.sectionBytes : 0L;
+            int availSecs = Math.min(maxSectionsPerVolume(),
+                ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_SECTIONS - Math.max(0, totalSections - oldSecs));
+            long availBytes = Math.min(maxVolumeSectionBytes(),
+                maxTotalSectionBytes() - Math.max(0L, totalSectionBytes - oldBytes));
             if (patch) {
                 if (existing == null) return false;
                 if (count == 0) return true;
@@ -3419,9 +4117,9 @@ public final class Mc264BlockCollider {
                     if (!had && keep) delta++;
                     else if (had && !keep) delta--;
                 }
-                int newCount = existing.blockCount + delta;
-                if (newCount < 0 || newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS) return false;
-                if ((long) (totalBlocks - existing.blockCount) + newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
+                long newCount = (long) existing.blockCount + delta;
+                if (newCount < 0L || newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS) return false;
+                if ((totalBlocks - oldBlocks) + newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
                     return false;
                 }
                 int dn = dedup.size();
@@ -3440,8 +4138,12 @@ public final class Mc264BlockCollider {
                     dsids[di] = e.getIntValue();
                     di++;
                 }
-                VolumeGeometry nextGeom = VolumeGeometry.buildIncremental(existing.geom, dn, dxs, dys, dzs, dsids, resolver);
-                totalBlocks = (totalBlocks - existing.blockCount) + nextGeom.totalBlockCount;
+                VolumeGeometry nextGeom = VolumeGeometry.buildIncremental(
+                    existing.geom, dn, dxs, dys, dzs, dsids, resolver, availSecs, availBytes);
+                if (nextGeom == null) return false;
+                totalBlocks = Math.max(0L, totalBlocks - oldBlocks) + nextGeom.totalBlockCount;
+                totalSections = Math.max(0, totalSections - oldSecs) + nextGeom.sections.size();
+                totalSectionBytes = Math.max(0L, totalSectionBytes - oldBytes) + nextGeom.sectionBytes;
                 existing.blockCount = nextGeom.totalBlockCount;
                 existing.geom = nextGeom;
                 reindexLocked(existing);
@@ -3450,33 +4152,42 @@ public final class Mc264BlockCollider {
 
             if (append && existing != null) {
                 if (count == 0) return true;
-                VolumeGeometry nextGeom = VolumeGeometry.buildIncremental(existing.geom, count, xs, ys, zs, stateIds, resolver);
+                if ((totalBlocks - oldBlocks) >= ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) return false;
+                VolumeGeometry nextGeom = VolumeGeometry.buildIncremental(
+                    existing.geom, count, xs, ys, zs, stateIds, resolver, availSecs, availBytes);
+                if (nextGeom == null) return false;
                 int newCount = nextGeom.totalBlockCount;
                 if (newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS) return false;
-                if ((long) (totalBlocks - existing.blockCount) + newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
+                if ((totalBlocks - oldBlocks) + newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
                     return false;
                 }
-                totalBlocks = (totalBlocks - existing.blockCount) + newCount;
+                totalBlocks = Math.max(0L, totalBlocks - oldBlocks) + newCount;
+                totalSections = Math.max(0, totalSections - oldSecs) + nextGeom.sections.size();
+                totalSectionBytes = Math.max(0L, totalSectionBytes - oldBytes) + nextGeom.sectionBytes;
                 existing.blockCount = newCount;
                 existing.geom = nextGeom;
                 reindexLocked(existing);
                 return true;
             }
 
-            // Create or replace.
-            int oldCount = existing != null ? existing.blockCount : 0;
+            // Create or replace: enforce slot/volume/block/byte limits before allocating sections.
             if (existing == null) {
                 if (slotCounts[slot] >= ServerPolicyCodec.BLOCK_COLLIDER_MAX_PER_SLOT
                     || volumes.size() >= ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_VOLUMES) {
                     return false;
                 }
             }
+            if (count > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS
+                || (totalBlocks - oldBlocks) > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
+                return false;
+            }
             VolumeGeometry nextGeom = count > 0
-                ? VolumeGeometry.buildIncremental(null, count, xs, ys, zs, stateIds, resolver)
+                ? VolumeGeometry.buildIncremental(null, count, xs, ys, zs, stateIds, resolver, availSecs, availBytes)
                 : VolumeGeometry.EMPTY;
+            if (nextGeom == null) return false;
             int newCount = nextGeom.totalBlockCount;
             if (newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS) return false;
-            if ((long) (totalBlocks - oldCount) + newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
+            if ((totalBlocks - oldBlocks) + newCount > ServerPolicyCodec.BLOCK_COLLIDER_MAX_TOTAL_BLOCKS) {
                 return false;
             }
             Volume v = existing;
@@ -3485,7 +4196,9 @@ public final class Mc264BlockCollider {
                 volumes.put(key, v);
                 slotCounts[slot]++;
             }
-            totalBlocks = (totalBlocks - oldCount) + newCount;
+            totalBlocks = Math.max(0L, totalBlocks - oldBlocks) + newCount;
+            totalSections = Math.max(0, totalSections - oldSecs) + nextGeom.sections.size();
+            totalSectionBytes = Math.max(0L, totalSectionBytes - oldBytes) + nextGeom.sectionBytes;
             v.blockCount = newCount;
             v.geom = nextGeom;
             reindexLocked(v);
@@ -3528,11 +4241,13 @@ public final class Mc264BlockCollider {
                 if (hasAirCarry && airCarryVolumeKey == key) {
                     clearAirCarryLocked();
                 }
-                staging.remove(key);
+                removeStagingLocked(key);
                 Volume v = volumes.remove(key);
                 if (v == null) return false;
                 unindexLocked(v);
-                totalBlocks = Math.max(0, totalBlocks - v.blockCount);
+                totalBlocks = Math.max(0L, totalBlocks - v.blockCount);
+                totalSections = Math.max(0, totalSections - v.geom.sections.size());
+                totalSectionBytes = Math.max(0L, totalSectionBytes - v.geom.sectionBytes);
                 if (v.slot >= 0 && v.slot < slotCounts.length && slotCounts[v.slot] > 0) {
                     slotCounts[v.slot]--;
                 }
@@ -3546,9 +4261,11 @@ public final class Mc264BlockCollider {
                 if (hasAirCarry && (int) (airCarryVolumeKey >>> 32) == slot) {
                     clearAirCarryLocked();
                 }
-                LongIterator sit = staging.keySet().iterator();
+                ObjectIterator<Long2ObjectMap.Entry<StagingUpload>> sit = staging.long2ObjectEntrySet().fastIterator();
                 while (sit.hasNext()) {
-                    if ((int) (sit.nextLong() >>> 32) == slot) {
+                    Long2ObjectMap.Entry<StagingUpload> se = sit.next();
+                    if ((int) (se.getLongKey() >>> 32) == slot) {
+                        totalStagingBytes = Math.max(0L, totalStagingBytes - se.getValue().estBytes);
                         sit.remove();
                     }
                 }
@@ -3559,7 +4276,9 @@ public final class Mc264BlockCollider {
                     Volume v = it.next();
                     if (v.slot == slot) {
                         unindexLocked(v);
-                        totalBlocks = Math.max(0, totalBlocks - v.blockCount);
+                        totalBlocks = Math.max(0L, totalBlocks - v.blockCount);
+                        totalSections = Math.max(0, totalSections - v.geom.sections.size());
+                        totalSectionBytes = Math.max(0L, totalSectionBytes - v.geom.sectionBytes);
                         it.remove();
                         removed++;
                     }
@@ -3580,7 +4299,14 @@ public final class Mc264BlockCollider {
                 hasStepTrackers = false;
                 clearAirCarryLocked();
                 Arrays.fill(slotCounts, 0);
-                totalBlocks = 0;
+                totalBlocks = 0L;
+                totalSections = 0;
+                totalSectionBytes = 0L;
+                totalStagingBytes = 0L;
+                maxTotalSectionBytesForTest = -1L;
+                maxSectionsPerVolumeForTest = -1;
+                maxStagingEntriesForTest = -1;
+                maxStagingBytesForTest = -1L;
                 projectileVolumeCount = 0;
                 if (compRing != null) Arrays.fill(compRing, null);
                 compHead = 0;
@@ -4608,43 +5334,87 @@ public final class Mc264BlockCollider {
         double sx0 = lox + ldx * seg0, sx1 = lox + ldx * seg1;
         double sy0 = loy + ldy * seg0, sy1 = loy + ldy * seg1;
         double sz0 = loz + ldz * seg0, sz1 = loz + ldz * seg1;
-        int x0 = Math.max(geom.bMinX, (int) Math.floor(Math.min(sx0, sx1)) - ipad);
-        int x1 = Math.min(geom.bMaxX, (int) Math.floor(Math.max(sx0, sx1)) + ipad);
-        int y0 = Math.max(geom.bMinY, (int) Math.floor(Math.min(sy0, sy1)) - ipad);
-        int y1 = Math.min(geom.bMaxY, (int) Math.floor(Math.max(sy0, sy1)) + ipad);
-        int z0 = Math.max(geom.bMinZ, (int) Math.floor(Math.min(sz0, sz1)) - ipad);
-        int z1 = Math.min(geom.bMaxZ, (int) Math.floor(Math.max(sz0, sz1)) + ipad);
-        for (int sy = y0 >> 4; sy <= (y1 >> 4); sy++) {
-            int ly0 = Math.max(y0, sy << 4) & 15;
-            int ly1 = Math.min(y1, (sy << 4) + 15) & 15;
-            for (int sz = z0 >> 4; sz <= (z1 >> 4); sz++) {
-                int lz0 = Math.max(z0, sz << 4) & 15;
-                int lz1 = Math.min(z1, (sz << 4) + 15) & 15;
-                for (int sx = x0 >> 4; sx <= (x1 >> 4); sx++) {
-                    ColliderSection sec = geom.sections.get(packSectionKey(sx, sy, sz));
-                    if (sec == null || !sec.hasSolid) continue;
-                    int lx0 = Math.max(x0, sx << 4) & 15;
-                    int lx1 = Math.min(x1, (sx << 4) + 15) & 15;
-                    int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
-                    for (int ly = ly0; ly <= ly1; ly++) {
-                        int y = bsy + ly;
-                        int yOff = ly << 8;
-                        for (int lz = lz0; lz <= lz1; lz++) {
-                            int z = bsz + lz;
-                            int zOff = yOff | (lz << 4);
-                            for (int lx = lx0; lx <= lx1; lx++) {
-                                int idx = zOff | lx;
-                                byte k = sec.getKind(idx);
-                                if (k == ColliderSection.KIND_FULL_CUBE) {
-                                    best = raycastCell(slot, vid, pose, bsx + lx, y, z, sec.getStateId(idx), FULL_BLOCK_BOXES,
-                                        ox, oy, oz, ndx, ndy, ndz, lox, loy, loz, ldx, ldy, ldz, maxDist, slab, best);
-                                } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
-                                    int sid = sec.getStateId(idx);
-                                    best = raycastCell(slot, vid, pose, bsx + lx, y, z, sid, geom.shapes.get(sid),
-                                        ox, oy, oz, ndx, ndy, ndz, lox, loy, loz, ldx, ldy, ldz, maxDist, slab, best);
-                                }
-                            }
+        int x0 = Math.clamp((long) Math.floor(Math.min(sx0, sx1)) - ipad, geom.bMinX, geom.bMaxX);
+        int x1 = Math.clamp((long) Math.floor(Math.max(sx0, sx1)) + ipad, geom.bMinX, geom.bMaxX);
+        int y0 = Math.clamp((long) Math.floor(Math.min(sy0, sy1)) - ipad, geom.bMinY, geom.bMaxY);
+        int y1 = Math.clamp((long) Math.floor(Math.max(sy0, sy1)) + ipad, geom.bMinY, geom.bMaxY);
+        int z0 = Math.clamp((long) Math.floor(Math.min(sz0, sz1)) - ipad, geom.bMinZ, geom.bMaxZ);
+        int z1 = Math.clamp((long) Math.floor(Math.max(sz0, sz1)) + ipad, geom.bMinZ, geom.bMaxZ);
+        if (x0 > x1 || y0 > y1 || z0 > z1) return best;
+        int sx0i = x0 >> 4, sx1i = x1 >> 4;
+        int sy0i = y0 >> 4, sy1i = y1 >> 4;
+        int sz0i = z0 >> 4, sz1i = z1 >> 4;
+        long secSpan = safeMul3((long) sx1i - sx0i + 1L, (long) sy1i - sy0i + 1L, (long) sz1i - sz0i + 1L);
+        if (secSpan <= geom.sections.size()) {
+            for (int sy = sy0i; sy <= sy1i; sy++) {
+                for (int sz = sz0i; sz <= sz1i; sz++) {
+                    for (int sx = sx0i; sx <= sx1i; sx++) {
+                        ColliderSection sec = geom.sections.get(packSectionKey(sx, sy, sz));
+                        if (sec != null) {
+                            best = raycastSection(slot, vid, pose, geom, sec, sx, sy, sz, x0, y0, z0, x1, y1, z1,
+                                ox, oy, oz, ndx, ndy, ndz, lox, loy, loz, ldx, ldy, ldz, maxDist, slab, best);
                         }
+                    }
+                }
+            }
+        } else {
+            ObjectIterator<Long2ObjectMap.Entry<ColliderSection>> it = geom.sections.long2ObjectEntrySet().fastIterator();
+            while (it.hasNext()) {
+                Long2ObjectMap.Entry<ColliderSection> e = it.next();
+                long sk = e.getLongKey();
+                int sx = unpackSectionX(sk), sy = unpackSectionY(sk), sz = unpackSectionZ(sk);
+                if (sx < sx0i || sx > sx1i || sy < sy0i || sy > sy1i || sz < sz0i || sz > sz1i) continue;
+                best = raycastSection(slot, vid, pose, geom, e.getValue(), sx, sy, sz, x0, y0, z0, x1, y1, z1,
+                    ox, oy, oz, ndx, ndy, ndz, lox, loy, loz, ldx, ldy, ldz, maxDist, slab, best);
+            }
+        }
+        return best;
+    }
+
+    private static RayHit raycastSection(
+        int slot, int vid, Pose pose, VolumeGeometry geom, ColliderSection sec,
+        int sx, int sy, int sz, int x0, int y0, int z0, int x1, int y1, int z1,
+        double ox, double oy, double oz, double ndx, double ndy, double ndz,
+        double lox, double loy, double loz, double ldx, double ldy, double ldz,
+        double maxDist, double[] slab, RayHit best
+    ) {
+        if (!sec.hasSolid) return best;
+        double curMax = best != null ? best.dist : maxDist;
+        if (!raySlab(lox, loy, loz, ldx, ldy, ldz, sec.minX, sec.minY, sec.minZ, sec.maxX, sec.maxY, sec.maxZ, curMax, slab)) {
+            return best;
+        }
+        int bsx = sx << 4, bsy = sy << 4, bsz = sz << 4;
+        if (sec.isSparse()) {
+            for (int si = 0, sn = sec.sparseCount(); si < sn; si++) {
+                byte k = sec.sparseKindAt(si);
+                if (k != ColliderSection.KIND_FULL_CUBE && k != ColliderSection.KIND_CUSTOM_SOLID) continue;
+                int idx = sec.sparseIndexAt(si);
+                int x = bsx + (idx & 15), z = bsz + ((idx >>> 4) & 15), y = bsy + (idx >>> 8);
+                if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+                int sid = sec.sparseStateAt(si);
+                double[] boxes = k == ColliderSection.KIND_FULL_CUBE ? FULL_BLOCK_BOXES : geom.shapes.get(sid);
+                best = raycastCell(slot, vid, pose, x, y, z, sid, boxes,
+                    ox, oy, oz, ndx, ndy, ndz, lox, loy, loz, ldx, ldy, ldz, maxDist, slab, best);
+            }
+            return best;
+        }
+        int lx0 = Math.max(x0, bsx) & 15, lx1 = Math.min(x1, bsx + 15) & 15;
+        int ly0 = Math.max(y0, bsy) & 15, ly1 = Math.min(y1, bsy + 15) & 15;
+        int lz0 = Math.max(z0, bsz) & 15, lz1 = Math.min(z1, bsz + 15) & 15;
+        for (int ly = ly0; ly <= ly1; ly++) {
+            int y = bsy + ly, yOff = ly << 8;
+            for (int lz = lz0; lz <= lz1; lz++) {
+                int z = bsz + lz, zOff = yOff | (lz << 4);
+                for (int lx = lx0; lx <= lx1; lx++) {
+                    int idx = zOff | lx;
+                    byte k = sec.getKind(idx);
+                    if (k == ColliderSection.KIND_FULL_CUBE) {
+                        best = raycastCell(slot, vid, pose, bsx + lx, y, z, sec.getStateId(idx), FULL_BLOCK_BOXES,
+                            ox, oy, oz, ndx, ndy, ndz, lox, loy, loz, ldx, ldy, ldz, maxDist, slab, best);
+                    } else if (k == ColliderSection.KIND_CUSTOM_SOLID) {
+                        int sid = sec.getStateId(idx);
+                        best = raycastCell(slot, vid, pose, bsx + lx, y, z, sid, geom.shapes.get(sid),
+                            ox, oy, oz, ndx, ndy, ndz, lox, loy, loz, ldx, ldy, ldz, maxDist, slab, best);
                     }
                 }
             }

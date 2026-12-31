@@ -46,6 +46,7 @@ public final class Mc264BlockSceneTest {
             testGeometryRevisionTintOnly3162();
             testIncrementalPosedDelta3163();
             testSectionNativeStorageAndScale();
+            testReviewRegressions();
         } finally {
             Mc264BlockScene.reset();
         }
@@ -181,7 +182,7 @@ public final class Mc264BlockSceneTest {
         }
         check(Mc264BlockScene.retainedSceneCount() == 1, "1 scene committed");
         check(Mc264BlockScene.retainedTotalBlocks() == total, "max blocks retained");
-        check(!upsertChunk(1, 10, ClientVfxCodec.SCENE_APPEND, 1, 0, 1, 1), "max+1 rejected");
+        check(!upsertBlocks(1, 10, ClientVfxCodec.SCENE_APPEND, new int[][] { { 200, 0, 0, 1 } }), "max+1 rejected");
         check(!upsertChunk(1, 11, 0, 20, 5, 5, 1), "out-of-order chunk rejected");
         check(upsertChunk(2, 10, 0, 4, 0, 4, 2), "slot 2 scene 10 ok");
         check(Mc264BlockScene.retainedTotalBlocks() == total + 4, "total+4");
@@ -1118,7 +1119,13 @@ public final class Mc264BlockSceneTest {
             }
             check(srv.intersectsAny(null, 0, 80.2, 100.2, 120.2, 80.8, 100.8, 120.8), "i1440: 400-vol broadphase hit");
             check(!srv.intersectsAny(null, 0, 95.2, 100.2, 120.2, 95.8, 100.8, 120.8), "i1440: 400-vol broadphase miss");
-            check(srv.upsertChunk(2, 2000, 0, 1, 0, 1, sideBlk, 0, resolver), "i1440: oversized upsert");
+            // Use 2 blocks at (0,0,0) and (3,0,3) scaled by 256 -> 768x768 world span (25x25 = 625 > MAX_BUCKET_CELLS=256).
+            byte[] ovBlk = new byte[32];
+            HostCallCodec.putLe32(ovBlk, 8, 1);
+            ovBlk[16] = 3;
+            ovBlk[20] = 3;
+            HostCallCodec.putLe32(ovBlk, 24, 1);
+            check(srv.upsertChunk(2, 2000, 0, 2, 0, 2, ovBlk, 0, resolver), "i1440: oversized upsert");
             srv.applyPose(2, 2000, Mc264BlockCollider.Pose.create(0, 0, 5000, 0, 5000, 0, 0, 0, 0, 0, 0, 1, 256.0, null));
             check(srv.intersectsAny(null, 0, 5100, 100, 5100, 5101, 101, 5101), "i1440: oversized volume hit");
 
@@ -2895,6 +2902,254 @@ public final class Mc264BlockSceneTest {
             System.out.println("[Mc264BlockSceneTest] 750k section-native upsert+COW test: " + ms + " ms, sectionBytes="
                 + Mc264BlockScene.retainedTotalSectionBytes());
         } finally {
+            Mc264ClientBlockCollider.reset();
+            Mc264BlockScene.reset();
+        }
+    }
+
+    private static void testReviewRegressions() {
+        Mc264BlockScene.reset();
+        Mc264ClientBlockCollider.reset();
+        try {
+            Mc264BlockCollider.ShapeResolver halfSlabResolver = sid -> {
+                if (sid == 0) return Mc264BlockCollider.EMPTY_BOXES;
+                if (sid == 555) return new double[] { 0.0, 0.0, 0.0, 1.0, 0.5, 1.0 };
+                return Mc264BlockCollider.FULL_BLOCK_BOXES;
+            };
+
+            // 1. Frozen section write guards.
+            Mc264BlockScene.SceneSection fs = new Mc264BlockScene.SceneSection();
+            fs.setCell(0, 5, Mc264BlockScene.SceneSection.DEFAULT_TINT);
+            fs.freeze();
+            boolean threwScene = false;
+            try { fs.setCell(1, 6, Mc264BlockScene.SceneSection.DEFAULT_TINT); } catch (IllegalStateException ex) { threwScene = true; }
+            check(threwScene, "rev: frozen SceneSection throws");
+            Mc264BlockCollider.ColliderSection fc = new Mc264BlockCollider.ColliderSection();
+            it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<double[]> tmpShapes = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+            fc.setCell(0, 5, tmpShapes, halfSlabResolver);
+            fc.freeze();
+            boolean threwCol = false;
+            try { fc.setCell(1, 6, tmpShapes, halfSlabResolver); } catch (IllegalStateException ex) { threwCol = true; }
+            check(threwCol, "rev: frozen ColliderSection throws");
+
+            // 2. Sparse 1-block-per-section byte/section cap + transactional rollback (Mc264BlockScene).
+            Mc264BlockScene.maxTotalSectionBytesForTest = 2_048L;
+            Mc264BlockScene.maxSectionsPerSceneForTest = 4;
+            check(upsertBlocks(1, 1, 0, new int[][] { { 0, 0, 0, 11 }, { 32, 0, 0, 12 } }), "rev: initial 2 sparse secs");
+            long bytesBefore = Mc264BlockScene.retainedTotalSectionBytes();
+            int secsBefore = Mc264BlockScene.retainedTotalSections();
+            // Replace with 5 sparse sections must fail and keep original 2-section scene untouched.
+            check(!upsertBlocks(1, 1, 0, new int[][] {
+                { 0, 0, 0, 91 }, { 32, 0, 0, 92 }, { 64, 0, 0, 93 }, { 96, 0, 0, 94 }, { 128, 0, 0, 95 }
+            }), "rev: replace exceeding section cap rejected");
+            check(Mc264BlockScene.sceneBlockState(1, 1, 0, 0, 0) == 11
+                && Mc264BlockScene.sceneBlockState(1, 1, 32, 0, 0) == 12
+                && Mc264BlockScene.sceneBlockCount(1, 1) == 2
+                && Mc264BlockScene.retainedTotalSectionBytes() == bytesBefore
+                && Mc264BlockScene.retainedTotalSections() == secsBefore, "rev: scene preserved on failed replace");
+            // SCENE_APPEND overflow rolls back cleanly.
+            check(!upsertBlocks(1, 1, ClientVfxCodec.SCENE_APPEND, new int[][] {
+                { 64, 0, 0, 20 }, { 96, 0, 0, 21 }, { 128, 0, 0, 22 }
+            }), "rev: append exceeding section cap rejected");
+            check(Mc264BlockScene.sceneBlockCount(1, 1) == 2
+                && Mc264BlockScene.retainedTotalSectionBytes() == bytesBefore, "rev: append rollback exact");
+            // delta <= 0 net-zero scatter patch exceeding section cap must fail.
+            check(!upsertBlocks(1, 1, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 0, 0, 0 }, { 32, 0, 0, 0 },
+                { 64, 0, 0, 1 }, { 96, 0, 0, 1 }, { 128, 0, 0, 1 }, { 160, 0, 0, 1 }, { 192, 0, 0, 1 }
+            }), "rev: delta>0/scatter patch exceeding cap rejected");
+            check(Mc264BlockScene.sceneBlockState(1, 1, 0, 0, 0) == 11, "rev: failed patch preserved scene");
+            // delta <= 0 tint-only expansion beyond byte cap must fail without mutation.
+            int[][] dense65 = new int[65][5];
+            for (int i = 0; i < 65; i++) {
+                dense65[i] = new int[] { i & 15, (i >>> 4) & 15, 0, 1, 0xFFFFFFFF };
+            }
+            Mc264BlockScene.maxTotalSectionBytesForTest = 6_000L;
+            check(upsertBlocks(1, 2, 0, dense65), "rev: dense 65-block default-tint fits in 6KB");
+            check(!upsertBlocks(1, 2, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 0, 0, 1, 0x112233FF }
+            }), "rev: delta==0 tint-only expansion beyond byte cap rejected");
+            check(Mc264BlockScene.sceneBlockTint(1, 2, 0, 0, 0) == 0xFFFFFFFF, "rev: rejected tint patch did not mutate");
+            // Freeing returns section bytes and counts to zero.
+            Mc264BlockScene.maxTotalSectionBytesForTest = -1L;
+            Mc264BlockScene.maxSectionsPerSceneForTest = -1;
+            check(upsertBlocks(1, 2, ClientVfxCodec.SCENE_PATCH, new int[][] { { 0, 0, 0, 1, 0x112233FF } }), "rev: tint patch ok");
+            check(upsertBlocks(1, 2, ClientVfxCodec.SCENE_PATCH, new int[][] { { 0, 0, 0, 1, 0xFFFFFFFF } }), "rev: clear tint ok");
+            Mc264BlockScene.clearSlot(1);
+            check(Mc264BlockScene.retainedTotalSectionBytes() == 0L
+                && Mc264BlockScene.retainedTotalSections() == 0
+                && Mc264BlockScene.retainedTotalBlocksLong() == 0L, "rev: bytes/sections/blocks zero after clearSlot");
+
+            // 3. Clearing tints frees dense tint array + early palette compaction keeps churn bounded.
+            Mc264BlockScene.SceneSection ts = new Mc264BlockScene.SceneSection();
+            for (int i = 0; i < 65; i++) ts.setCell(i, 1, 0xFFFFFFFF);
+            int baseBytes = ts.sectionBytes();
+            ts.setCell(0, 1, 0x123456FF);
+            check(ts.hasTintOverrides() && ts.sectionBytes() > baseBytes + 16_000, "rev: tint allocates int[4096]");
+            ts.setCell(0, 1, 0xFFFFFFFF);
+            check(!ts.hasTintOverrides() && ts.sectionBytes() == baseBytes, "rev: clearing last tint frees int[4096]");
+            for (int s = 100; s < 1_100; s++) ts.setCell(0, s, 0xFFFFFFFF);
+            check(ts.paletteLen() <= 65 * 2 + 17 && ts.sectionBytes() < 8_192,
+                "rev: early palette compaction caps churn (pal=" + ts.paletteLen() + ", bytes=" + ts.sectionBytes() + ")");
+            Mc264BlockCollider.ColliderSection cs = new Mc264BlockCollider.ColliderSection();
+            for (int i = 0; i < 65; i++) cs.setCell(i, 1, tmpShapes, halfSlabResolver);
+            for (int s = 100; s < 1_100; s++) cs.setCell(0, s, tmpShapes, halfSlabResolver);
+            check(cs.sectionBytes() < 8_192, "rev: collider early palette compaction caps churn");
+
+            // 4. Collider byte/section caps, rollback, sparse fallback, and MIN_POSE_SCALE.
+            Mc264BlockCollider.ColliderWorld cw = new Mc264BlockCollider.ColliderWorld(false);
+            cw.maxSectionsPerVolumeForTest = 2;
+            cw.maxTotalSectionBytesForTest = 2_048L;
+            byte[] col2 = new byte[32];
+            HostCallCodec.putLe32(col2, 8, 1);
+            col2[16] = 64;
+            HostCallCodec.putLe32(col2, 24, 1);
+            check(cw.upsertChunk(1, 10, 0, 2, 0, 2, col2, 0, halfSlabResolver), "rev: col initial 2 secs");
+            long colBytes0 = cw.totalSectionBytes();
+            byte[] col3 = new byte[48];
+            HostCallCodec.putLe32(col3, 8, 1);
+            col3[16] = 64; HostCallCodec.putLe32(col3, 24, 1);
+            col3[32] = 96; HostCallCodec.putLe32(col3, 40, 1);
+            check(!cw.upsertChunk(1, 10, 0, 3, 0, 3, col3, 0, halfSlabResolver), "rev: col replace over section cap rejected");
+            check(cw.totalSectionBytes() == colBytes0 && cw.totalBlocksLong() == 2L, "rev: col rollback exact");
+            cw.maxSectionsPerVolumeForTest = -1;
+            cw.maxTotalSectionBytesForTest = -1L;
+
+            // Small-scale guard & wide-span sparse queries.
+            check(Mc264BlockCollider.Pose.create(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0e-6, null) == null,
+                "rev: scale < MIN_SCALE rejected");
+            Mc264BlockCollider.Pose tinyOk = Mc264BlockCollider.Pose.create(
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, ServerPolicyCodec.BLOCK_COLLIDER_MIN_SCALE, null);
+            check(tinyOk != null, "rev: MIN_SCALE accepted");
+            byte[] wide = new byte[32];
+            HostCallCodec.putLe16(wide, 0, 32768); // -32768
+            HostCallCodec.putLe16(wide, 4, 32768);
+            HostCallCodec.putLe32(wide, 8, 1);
+            HostCallCodec.putLe16(wide, 16, 32767);
+            HostCallCodec.putLe16(wide, 20, 32767);
+            HostCallCodec.putLe32(wide, 24, 1);
+            check(cw.upsertChunk(1, 20, 0, 2, 0, 2, wide, 0, halfSlabResolver), "rev: wide-span 2-block volume");
+            cw.applyPose(1, 20, tinyOk);
+            Mc264BlockCollider.VolumeGeometry wg = cw.currentGeometry(1, 20);
+            long qt0 = System.nanoTime();
+            double[] qBox = { -32768.0, 0.0, -32768.0, -32767.0, 1.0, -32767.0 };
+            check(wg.intersectsLocalBox(qBox), "rev: wide sparse intersects hit");
+            check(wg.findSupportingState(new double[] { -32767.8, 0.9, -32767.8, -32767.2, 1.8, -32767.2 }, 1, 1, new double[1]) == 1,
+                "rev: wide sparse support hit");
+            check(Math.abs(wg.collideAxis(1, new double[] { -32767.8, 1.2, -32767.8, -32767.2, 2.0, -32767.2 }, -1.0) + 0.2) < 1e-6,
+                "rev: wide sparse collideAxis hit");
+            check(wg.collectStepHeights(new double[] { -32768.5, 0.0, -32767.8, -32767.9, 1.0, -32767.2 }, 1, 1, 0, 2, 1.0, 0.0, 1.5, new double[8]) == 1,
+                "rev: wide sparse collectStepHeights hit");
+            check(wg.computeMinPushLocal(new double[] { -32767.8, 0.8, -32767.8, -32767.2, 1.8, -32767.2 }, 1, 1, null, 2.0, new double[3]),
+                "rev: wide sparse computeMinPushLocal hit");
+            Mc264BlockCollider.RayHit wr = cw.raycast(0, 1, -33.0, 0.0005, -32.7675, 1.0, 0.0, 0.0, 100.0);
+            long qMs = (System.nanoTime() - qt0) / 1_000_000L;
+            check(wr != null && wr.volumeId() == 20 && wr.localX() == -32768 && qMs < 50L, "rev: wide sparse raycast fast+exact (" + qMs + " ms)");
+
+            // Diagonal multi-section raycast + uniform half-slab ensureBounds.
+            short[] mxs = { 0, 32, 64 };
+            short[] mys = { 0, 32, 64 };
+            short[] mzs = { 0, 32, 64 };
+            int[] msids = { 1, 1, 1 };
+            Mc264BlockCollider.VolumeGeometry mg = Mc264BlockCollider.VolumeGeometry.buildFromArrays(3, mxs, mys, mzs, msids, halfSlabResolver);
+            cw.syncFromScene(1, 21, 1L, mg, 3);
+            cw.applyPose(1, 21, Mc264BlockCollider.Pose.create(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1.0, null));
+            Mc264BlockCollider.RayHit dr = cw.raycast(0, 1, -2.0, -2.0, -2.0, 1.0, 1.0, 1.0, 200.0);
+            check(dr != null && dr.volumeId() == 21 && dr.localX() == 0 && dr.localY() == 0 && dr.localZ() == 0, "rev: diagonal ray hits nearest section");
+            it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<double[]> slabShapes = new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+            Mc264BlockCollider.ColliderSection uniSlab = Mc264BlockCollider.ColliderSection.fromPaletted(
+                new int[] { 0, 555 }, null, null, 4096, slabShapes, halfSlabResolver, 0L);
+            uniSlab.ensureBounds(0, 0, 0, slabShapes);
+            check(uniSlab.solidCount() == 4096 && uniSlab.minY == 0.0 && uniSlab.maxY == 15.5, "rev: uniform custom-shape bounds exact");
+
+            // 5. Out-of-range stateId caching guard + shapes pruning.
+            int beSizeBefore = Mc264BlockScene.beStateCacheSizeForTest();
+            check(!Mc264BlockScene.isEntityBlockStateId(-1), "rev: negative stateId rejected");
+            check(!Mc264BlockScene.isEntityBlockStateId(Integer.MAX_VALUE), "rev: MAX_VALUE stateId rejected");
+            check(Mc264BlockScene.beStateCacheSizeForTest() == beSizeBefore, "rev: BE cache not grown on invalid ids");
+            int metaLenBefore = Mc264PosedBlockScene.stateMetaTableLenForTest();
+            check(Mc264PosedBlockScene.stateMeta(-1) == Mc264PosedBlockScene.META_KNOWN
+                && Mc264PosedBlockScene.stateMeta(999_999_999) == Mc264PosedBlockScene.META_KNOWN, "rev: stateMeta invalid sentinel");
+            check(Mc264PosedBlockScene.stateMetaTableLenForTest() == metaLenBefore, "rev: stateMeta table not grown on invalid ids");
+            cw.upsertChunk(1, 30, 0, 1, 0, 1, col2, 0, halfSlabResolver);
+            for (int inv = 0; inv < 100; inv++) {
+                byte[] p = new byte[16];
+                HostCallCodec.putLe32(p, 8, -1000 - inv);
+                cw.upsertChunk(1, 30, ClientVfxCodec.SCENE_PATCH, 1, 0, 1, p, 0, halfSlabResolver);
+            }
+            check(cw.currentGeometry(1, 30).shapes.size() <= 4, "rev: negative stateIds never cached in shapes");
+
+            // 6. SCENE_NO_FLUID lighting metadata + classifySection clears stale flags on delete/alpha=0.
+            Mc264PosedBlockScene.metaProviderForTest = sid -> {
+                if (sid == 50) { // lava-like: emissive=15, damp=15 raw; 0, 0 when SCENE_NO_FLUID
+                    return Mc264PosedBlockScene.packStateMeta(false, false, false, false, false, 15, 15, 0, 0);
+                }
+                if (sid == 51) { // waterlogged sea pickle-like: water+em=6 raw; em=0, damp=1 when SCENE_NO_FLUID
+                    return Mc264PosedBlockScene.packStateMeta(false, false, true, false, false, 6, 2, 0, 1);
+                }
+                return Mc264PosedBlockScene.packStateMeta(true, true, false, false, false, 0, 15, 0, 15);
+            };
+            check(upsertBlocks(3, 5, ClientVfxCodec.SCENE_NO_FLUID, new int[][] { { 0, 0, 0, 50 }, { 1, 0, 0, 51 } }), "rev: noFluid scene");
+            Mc264BlockScene.PosedSectionSnapshot nfSnap = Mc264BlockScene.pollPosedSections(3, 5, -1L, true);
+            Mc264PosedBlockScene.SceneSnapshot sNf = Mc264PosedBlockScene.SceneSnapshot.build(nfSnap, null, true, true);
+            check(sNf.emissiveSections.isEmpty() && sNf.waterSections.isEmpty() && sNf.dampeningAt(0, 0, 0) == 1,
+                "rev: SCENE_NO_FLUID strips emission, water, and dampening");
+            check(upsertBlocks(3, 6, 0, new int[][] { { 0, 0, 0, 50, 0xFFFFFFFF }, { 1, 0, 0, 51, 0xFFFFFFFF } }), "rev: fluid scene");
+            Mc264BlockScene.PosedSectionSnapshot fSnap0 = Mc264BlockScene.pollPosedSections(3, 6, -1L, true);
+            Mc264PosedBlockScene.SceneSnapshot sF0 = Mc264PosedBlockScene.SceneSnapshot.build(fSnap0, null, true, true);
+            check(!sF0.emissiveSections.isEmpty() && !sF0.waterSections.isEmpty() && sF0.dampeningAt(0, 0, 0) == 15,
+                "rev: raw fluid scene keeps emission, water, and dampening");
+            check(upsertBlocks(3, 6, ClientVfxCodec.SCENE_PATCH, new int[][] {
+                { 0, 0, 0, 50, 0xFFFFFF00 }, { 1, 0, 0, 0, 0xFFFFFFFF }
+            }), "rev: alpha0 + delete patch");
+            Mc264BlockScene.PosedSectionSnapshot fSnap1 = Mc264BlockScene.pollPosedSections(3, 6, fSnap0.revision(), false);
+            Mc264PosedBlockScene.SceneSnapshot sF1 = Mc264PosedBlockScene.SceneSnapshot.build(fSnap1, sF0, true, false);
+            check(sF1.emissiveSections.isEmpty() && sF1.waterSections.isEmpty(), "rev: stale section flags cleared on alpha0/delete");
+            Mc264PosedBlockScene.metaProviderForTest = null;
+
+            // 7. sourceSectionId reuse on tint-only patch, no strong SceneSection pin, and syncFromScene cap.
+            check(upsertBlocks(4, 1, 0, new int[][] { { 0, 0, 0, 1, 0xFFFFFFFF } }), "rev: client scene");
+            Mc264BlockScene.ColliderSectionSnapshot cs0 = Mc264BlockScene.snapshotSectionsForCollider(4, 1, -1L);
+            java.lang.ref.WeakReference<Mc264BlockScene.SceneSection> oldRef = new java.lang.ref.WeakReference<>(cs0.sections().get(0L));
+            cs0 = null;
+            check(Mc264ClientBlockCollider.syncSceneGeometry(4, 1, halfSlabResolver), "rev: client sync 1");
+            Mc264BlockCollider.VolumeGeometry cg0 = Mc264BlockCollider.CLIENT.currentGeometry(4, 1);
+            check(upsertBlocks(4, 1, ClientVfxCodec.SCENE_PATCH, new int[][] { { 0, 0, 0, 1, 0x112233FF } }), "rev: tint-only patch");
+            check(Mc264ClientBlockCollider.syncSceneGeometry(4, 1, halfSlabResolver), "rev: client sync after tint");
+            check(Mc264BlockCollider.CLIENT.currentGeometry(4, 1).sections.get(0L) == cg0.sections.get(0L),
+                "rev: tint-only patch reuses ColliderSection via geomSectionUid");
+            check(upsertBlocks(4, 1, 0, new int[0][]), "rev: replace scene with empty");
+            for (int gc = 0; gc < 4 && oldRef.get() != null; gc++) System.gc();
+            check(oldRef.get() == null, "rev: replaced SceneSection not pinned by client collider");
+            Mc264BlockCollider.CLIENT.maxSectionsPerVolumeForTest = 1;
+            check(!Mc264BlockCollider.CLIENT.syncFromScene(4, 2, 1L, mg, 3), "rev: syncFromScene rejects over-cap");
+            Mc264BlockCollider.CLIENT.maxSectionsPerVolumeForTest = -1;
+
+            // 8. Staging bounds (chunkCount == 0 + entry/byte caps).
+            byte[] zChunk = new byte[ClientVfxCodec.BLOCK_SCENE_UPSERT_SYNC_HDR_BYTES];
+            HostCallCodec.putLe32(zChunk, 0, 5);
+            HostCallCodec.putLe32(zChunk, 4, 1);
+            HostCallCodec.putLe32(zChunk, 12, 10); // total = 10, chunk = 0
+            byte[] rep = new byte[1];
+            Mc264BlockScene.handleSyncCallUncheckedThread(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_UPSERT, zChunk, zChunk.length, rep, 1);
+            check(rep[0] == 0, "rev: scene chunkCount==0 with total>0 rejected");
+            check(!cw.upsertChunk(5, 1, 0, 10, 0, 0, new byte[0], 0, halfSlabResolver), "rev: collider chunkCount==0 rejected");
+            Mc264BlockScene.maxStagingEntriesForTest = 1;
+            check(upsertChunk(5, 2, 0, 10, 0, 1, 1), "rev: staging entry 1 accepted");
+            check(!upsertChunk(5, 3, 0, 10, 0, 1, 1), "rev: staging entry 2 rejected");
+            Mc264BlockScene.maxStagingEntriesForTest = -1;
+            cw.maxStagingEntriesForTest = 1;
+            check(cw.upsertChunk(5, 2, 0, 2, 0, 1, col2, 0, halfSlabResolver), "rev: col staging entry 1 accepted");
+            check(!cw.upsertChunk(5, 3, 0, 2, 0, 1, col2, 0, halfSlabResolver), "rev: col staging entry 2 rejected");
+            cw.maxStagingEntriesForTest = -1;
+
+            // 9. SCENE_APPEND stateId == 0 parity (must not delete existing blocks).
+            check(upsertBlocks(6, 1, 0, new int[][] { { 1, 2, 3, 15 } }), "rev: append parity init");
+            check(upsertBlocks(6, 1, ClientVfxCodec.SCENE_APPEND, new int[][] { { 1, 2, 3, 0 } }), "rev: append air");
+            check(Mc264BlockScene.sceneBlockState(6, 1, 1, 2, 3) == 15 && Mc264BlockScene.sceneBlockCount(6, 1) == 1,
+                "rev: SCENE_APPEND stateId==0 does not delete existing block");
+        } finally {
+            Mc264PosedBlockScene.metaProviderForTest = null;
             Mc264ClientBlockCollider.reset();
             Mc264BlockScene.reset();
         }

@@ -1214,17 +1214,128 @@ pub fn sim_block_scene_upsert_locked(
             return true
         }
     }
-    if !sim_block_scene_upsert_count_locked(mut st, slot, scene_id, count, flags) {
+    if !append {
+        // Align with section-native host semantics: skip state_id == 0 and deduplicate repeated
+        // coordinates (last write wins) on create/replace; only SCENE_PATCH removes on state_id == 0.
+        let dedup_r: Map<u64, u64> = Map.new<u64, u64>()
+        let order_r: Vec<u64> = Vec.new<u64>()
+        let ri: u64 = 0u64
+        while ri < count {
+            let sb: SceneBlock = blocks[ri]
+            if sb.state_id != 0u32 {
+                let pk: u64 = bs_pack_local(sb.x, sb.y, sb.z)
+                if (dedup_r.get(pk) ?? count) == count {
+                    order_r.push(pk)
+                }
+                dedup_r.insert(pk, ri)
+            }
+            ri += 1u64
+        }
+        let eff_c: u64 = order_r.len()
+        if !sim_block_scene_upsert_count_locked(mut st, slot, scene_id, eff_c, flags) {
+            return false
+        }
+        if sim_bs_find(st, slot, scene_id) is .Some(idx) {
+            let bnd: SimSceneBounds = sim_scene_bounds_empty()
+            let oi: u64 = 0u64
+            while oi < eff_c {
+                let bi: u64 = dedup_r.get(order_r[oi]) ?? count
+                if bi < count {
+                    let sb: SceneBlock = blocks[bi]
+                    st.scene_blocks[idx].push(sb)
+                    sim_scene_bounds_include(mut bnd, sb)
+                }
+                oi += 1u64
+            }
+            st.scene_bounds[idx] = bnd
+        }
+        return true
+    }
+    // SCENE_APPEND: skip state_id == 0 (never deletes existing cells) and overwrite duplicate coords.
+    let existing_idx: Option<u64> = sim_bs_find(st, slot, scene_id)
+    if existing_idx is .Some(idx) {
+        let existing_len: u64 = st.scene_blocks[idx].len()
+        let dedup_a: Map<u64, u64> = Map.new<u64, u64>()
+        let order_a: Vec<u64> = Vec.new<u64>()
+        let ai: u64 = 0u64
+        while ai < count {
+            let sb: SceneBlock = blocks[ai]
+            if sb.state_id != 0u32 {
+                let pk: u64 = bs_pack_local(sb.x, sb.y, sb.z)
+                if (dedup_a.get(pk) ?? count) == count {
+                    order_a.push(pk)
+                }
+                dedup_a.insert(pk, ai)
+            }
+            ai += 1u64
+        }
+        let replaced: u64 = 0u64
+        let ei: u64 = 0u64
+        while ei < existing_len {
+            let eb: SceneBlock = st.scene_blocks[idx][ei]
+            if (dedup_a.get(bs_pack_local(eb.x, eb.y, eb.z)) ?? count) < count {
+                replaced += 1u64
+            }
+            ei += 1u64
+        }
+        let old_c: u64 = st.scenes[idx].block_count.to_u64()
+        let new_c: u64 = (old_c - replaced) + order_a.len()
+        if new_c > BLOCK_SCENE_MAX_BLOCKS { return false }
+        let base_total: u64 = st.total_blocks - old_c
+        if base_total + new_c > BLOCK_SCENE_MAX_TOTAL_BLOCKS { return false }
+        let next: Vec<SceneBlock> = Vec.new<SceneBlock>()
+        let ci: u64 = 0u64
+        while ci < existing_len {
+            let eb: SceneBlock = st.scene_blocks[idx][ci]
+            if (dedup_a.get(bs_pack_local(eb.x, eb.y, eb.z)) ?? count) == count {
+                next.push(eb)
+            }
+            ci += 1u64
+        }
+        let oi: u64 = 0u64
+        while oi < order_a.len() {
+            let bi: u64 = dedup_a.get(order_a[oi]) ?? count
+            if bi < count {
+                next.push(blocks[bi])
+            }
+            oi += 1u64
+        }
+        st.scene_bounds[idx] = sim_scene_bounds_of(next.view_of())
+        st.scene_blocks[idx] = move next
+        st.scenes[idx].block_count = new_c.to_u32()
+        st.scenes[idx].flags = flags & (~SCENE_APPEND)
+        st.total_blocks = base_total + new_c
+        return true
+    }
+    let dedup_n: Map<u64, u64> = Map.new<u64, u64>()
+    let order_n: Vec<u64> = Vec.new<u64>()
+    let ni: u64 = 0u64
+    while ni < count {
+        let sb: SceneBlock = blocks[ni]
+        if sb.state_id != 0u32 {
+            let pk: u64 = bs_pack_local(sb.x, sb.y, sb.z)
+            if (dedup_n.get(pk) ?? count) == count {
+                order_n.push(pk)
+            }
+            dedup_n.insert(pk, ni)
+        }
+        ni += 1u64
+    }
+    let eff_n: u64 = order_n.len()
+    if !sim_block_scene_upsert_count_locked(mut st, slot, scene_id, eff_n, flags) {
         return false
     }
     if sim_bs_find(st, slot, scene_id) is .Some(idx) {
         let bnd: SimSceneBounds = st.scene_bounds[idx]
-        let bi: u64 = 0u64
-        while bi < count {
-            let sb: SceneBlock = blocks[bi]
-            st.scene_blocks[idx].push(sb)
-            sim_scene_bounds_include(mut bnd, sb)
-            bi += 1u64
+        let oi: u64 = 0u64
+        while oi < eff_n {
+            let bi: u64 = dedup_n.get(order_n[oi]) ?? count
+            if bi < count {
+                let sb: SceneBlock = blocks[bi]
+                st.scene_blocks[idx].push(sb)
+                sim_scene_bounds_include(mut bnd, sb)
+            }
+            oi += 1u64
         }
         st.scene_bounds[idx] = bnd
     }

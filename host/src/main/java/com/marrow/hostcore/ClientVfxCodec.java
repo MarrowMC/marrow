@@ -886,6 +886,16 @@ public final class ClientVfxCodec {
     public static final int BLOCK_SCENE_MAX_TOTAL_BLOCKS = 16_000_000;
     /** Internal memory guard on total section-storage bytes across all retained block scenes (256 MiB). */
     public static final long BLOCK_SCENE_MAX_TOTAL_SECTION_BYTES = 256L * 1024L * 1024L;
+    /** Internal cap on retained {@code 16x16x16} sections per single block scene. */
+    public static final int BLOCK_SCENE_MAX_SECTIONS_PER_SCENE = 8_192;
+    /** Internal cap on retained {@code 16x16x16} sections across all block scenes. */
+    public static final int BLOCK_SCENE_MAX_TOTAL_SECTIONS = 65_536;
+    /** Internal cap on concurrent in-flight chunked {@code block_scene_upsert} staging entries. */
+    public static final int BLOCK_SCENE_MAX_STAGING_ENTRIES = 64;
+    /** Internal cap on total staged upload buffer bytes across concurrent {@code block_scene_upsert} streams (64 MiB). */
+    public static final long BLOCK_SCENE_MAX_STAGING_BYTES = 64L * 1024L * 1024L;
+    /** Internal TTL for abandoned partial {@code block_scene_upsert} staging uploads (15 seconds). */
+    public static final long BLOCK_SCENE_STAGING_TTL_NANOS = 15_000_000_000L;
     public static final int BLOCK_SCENE_MAX_DRAWS_PER_FRAME = 256;
     public static final int BLOCK_SCENE_MAX_POSED_PER_FRAME = 4096;
     public static final int BLOCK_SCENE_POSE_BYTES = 80;

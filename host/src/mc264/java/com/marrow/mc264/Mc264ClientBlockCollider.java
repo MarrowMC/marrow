@@ -171,13 +171,22 @@ public final class Mc264ClientBlockCollider {
         if (!snap.changed()) {
             return true;
         }
+        long curGen = Mc264BlockCollider.currentRegistryGen();
         Mc264BlockCollider.VolumeGeometry prevGeom = Mc264BlockCollider.CLIENT.currentGeometry(slot, sceneId);
+        boolean canReusePrev = prevGeom != null && prevGeom.matchesResolver(resolver, curGen);
+        long[] budget = Mc264BlockCollider.CLIENT.availableBudget(slot, sceneId);
+        int maxSecs = (int) Math.min(Integer.MAX_VALUE, budget[0]);
+        long maxBytes = budget[1];
         Long2ObjectOpenHashMap<Mc264BlockScene.SceneSection> srcSecs = snap.sections();
+        if (srcSecs.size() > maxSecs || snap.count() > ServerPolicyCodec.BLOCK_COLLIDER_MAX_BLOCKS) {
+            return false;
+        }
         Long2ObjectOpenHashMap<Mc264BlockCollider.ColliderSection> nextSecs =
             new Long2ObjectOpenHashMap<>(Math.max(4, srcSecs.size()));
-        Int2ObjectOpenHashMap<double[]> nextShapes = prevGeom != null && !prevGeom.shapes.isEmpty()
+        Int2ObjectOpenHashMap<double[]> nextShapes = canReusePrev && !prevGeom.shapes.isEmpty()
             ? prevGeom.shapes.clone()
             : new Int2ObjectOpenHashMap<>();
+        long runningBytes = 0L;
         ObjectIterator<Long2ObjectMap.Entry<Mc264BlockScene.SceneSection>> it =
             srcSecs.long2ObjectEntrySet().fastIterator();
         while (it.hasNext()) {
@@ -185,16 +194,26 @@ public final class Mc264ClientBlockCollider {
             long sk = e.getLongKey();
             Mc264BlockScene.SceneSection ss = e.getValue();
             if (ss == null || ss.count() == 0) continue;
-            // Zero-work COW reuse: untouched sections share identical SceneSection object identity.
-            Mc264BlockCollider.ColliderSection reused = prevGeom != null ? prevGeom.sections.get(sk) : null;
-            if (reused != null && reused.sourceTag == ss) {
-                nextSecs.put(sk, reused);
+            // Zero-work COW reuse via monotonic geometry section UID (zero strong ref to SceneSection).
+            Mc264BlockCollider.ColliderSection reused = canReusePrev ? prevGeom.sections.get(sk) : null;
+            Mc264BlockCollider.ColliderSection cs;
+            if (reused != null && reused.sourceSectionId == ss.geomSectionUid()) {
+                cs = reused;
+            } else if (ss.isSparse()) {
+                cs = Mc264BlockCollider.ColliderSection.fromSparse(
+                    ss.sparseIdxCopy(), ss.sparseStateCopy(), ss.sparseCount(), nextShapes, resolver, ss.geomSectionUid());
             } else {
-                nextSecs.put(sk, Mc264BlockCollider.ColliderSection.fromPaletted(
-                    ss.paletteCopy(), ss.dataBytesCopy(), ss.dataShortsCopy(), ss.count(), nextShapes, resolver, ss));
+                cs = Mc264BlockCollider.ColliderSection.fromPaletted(
+                    ss.paletteCopy(), ss.dataBytesCopy(), ss.dataShortsCopy(), ss.count(), nextShapes, resolver, ss.geomSectionUid());
             }
+            runningBytes += cs.sectionBytes();
+            if (runningBytes > maxBytes) {
+                return false;
+            }
+            nextSecs.put(sk, cs);
         }
-        Mc264BlockCollider.VolumeGeometry geom = Mc264BlockCollider.VolumeGeometry.buildFromSections(nextSecs, nextShapes);
+        Mc264BlockCollider.VolumeGeometry geom = Mc264BlockCollider.VolumeGeometry.buildFromSections(
+            nextSecs, nextShapes, resolver, curGen);
         return Mc264BlockCollider.CLIENT.syncFromScene(slot, sceneId, snap.revision(), geom, snap.count());
     }
 
