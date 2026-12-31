@@ -1651,6 +1651,8 @@ pub const MRT_DOMAIN_EXCLUSIVE: u32 = 3u32
 pub struct DomainCallCtx {
     /// `true` when the parked domain is executing a server-side hook.
     pub is_server_hook: bool
+    /// `true` while the parked domain is executing a `HOOK_CONFIG_RELOAD` pass.
+    pub in_cfg_reload: bool
     /// Active mod slot for the parked domain (`NO_ACTIVE_MOD_SLOT` when idle).
     pub active_mod_slot: u32
     /// Active hook ID for the parked domain (`NO_ACTIVE_HOOK_ID` when idle).
@@ -1661,10 +1663,20 @@ pub struct DomainCallCtx {
     pub current_event: marrow.EventContext
     /// Active server command text for the parked domain.
     pub current_command_text: str
+    /// Active client command text for the parked domain (empty outside `HOOK_CLIENT_COMMAND`).
+    pub current_client_command_text: str
+    /// Active `ScreenMouseEvent` for the parked domain (`.None` outside `HOOK_SCREEN_MOUSE`).
+    pub current_screen_mouse_event: Option<marrow.ScreenMouseEvent>
     /// `true` while the parked domain is inside `HOOK_COMBAT_DAMAGE`.
     pub in_combat_damage: bool
+    /// `true` while the parked domain is inside `HOOK_ITEM_TOOLTIP`.
+    pub in_item_tooltip: bool
     /// Active `CombatEventInfo` for the parked domain.
     pub current_combat_info: marrow.CombatEventInfo
+    /// Active block-local fractional hit snapshot for the parked domain (`Core.event_hit()`).
+    pub current_event_hit: Option<marrow.EventHit>
+    /// `true` while the parked domain is inside `HOOK_LOOT_MODIFY`.
+    pub in_loot_modify: bool
     /// Active `XpOrbEvent` for the parked domain (`.None` outside `HOOK_XP_ORB`).
     pub current_xp_orb_event: Option<marrow.XpOrbEvent>
     /// Active `LivingDeathEvent` for the parked domain (`.None` outside `HOOK_LIVING_DEATH`).
@@ -1689,13 +1701,19 @@ pub struct DomainCallCtx {
 pub fn DomainCallCtx.new() -> DomainCallCtx {
     DomainCallCtx {
         is_server_hook: false,
+        in_cfg_reload: false,
         active_mod_slot: NO_ACTIVE_MOD_SLOT,
         active_hook_id: NO_ACTIVE_HOOK_ID,
         active_mod_id: "runtime",
         current_event: marrow.event_context_empty(),
         current_command_text: "",
+        current_client_command_text: "",
+        current_screen_mouse_event: .None,
         in_combat_damage: false,
+        in_item_tooltip: false,
         current_combat_info: marrow.combat_event_info_empty(),
+        current_event_hit: .None,
+        in_loot_modify: false,
         current_xp_orb_event: .None,
         current_living_death_event: .None,
         current_entity_interact_event: .None,
@@ -1711,13 +1729,19 @@ pub fn DomainCallCtx.new() -> DomainCallCtx {
 @inline
 priv fn rt_bridge_swap_parked_ctx(mut b: HostBridge, idx: u64) {
     std.mem.swap<bool>(mut b.is_server_hook, mut b.parked_ctx[idx].is_server_hook)
+    std.mem.swap<bool>(mut b.in_cfg_reload, mut b.parked_ctx[idx].in_cfg_reload)
     std.mem.swap<u32>(mut b.active_mod_slot, mut b.parked_ctx[idx].active_mod_slot)
     std.mem.swap<u16>(mut b.active_hook_id, mut b.parked_ctx[idx].active_hook_id)
     std.mem.swap<str>(mut b.active_mod_id, mut b.parked_ctx[idx].active_mod_id)
     std.mem.swap<marrow.EventContext>(mut b.current_event, mut b.parked_ctx[idx].current_event)
     std.mem.swap<str>(mut b.current_command_text, mut b.parked_ctx[idx].current_command_text)
+    std.mem.swap<str>(mut b.current_client_command_text, mut b.parked_ctx[idx].current_client_command_text)
+    std.mem.swap<Option<marrow.ScreenMouseEvent>>(mut b.current_screen_mouse_event, mut b.parked_ctx[idx].current_screen_mouse_event)
     std.mem.swap<bool>(mut b.in_combat_damage, mut b.parked_ctx[idx].in_combat_damage)
+    std.mem.swap<bool>(mut b.in_item_tooltip, mut b.parked_ctx[idx].in_item_tooltip)
     std.mem.swap<marrow.CombatEventInfo>(mut b.current_combat_info, mut b.parked_ctx[idx].current_combat_info)
+    std.mem.swap<Option<marrow.EventHit>>(mut b.current_event_hit, mut b.parked_ctx[idx].current_event_hit)
+    std.mem.swap<bool>(mut b.in_loot_modify, mut b.parked_ctx[idx].in_loot_modify)
     std.mem.swap<Option<marrow.XpOrbEvent>>(mut b.current_xp_orb_event, mut b.parked_ctx[idx].current_xp_orb_event)
     std.mem.swap<Option<marrow.LivingDeathEvent>>(mut b.current_living_death_event, mut b.parked_ctx[idx].current_living_death_event)
     std.mem.swap<Option<marrow.EntityInteractEvent>>(mut b.current_entity_interact_event, mut b.parked_ctx[idx].current_entity_interact_event)
@@ -1769,6 +1793,7 @@ priv fn rt_bridge_mount_domain_boxed(bh: u64, want: u8) needs { RtC } {
 
 priv fn rt_bridge_reset_alt_ctx(mut ctx: DomainCallCtx, is_srv: bool, dim: i32, frame_addr: u64, cmd_ring_addr: u64) {
     ctx.is_server_hook = is_srv
+    ctx.in_cfg_reload = false
     ctx.active_mod_slot = NO_ACTIVE_MOD_SLOT
     ctx.active_hook_id = NO_ACTIVE_HOOK_ID
     if !std.bytes.eq(ctx.active_mod_id, "runtime") {
@@ -1778,8 +1803,15 @@ priv fn rt_bridge_reset_alt_ctx(mut ctx: DomainCallCtx, is_srv: bool, dim: i32, 
     if ctx.current_command_text.len() > 0u64 {
         ctx.current_command_text = ""
     }
+    if ctx.current_client_command_text.len() > 0u64 {
+        ctx.current_client_command_text = ""
+    }
+    ctx.current_screen_mouse_event = .None
     ctx.in_combat_damage = false
+    ctx.in_item_tooltip = false
     ctx.current_combat_info = marrow.combat_event_info_empty()
+    ctx.current_event_hit = .None
+    ctx.in_loot_modify = false
     ctx.current_xp_orb_event = .None
     ctx.current_living_death_event = .None
     ctx.current_entity_interact_event = .None
@@ -2198,6 +2230,8 @@ pub struct RuntimeCore {
     pub world_borrow_mask: u8
     /// Bitmask of domains (`1` client, `2` server) currently inside `rt_dispatch_boxed`.
     pub domain_in_flight_mask: u8
+    /// Wrapping counter bumped whenever `frame.bytes` base prefix is overwritten from an off-heap `HostFrame`.
+    pub frame_copy_seq: u64
     /// `true` when `drain_agent_actions` deferred `pending_reloads` until server domain `1` is acquired.
     pub deferred_agent_reload: bool
     /// `true` when `drain_agent_actions` deferred `HOOK_CONFIG_RELOAD` until server domain `1` is acquired.
@@ -4293,6 +4327,7 @@ pub fn RuntimeCore.new() -> RuntimeCore {
         world_borrowed_to_bridge: false,
         world_borrow_mask: 0u8,
         domain_in_flight_mask: 0u8,
+        frame_copy_seq: 0u64,
         deferred_agent_reload: false,
         pending_cfg_reload: false,
         pending_server_cfg_reload: false,

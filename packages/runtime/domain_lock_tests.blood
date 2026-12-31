@@ -1052,3 +1052,309 @@ test "issue_1995_state_drop_denied_domain_is_safe_noop" {
         assert dl_dom_get_call(slot, marrow.STATE_DOMAIN_FLAG_SOFT_DENY | marrow.STATE_DOMAIN_CLIENT, p_in, p_out).0 == abi_vtable.SVC_ERR_DENIED
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn dl_4136_mount_zero_alloc(mut b: HostBridge, want: u8) needs { RtC } {
+    rt_bridge_mount_domain(mut b, want)
+}
+
+test "domain_lock_4136_parked_ctx_isolation_and_reset" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let out_a: u64 = RtC.mrt_alloc_zero(32u64)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(out_a)
+        raw_write_u32(f_addr + wire.HF_MAGIC, wire.FRAME_MAGIC)
+        raw_write_u32(f_addr + wire.HF_ABI_VERSION, wire.ABI_VERSION.to_u32())
+        raw_write_u32(f_addr + wire.HF_MC_VERSION_ID, wire.MC_26_4_1)
+        assert rt_init(f_addr, 0u64) == 0i32
+        defer { let _ = rt_shutdown() }
+
+        let bh: u64 = bridge_handle()
+        let cli_sm: marrow.ScreenMouseEvent = marrow.ScreenMouseEvent {
+            kind: marrow.SCREEN_MOUSE_PRESS_PRE,
+            mods: 1u8,
+            flags: 0u8,
+            button: 0i32,
+            x: 12.5f64,
+            y: 24.5f64,
+            dx: 0.0f64,
+            dy: 0.0f64,
+        }
+        let srv_hit: marrow.EventHit = marrow.EventHit {
+            hit_x: 0.25f32,
+            hit_y: 0.5f32,
+            hit_z: 0.75f32,
+            inside: 1u8,
+            valid: 1u8,
+            pad: 0u16,
+        }
+
+        // Seed client domain (0) with client-side transient fields.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            rt_bridge_reset_domains(mut sl[0u64])
+            sl[0u64].frame_addr = f_addr
+            sl[0u64].in_cfg_reload = true
+            sl[0u64].current_client_command_text = "marrow ping"
+            sl[0u64].current_screen_mouse_event = .Some(cli_sm)
+            sl[0u64].in_item_tooltip = true
+            sl[0u64].current_event_hit = .None
+            sl[0u64].in_loot_modify = false
+
+            // Swap to server domain (1): client fields must be hidden.
+            rt_bridge_reset_alt_ctx(mut sl[0u64].parked_ctx[1u64], true, -1i32, f_addr, 0u64)
+            dl_4136_mount_zero_alloc(mut sl[0u64], 1u8)
+            assert sl[0u64].is_server_hook
+            assert !sl[0u64].in_cfg_reload
+            assert sl[0u64].current_client_command_text.len() == 0u64
+            assert sl[0u64].current_screen_mouse_event is .None
+            assert !sl[0u64].in_item_tooltip
+            assert sl[0u64].current_event_hit is .None
+            assert !sl[0u64].in_loot_modify
+
+            // Seed server domain (1) with server-side transient fields.
+            sl[0u64].current_event_hit = .Some(srv_hit)
+            sl[0u64].in_loot_modify = true
+
+            // Swap to audio domain (2): neither client nor server fields leak.
+            rt_bridge_reset_alt_ctx(mut sl[0u64].parked_ctx[2u64], false, 0i32, f_addr, 0u64)
+            dl_4136_mount_zero_alloc(mut sl[0u64], 2u8)
+            assert !sl[0u64].is_server_hook
+            assert !sl[0u64].in_cfg_reload
+            assert sl[0u64].current_client_command_text.len() == 0u64
+            assert sl[0u64].current_screen_mouse_event is .None
+            assert !sl[0u64].in_item_tooltip
+            assert sl[0u64].current_event_hit is .None
+            assert !sl[0u64].in_loot_modify
+
+            // Swap back to client domain (0): client fields restored, server fields hidden.
+            dl_4136_mount_zero_alloc(mut sl[0u64], 0u8)
+            assert !sl[0u64].is_server_hook
+            assert sl[0u64].in_cfg_reload
+            assert std.bytes.eq(sl[0u64].current_client_command_text, "marrow ping")
+            assert sl[0u64].current_screen_mouse_event is .Some(_)
+            assert sl[0u64].in_item_tooltip
+            assert sl[0u64].current_event_hit is .None
+            assert !sl[0u64].in_loot_modify
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // Core.event_hit() on client sees invalid/empty while server holds srv_hit.
+        let empty_in: [u8; 0] = []
+        assert svc_core_event_hit(bh, empty_in, out_a, 16u32) == 16i32
+        let hit_raw: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(out_a, mut hit_raw)
+        assert marrow.decode_event_hit(hit_raw).is_none()
+
+        // Swap back to server domain (1): server fields restored and Core.event_hit() returns srv_hit.
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            dl_4136_mount_zero_alloc(mut sl[0u64], 1u8)
+            assert sl[0u64].is_server_hook
+            assert !sl[0u64].in_cfg_reload
+            assert sl[0u64].current_client_command_text.len() == 0u64
+            assert sl[0u64].current_screen_mouse_event is .None
+            assert !sl[0u64].in_item_tooltip
+            assert sl[0u64].in_loot_modify
+            assert sl[0u64].current_event_hit is .Some(_)
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        assert svc_core_event_hit(bh, empty_in, out_a, 16u32) == 16i32
+        sys.SysC.msys_mem_copy(out_a, mut hit_raw)
+        let .Some(got_hit) = marrow.decode_event_hit(hit_raw) else { assert false; return }
+        assert got_hit.hit_x == 0.25f32 && got_hit.hit_y == 0.5f32 && got_hit.hit_z == 0.75f32 && got_hit.inside == 1u8
+
+        // rt_bridge_reset_alt_ctx clears every newly parked field.
+        let ctx: DomainCallCtx = DomainCallCtx.new()
+        ctx.in_cfg_reload = true
+        ctx.current_client_command_text = "stale"
+        ctx.current_screen_mouse_event = .Some(cli_sm)
+        ctx.in_item_tooltip = true
+        ctx.current_event_hit = .Some(srv_hit)
+        ctx.in_loot_modify = true
+        rt_bridge_reset_alt_ctx(mut ctx, false, 0i32, 0u64, 0u64)
+        assert !ctx.in_cfg_reload
+        assert ctx.current_client_command_text.len() == 0u64
+        assert ctx.current_screen_mouse_event is .None
+        assert !ctx.in_item_tooltip
+        assert ctx.current_event_hit is .None
+        assert !ctx.in_loot_modify
+    }
+}
+
+test "domain_lock_4136_server_ext_hook_keeps_primary_frame_addr" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        // Verify rt_is_server_domain_hook across canonical and all 48 extended hooks.
+        assert !rt_is_server_domain_hook(0u64)
+        assert !rt_is_server_domain_hook(wire.HOOK_INIT)
+        assert !rt_is_server_domain_hook(wire.HOOK_SHUTDOWN)
+        assert !rt_is_server_domain_hook(wire.HOOK_CONFIG_RELOAD)
+        assert !rt_is_server_domain_hook(wire.HOOK_FRAME_BEGIN)
+        assert !rt_is_server_domain_hook(wire.HOOK_HUD_2D)
+        assert rt_is_server_domain_hook(wire.HOOK_SERVER_TICK)
+        assert rt_is_server_domain_hook(wire.HOOK_WORLD_LOAD)
+        assert rt_is_server_domain_hook(wire.HOOK_WORLD_SAVE)
+        let eid: u32 = 1u32
+        while eid <= manifest.EXT_HOOK_COUNT {
+            let tag: u64 = wire.EXT_HOOK_DISPATCH_TAG | eid.to_u64()
+            let bit: u64 = wire.ext_hook_bit_for_id(eid)
+            let expect_srv: bool = (bit & manifest.EXT_HOOK_SERVER_MASK) != 0u64
+            let is_cli: bool = (bit & manifest.EXT_HOOK_CLIENT_MASK) != 0u64
+            assert expect_srv != is_cli
+            assert rt_is_server_domain_hook(tag) == expect_srv
+            eid += 1u32
+        }
+
+        let f_cli: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let f_srv: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(f_cli)
+        defer RtC.mrt_free(f_srv)
+        raw_write_u32(f_cli + wire.HF_MAGIC, wire.FRAME_MAGIC)
+        raw_write_u32(f_cli + wire.HF_ABI_VERSION, wire.ABI_VERSION.to_u32())
+        raw_write_u32(f_cli + wire.HF_MC_VERSION_ID, wire.MC_26_4_1)
+        raw_write_u32(f_cli + wire.HF_HOST_FLAGS, wire.HOST_FLAG_SPLASH_DONE)
+        raw_write_u32(f_cli + wire.HF_CLOCK_MODE, wire.CLOCK_MODE_STEP)
+
+        raw_write_u32(f_srv + wire.HF_MAGIC, wire.FRAME_MAGIC)
+        raw_write_u32(f_srv + wire.HF_ABI_VERSION, wire.ABI_VERSION.to_u32())
+        raw_write_u32(f_srv + wire.HF_MC_VERSION_ID, wire.MC_26_4_1)
+        // Deliberately omit HOST_FLAG_SPLASH_DONE and use WALL clock + sentinel HF_OUT_FLAGS.
+        raw_write_u32(f_srv + wire.HF_HOST_FLAGS, 0u32)
+        raw_write_u32(f_srv + wire.HF_CLOCK_MODE, wire.CLOCK_MODE_WALL)
+        raw_write_u32(f_srv + wire.HF_OUT_FLAGS, 0x55AAu32)
+
+        assert rt_init(f_cli, 0u64) == 0i32
+        defer { let _ = rt_shutdown() }
+        // Latch splash_done via a client frame begin on f_cli.
+        let _fb: u32 = rt_dispatch(f_cli, wire.HOOK_FRAME_BEGIN)
+        raw_write_u32(f_cli + wire.HF_OUT_FLAGS, 0x1234u32)
+
+        // Dispatch an exclusive server EXT_HOOK (PORT_IO bypasses empty ext-mask early return
+        // and calls sync_bridge_from_core with is_server = true) using snapshot frame f_srv.
+        let port_io_tag: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_PORT_IO.to_u64()
+        let _pio: u32 = rt_dispatch(f_srv, port_io_tag)
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let (want_hooks, want_caps): (u64, u32) = {
+            let cx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            defer rt_box_put<RuntimeCore>(ch, move cx)
+            let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
+            assert cs[0u64].frame_addr == f_cli
+            assert (cs[0u64].host_flags & wire.HOST_FLAG_SPLASH_DONE) != 0u32
+            assert cs[0u64].shader_host.splash_done
+            (cs[0u64].active_hooks_mask, cs[0u64].active_caps_mask.to_u32())
+        }
+        // write_client_outputs is false for server EXT_HOOKs on integrated server.
+        assert raw_read_u32(f_srv + wire.HF_OUT_FLAGS) == 0x55AAu32
+        assert raw_read_u32(f_cli + wire.HF_OUT_FLAGS) == 0x1234u32
+        assert raw_read_u32(f_cli + wire.HF_CLOCK_MODE) == wire.CLOCK_MODE_STEP
+        assert raw_read_u64(f_cli + wire.HF_ACTIVE_HOOKS_MASK) == want_hooks
+        assert raw_read_u32(f_cli + HF_ACTIVE_CAPS_MASK) == want_caps
+
+        // HOOK_WORLD_LOAD with a snapshot frame also preserves core.frame_addr and mirrors
+        // HF_DRAWER_OPEN = 0 back to the primary HostFrame when closing an open drawer.
+        {
+            let cx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
+            cs[0u64].shader_prev_drawer_open = true
+            rt_box_put<RuntimeCore>(ch, move cx)
+        }
+        raw_write_u32(f_cli + wire.HF_DRAWER_OPEN, 1u32)
+        raw_write_u32(f_srv + wire.HF_DRAWER_OPEN, 1u32)
+        let _wl: u32 = rt_dispatch(f_srv, wire.HOOK_WORLD_LOAD)
+        assert raw_read_u32(f_cli + wire.HF_DRAWER_OPEN) == 0u32
+        assert raw_read_u32(f_srv + wire.HF_DRAWER_OPEN) == 0u32
+        {
+            let cx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
+            assert cs[0u64].frame_addr == f_cli
+            rt_box_put<RuntimeCore>(ch, move cx)
+        }
+    }
+}
+
+priv layer Dl4136ClobberFrameDyn(f_srv: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn retire_slot(_slot: u32) -> str { "" }
+    fn call(_slot: u32, op: u64, _a0: u64, _a1: u64, mut trap_out: [u8]) -> i64 {
+        if trap_out.len() > 0u64 {
+            trap_out[0u64] = 0u8
+        }
+        if op == wire.BMOD_OP_DISPATCH {
+            // Simulate a concurrent server hook overwriting core.frame.bytes while g_mrt_lock is released.
+            let locked: bool = RtC.mrt_state_lock_if_needed() != 0i32
+            let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+            if ch != 0u64 {
+                let cx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
+                rt_copy_host_frame_for_hook(mut cs[0u64], f_srv, wire.HOOK_SERVER_TICK)
+                rt_box_put<RuntimeCore>(ch, move cx)
+            }
+            if locked {
+                RtC.mrt_state_unlock()
+            }
+        }
+        0i64
+    }
+}
+
+test "domain_lock_4136_post_unlock_frame_bytes_isolation" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let f_cli: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let f_srv: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(f_cli)
+        defer RtC.mrt_free(f_srv)
+        raw_write_u32(f_cli + wire.HF_MAGIC, wire.FRAME_MAGIC)
+        raw_write_u32(f_cli + wire.HF_ABI_VERSION, wire.ABI_VERSION.to_u32())
+        raw_write_u32(f_cli + wire.HF_MC_VERSION_ID, wire.MC_26_4_1)
+        raw_write_u32(f_cli + wire.HF_CLOCK_MODE, wire.CLOCK_MODE_STEP)
+        raw_write_u64(f_cli + wire.HF_FRAME_INDEX, 42u64)
+
+        raw_write_u32(f_srv + wire.HF_MAGIC, wire.FRAME_MAGIC)
+        raw_write_u32(f_srv + wire.HF_ABI_VERSION, wire.ABI_VERSION.to_u32())
+        raw_write_u32(f_srv + wire.HF_MC_VERSION_ID, wire.MC_26_4_1)
+        raw_write_u32(f_srv + wire.HF_CLOCK_MODE, wire.CLOCK_MODE_WALL)
+        raw_write_u64(f_srv + wire.HF_FRAME_INDEX, 9999u64)
+
+        assert rt_init(f_cli, 0u64) == 0i32
+        defer { let _ = rt_shutdown() }
+
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        {
+            let cx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
+            loader_ensure_slot_len(mut cs[0u64].loader, MAX_MOD_SLOTS.to_u64())
+            test_mount_module(mut cs[0u64], 0u32, wire.HOOK_FRAME_BEGIN)
+            cs[0u64].loader.slots[0u64].granted_caps = abi_vtable.SVC_BIT_CORE
+            rt_rebuild_active_dyn_slots(mut cs[0u64])
+            rt_box_put<RuntimeCore>(ch, move cx)
+        }
+        RtC.mrt_slot_caps_set(0u32, abi_vtable.SVC_BIT_CORE, BMOD_SLOT_FLAG_ACTIVE)
+
+        provide { Dl4136ClobberFrameDyn(f_srv) } {
+            let _out: u32 = rt_dispatch_inner(f_cli, wire.HOOK_FRAME_BEGIN)
+        }
+        assert raw_read_u32(f_cli + wire.HF_CLOCK_MODE) == wire.CLOCK_MODE_STEP
+        {
+            let cx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
+            assert wire.get_u64_le(cs[0u64].frame.bytes, wire.HF_FRAME_INDEX) == 42u64
+            assert wire.get_u32_le(cs[0u64].frame.bytes, wire.HF_CLOCK_MODE) == wire.CLOCK_MODE_STEP
+
+            // Even if core.frame.bytes[HF_CLOCK_MODE] is clobbered right before rt_dispatch_post_core
+            // (for example during an unlock in open-config drain), f_cli retains its own clock mode.
+            let pre: RtDispatchPre = rt_dispatch_pre_core(mut cs[0u64], MRT_DOMAIN_CLIENT, f_cli, wire.HOOK_FRAME_END)
+            wire.put_u32_le(mut cs[0u64].frame.bytes, wire.HF_CLOCK_MODE, wire.CLOCK_MODE_WALL)
+            let _post: (u32, bool) = rt_dispatch_post_core(mut cs[0u64], MRT_DOMAIN_CLIENT, f_cli, wire.HOOK_FRAME_END, pre, 0u32, false)
+            assert raw_read_u32(f_cli + wire.HF_CLOCK_MODE) == wire.CLOCK_MODE_STEP
+
+            // write_telemetry_fields (used by poll_control_inner) still flushes core.frame.bytes[HF_CLOCK_MODE].
+            write_telemetry_fields(mut cs[0u64], f_cli, 0u32, 0u64)
+            assert raw_read_u32(f_cli + wire.HF_CLOCK_MODE) == wire.CLOCK_MODE_WALL
+            rt_box_put<RuntimeCore>(ch, move cx)
+        }
+    }
+}

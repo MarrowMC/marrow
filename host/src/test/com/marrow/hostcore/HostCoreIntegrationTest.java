@@ -1104,12 +1104,14 @@ public final class HostCoreIntegrationTest {
         final AtomicInteger blockDimEnd = new AtomicInteger(999);
         final AtomicInteger clientTickDim = new AtomicInteger(999);
         final AtomicBoolean clientUpdatedWhileInside = new AtomicBoolean();
+        final AtomicBoolean blockUsedSnapshot = new AtomicBoolean();
         final AtomicReference<Throwable> failure = new AtomicReference<Throwable>();
 
         backend.onDispatch = new MockBackend.DispatchCallback() {
             @Override
             public int onDispatch(OffHeapRegion frame, long hookBit) {
                 if (hookBit == HostAbi.HOOK_BLOCK_INTERACT) {
+                    blockUsedSnapshot.set(frame.address() != rt.hostFrame().address());
                     blockDimStart.set(frame.getInt(HostAbi.HF_DIMENSION_ID));
                     blockEntered.countDown();
                     try {
@@ -1164,20 +1166,18 @@ public final class HostCoreIntegrationTest {
         serverThread.start();
         clientThread.start();
         check(blockEntered.await(5, TimeUnit.SECONDS), "server entered block dispatch");
-        // Wait briefly so clientThread reaches setClientDimension and blocks on eventContextLock.
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(200);
-        while (clientThread.getState() != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-            Thread.yield();
-        }
-        checkEq(-1, rt.hostFrame().getInt(HostAbi.HF_DIMENSION_ID), "HF_DIMENSION_ID stays -1 during block dispatch");
+        // Integrated-server block dispatch runs on a dedicated snapshot frame, so the client
+        // updates HF_DIMENSION_ID and runs onClientTick without blocking on eventContextLock.
+        check(clientDone.await(5, TimeUnit.SECONDS), "client thread completed while block dispatch was active");
+        checkEq(1, rt.hostFrame().getInt(HostAbi.HF_DIMENSION_ID), "primary HF_DIMENSION_ID updated to client dim 1 during block dispatch");
         allowBlockExit.countDown();
 
         serverThread.join(5000L);
-        check(clientDone.await(5, TimeUnit.SECONDS), "client thread completed after release");
         if (failure.get() != null) {
             throw new AssertionError("dimension isolation thread failed", failure.get());
         }
-        check(!clientUpdatedWhileInside.get(), "client setClientDimension blocked until block dispatch exited");
+        check(blockUsedSnapshot.get(), "integrated-server block dispatch used dedicated snapshot frame");
+        check(clientUpdatedWhileInside.get(), "client setClientDimension proceeded without waiting on block dispatch");
         checkEq(-1, blockDimStart.get(), "block dispatch entered with dim -1");
         checkEq(-1, blockDimEnd.get(), "block dispatch exited with dim -1");
         checkEq(1, clientTickDim.get(), "client tick observed dim 1");

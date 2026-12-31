@@ -1065,16 +1065,16 @@ public final class Mc264PillarMPr4Test {
                     if (hb == preWord) {
                         preCalls[0]++;
                         if (preConsume[0] > 0) {
-                            rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, preConsume[0]);
+                            be.currentFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, preConsume[0]);
                         }
                         return 0;
                     }
                     if (hb == srvWord) {
-                        takenEvents.add(readMpt1(rt.hostFrame(), HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN));
+                        takenEvents.add(readMpt1(be.currentFrame(), HostCoreRuntime.EXT_HOOK_ID_ITEM_PICKUP_TAKEN));
                         return HostAbi.OUT_CANCEL_EVENT;
                     }
                     if (hb == cliWord) {
-                        takenEvents.add(readMpt1(rt.hostFrame(), HostCoreRuntime.EXT_HOOK_ID_CLIENT_ITEM_PICKUP));
+                        takenEvents.add(readMpt1(be.currentFrame(), HostCoreRuntime.EXT_HOOK_ID_CLIENT_ITEM_PICKUP));
                         return HostAbi.OUT_CANCEL_EVENT;
                     }
                     return 0;
@@ -1471,7 +1471,7 @@ public final class Mc264PillarMPr4Test {
                 be.onDispatch = hb -> {
                     if (hb == preWord) {
                         bothPreGen[0] = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
-                        rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 4);
+                        be.currentFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 4);
                     } else if (hb == takenWord) {
                         bothTakenGen[0] = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
                         bothTakenDirt[0] = readPublishedSlotCount(rt, 1);
@@ -1510,11 +1510,11 @@ public final class Mc264PillarMPr4Test {
                             check(rt.rings().serverCmd.tryPush(
                                 HostCoreRuntime.encodeCommandRecord(HostAbi.CMD_SET_PLAYER_SLOT, 0, raw, 0, raw.length)),
                                 "i1320/bs: enqueue CMD_SET_PLAYER_SLOT");
-                            rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 2);
+                            be.currentFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 2);
                         } else if (dblStep[0] == 2) {
                             dbl2Slot40Hash[0] = readPublishedSlotHash(rt, 40);
                             dbl2Slot40Count[0] = readPublishedSlotCount(rt, 40);
-                            rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 2);
+                            be.currentFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 2);
                         }
                     }
                     return 0;
@@ -1538,9 +1538,9 @@ public final class Mc264PillarMPr4Test {
                 be.onDispatch = hb -> {
                     if (hb == preWord) {
                         arrowGen[0] = rt.hostFrame().getInt(HostAbi.HF_PLAYER_INV_GEN);
-                        arrowKind[0] = rt.hostFrame().getByte(HostAbi.HF_COMBAT_LOOT_MAILBOX + 6L) & 0xFF;
+                        arrowKind[0] = be.currentFrame().getByte(HostAbi.HF_COMBAT_LOOT_MAILBOX + 6L) & 0xFF;
                         arrowSlot40[0] = readPublishedSlotHash(rt, 40);
-                        rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 1);
+                        be.currentFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, 1);
                     }
                     return 0;
                 };
@@ -1730,7 +1730,7 @@ public final class Mc264PillarMPr4Test {
                 activeField.set(null, ad);
                 be.onDispatch = hb -> {
                     if (hb == preWord && consume[0] > 0) {
-                        rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, consume[0]);
+                        be.currentFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, consume[0]);
                     }
                     return 0;
                 };
@@ -1793,7 +1793,7 @@ public final class Mc264PillarMPr4Test {
                 be.onDispatch = hb -> {
                     if (hb == preWord) {
                         if (consume[0] > 0) {
-                            rt.hostFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, consume[0]);
+                            be.currentFrame().putInt(HostAbi.HF_COMBAT_LOOT_MAILBOX + 64L, consume[0]);
                         }
                         return cancel[0] ? HostAbi.OUT_CANCEL_EVENT : 0;
                     }
@@ -2038,16 +2038,16 @@ public final class Mc264PillarMPr4Test {
                     } else if (hb == iadWord) {
                         iadCalls[0]++;
                         long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-                        seenKind[0] = rt.hostFrame().getByte(base + 6L) & 0xFF;
-                        seenEntity[0] = rt.hostFrame().getLong(base + 16L);
-                        seenHash[0] = rt.hostFrame().getLong(base + 24L);
+                        seenKind[0] = be.currentFrame().getByte(base + 6L) & 0xFF;
+                        seenEntity[0] = be.currentFrame().getLong(base + 16L);
+                        seenHash[0] = be.currentFrame().getLong(base + 24L);
                         seenSlot40[0] = readPublishedSlotHash(rt, 40);
                         if (tryReenter[0]) {
                             check(!Mc264PickupAnvil.onInventoryAdd(inv, new ItemStack(Items.DIAMOND, 1)),
                                 "i1322/bs: re-entrant onInventoryAdd skipped");
                         }
                         if (consume[0] > 0) {
-                            rt.hostFrame().putInt(base + 64L, consume[0]);
+                            be.currentFrame().putInt(base + 64L, consume[0]);
                         }
                     }
                     return 0;
@@ -2351,14 +2351,26 @@ public final class Mc264PillarMPr4Test {
         @Override public long hostCapBit() { return delegate.hostCapBit(); }
         @Override public boolean bind(String absDllPath) { return true; }
         @Override public boolean isBound() { return true; }
+        private final java.util.concurrent.ConcurrentHashMap<Long, OffHeapRegion> regions =
+            new java.util.concurrent.ConcurrentHashMap<>();
+        private final ThreadLocal<OffHeapRegion> activeFrame = new ThreadLocal<>();
+        OffHeapRegion currentFrame() { return activeFrame.get(); }
         @Override public OffHeapRegion allocAligned(long bytes, long align) {
-            return delegate.allocAligned(bytes, align);
+            OffHeapRegion r = delegate.allocAligned(bytes, align);
+            if (r != null && r.address() != 0L) regions.put(r.address(), r);
+            return r;
         }
         @Override public int abiVersion() { return HostAbi.ABI_VERSION; }
         @Override public int init(long frameAddr, long glLoaderAddr) { return 0; }
         @Override public void shutdown() {}
         @Override public int dispatch(long frameAddr, long hookBit) {
-            return onDispatch.applyAsInt(hookBit);
+            OffHeapRegion prev = activeFrame.get();
+            activeFrame.set(regions.get(frameAddr));
+            try {
+                return onDispatch.applyAsInt(hookBit);
+            } finally {
+                if (prev != null) activeFrame.set(prev); else activeFrame.remove();
+            }
         }
         @Override public int pollControl(long frameAddr) { return 0; }
         @Override public void onResize(long frameAddr, int width, int height) {}

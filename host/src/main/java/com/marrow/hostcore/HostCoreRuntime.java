@@ -2530,14 +2530,22 @@ public final class HostCoreRuntime {
      * Java-side consumers and lifecycle transitions ({@link #readChunkSection},
      * {@link #resetChunkIngestRing}, {@link #discardPendingChunkIngestRecords},
      * {@link #onWorldLoad}, and {@link #shutdown}) take the write lock.
-     * Lock order: {@code serverChunkGenLock} -> {@code eventContextLock} / {@code this}
+     * Lock order: {@code serverChunkGenLock} / {@code serverEventLock} / {@code clientEventLock}
+     * -> {@code eventContextLock} / {@code this}
      * -> {@code chunkIngestConsumerLock} (read or write) -> {@code chunkIngestLock}
      * -> native {@code domain 0 -> domain 1 -> domain 2 -> slot_lock -> g_mrt_lock}.
+     * The three outer event locks never nest with each other; on integrated servers
+     * ({@code !dedicatedServer}), {@code eventContextLock} is held only for brief
+     * {@code hostFrame} field updates and 4 KiB snapshot copies, never across native dispatch.
      */
     private final ReentrantReadWriteLock chunkIngestConsumerLock = new ReentrantReadWriteLock();
     private final Object serverChunkGenLock = new Object();
     private volatile OffHeapRegion serverChunkGenFrame;
     private byte[] serverChunkGenScratch;
+    private final Object serverEventLock = new Object();
+    private volatile OffHeapRegion serverEventFrame;
+    private byte[] serverEventFrameScratch;
+    private final Object clientEventLock = new Object();
     private volatile long lastDataRevision;
     private final Object chunkIngestLock = new Object();
     private volatile OffHeapRegion chunkIngestRing;
@@ -3021,36 +3029,43 @@ public final class HostCoreRuntime {
                 int stackMetaId = carryStackMeta ? resolveHeldStackMeta(heldStack) : 0;
                 long heldItemHash = carryStackMeta ? resolveHeldItemHash(heldStack) : 0L;
                 int out;
-                synchronized (eventContextLock) {
+                synchronized (serverEventDispatchLock()) {
+                    OffHeapRegion frame = acquireServerEventFrameLocked();
+                    if (frame == null) {
+                        return 0;
+                    }
                     serverDimensionId = dimId;
-                    boolean prevActive = serverDimensionDispatchActive;
-                    int prevDim = hostFrame.getInt(HostAbi.HF_DIMENSION_ID);
-                    long prevPos64 = carryStackMeta ? hostFrame.getLong(HostAbi.HF_COMBAT_LOOT_POS64) : 0L;
-                    long prevHeldItemHash = carryStackMeta ? hostFrame.getLong(HostAbi.HF_HELD_ITEM_HASH) : 0L;
-                    long prevActor = carryStackMeta ? hostFrame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR) : 0L;
-                    long prevTarget = carryStackMeta ? hostFrame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET) : 0L;
-                    int prevExplicitStateId = carryStackMeta ? hostFrame.getInt(HostAbi.HF_COMBAT_LOOT_DROPS + 8L) : 0;
+                    boolean onPrimary = frame == hostFrame;
+                    boolean prevActive = onPrimary && serverDimensionDispatchActive;
+                    int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
+                    long prevPos64 = carryStackMeta ? frame.getLong(HostAbi.HF_COMBAT_LOOT_POS64) : 0L;
+                    long prevHeldItemHash = carryStackMeta ? frame.getLong(HostAbi.HF_HELD_ITEM_HASH) : 0L;
+                    long prevActor = carryStackMeta ? frame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR) : 0L;
+                    long prevTarget = carryStackMeta ? frame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET) : 0L;
+                    int prevExplicitStateId = carryStackMeta ? frame.getInt(HostAbi.HF_COMBAT_LOOT_DROPS + 8L) : 0;
                     long explicitBlockHash = carryStackMeta ? pendingBlockEventHash.get()[0] : 0L;
                     int explicitBlockStateId = carryStackMeta ? pendingBlockEventStateId.get()[0] : 0;
-                    serverDimensionDispatchActive = true;
+                    if (onPrimary) {
+                        serverDimensionDispatchActive = true;
+                    }
                     try {
-                        hostFrame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
-                        hostFrame.putInt(HostAbi.HF_CLICKED_FACE, face);
-                        hostFrame.putInt(HostAbi.HF_INTERACT_FLAGS, interactFlags);
+                        frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
+                        frame.putInt(HostAbi.HF_CLICKED_FACE, face);
+                        frame.putInt(HostAbi.HF_INTERACT_FLAGS, interactFlags);
                         if (carryStackMeta) {
-                            hostFrame.putLong(HostAbi.HF_HELD_ITEM_HASH, heldItemHash);
-                            hostFrame.putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, playerEntityId);
-                            hostFrame.putLong(HostAbi.HF_COMBAT_LOOT_POS64, blockPos64);
-                            hostFrame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, explicitBlockHash);
-                            hostFrame.putByte(HostAbi.HF_COMBAT_LOOT_DROP_COUNT, stackMetaId != 0 ? (byte) 1 : (byte) 0);
-                            hostFrame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS, stackMetaId);
-                            hostFrame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS + 4L, stateMeta & 0x0FFF);
-                            hostFrame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS + 8L, explicitBlockStateId);
+                            frame.putLong(HostAbi.HF_HELD_ITEM_HASH, heldItemHash);
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, playerEntityId);
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_POS64, blockPos64);
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, explicitBlockHash);
+                            frame.putByte(HostAbi.HF_COMBAT_LOOT_DROP_COUNT, stackMetaId != 0 ? (byte) 1 : (byte) 0);
+                            frame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS, stackMetaId);
+                            frame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS + 4L, stateMeta & 0x0FFF);
+                            frame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS + 8L, explicitBlockStateId);
                         }
                         boolean wantHit = eventKind == HostAbi.EV_BLOCK_INTERACT || eventKind == HostAbi.EV_BLOCK_ATTACK;
                         byte[] prevHitBytes = wantHit ? writeEventHitMailboxLocked(pendingEventHit.get()) : null;
                         try {
-                            out = dispatchIfActive(hookBit);
+                            out = dispatchIfActiveWithFrame(hookBit, frame);
                         } finally {
                             if (prevHitBytes != null) {
                                 restoreEventHitMailboxLocked(prevHitBytes);
@@ -3058,19 +3073,21 @@ public final class HostCoreRuntime {
                         }
                     } finally {
                         if (carryStackMeta) {
-                            hostFrame.putByte(HostAbi.HF_COMBAT_LOOT_DROP_COUNT, (byte) 0);
-                            hostFrame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS, 0);
-                            hostFrame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS + 4L, 0);
-                            hostFrame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS + 8L, prevExplicitStateId);
-                            hostFrame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, prevTarget);
-                            hostFrame.putLong(HostAbi.HF_COMBAT_LOOT_POS64, prevPos64);
-                            hostFrame.putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, prevActor);
-                            hostFrame.putLong(HostAbi.HF_HELD_ITEM_HASH, prevHeldItemHash);
+                            frame.putByte(HostAbi.HF_COMBAT_LOOT_DROP_COUNT, (byte) 0);
+                            frame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS, 0);
+                            frame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS + 4L, 0);
+                            frame.putInt(HostAbi.HF_COMBAT_LOOT_DROPS + 8L, prevExplicitStateId);
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, prevTarget);
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_POS64, prevPos64);
+                            frame.putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, prevActor);
+                            frame.putLong(HostAbi.HF_HELD_ITEM_HASH, prevHeldItemHash);
                         }
-                        serverDimensionDispatchActive = prevActive;
-                        if (prevActive || !dedicatedServer) {
-                            int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
-                            hostFrame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                        if (onPrimary) {
+                            serverDimensionDispatchActive = prevActive;
+                            if (prevActive || !dedicatedServer) {
+                                int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
+                                frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                            }
                         }
                     }
                 }
@@ -7921,13 +7938,8 @@ public final class HostCoreRuntime {
             warnReentrySkipped("hook:0x" + Long.toHexString(hookBit));
             return 0;
         }
-        int out;
-        synchronized (eventContextLock) {
-            if (clientDimensionSet) {
-                hostFrame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
-            }
-            out = dispatchIfActive(hookBit);
-        }
+        publishClientDimensionIfSet();
+        int out = dispatchIfActive(hookBit);
         drainDeferredPostDispatch();
         return out;
     }
@@ -8066,8 +8078,8 @@ public final class HostCoreRuntime {
         drainServerCommands();
         drainDeferredPostDispatch();
         if ((activeHooksMask & HostAbi.HOOK_ENTITY_TICK) != 0L) {
-            synchronized (eventContextLock) {
-                OffHeapRegion frame = this.hostFrame;
+            synchronized (serverEventDispatchLock()) {
+                OffHeapRegion frame = acquireServerEventFrameLocked();
                 if (frame != null && !shutdownDone) {
                     long prevActor = frame.getLong(HostAbi.HF_COMBAT_LOOT_ACTOR);
                     long prevTarget = frame.getLong(HostAbi.HF_COMBAT_LOOT_TARGET);
@@ -8080,7 +8092,7 @@ public final class HostCoreRuntime {
                         frame.putLong(HostAbi.HF_COMBAT_LOOT_HASH, 0L);
                         frame.putLong(HostAbi.HF_COMBAT_LOOT_POS64, 0L);
                         frame.putByte(HostAbi.HF_COMBAT_LOOT_FLAGS, (byte) 0);
-                        out |= dispatchIfActive(HostAbi.HOOK_ENTITY_TICK);
+                        out |= dispatchIfActiveWithFrame(HostAbi.HOOK_ENTITY_TICK, frame);
                     } finally {
                         frame.putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, prevActor);
                         frame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, prevTarget);
@@ -8299,14 +8311,13 @@ public final class HostCoreRuntime {
             return 0;
         }
         boolean hudDispatched;
-        int out;
         synchronized (eventContextLock) {
             if (clientDimensionSet) {
                 hostFrame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
             }
             hudDispatched = initialized && (activeHooksMask & HostAbi.HOOK_HUD_2D) != 0L;
-            out = dispatchIfActive(HostAbi.HOOK_HUD_2D);
         }
+        int out = dispatchIfActive(HostAbi.HOOK_HUD_2D);
         drainDeferredPostDispatch();
         if (hudDispatched) {
             lastHudPollNanos = System.nanoTime();
@@ -9206,6 +9217,7 @@ public final class HostCoreRuntime {
             shutIngestLock.unlock();
         }
         serverChunkGenFrame = null;
+        serverEventFrame = null;
         if (initialized) {
             try {
                 dispatchIfActive(HostAbi.HOOK_SHUTDOWN);
@@ -9300,16 +9312,17 @@ public final class HostCoreRuntime {
             if (snap != null) {
                 pendingItemActionSnapshot.remove();
             }
-            synchronized (eventContextLock) {
-                OffHeapRegion frame = this.hostFrame;
-                if (frame != null && !shutdownDone) {
-                    if (snap != null) {
-                        applyItemActionSnapshotLocked(frame, snap);
-                    } else {
-                        clearUntargetedItemActionMailboxLocked(frame);
-                    }
+            synchronized (serverEventDispatchLock()) {
+                OffHeapRegion frame = acquireServerEventFrameLocked();
+                if (frame == null) {
+                    return 0;
                 }
-                return dispatchCore(hookBit);
+                if (snap != null) {
+                    applyItemActionSnapshotLocked(frame, snap);
+                } else {
+                    clearUntargetedItemActionMailboxLocked(frame);
+                }
+                return dispatchCoreWithFrame(hookBit, frame);
             }
         }
         return dispatchCore(hookBit);
@@ -9370,6 +9383,7 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_HIT_BLOCKED
             || id == EXT_HOOK_ID_GRINDSTONE_EVAL
             || id == EXT_HOOK_ID_MOB_GRIEF
+            || id == EXT_HOOK_ID_ADVANCEMENT
             || id == EXT_HOOK_ID_ENTITY_TELEPORT
             || id == EXT_HOOK_ID_PLAYER_WAKE
             || id == EXT_HOOK_ID_PLAYER_CRIT
@@ -9420,6 +9434,8 @@ public final class HostCoreRuntime {
             || isInHostCall()
             || isInNativeDispatch()
             || Thread.holdsLock(eventContextLock)
+            || Thread.holdsLock(serverEventLock)
+            || Thread.holdsLock(clientEventLock)
             || chunkIngestConsumerLock.isWriteLockedByCurrentThread()) {
             return;
         }
@@ -9796,6 +9812,37 @@ public final class HostCoreRuntime {
         return out;
     }
 
+    private int dispatchIfActiveWithFrame(long hookBit, OffHeapRegion frame) {
+        if (stepFrameHeld && (hookBit & RENDER_FRAME_HOOKS_MASK) != 0L) {
+            return 0;
+        }
+        if (isInNativeDispatch()) {
+            if (hookBit == HostAbi.HOOK_ITEM_ACTION) {
+                pendingItemActionSnapshot.remove();
+            }
+            if ((activeHooksMask & hookBit) != 0L) {
+                warnReentrySkipped("hook:0x" + Long.toHexString(hookBit));
+            }
+            return 0;
+        }
+        if ((activeHooksMask & hookBit) == 0L) {
+            if (hookBit == HostAbi.HOOK_ITEM_ACTION) {
+                pendingItemActionSnapshot.remove();
+            }
+            return 0;
+        }
+        if (hookBit == HostAbi.HOOK_ITEM_ACTION) {
+            ItemActionSnapshot snap = pendingItemActionSnapshot.get();
+            if (snap != null) {
+                pendingItemActionSnapshot.remove();
+                applyItemActionSnapshotLocked(frame, snap);
+            } else {
+                clearUntargetedItemActionMailboxLocked(frame);
+            }
+        }
+        return dispatchCoreWithFrame(hookBit, frame);
+    }
+
     /**
      * Dispatches {@link HostAbi#HOOK_COMMAND_EXEC} after stripping an optional leading {@code '/'},
      * clamping the UTF-8 payload to {@link HostAbi#STATUS_MAX_BYTES} on a complete codepoint
@@ -9827,8 +9874,8 @@ public final class HostCoreRuntime {
         int n = clampUtf8Boundary(utf8, (int) HostAbi.STATUS_MAX_BYTES);
         long cmdHash = Xxh64.hash(utf8, 0, n, 0L);
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null) {
                 return 0;
             }
@@ -9843,7 +9890,7 @@ public final class HostCoreRuntime {
                 if (n > 0) {
                     frame.putBytes(HostAbi.HF_STATUS_DATA, utf8, 0, n);
                 }
-                out = dispatchIfActive(HostAbi.HOOK_COMMAND_EXEC);
+                out = dispatchIfActiveWithFrame(HostAbi.HOOK_COMMAND_EXEC, frame);
             } finally {
                 frame.putInt(HostAbi.HF_STATUS_LEN, 0);
                 frame.putByte(HostAbi.HF_COMBAT_LOOT_FLAGS, prevFlags);
@@ -9916,7 +9963,7 @@ public final class HostCoreRuntime {
         }
         depth[0]++;
         try {
-            synchronized (eventContextLock) {
+            synchronized (clientEventLock) {
                 if (shutdownDone || !initialized || this.hostFrame == null
                     || (activeHooksMask & HostAbi.HOOK_CLIENT_COMMAND) == 0L) {
                     return 0;
@@ -9939,9 +9986,7 @@ public final class HostCoreRuntime {
                     backend.releaseFence();
                     mailbox.putInt(0L, n);
                     backend.releaseFence();
-                    if (clientDimensionSet) {
-                        hostFrame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
-                    }
+                    publishClientDimensionIfSet();
                     return dispatchIfActive(HostAbi.HOOK_CLIENT_COMMAND);
                 } finally {
                     if (prevBytes != null) {
@@ -10014,7 +10059,7 @@ public final class HostCoreRuntime {
         }
         depth[0]++;
         try {
-            synchronized (eventContextLock) {
+            synchronized (clientEventLock) {
                 if (shutdownDone || !initialized || this.hostFrame == null
                     || (activeHooksMask & HostAbi.HOOK_SCREEN_MOUSE) == 0L) {
                     return 0;
@@ -10033,9 +10078,7 @@ public final class HostCoreRuntime {
                     backend.releaseFence();
                     mailbox.putInt(0L, MenuScreenCodec.MSM1_MAGIC);
                     backend.releaseFence();
-                    if (clientDimensionSet) {
-                        hostFrame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
-                    }
+                    publishClientDimensionIfSet();
                     return dispatchIfActive(HostAbi.HOOK_SCREEN_MOUSE);
                 } finally {
                     mailbox.putInt(0L, 0);
@@ -10317,7 +10360,7 @@ public final class HostCoreRuntime {
             int cmdBytes = 0;
             int dropped = 0;
             byte[] scratch = null;
-            synchronized (eventContextLock) {
+            synchronized (clientEventLock) {
                 if (shutdownDone || !initialized || this.hostFrame == null
                     || (activeHooksMask & HostAbi.HOOK_HUD_PHASE) == 0L) {
                     return 0;
@@ -10345,9 +10388,7 @@ public final class HostCoreRuntime {
                     backend.releaseFence();
                     reg.putInt(0L, HudPhaseCodec.MHP1_MAGIC);
                     backend.releaseFence();
-                    if (clientDimensionSet) {
-                        hostFrame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
-                    }
+                    publishClientDimensionIfSet();
                     outFlags = dispatchIfActive(HostAbi.HOOK_HUD_PHASE);
                     if (outFlags >= 0) {
                         syncHudCaptureMouse();
@@ -10413,8 +10454,8 @@ public final class HostCoreRuntime {
         }
         depth[0]++;
         try {
-            synchronized (eventContextLock) {
-                OffHeapRegion frame = this.hostFrame;
+            synchronized (serverEventDispatchLock()) {
+                OffHeapRegion frame = acquireServerEventFrameLocked();
                 if (shutdownDone || !initialized || frame == null || (activeHooksMask & hookBit) == 0L) {
                     return 0;
                 }
@@ -10440,7 +10481,7 @@ public final class HostCoreRuntime {
                     frame.putInt(HostAbi.HF_PLAYER_BLOCK_POS, x);
                     frame.putInt(HostAbi.HF_PLAYER_BLOCK_POS + 4L, y);
                     frame.putInt(HostAbi.HF_PLAYER_BLOCK_POS + 8L, z);
-                    int out = dispatchIfActive(hookBit);
+                    int out = dispatchIfActiveWithFrame(hookBit, frame);
                     return Math.max(0, out);
                 } finally {
                     frame.putInt(HostAbi.HF_DIMENSION_ID, prevDim);
@@ -10495,7 +10536,7 @@ public final class HostCoreRuntime {
         }
         depth[0]++;
         try {
-            synchronized (eventContextLock) {
+            synchronized (clientEventLock) {
                 if (shutdownDone || !initialized || this.hostFrame == null
                     || (activeHooksMask & HostAbi.HOOK_DEBUG_KEY) == 0L) {
                     return 0;
@@ -10522,9 +10563,7 @@ public final class HostCoreRuntime {
                     backend.releaseFence();
                     mb.putInt(0L, DebugScreenCodec.MDK1_MAGIC);
                     backend.releaseFence();
-                    if (clientDimensionSet) {
-                        hostFrame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
-                    }
+                    publishClientDimensionIfSet();
                     return dispatchIfActive(HostAbi.HOOK_DEBUG_KEY);
                 } finally {
                     mb.putInt(0L, 0);
@@ -10626,8 +10665,8 @@ public final class HostCoreRuntime {
         }
         int out;
         float outAmt = safeAmount;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null) {
                 return safeAmount;
             }
@@ -10648,7 +10687,7 @@ public final class HostCoreRuntime {
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_DROPS, damageTypeHash);
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_DROPS + 8L, directEntityId);
                 frame.putFloat(HostAbi.HF_COMBAT_LOOT_DROPS + 16L, -1.0f);
-                out = dispatchIfActive(HostAbi.HOOK_COMBAT_DAMAGE);
+                out = dispatchIfActiveWithFrame(HostAbi.HOOK_COMBAT_DAMAGE, frame);
                 if (out >= 0) {
                     float rawOut = frame.getFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT);
                     outAmt = Float.isFinite(rawOut) && rawOut > 0.0f ? rawOut : 0.0f;
@@ -10796,8 +10835,8 @@ public final class HostCoreRuntime {
         int evFlags = (kind & 0x0F) << ENTITY_EVENT_KIND_SHIFT;
         int out;
         float outAmt = safeAmount;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return safeAmount;
             }
@@ -10826,7 +10865,7 @@ public final class HostCoreRuntime {
                 frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
                 frame.putInt(HostAbi.HF_TARGET_BLOCK_ID, defId);
                 frame.putInt(HostAbi.HF_INTERACT_FLAGS, evFlags);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ENTITY_EVENT));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ENTITY_EVENT), frame);
                 if (isHurt && out >= 0) {
                     float rawOut = frame.getFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT);
                     outAmt = Float.isFinite(rawOut) && rawOut > 0.0f ? rawOut : 0.0f;
@@ -10970,8 +11009,8 @@ public final class HostCoreRuntime {
             return false;
         }
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & HostAbi.HOOK_EFFECT_TICK) == 0L) {
                 return false;
             }
@@ -10990,7 +11029,7 @@ public final class HostCoreRuntime {
                 frame.putByte(HostAbi.HF_COMBAT_LOOT_FLAGS, (byte) (amplifier & 0xFF));
                 frame.putShort(HostAbi.HF_COMBAT_LOOT_TICKS_HELD, (short) (effectDefId & 0xFFFF));
                 frame.putInt(HostAbi.HF_DIMENSION_ID, dim);
-                out = dispatchIfActive(HostAbi.HOOK_EFFECT_TICK);
+                out = dispatchIfActiveWithFrame(HostAbi.HOOK_EFFECT_TICK, frame);
             } finally {
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, prevActor);
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, prevTarget);
@@ -11104,8 +11143,8 @@ public final class HostCoreRuntime {
         final boolean isDeath = extHookId == EXT_HOOK_ID_PLAYER_DEATH;
         final long preHead = isDeath ? serverCmdHead() : 0L;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return 0;
             }
@@ -11132,7 +11171,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 48L, tail0);
                 frame.putLong(base + 56L, tail1);
                 frame.putLong(base + 64L, tail2);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(extHookId));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(extHookId), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -11190,8 +11229,8 @@ public final class HostCoreRuntime {
         }
         int out;
         float outAmt = safeAmount;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null) return safeAmount;
             int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
             long prevPos = frame.getLong(HostAbi.HF_COMBAT_LOOT_POS64);
@@ -11209,7 +11248,7 @@ public final class HostCoreRuntime {
                 frame.putShort(HostAbi.HF_COMBAT_LOOT_TICKS_HELD, (short) ((allFlags >>> 8) & 0xFFFF));
                 frame.putByte(HostAbi.HF_COMBAT_LOOT_DROP_COUNT, (byte) 1);
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_DROPS, itemHash);
-                out = dispatchIfActive(HostAbi.HOOK_COMBAT_DAMAGE);
+                out = dispatchIfActiveWithFrame(HostAbi.HOOK_COMBAT_DAMAGE, frame);
                 if (out >= 0) {
                     float rawOut = frame.getFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT);
                     outAmt = Float.isFinite(rawOut) && rawOut > 0.0f ? rawOut : 0.0f;
@@ -11244,21 +11283,23 @@ public final class HostCoreRuntime {
             return 0;
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
-            if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
-                return 0;
-            }
-            long s0 = frame.getLong(base);
-            long s1 = frame.getLong(base + 8L);
-            long s2 = frame.getLong(base + 16L);
-            long s3 = frame.getLong(base + 24L);
-            long s4 = frame.getLong(base + 32L);
-            long s5 = frame.getLong(base + 40L);
-            long s6 = frame.getLong(base + 48L);
-            long s7 = frame.getLong(base + 56L);
-            long s8 = frame.getLong(base + 64L);
-            try {
+        synchronized (clientEventLock) {
+            final OffHeapRegion frame;
+            final long s0, s1, s2, s3, s4, s5, s6, s7, s8;
+            synchronized (eventContextLock) {
+                frame = this.hostFrame;
+                if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
+                    return 0;
+                }
+                s0 = frame.getLong(base);
+                s1 = frame.getLong(base + 8L);
+                s2 = frame.getLong(base + 16L);
+                s3 = frame.getLong(base + 24L);
+                s4 = frame.getLong(base + 32L);
+                s5 = frame.getLong(base + 40L);
+                s6 = frame.getLong(base + 48L);
+                s7 = frame.getLong(base + 56L);
+                s8 = frame.getLong(base + 64L);
                 frame.putInt(base, CLIENT_BLOCK_BREAK_MAGIC);
                 frame.putShort(base + 4L, (short) CLIENT_BLOCK_BREAK_VERSION);
                 frame.putShort(base + 6L, (short) 0);
@@ -11273,17 +11314,21 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 48L, 0L);
                 frame.putLong(base + 56L, 0L);
                 frame.putLong(base + 64L, 0L);
+            }
+            try {
                 return dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CLIENT_BLOCK_BREAK));
             } finally {
-                frame.putLong(base, s0);
-                frame.putLong(base + 8L, s1);
-                frame.putLong(base + 16L, s2);
-                frame.putLong(base + 24L, s3);
-                frame.putLong(base + 32L, s4);
-                frame.putLong(base + 40L, s5);
-                frame.putLong(base + 48L, s6);
-                frame.putLong(base + 56L, s7);
-                frame.putLong(base + 64L, s8);
+                synchronized (eventContextLock) {
+                    frame.putLong(base, s0);
+                    frame.putLong(base + 8L, s1);
+                    frame.putLong(base + 16L, s2);
+                    frame.putLong(base + 24L, s3);
+                    frame.putLong(base + 32L, s4);
+                    frame.putLong(base + 40L, s5);
+                    frame.putLong(base + 48L, s6);
+                    frame.putLong(base + 56L, s7);
+                    frame.putLong(base + 64L, s8);
+                }
             }
         }
     }
@@ -11330,6 +11375,8 @@ public final class HostCoreRuntime {
             && !shutdownDone
             && !isInHostCall()
             && !Thread.holdsLock(eventContextLock)
+            && !Thread.holdsLock(serverEventLock)
+            && !Thread.holdsLock(clientEventLock)
             && !chunkIngestConsumerLock.isWriteLockedByCurrentThread()) {
             BlockEventMirrorFlusher flusher = blockEventMirrorFlusher;
             if (flusher != null) {
@@ -11358,13 +11405,14 @@ public final class HostCoreRuntime {
             | ((stateMeta & 0x0FFF) << BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT);
         int safeDefId = Math.max(0, wireDefId);
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return;
             }
             serverDimensionId = dimId;
-            boolean prevActive = serverDimensionDispatchActive;
+            boolean onPrimary = frame == this.hostFrame;
+            boolean prevActive = onPrimary && serverDimensionDispatchActive;
             int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
             long s0 = frame.getLong(base);
             long s1 = frame.getLong(base + 8L);
@@ -11374,7 +11422,9 @@ public final class HostCoreRuntime {
             long s5 = frame.getLong(base + 40L);
             long s6 = frame.getLong(base + 48L);
             long s7 = frame.getLong(base + 56L);
-            serverDimensionDispatchActive = true;
+            if (onPrimary) {
+                serverDimensionDispatchActive = true;
+            }
             try {
                 frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
                 frame.putInt(base, BLOCK_INTERACT_COMMITTED_MAGIC);
@@ -11394,7 +11444,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 56L, 0L);
                 byte[] prevHitBytes = writeEventHitMailboxLocked(pendingEventHit.get());
                 try {
-                    dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED));
+                    dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED), frame);
                 } finally {
                     if (prevHitBytes != null) {
                         restoreEventHitMailboxLocked(prevHitBytes);
@@ -11409,10 +11459,12 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 40L, s5);
                 frame.putLong(base + 48L, s6);
                 frame.putLong(base + 56L, s7);
-                serverDimensionDispatchActive = prevActive;
-                if (prevActive || !dedicatedServer) {
-                    int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
-                    frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                if (onPrimary) {
+                    serverDimensionDispatchActive = prevActive;
+                    if (prevActive || !dedicatedServer) {
+                        int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
+                        frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                    }
                 }
             }
         }
@@ -11443,8 +11495,8 @@ public final class HostCoreRuntime {
             return;
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return;
             }
@@ -11472,7 +11524,7 @@ public final class HostCoreRuntime {
                 frame.putFloat(base + 60L, Float.isFinite(postMitigation) ? postMitigation : 0.0f);
                 frame.putFloat(base + 64L, Float.isFinite(healthBefore) ? healthBefore : 0.0f);
                 frame.putInt(base + 68L, 0);
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_LIVING_DAMAGED));
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_LIVING_DAMAGED), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -11513,8 +11565,8 @@ public final class HostCoreRuntime {
         float safeOrig = (Float.isFinite(original) && original >= 0.0f) ? original : 0.0f;
         int safeFlags = flags & HIT_BLOCKED_FLAGS_MASK;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_HIT_BLOCKED)) {
                 return;
             }
@@ -11537,7 +11589,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 40L, damageTypeHash);
                 frame.putFloat(base + 48L, blocked);
                 frame.putFloat(base + 52L, safeOrig);
-                int _ignored = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_HIT_BLOCKED))
+                int _ignored = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_HIT_BLOCKED), frame)
                     & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
             } finally {
                 frame.putLong(base, s0);
@@ -11575,8 +11627,8 @@ public final class HostCoreRuntime {
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
         float outDmg = safeDmg;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return new ProjectileEventResult(false, safeDmg);
             }
@@ -11608,7 +11660,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 112L, ageTicks);
                 frame.putInt(base + 116L, weaponMetaId);
                 frame.putLong(base + 120L, weaponHash);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PROJECTILE_EVENT));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PROJECTILE_EVENT), frame);
                 if (out >= 0) {
                     float rawOut = frame.getFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT);
                     outDmg = Float.isFinite(rawOut) && rawOut > 0.0f ? rawOut : 0.0f;
@@ -11639,8 +11691,8 @@ public final class HostCoreRuntime {
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         EffectApplyOutcome outcome = EffectApplyOutcome.UNCHANGED;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return EffectApplyOutcome.UNCHANGED;
             }
@@ -11662,7 +11714,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 52L, amplifier);
                 frame.putInt(base + 56L, 0);
                 frame.putInt(base + 60L, 0);
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_EFFECT_APPLY));
+                int out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_EFFECT_APPLY), frame);
                 if (out >= 0) {
                     int outFlags = frame.getInt(base + 56L);
                     if ((out & HostAbi.OUT_CANCEL_EVENT) != 0 || (outFlags & EFFECT_APPLY_OUT_CANCEL) != 0) {
@@ -11745,8 +11797,8 @@ public final class HostCoreRuntime {
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int consumed = 0;
         boolean cancelled = false;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(extHookId)) {
                 return 0L;
             }
@@ -11768,7 +11820,7 @@ public final class HostCoreRuntime {
                 frame.putDouble(base + 56L, Double.isFinite(z) ? z : 0.0d);
                 frame.putInt(base + 64L, 0);
                 frame.putInt(base + 68L, 0);
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(extHookId));
+                int out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(extHookId), frame);
                 if (out >= 0) {
                     long raw = Integer.toUnsignedLong(frame.getInt(base + 64L));
                     consumed = (int) Math.min(raw, (long) count);
@@ -11831,19 +11883,59 @@ public final class HostCoreRuntime {
         long itemHash, int metaId, int taken, int remaining, int flags
     ) {
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
-            if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L
-                || (extHookId == EXT_HOOK_ID_ITEM_PICKUP_TAKEN && !hasActiveExtHook(EXT_HOOK_ID_ITEM_PICKUP_TAKEN))) {
-                return false;
+        final long hookBit = EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(extHookId);
+        if (extHookId == EXT_HOOK_ID_ITEM_PICKUP_TAKEN) {
+            synchronized (serverEventDispatchLock()) {
+                OffHeapRegion frame = acquireServerEventFrameLocked();
+                if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L
+                    || !hasActiveExtHook(EXT_HOOK_ID_ITEM_PICKUP_TAKEN)) {
+                    return false;
+                }
+                long s0 = frame.getLong(base);
+                long s1 = frame.getLong(base + 8L);
+                long s2 = frame.getLong(base + 16L);
+                long s3 = frame.getLong(base + 24L);
+                long s4 = frame.getLong(base + 32L);
+                long s5 = frame.getLong(base + 40L);
+                try {
+                    frame.putInt(base, ITEM_PICKUP_TAKEN_MAGIC);
+                    frame.putShort(base + 4L, (short) ITEM_PICKUP_TAKEN_VERSION);
+                    frame.putShort(base + 6L, (short) (flags & ITEM_PICKUP_TAKEN_FLAG_MASK));
+                    frame.putInt(base + 8L, playerId);
+                    frame.putInt(base + 12L, dim);
+                    frame.putLong(base + 16L, entityId);
+                    frame.putLong(base + 24L, itemHash);
+                    frame.putInt(base + 32L, metaId);
+                    frame.putInt(base + 36L, taken);
+                    frame.putInt(base + 40L, Math.max(0, remaining));
+                    frame.putInt(base + 44L, 0);
+                    // Non-cancellable post-pickup hook: ignore returned OUT_CANCEL_* bits.
+                    dispatchCoreWithFrame(hookBit, frame);
+                    return true;
+                } finally {
+                    frame.putLong(base, s0);
+                    frame.putLong(base + 8L, s1);
+                    frame.putLong(base + 16L, s2);
+                    frame.putLong(base + 24L, s3);
+                    frame.putLong(base + 32L, s4);
+                    frame.putLong(base + 40L, s5);
+                }
             }
-            long s0 = frame.getLong(base);
-            long s1 = frame.getLong(base + 8L);
-            long s2 = frame.getLong(base + 16L);
-            long s3 = frame.getLong(base + 24L);
-            long s4 = frame.getLong(base + 32L);
-            long s5 = frame.getLong(base + 40L);
-            try {
+        }
+        synchronized (clientEventLock) {
+            final OffHeapRegion frame;
+            final long s0, s1, s2, s3, s4, s5;
+            synchronized (eventContextLock) {
+                frame = this.hostFrame;
+                if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
+                    return false;
+                }
+                s0 = frame.getLong(base);
+                s1 = frame.getLong(base + 8L);
+                s2 = frame.getLong(base + 16L);
+                s3 = frame.getLong(base + 24L);
+                s4 = frame.getLong(base + 32L);
+                s5 = frame.getLong(base + 40L);
                 frame.putInt(base, ITEM_PICKUP_TAKEN_MAGIC);
                 frame.putShort(base + 4L, (short) ITEM_PICKUP_TAKEN_VERSION);
                 frame.putShort(base + 6L, (short) (flags & ITEM_PICKUP_TAKEN_FLAG_MASK));
@@ -11855,16 +11947,20 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 36L, taken);
                 frame.putInt(base + 40L, Math.max(0, remaining));
                 frame.putInt(base + 44L, 0);
+            }
+            try {
                 // Non-cancellable post-pickup hook: ignore returned OUT_CANCEL_* bits.
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(extHookId));
+                dispatch(hookBit);
                 return true;
             } finally {
-                frame.putLong(base, s0);
-                frame.putLong(base + 8L, s1);
-                frame.putLong(base + 16L, s2);
-                frame.putLong(base + 24L, s3);
-                frame.putLong(base + 32L, s4);
-                frame.putLong(base + 40L, s5);
+                synchronized (eventContextLock) {
+                    frame.putLong(base, s0);
+                    frame.putLong(base + 8L, s1);
+                    frame.putLong(base + 16L, s2);
+                    frame.putLong(base + 24L, s3);
+                    frame.putLong(base + 32L, s4);
+                    frame.putLong(base + 40L, s5);
+                }
             }
         }
     }
@@ -11906,22 +12002,24 @@ public final class HostCoreRuntime {
             return 0;
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
-            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_ENTITY_INTERACT)) {
-                return 0;
-            }
-            long s0 = frame.getLong(base);
-            long s1 = frame.getLong(base + 8L);
-            long s2 = frame.getLong(base + 16L);
-            long s3 = frame.getLong(base + 24L);
-            long s4 = frame.getLong(base + 32L);
-            long s5 = frame.getLong(base + 40L);
-            long s6 = frame.getLong(base + 48L);
-            long s7 = frame.getLong(base + 56L);
-            long s8 = frame.getLong(base + 64L);
-            long s9 = frame.getLong(base + 72L);
-            try {
+        synchronized (clientEventLock) {
+            final OffHeapRegion frame;
+            final long s0, s1, s2, s3, s4, s5, s6, s7, s8, s9;
+            synchronized (eventContextLock) {
+                frame = this.hostFrame;
+                if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_ENTITY_INTERACT)) {
+                    return 0;
+                }
+                s0 = frame.getLong(base);
+                s1 = frame.getLong(base + 8L);
+                s2 = frame.getLong(base + 16L);
+                s3 = frame.getLong(base + 24L);
+                s4 = frame.getLong(base + 32L);
+                s5 = frame.getLong(base + 40L);
+                s6 = frame.getLong(base + 48L);
+                s7 = frame.getLong(base + 56L);
+                s8 = frame.getLong(base + 64L);
+                s9 = frame.getLong(base + 72L);
                 // 8-byte MCE1 v1 header followed by the exact 72-byte EntityInteractEvent layout.
                 frame.putInt(base, CLIENT_ENTITY_INTERACT_MAGIC);
                 frame.putShort(base + 4L, (short) CLIENT_ENTITY_INTERACT_VERSION);
@@ -11939,18 +12037,22 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 56L, Double.doubleToRawLongBits(Double.isFinite(hitX) ? hitX : 0.0));
                 frame.putLong(base + 64L, Double.doubleToRawLongBits(Double.isFinite(hitY) ? hitY : 0.0));
                 frame.putLong(base + 72L, Double.doubleToRawLongBits(Double.isFinite(hitZ) ? hitZ : 0.0));
+            }
+            try {
                 return dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CLIENT_ENTITY_INTERACT));
             } finally {
-                frame.putLong(base, s0);
-                frame.putLong(base + 8L, s1);
-                frame.putLong(base + 16L, s2);
-                frame.putLong(base + 24L, s3);
-                frame.putLong(base + 32L, s4);
-                frame.putLong(base + 40L, s5);
-                frame.putLong(base + 48L, s6);
-                frame.putLong(base + 56L, s7);
-                frame.putLong(base + 64L, s8);
-                frame.putLong(base + 72L, s9);
+                synchronized (eventContextLock) {
+                    frame.putLong(base, s0);
+                    frame.putLong(base + 8L, s1);
+                    frame.putLong(base + 16L, s2);
+                    frame.putLong(base + 24L, s3);
+                    frame.putLong(base + 32L, s4);
+                    frame.putLong(base + 40L, s5);
+                    frame.putLong(base + 48L, s6);
+                    frame.putLong(base + 56L, s7);
+                    frame.putLong(base + 64L, s8);
+                    frame.putLong(base + 72L, s9);
+                }
             }
         }
     }
@@ -11973,8 +12075,8 @@ public final class HostCoreRuntime {
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         boolean dispatched;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PLAYER_SLEEP)) {
                 return;
             }
@@ -11994,7 +12096,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 24L, z);
                 frame.putInt(base + 28L, 0);
                 // Non-cancellable observer hook: ignore returned OUT_CANCEL_* bits.
-                dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_PLAYER_SLEEP);
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_PLAYER_SLEEP, frame);
                 dispatched = true;
             } finally {
                 frame.putLong(base, s0);
@@ -12029,8 +12131,8 @@ public final class HostCoreRuntime {
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ANIMAL_BREED)) {
                 return false;
             }
@@ -12048,7 +12150,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 16L, parentABits);
                 frame.putLong(base + 24L, parentBBits);
                 frame.putLong(base + 32L, babyBits);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_ANIMAL_BREED);
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_ANIMAL_BREED, frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -12081,8 +12183,8 @@ public final class HostCoreRuntime {
         final double dist = fallDistance == 0.0 ? 0.0 : fallDistance;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_FARMLAND_TRAMPLE)) {
                 return false;
             }
@@ -12101,7 +12203,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 20L, z);
                 frame.putLong(base + 24L, entityBits);
                 frame.putLong(base + 32L, Double.doubleToRawLongBits(dist));
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_FARMLAND_TRAMPLE);
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_FARMLAND_TRAMPLE, frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -12136,8 +12238,8 @@ public final class HostCoreRuntime {
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_MOB_GRIEF)) {
                 return false;
             }
@@ -12162,7 +12264,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 40L, blockHash);
                 frame.putInt(base + 48L, stateId);
                 frame.putInt(base + 52L, 0);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_MOB_GRIEF));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_MOB_GRIEF), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -12201,8 +12303,8 @@ public final class HostCoreRuntime {
         final float bd = baseDamage == 0.0f ? 0.0f : baseDamage;
         final float ac = attackCharge == 0.0f ? 0.0f : attackCharge;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PLAYER_CRIT)) {
                 return false;
             }
@@ -12220,7 +12322,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 16L, targetBits);
                 frame.putInt(base + 24L, Float.floatToRawIntBits(bd));
                 frame.putInt(base + 28L, Float.floatToRawIntBits(ac));
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PLAYER_CRIT));
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PLAYER_CRIT), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -12272,8 +12374,8 @@ public final class HostCoreRuntime {
         int clampedPerm = Math.max(0, Math.min(4, permissionLevel));
         int flags = quoted ? COMMAND_SUGGEST_FLAG_QUOTED : 0;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_COMMAND_SUGGEST)) {
                 return null;
             }
@@ -12307,7 +12409,7 @@ public final class HostCoreRuntime {
                 frame.putShort(base + 20L, (short) argBytes.length);
                 frame.putShort(base + 22L, (short) prefixLen);
                 frame.putLong(base + 24L, buf.address());
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_COMMAND_SUGGEST));
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_COMMAND_SUGGEST), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -12343,8 +12445,8 @@ public final class HostCoreRuntime {
         if (tbytes != null && tbytes.length > tlen) flags |= SERVER_LEVEL_TICK_FLAG_TYPE_TRUNCATED;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         final int words = SERVER_LEVEL_PRE_TICK_BYTES / 8; // 20
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK)) {
                 return 0;
             }
@@ -12366,7 +12468,7 @@ public final class HostCoreRuntime {
                 if (tlen > 0) {
                     frame.putBytes(base + 32L, tbytes, 0, tlen);
                 }
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK));
+                int out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK), frame);
                 return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
             } finally {
                 for (int i = 0; i < words; i++) {
@@ -12394,8 +12496,8 @@ public final class HostCoreRuntime {
         }
         final int normCount = Math.max(0, openCount);
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CONTAINER_OPEN)) {
                 return 0;
             }
@@ -12416,7 +12518,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 28L, z);
                 frame.putInt(base + 32L, blockStateId);
                 frame.putInt(base + 36L, normCount);
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CONTAINER_OPEN));
+                int out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CONTAINER_OPEN), frame);
                 return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
             } finally {
                 frame.putLong(base, s0);
@@ -12450,8 +12552,8 @@ public final class HostCoreRuntime {
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PORTAL_TRAVEL)) {
                 return false;
             }
@@ -12478,7 +12580,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 52L, portalY);
                 frame.putInt(base + 56L, portalZ);
                 frame.putInt(base + 60L, 0);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PORTAL_TRAVEL));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PORTAL_TRAVEL), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -12511,8 +12613,8 @@ public final class HostCoreRuntime {
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PRECIPITATION_PLACE)) {
                 return false;
             }
@@ -12528,7 +12630,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 12L, x);
                 frame.putInt(base + 16L, y);
                 frame.putInt(base + 20L, z);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PRECIPITATION_PLACE));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PRECIPITATION_PLACE), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -12563,8 +12665,8 @@ public final class HostCoreRuntime {
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ENTITY_TELEPORT)) {
                 return false;
             }
@@ -12591,7 +12693,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 48L, Double.doubleToRawLongBits(toX));
                 frame.putLong(base + 56L, Double.doubleToRawLongBits(toY));
                 frame.putLong(base + 64L, Double.doubleToRawLongBits(toZ));
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ENTITY_TELEPORT));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ENTITY_TELEPORT), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -12628,8 +12730,8 @@ public final class HostCoreRuntime {
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_BLOCK_RANDOM_TICK)) {
                 return false;
             }
@@ -12649,7 +12751,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 24L, blockHash);
                 frame.putInt(base + 32L, stateId);
                 frame.putInt(base + 36L, 0);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_BLOCK_RANDOM_TICK);
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_BLOCK_RANDOM_TICK, frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -12691,18 +12793,20 @@ public final class HostCoreRuntime {
             return 0;
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
-            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_SOUND)) {
-                return 0;
-            }
-            long s0 = frame.getLong(base);
-            long s1 = frame.getLong(base + 8L);
-            long s2 = frame.getLong(base + 16L);
-            long s3 = frame.getLong(base + 24L);
-            long s4 = frame.getLong(base + 32L);
-            long s5 = frame.getLong(base + 40L);
-            try {
+        synchronized (clientEventLock) {
+            final OffHeapRegion frame;
+            final long s0, s1, s2, s3, s4, s5;
+            synchronized (eventContextLock) {
+                frame = this.hostFrame;
+                if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_SOUND)) {
+                    return 0;
+                }
+                s0 = frame.getLong(base);
+                s1 = frame.getLong(base + 8L);
+                s2 = frame.getLong(base + 16L);
+                s3 = frame.getLong(base + 24L);
+                s4 = frame.getLong(base + 32L);
+                s5 = frame.getLong(base + 40L);
                 frame.putInt(base, CLIENT_SOUND_MAGIC);
                 int verCatFlags = (CLIENT_SOUND_VERSION & 0xFFFF)
                     | ((category & 0xFF) << 16)
@@ -12714,14 +12818,18 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 32L, Double.doubleToRawLongBits(Double.isFinite(z) ? z : 0.0));
                 frame.putInt(base + 40L, Float.floatToRawIntBits(Float.isFinite(volume) ? volume : 0.0f));
                 frame.putInt(base + 44L, Float.floatToRawIntBits(Float.isFinite(pitch) ? pitch : 0.0f));
+            }
+            try {
                 return dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CLIENT_SOUND));
             } finally {
-                frame.putLong(base, s0);
-                frame.putLong(base + 8L, s1);
-                frame.putLong(base + 16L, s2);
-                frame.putLong(base + 24L, s3);
-                frame.putLong(base + 32L, s4);
-                frame.putLong(base + 40L, s5);
+                synchronized (eventContextLock) {
+                    frame.putLong(base, s0);
+                    frame.putLong(base + 8L, s1);
+                    frame.putLong(base + 16L, s2);
+                    frame.putLong(base + 24L, s3);
+                    frame.putLong(base + 32L, s4);
+                    frame.putLong(base + 40L, s5);
+                }
             }
         }
     }
@@ -12786,18 +12894,21 @@ public final class HostCoreRuntime {
         final ChatMessageScope scope = new ChatMessageScope(textUtf8);
         final ChatMessageScope prevScope = ACTIVE_CHAT_MESSAGE.get();
         boolean cancelled = false;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CHAT_MESSAGE)) {
                 return null;
             }
             serverDimensionId = dimId;
-            boolean prevActive = serverDimensionDispatchActive;
+            boolean onPrimary = frame == this.hostFrame;
+            boolean prevActive = onPrimary && serverDimensionDispatchActive;
             int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
             long s0 = frame.getLong(base);
             long s1 = frame.getLong(base + 8L);
             long s2 = frame.getLong(base + 16L);
-            serverDimensionDispatchActive = true;
+            if (onPrimary) {
+                serverDimensionDispatchActive = true;
+            }
             ACTIVE_CHAT_MESSAGE.set(scope);
             try {
                 frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
@@ -12808,7 +12919,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 12L, playerId);
                 frame.putInt(base + 16L, textUtf8.length);
                 frame.putInt(base + 20L, 0);
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CHAT_MESSAGE));
+                int out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CHAT_MESSAGE), frame);
                 cancelled = (out & (HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT)) != 0;
             } finally {
                 if (prevScope != null) {
@@ -12819,10 +12930,12 @@ public final class HostCoreRuntime {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
                 frame.putLong(base + 16L, s2);
-                serverDimensionDispatchActive = prevActive;
-                if (prevActive || !dedicatedServer) {
-                    int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
-                    frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                if (onPrimary) {
+                    serverDimensionDispatchActive = prevActive;
+                    if (prevActive || !dedicatedServer) {
+                        int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
+                        frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                    }
                 }
             }
         }
@@ -12903,16 +13016,17 @@ public final class HostCoreRuntime {
         int nlen = nbytes != null ? truncateUtf8Len(nbytes, SCREENSHOT_NAME_MAX_BYTES) : 0;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         final int words = SCREENSHOT_SAVED_BYTES / 8; // 19
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
-            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_SCREENSHOT_SAVED)) {
-                return 0;
-            }
-            long[] saved = new long[words];
-            for (int i = 0; i < words; i++) {
-                saved[i] = frame.getLong(base + (long) i * 8L);
-            }
-            try {
+        synchronized (clientEventLock) {
+            final OffHeapRegion frame;
+            final long[] saved = new long[words];
+            synchronized (eventContextLock) {
+                frame = this.hostFrame;
+                if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_SCREENSHOT_SAVED)) {
+                    return 0;
+                }
+                for (int i = 0; i < words; i++) {
+                    saved[i] = frame.getLong(base + (long) i * 8L);
+                }
                 for (int i = 0; i < words; i++) {
                     frame.putLong(base + (long) i * 8L, 0L);
                 }
@@ -12926,11 +13040,15 @@ public final class HostCoreRuntime {
                 if (nlen > 0) {
                     frame.putBytes(base + 24L, nbytes, 0, nlen);
                 }
+            }
+            try {
                 int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_SCREENSHOT_SAVED));
                 return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
             } finally {
-                for (int i = 0; i < words; i++) {
-                    frame.putLong(base + (long) i * 8L, saved[i]);
+                synchronized (eventContextLock) {
+                    for (int i = 0; i < words; i++) {
+                        frame.putLong(base + (long) i * 8L, saved[i]);
+                    }
                 }
             }
         }
@@ -12955,8 +13073,8 @@ public final class HostCoreRuntime {
         }
         final long normSkipped = (reason == WAKE_NIGHT_SKIPPED && skipped > 0L) ? skipped : 0L;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_PLAYER_WAKE)) {
                 return 0;
             }
@@ -12971,7 +13089,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 8L, playerId);
                 frame.putInt(base + 12L, dim);
                 frame.putLong(base + 16L, normSkipped);
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PLAYER_WAKE));
+                int out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PLAYER_WAKE), frame);
                 return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
             } finally {
                 frame.putLong(base, s0);
@@ -12998,8 +13116,8 @@ public final class HostCoreRuntime {
             return 0;
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ADVANCEMENT)) {
                 return 0;
             }
@@ -13013,7 +13131,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 8L, advHash);
                 frame.putInt(base + 16L, playerId);
                 frame.putInt(base + 20L, flags);
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ADVANCEMENT));
+                int out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ADVANCEMENT), frame);
                 return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
             } finally {
                 frame.putLong(base, s0);
@@ -13028,14 +13146,16 @@ public final class HostCoreRuntime {
         if (dedicatedServer || shutdownDone || !initialized || sequence < 0
             || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_PROTOCOL) || isInHostCall() || isInNativeDispatch()) return;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = hostFrame;
-            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_PROTOCOL)) return;
-            long a = frame.getLong(base);
-            long b = frame.getLong(base + 8L);
-            long c = frame.getLong(base + 16L);
-            long d = frame.getLong(base + 24L);
-            try {
+        synchronized (clientEventLock) {
+            final OffHeapRegion frame;
+            final long a, b, c, d;
+            synchronized (eventContextLock) {
+                frame = hostFrame;
+                if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CLIENT_PROTOCOL)) return;
+                a = frame.getLong(base);
+                b = frame.getLong(base + 8L);
+                c = frame.getLong(base + 16L);
+                d = frame.getLong(base + 24L);
                 frame.putInt(base, CLIENT_PROTOCOL_MAGIC);
                 frame.putShort(base + 4L, (short) CLIENT_PROTOCOL_VERSION);
                 frame.putByte(base + 6L, (byte) kind);
@@ -13047,12 +13167,16 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 24L, 0L);
                 frame.putByte(base + 24L, (byte) hand);
                 frame.putByte(base + 25L, (byte) slot);
+            }
+            try {
                 dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_CLIENT_PROTOCOL);
             } finally {
-                frame.putLong(base, a);
-                frame.putLong(base + 8L, b);
-                frame.putLong(base + 16L, c);
-                frame.putLong(base + 24L, d);
+                synchronized (eventContextLock) {
+                    frame.putLong(base, a);
+                    frame.putLong(base + 8L, b);
+                    frame.putLong(base + 16L, c);
+                    frame.putLong(base + 24L, d);
+                }
             }
         }
     }
@@ -13075,15 +13199,17 @@ public final class HostCoreRuntime {
         }
         final int clampedScroll = Math.max(0, scrollLines);
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
-            if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CHAT_LINE_ADDED)) {
-                return 0;
-            }
-            final long s0 = frame.getLong(base);
-            final long s1 = frame.getLong(base + 8L);
-            final long s2 = frame.getLong(base + 16L);
-            try {
+        synchronized (clientEventLock) {
+            final OffHeapRegion frame;
+            final long s0, s1, s2;
+            synchronized (eventContextLock) {
+                frame = this.hostFrame;
+                if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_CHAT_LINE_ADDED)) {
+                    return 0;
+                }
+                s0 = frame.getLong(base);
+                s1 = frame.getLong(base + 8L);
+                s2 = frame.getLong(base + 16L);
                 frame.putInt(base, CHAT_LINE_ADDED_MAGIC);
                 frame.putShort(base + 4L, (short) CHAT_LINE_ADDED_VERSION);
                 frame.putByte(base + 6L, (byte) kind);
@@ -13091,12 +13217,16 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 8L, seq);
                 frame.putInt(base + 16L, clampedScroll);
                 frame.putInt(base + 20L, 0);
+            }
+            try {
                 int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CHAT_LINE_ADDED));
                 return out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT);
             } finally {
-                frame.putLong(base, s0);
-                frame.putLong(base + 8L, s1);
-                frame.putLong(base + 16L, s2);
+                synchronized (eventContextLock) {
+                    frame.putLong(base, s0);
+                    frame.putLong(base + 8L, s1);
+                    frame.putLong(base + 16L, s2);
+                }
             }
         }
     }
@@ -13120,8 +13250,8 @@ public final class HostCoreRuntime {
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         boolean result = prevents;
         boolean dispatched;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_MONSTER_PREVENTS_REST)) {
                 return prevents;
             }
@@ -13136,7 +13266,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 8L, playerId);
                 frame.putInt(base + 12L, 0);
                 frame.putLong(base + 16L, monsterBits);
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_MONSTER_PREVENTS_REST);
+                int out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_MONSTER_PREVENTS_REST, frame);
                 if (out >= 0) {
                     int b = frame.getByte(base + MONSTER_REST_PREVENTS_OFF) & 0xFF;
                     if (b == 0) {
@@ -13179,8 +13309,8 @@ public final class HostCoreRuntime {
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         final int clampedHero = Math.clamp(heroLevel, 0, 255);
         boolean dispatched;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_TRADE_PRICES)) {
                 return;
             }
@@ -13199,7 +13329,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 24L, reputation);
                 frame.putInt(base + 28L, offerCount);
                 // Non-cancellable hook: ignore returned OUT_CANCEL_* bits.
-                dispatch(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_TRADE_PRICES);
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_TRADE_PRICES, frame);
                 dispatched = true;
             } finally {
                 frame.putLong(base, s0);
@@ -13243,6 +13373,8 @@ public final class HostCoreRuntime {
         if (isWorldReadActive()
             && !shutdownDone
             && !Thread.holdsLock(eventContextLock)
+            && !Thread.holdsLock(serverEventLock)
+            && !Thread.holdsLock(clientEventLock)
             && !chunkIngestConsumerLock.isWriteLockedByCurrentThread()) {
             BlockEventMirrorFlusher flusher = blockEventMirrorFlusher;
             if (flusher != null) {
@@ -13277,13 +13409,14 @@ public final class HostCoreRuntime {
         }
         int safeStateId = Math.max(0, stateId);
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)) {
                 return;
             }
             serverDimensionId = dimId;
-            boolean prevActive = serverDimensionDispatchActive;
+            boolean onPrimary = frame == this.hostFrame;
+            boolean prevActive = onPrimary && serverDimensionDispatchActive;
             int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
             long s0 = frame.getLong(base);
             long s1 = frame.getLong(base + 8L);
@@ -13293,7 +13426,9 @@ public final class HostCoreRuntime {
             long s5 = frame.getLong(base + 40L);
             long s6 = frame.getLong(base + 48L);
             long s7 = frame.getLong(base + 56L);
-            serverDimensionDispatchActive = true;
+            if (onPrimary) {
+                serverDimensionDispatchActive = true;
+            }
             try {
                 frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
                 frame.putInt(base, BLOCK_BREAK_COMMITTED_MAGIC);
@@ -13310,7 +13445,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 40L, blockHash);
                 frame.putLong(base + 48L, safeHeldHash);
                 frame.putLong(base + 56L, 0L);
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_BREAK_COMMITTED));
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_BREAK_COMMITTED), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -13320,10 +13455,12 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 40L, s5);
                 frame.putLong(base + 48L, s6);
                 frame.putLong(base + 56L, s7);
-                serverDimensionDispatchActive = prevActive;
-                if (prevActive || !dedicatedServer) {
-                    int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
-                    frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                if (onPrimary) {
+                    serverDimensionDispatchActive = prevActive;
+                    if (prevActive || !dedicatedServer) {
+                        int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
+                        frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                    }
                 }
             }
         }
@@ -13367,13 +13504,14 @@ public final class HostCoreRuntime {
         final double ny = y == 0.0 ? 0.0 : y;
         final double nz = z == 0.0 ? 0.0 : z;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_ITEM_LOST)) {
                 return;
             }
             serverDimensionId = dimId;
-            boolean prevActive = serverDimensionDispatchActive;
+            boolean onPrimary = frame == this.hostFrame;
+            boolean prevActive = onPrimary && serverDimensionDispatchActive;
             int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
             long s0 = frame.getLong(base);
             long s1 = frame.getLong(base + 8L);
@@ -13385,7 +13523,9 @@ public final class HostCoreRuntime {
             long s7 = frame.getLong(base + 56L);
             long s8 = frame.getLong(base + 64L);
             long s9 = frame.getLong(base + 72L);
-            serverDimensionDispatchActive = true;
+            if (onPrimary) {
+                serverDimensionDispatchActive = true;
+            }
             try {
                 frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
                 frame.putInt(base, ITEM_LOST_MAGIC);
@@ -13403,7 +13543,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 64L, itemHash);
                 frame.putInt(base + 72L, safeMeta);
                 frame.putInt(base + 76L, 0);
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ITEM_LOST));
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ITEM_LOST), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -13415,10 +13555,12 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 56L, s7);
                 frame.putLong(base + 64L, s8);
                 frame.putLong(base + 72L, s9);
-                serverDimensionDispatchActive = prevActive;
-                if (prevActive || !dedicatedServer) {
-                    int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
-                    frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                if (onPrimary) {
+                    serverDimensionDispatchActive = prevActive;
+                    if (prevActive || !dedicatedServer) {
+                        int restoreDim = (!prevActive && clientDimensionSet) ? clientDimensionId : prevDim;
+                        frame.putInt(HostAbi.HF_DIMENSION_ID, restoreDim);
+                    }
                 }
             }
         }
@@ -13482,8 +13624,8 @@ public final class HostCoreRuntime {
         AnvilConsume[] consumeBox = new AnvilConsume[1];
         AnvilConsume[] prevConsumeBox = ACTIVE_ANVIL_CONSUME.get();
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return null;
             }
@@ -13522,7 +13664,7 @@ public final class HostCoreRuntime {
                         frame.putLong(base + 184L, tb.address());
                     }
                 }
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ANVIL_EVAL));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ANVIL_EVAL), frame);
             } finally {
                 if (prevBox != null) ACTIVE_ANVIL_RESULT.set(prevBox);
                 else ACTIVE_ANVIL_RESULT.remove();
@@ -13583,8 +13725,8 @@ public final class HostCoreRuntime {
             ? truncateUtf8Len(paramsUtf8, FEATURE_PLACE_PARAMS_MAX_BYTES)
             : 0;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return 0;
             }
@@ -13609,7 +13751,7 @@ public final class HostCoreRuntime {
                 for (int i = 0; i < plen; i++) {
                     frame.putByte(base + 64L + i, paramsUtf8[i]);
                 }
-                return dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_FEATURE_PLACE));
+                return dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_FEATURE_PLACE), frame);
             } finally {
                 for (int i = 0; i < 24; i++) frame.putLong(base + (long) i * 8L, saved[i]);
             }
@@ -13663,8 +13805,8 @@ public final class HostCoreRuntime {
         GrindstoneEvalResult[] box = new GrindstoneEvalResult[2];
         GrindstoneEvalResult[] prevBox = ACTIVE_GRINDSTONE_RESULT.get();
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || !hasActiveExtHook(EXT_HOOK_ID_GRINDSTONE_EVAL)) {
                 return null;
             }
@@ -13690,7 +13832,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 60L, resEmpty ? 0 : resultCount);
                 frame.putInt(base + 64L, Math.max(0, vanillaMinXp));
                 frame.putInt(base + 68L, 0);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_GRINDSTONE_EVAL));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_GRINDSTONE_EVAL), frame);
             } finally {
                 if (prevBox != null) ACTIVE_GRINDSTONE_RESULT.set(prevBox);
                 else ACTIVE_GRINDSTONE_RESULT.remove();
@@ -13856,8 +13998,8 @@ public final class HostCoreRuntime {
             : HostCallCodec.EXPLOSION_KEEP;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return false;
             }
@@ -13878,7 +14020,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 56L, 0L);
                 frame.putByte(base + 56L, (byte) safeInteraction);
                 frame.putByte(base + 57L, (byte) (fire ? 1 : 0));
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_EXPLOSION_DETONATE));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_EXPLOSION_DETONATE), frame);
             } finally {
                 for (int i = 0; i < 8; i++) frame.putLong(base + (long) i * 8L, saved[i]);
             }
@@ -13907,8 +14049,8 @@ public final class HostCoreRuntime {
         WorldSpawnScope scope = new WorldSpawnScope(kind, dim);
         WorldSpawnScope prev = ACTIVE_WORLD_SPAWN.get();
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return null;
             }
@@ -13926,7 +14068,7 @@ public final class HostCoreRuntime {
                 frame.putInt(base + 20L, z);
                 frame.putLong(base + 24L, seed);
                 frame.putLong(base + 32L, 0L);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_WORLD_SPAWN));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_WORLD_SPAWN), frame);
             } finally {
                 if (prev != null) ACTIVE_WORLD_SPAWN.set(prev);
                 else ACTIVE_WORLD_SPAWN.remove();
@@ -13992,8 +14134,8 @@ public final class HostCoreRuntime {
         }
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return 0;
             }
@@ -14022,7 +14164,7 @@ public final class HostCoreRuntime {
                 frame.putLong(base + 48L, 0L);
                 frame.putLong(base + 56L, 0L);
                 frame.putLong(base + 64L, 0L);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_DISPENSE));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_DISPENSE), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -14072,8 +14214,8 @@ public final class HostCoreRuntime {
         if (!Float.isFinite(sz)) sz = 0.0f;
         final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone || (activeHooksMask & EXT_HOOK_ACTIVE_BIT) == 0L) {
                 return 0;
             }
@@ -14112,7 +14254,7 @@ public final class HostCoreRuntime {
                 frame.putDouble(base + 80L, dx);
                 frame.putDouble(base + 88L, dy);
                 frame.putDouble(base + 96L, dz);
-                out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ENTITY_TRACK));
+                out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_ENTITY_TRACK), frame);
             } finally {
                 frame.putLong(base, s0);
                 frame.putLong(base + 8L, s1);
@@ -14147,8 +14289,8 @@ public final class HostCoreRuntime {
         }
         float safeAmount = Float.isFinite(amount) ? amount : 0.0f;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null) {
                 return 0;
             }
@@ -14160,7 +14302,7 @@ public final class HostCoreRuntime {
                 frame.putFloat(HostAbi.HF_COMBAT_LOOT_OUT_AMT, safeAmount);
                 frame.putByte(HostAbi.HF_COMBAT_LOOT_FLAGS, (byte) (flags & 0xFF));
                 frame.putShort(HostAbi.HF_COMBAT_LOOT_TICKS_HELD, (short) ((flags >>> 8) & 0xFFFF));
-                out = dispatchIfActive(HostAbi.HOOK_COMBAT_DAMAGE);
+                out = dispatchIfActiveWithFrame(HostAbi.HOOK_COMBAT_DAMAGE, frame);
             } finally {
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, 0L);
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, 0L);
@@ -14223,8 +14365,8 @@ public final class HostCoreRuntime {
             | ((handOrdinal & 1) != 0 ? WorldEventGate.EV_FLAG_OFFHAND : 0)
             | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0);
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone) {
                 return 0;
             }
@@ -14241,7 +14383,7 @@ public final class HostCoreRuntime {
                 frame.putInt(HostAbi.HF_TARGET_BLOCK_ID, entityDefId);
                 frame.putInt(HostAbi.HF_CLICKED_FACE, -1);
                 frame.putInt(HostAbi.HF_INTERACT_FLAGS, interactFlags);
-                out = dispatchCore(HostAbi.HOOK_ITEM_ACTION);
+                out = dispatchCoreWithFrame(HostAbi.HOOK_ITEM_ACTION, frame);
             } finally {
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_ACTOR, 0L);
                 frame.putLong(HostAbi.HF_COMBAT_LOOT_TARGET, 0L);
@@ -14283,8 +14425,8 @@ public final class HostCoreRuntime {
         int evKind = loaded ? HostAbi.EV_CHUNK_LOAD : HostAbi.EV_CHUNK_UNLOAD;
         byte[] rec = new byte[serverEventScratch.length];
         encodeEventRecord(rec, 0, evKind, 0, cx, cz, dimId);
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone) {
                 return;
             }
@@ -14295,20 +14437,25 @@ public final class HostCoreRuntime {
                 );
                 return;
             }
+            boolean onPrimary = frame == this.hostFrame;
             int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
-            boolean prevActive = serverDimensionDispatchActive;
+            boolean prevActive = onPrimary && serverDimensionDispatchActive;
             serverDimensionId = dimId;
-            serverDimensionDispatchActive = true;
+            if (onPrimary) {
+                serverDimensionDispatchActive = true;
+            }
             try {
                 frame.putInt(HostAbi.HF_DIMENSION_ID, dimId);
                 if (loaded) {
-                    dispatchIfActive(HostAbi.HOOK_CHUNK_LOAD);
+                    dispatchIfActiveWithFrame(HostAbi.HOOK_CHUNK_LOAD, frame);
                 } else {
-                    dispatchIfActive(HostAbi.HOOK_CHUNK_UNLOAD);
+                    dispatchIfActiveWithFrame(HostAbi.HOOK_CHUNK_UNLOAD, frame);
                 }
             } finally {
-                serverDimensionDispatchActive = prevActive;
-                frame.putInt(HostAbi.HF_DIMENSION_ID, prevDim);
+                if (onPrimary) {
+                    serverDimensionDispatchActive = prevActive;
+                    frame.putInt(HostAbi.HF_DIMENSION_ID, prevDim);
+                }
             }
         }
         drainDeferredPostDispatch();
@@ -14521,6 +14668,64 @@ public final class HostCoreRuntime {
         return snap;
     }
 
+    private Object serverEventDispatchLock() {
+        return dedicatedServer ? eventContextLock : serverEventLock;
+    }
+
+    private OffHeapRegion ensureServerEventFrame(OffHeapRegion primary) {
+        if (primary.address() == 0L) {
+            return null;
+        }
+        OffHeapRegion snap = this.serverEventFrame;
+        if (snap == null || snap.address() == 0L) {
+            snap = backend.allocAligned(HostAbi.HOST_FRAME_BYTES, HostAbi.ALIGNMENT);
+            if (snap == null || snap.address() == 0L) {
+                return null;
+            }
+            this.serverEventFrame = snap;
+        }
+        if (this.serverEventFrameScratch == null) {
+            this.serverEventFrameScratch = new byte[(int) HostAbi.HOST_FRAME_BYTES];
+        }
+        return snap;
+    }
+
+    /**
+     * Returns the {@link OffHeapRegion} for one server-side event dispatch. Caller must hold
+     * {@link #serverEventDispatchLock()}. On a dedicated server this is {@link #hostFrame}
+     * directly; on an integrated server this snapshots {@link #hostFrame} into
+     * {@link #serverEventFrame} under a brief {@link #eventContextLock} and releases it before
+     * returning so native dispatch never blocks client hooks or clobbers client frame fields.
+     */
+    private OffHeapRegion acquireServerEventFrameLocked() {
+        if (dedicatedServer) {
+            OffHeapRegion frame = this.hostFrame;
+            return (frame == null || shutdownDone) ? null : frame;
+        }
+        synchronized (eventContextLock) {
+            OffHeapRegion primary = this.hostFrame;
+            if (primary == null || shutdownDone) {
+                return null;
+            }
+            OffHeapRegion snap = ensureServerEventFrame(primary);
+            if (snap == null) {
+                return null;
+            }
+            byte[] scratch = this.serverEventFrameScratch;
+            primary.getBytes(0L, scratch, 0, scratch.length);
+            snap.putBytes(0L, scratch, 0, scratch.length);
+            return snap;
+        }
+    }
+
+    private void publishClientDimensionIfSet() {
+        synchronized (eventContextLock) {
+            if (clientDimensionSet && hostFrame != null) {
+                hostFrame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
+            }
+        }
+    }
+
     private int dispatchChunkGenOnPrimaryFrame(int dimId, long packedChunkPos) {
         if (isInNativeDispatch()) {
             return 0;
@@ -14667,8 +14872,8 @@ public final class HostCoreRuntime {
         long pos64 = inAir ? 0L : WorldEventGate.packBlockPos(x, y, z);
         int clampedFace = (!inAir && face >= 0 && face <= 5) ? face : -1;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone) {
                 return false;
             }
@@ -14700,7 +14905,7 @@ public final class HostCoreRuntime {
                 );
                 byte[] prevHitBytes = writeEventHitMailboxLocked(inAir ? null : pendingEventHit.get());
                 try {
-                    out = dispatchIfActive(HostAbi.HOOK_ITEM_ACTION);
+                    out = dispatchIfActiveWithFrame(HostAbi.HOOK_ITEM_ACTION, frame);
                 } finally {
                     if (prevHitBytes != null) {
                         restoreEventHitMailboxLocked(prevHitBytes);
@@ -14770,8 +14975,8 @@ public final class HostCoreRuntime {
         int safeMeta = metaId == ComponentInternBridge.META_ID_INVALID
             ? ComponentInternBridge.META_ID_EMPTY : metaId;
         int out;
-        synchronized (eventContextLock) {
-            OffHeapRegion frame = this.hostFrame;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
             if (frame == null || shutdownDone) {
                 return false;
             }
@@ -14796,7 +15001,7 @@ public final class HostCoreRuntime {
                 frame.putInt(HostAbi.HF_TARGET_BLOCK_ID, Math.max(0, blockStatePayload));
                 frame.putByte(HostAbi.HF_TARGET_BLOCK_FACE, (byte) 255);
                 writeUseOnTarget(playerEntityId, itemHash, 0L, -1, interactFlags, count, safeMeta, 0L);
-                out = dispatchIfActive(HostAbi.HOOK_ITEM_ACTION);
+                out = dispatchIfActiveWithFrame(HostAbi.HOOK_ITEM_ACTION, frame);
             } finally {
                 pendingItemActionSnapshot.remove();
                 clearUntargetedItemActionMailboxLocked(frame);
@@ -14838,18 +15043,21 @@ public final class HostCoreRuntime {
         }
         depth[0]++;
         try {
-            synchronized (eventContextLock) {
-                OffHeapRegion frame = this.hostFrame;
-                if (shutdownDone || !initialized || frame == null
-                    || (activeHooksMask & HostAbi.HOOK_ITEM_TOOLTIP) == 0L) {
-                    return 0;
-                }
-                int prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
-                int prevFlags = frame.getInt(HostAbi.HF_INTERACT_FLAGS);
-                long prevHeldHash = frame.getLong(HostAbi.HF_HELD_STACK);
-                int prevHeldCount = frame.getInt(HostAbi.HF_HELD_STACK + 8L);
-                int prevHeldMeta = frame.getInt(HostAbi.HF_HELD_STACK + 12L);
-                try {
+            synchronized (clientEventLock) {
+                final OffHeapRegion frame;
+                final int prevDim, prevFlags, prevHeldCount, prevHeldMeta;
+                final long prevHeldHash;
+                synchronized (eventContextLock) {
+                    frame = this.hostFrame;
+                    if (shutdownDone || !initialized || frame == null
+                        || (activeHooksMask & HostAbi.HOOK_ITEM_TOOLTIP) == 0L) {
+                        return 0;
+                    }
+                    prevDim = frame.getInt(HostAbi.HF_DIMENSION_ID);
+                    prevFlags = frame.getInt(HostAbi.HF_INTERACT_FLAGS);
+                    prevHeldHash = frame.getLong(HostAbi.HF_HELD_STACK);
+                    prevHeldCount = frame.getInt(HostAbi.HF_HELD_STACK + 8L);
+                    prevHeldMeta = frame.getInt(HostAbi.HF_HELD_STACK + 12L);
                     if (clientDimensionSet) {
                         frame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
                     }
@@ -14857,13 +15065,17 @@ public final class HostCoreRuntime {
                     frame.putLong(HostAbi.HF_HELD_STACK, itemHash);
                     frame.putInt(HostAbi.HF_HELD_STACK + 8L, Math.max(0, count));
                     frame.putInt(HostAbi.HF_HELD_STACK + 12L, metaId);
+                }
+                try {
                     return dispatchIfActive(HostAbi.HOOK_ITEM_TOOLTIP);
                 } finally {
-                    frame.putInt(HostAbi.HF_DIMENSION_ID, prevDim);
-                    frame.putInt(HostAbi.HF_INTERACT_FLAGS, prevFlags);
-                    frame.putLong(HostAbi.HF_HELD_STACK, prevHeldHash);
-                    frame.putInt(HostAbi.HF_HELD_STACK + 8L, prevHeldCount);
-                    frame.putInt(HostAbi.HF_HELD_STACK + 12L, prevHeldMeta);
+                    synchronized (eventContextLock) {
+                        frame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionSet ? clientDimensionId : prevDim);
+                        frame.putInt(HostAbi.HF_INTERACT_FLAGS, prevFlags);
+                        frame.putLong(HostAbi.HF_HELD_STACK, prevHeldHash);
+                        frame.putInt(HostAbi.HF_HELD_STACK + 8L, prevHeldCount);
+                        frame.putInt(HostAbi.HF_HELD_STACK + 12L, prevHeldMeta);
+                    }
                 }
             }
         } finally {
@@ -24302,8 +24514,9 @@ public final class HostCoreRuntime {
         if (shutdownDone || !initialized || isInHostCall() || isInNativeDispatch() || !PortMirrorContainer.isValidSide(face)) {
             return new HostCallCodec.PortIoQueryResult(HostCallCodec.PORT_IO_STATUS_ERR, 0, 0, HostCallCodec.EMPTY_PORT_SLOTS);
         }
-        synchronized (eventContextLock) {
-            OffHeapRegion reg = ensurePortIoRegionLocked();
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
+            OffHeapRegion reg = frame != null ? ensurePortIoRegionLocked() : null;
             if (reg == null) {
                 return new HostCallCodec.PortIoQueryResult(HostCallCodec.PORT_IO_STATUS_ERR, 0, 0, HostCallCodec.EMPTY_PORT_SLOTS);
             }
@@ -24312,7 +24525,7 @@ public final class HostCoreRuntime {
                 Math.max(0, slotStart), maxSlots, 0L, 0, 0L, true
             );
             try {
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PORT_IO));
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PORT_IO), frame);
                 HostCallCodec.PortIoQueryResult res = HostCallCodec.readPortIoQuery(reg);
                 if (res.status() == HostCallCodec.PORT_IO_STATUS_NO_PORT) {
                     markModItemPort(dim, x, y, z, face, 0);
@@ -24338,8 +24551,9 @@ public final class HostCoreRuntime {
             || metaId == ComponentInternBridge.META_ID_INVALID) {
             return 0L;
         }
-        synchronized (eventContextLock) {
-            OffHeapRegion reg = ensurePortIoRegionLocked();
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
+            OffHeapRegion reg = frame != null ? ensurePortIoRegionLocked() : null;
             if (reg == null) {
                 return 0L;
             }
@@ -24347,7 +24561,7 @@ public final class HostCoreRuntime {
                 reg, op, dim, x, y, z, face, slotIdx, 0, itemHash, metaId, amount, simulate
             );
             try {
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PORT_IO));
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_PORT_IO), frame);
                 if (reg.getIntLE(0L) != HostCallCodec.PORT_IO_MAILBOX_MAGIC) {
                     return 0L;
                 }
@@ -24416,14 +24630,15 @@ public final class HostCoreRuntime {
             return HostCallCodec.CraftEvalResult.NO_MATCH;
         }
         HostCallCodec.CraftEvalResult res;
-        synchronized (eventContextLock) {
-            OffHeapRegion reg = ensureCraftEvalRegionLocked();
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
+            OffHeapRegion reg = frame != null ? ensureCraftEvalRegionLocked() : null;
             if (reg == null) {
                 return HostCallCodec.CraftEvalResult.NO_MATCH;
             }
             HostCallCodec.writeCraftEvalRequest(reg, recipeHash, width, height, slots, kind, playerId);
             try {
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CRAFT_EVAL));
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CRAFT_EVAL), frame);
                 res = HostCallCodec.readCraftEvalResult(reg, width * height);
             } finally {
                 reg.putIntLE(0L, 0);
@@ -24456,8 +24671,9 @@ public final class HostCoreRuntime {
             flushMirrorBeforeBlockEventSafe(kind, dim, WorldEventGate.packBlockPos(x, y, z));
         }
         HostCallCodec.BlockEventReply rep;
-        synchronized (eventContextLock) {
-            OffHeapRegion reg = ensureBlockEventRegionLocked();
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
+            OffHeapRegion reg = frame != null ? ensureBlockEventRegionLocked() : null;
             if (reg == null) {
                 return HostCallCodec.BlockEventReply.PASS;
             }
@@ -24466,7 +24682,7 @@ public final class HostCoreRuntime {
                 defId, stateId, blockHash, entityId, itemHash, itemCount, itemMeta
             );
             try {
-                int out = dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_EVENT));
+                int out = dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_EVENT), frame);
                 rep = HostCallCodec.readBlockEventReply(reg);
                 if ((out & HostAbi.OUT_CANCEL_EVENT) != 0 && !rep.cancelled()) {
                     rep = new HostCallCodec.BlockEventReply(
@@ -24507,14 +24723,15 @@ public final class HostCoreRuntime {
             || isInHostCall() || isInNativeDispatch()) {
             return 0L;
         }
-        synchronized (eventContextLock) {
-            if (redstoneWireRegion.ensureZeroed(HostCallCodec.RWE_REGION_BYTES, true) != reg) {
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
+            if (frame == null || redstoneWireRegion.ensureZeroed(HostCallCodec.RWE_REGION_BYTES, true) != reg) {
                 return 0L;
             }
             reg.putIntLE(HostCallCodec.RWE_HDR_OUT_FLAGS_OFF, 0);
             reg.putIntLE(HostCallCodec.RWE_HDR_OUT_OP_COUNT_OFF, 0);
             try {
-                dispatch(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_REDSTONE_WIRE));
+                dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_REDSTONE_WIRE), frame);
                 int outFlags = reg.getIntLE(HostCallCodec.RWE_HDR_OUT_FLAGS_OFF);
                 int outOpCount = reg.getIntLE(HostCallCodec.RWE_HDR_OUT_OP_COUNT_OFF);
                 return (Integer.toUnsignedLong(outOpCount) << 32) | Integer.toUnsignedLong(outFlags);
@@ -25439,6 +25656,10 @@ public final class HostCoreRuntime {
         return Thread.holdsLock(eventContextLock);
     }
 
+    boolean holdsServerEventLockForTest() {
+        return Thread.holdsLock(serverEventLock);
+    }
+
     /**
      * Iteratively drains up to {@link #MAX_DEFERRED_POST_DISPATCH_PER_DRAIN} queued tasks on the
      * calling thread in FIFO order. Returns immediately when called inside a host call, native
@@ -25459,7 +25680,9 @@ public final class HostCoreRuntime {
         if (isInHostCall()
             || isInNativeDispatch()
             || chunkIngestConsumerLock.isWriteLockedByCurrentThread()
-            || Thread.holdsLock(eventContextLock)) {
+            || Thread.holdsLock(eventContextLock)
+            || Thread.holdsLock(serverEventLock)
+            || Thread.holdsLock(clientEventLock)) {
             return;
         }
         int[] draining = deferredPostDispatchGuard.get();
@@ -25528,7 +25751,11 @@ public final class HostCoreRuntime {
             ensureServerInitialized();
         }
         List<HostCallCodec.LootEditEntry> edits;
-        synchronized (eventContextLock) {
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
+            if (frame == null) {
+                return List.of();
+            }
             OffHeapRegion reg = lootMailboxRegion.current();
             if (reg == null) {
                 if (!lootMailboxRegion.publish(
@@ -25546,7 +25773,7 @@ public final class HostCoreRuntime {
             HostCallCodec.writeLootMailbox(
                 reg, hdr, stacks, thisEntityId, attackerEntityId, rawAttackerEntityId, lastDamagePlayerId);
             try {
-                dispatchIfActive(HostAbi.HOOK_LOOT_MODIFY);
+                dispatchIfActiveWithFrame(HostAbi.HOOK_LOOT_MODIFY, frame);
                 edits = HostCallCodec.readLootEdits(reg);
             } finally {
                 reg.putInt(0L, 0);
@@ -25734,7 +25961,7 @@ public final class HostCoreRuntime {
         }
         depth[0]++;
         try {
-            synchronized (eventContextLock) {
+            synchronized (clientEventLock) {
                 if (shutdownDone || !initialized || this.hostFrame == null
                     || (activeHooksMask & HostAbi.HOOK_SCREEN_LIFECYCLE) == 0L) {
                     return ScreenMetaCodec.LifecycleResult.NONE;
@@ -25754,9 +25981,7 @@ public final class HostCoreRuntime {
                     backend.releaseFence();
                     mailbox.putInt(0L, ScreenMetaCodec.MSL1_MAGIC);
                     backend.releaseFence();
-                    if (clientDimensionSet) {
-                        hostFrame.putInt(HostAbi.HF_DIMENSION_ID, clientDimensionId);
-                    }
+                    publishClientDimensionIfSet();
                     int outFlags = dispatchIfActive(HostAbi.HOOK_SCREEN_LIFECYCLE);
                     backend.acquireFence();
                     int repId = mailbox.getInt(ScreenMetaCodec.MSL1_OFF_REPLACE_ID);
