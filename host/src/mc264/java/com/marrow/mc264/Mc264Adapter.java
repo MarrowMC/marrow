@@ -1052,6 +1052,54 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     volatile boolean clientHadSession;
     private volatile boolean warnedChunkQueueOverflow;
     private static final int MAX_PENDING_CHUNK_GEN = 8_192;
+    /** Default per-tick wall-time budget (6 ms) shared by inline and deferred {@code HOOK_CHUNK_GEN}. */
+    static final long DEFAULT_CHUNK_GEN_BUDGET_NANOS = 6_000_000L;
+    /** Default maximum {@code HOOK_CHUNK_GEN} chunks dispatched per server tick (excluding unload/load/stop). */
+    static final int DEFAULT_MAX_CHUNK_GEN_PER_TICK = 16;
+
+    /** Pure, wrap-safe per-tick {@code HOOK_CHUNK_GEN} budget helpers (no Minecraft class init). */
+    static final class ChunkGenBudget {
+        private ChunkGenBudget() {}
+
+        static long addElapsed(long accumulatedNanos, long startNanos, long endNanos) {
+            long dt = endNanos - startNanos;
+            if (dt <= 0L) {
+                return accumulatedNanos;
+            }
+            if (accumulatedNanos >= Long.MAX_VALUE - dt) {
+                return Long.MAX_VALUE;
+            }
+            return accumulatedNanos + dt;
+        }
+
+        /** Returns {@code true} once at least one chunk ran this tick and count or time hit its cap. */
+        static boolean isExhausted(int tickCount, long tickNanos, int maxChunks, long budgetNanos) {
+            return tickCount > 0 && (tickCount >= maxChunks || tickNanos >= budgetNanos);
+        }
+
+        /**
+         * Returns {@code true} when an inline {@code onLevelChunkUnsavedListenerSet} promotion should
+         * be queued behind {@code deferredChunkGen}. Never defers when the queue is full (so worldgen
+         * is never dropped for a tick budget), and always defers while older chunks are waiting (FIFO).
+         */
+        static boolean shouldDeferInline(
+            int deferredSize,
+            int maxPending,
+            int tickCount,
+            long tickNanos,
+            int maxChunks,
+            long budgetNanos
+        ) {
+            if (deferredSize >= maxPending) {
+                return false;
+            }
+            if (deferredSize > 0) {
+                return true;
+            }
+            return isExhausted(tickCount, tickNanos, maxChunks, budgetNanos);
+        }
+    }
+
     static final int MAX_DEFERRED_CHUNK_GEN_WRITES = 524_288;
     static final int DEFERRED_CHUNK_GEN_HIGH_WATER = 393_216;
     private boolean drainingDeferredChunkGenWrites;
@@ -1075,6 +1123,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private boolean warnedChunkGenQueueOverflow;
     private boolean warnedDeferredChunkGenWriteOverflow;
     private boolean warnedDeferredChunkGenDropped;
+    private int chunkGenTickCount;
+    private long chunkGenTickNanos;
 
     public Mc264Adapter(HostCoreRuntime runtime) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
@@ -13767,6 +13817,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         warnedChunkGenQueueOverflow = false;
         warnedDeferredChunkGenWriteOverflow = false;
         warnedDeferredChunkGenDropped = false;
+        chunkGenTickCount = 0;
+        chunkGenTickNanos = 0L;
     }
 
     private boolean shouldTrackChunkGen() {
@@ -14088,8 +14140,25 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return true;
     }
 
+    private void requeueDeferredChunkGenPrefix(ArrayList<LevelChunk> batch, int fromIndex) {
+        ArrayList<LevelChunk> appended = this.deferredChunkGen.isEmpty()
+            ? null
+            : new ArrayList<>(this.deferredChunkGen);
+        if (appended != null) {
+            this.deferredChunkGen.clear();
+        }
+        for (int j = fromIndex; j < batch.size(); j++) {
+            enqueuePendingChunkGen(this.deferredChunkGen, batch.get(j));
+        }
+        if (appended != null) {
+            for (int j = 0; j < appended.size(); j++) {
+                enqueuePendingChunkGen(this.deferredChunkGen, appended.get(j));
+            }
+        }
+    }
+
     private void flushPendingChunkGen(MinecraftServer srv, ArrayList<LevelChunk> queue, boolean notifyClients) {
-        flushPendingChunkGen(srv, queue, notifyClients, true, Long.MAX_VALUE);
+        flushPendingChunkGen(srv, queue, notifyClients, true, Long.MAX_VALUE, false);
     }
 
     private void flushPendingChunkGen(
@@ -14099,6 +14168,17 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         boolean waitForCommands,
         long stopAtApplied
     ) {
+        flushPendingChunkGen(srv, queue, notifyClients, waitForCommands, stopAtApplied, false);
+    }
+
+    private void flushPendingChunkGen(
+        MinecraftServer srv,
+        ArrayList<LevelChunk> queue,
+        boolean notifyClients,
+        boolean waitForCommands,
+        long stopAtApplied,
+        boolean budgeted
+    ) {
         if (queue.isEmpty()) {
             return;
         }
@@ -14107,9 +14187,18 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             queue.clear();
             return;
         }
+        if (budgeted && ChunkGenBudget.isExhausted(
+            chunkGenTickCount, chunkGenTickNanos, DEFAULT_MAX_CHUNK_GEN_PER_TICK, DEFAULT_CHUNK_GEN_BUDGET_NANOS)) {
+            return;
+        }
         ArrayList<LevelChunk> batch = new ArrayList<>(queue);
         queue.clear();
         for (int i = 0; i < batch.size(); i++) {
+            if (budgeted && ChunkGenBudget.isExhausted(
+                chunkGenTickCount, chunkGenTickNanos, DEFAULT_MAX_CHUNK_GEN_PER_TICK, DEFAULT_CHUNK_GEN_BUDGET_NANOS)) {
+                requeueDeferredChunkGenPrefix(batch, i);
+                break;
+            }
             LevelChunk chunk = batch.get(i);
             if (chunk == null || chunk.isEmpty() || !(chunk.getLevel() instanceof ServerLevel sl)) {
                 continue;
@@ -14130,13 +14219,18 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if ((waitForCommands && runtime.hasPendingServerCommands())
                 || (waitForCommands && i > 0 && deferredChunkGenWriteCount >= DEFERRED_CHUNK_GEN_HIGH_WATER)
-                || (!waitForCommands && runtime.appliedServerCommands() >= stopAtApplied)
-                || !runChunkGen(sl, chunk, notifyClients)) {
-                enqueuePendingChunkGen(this.deferredChunkGen, chunk);
-                for (int j = i + 1; j < batch.size(); j++) {
-                    enqueuePendingChunkGen(this.deferredChunkGen, batch.get(j));
-                }
+                || (!waitForCommands && runtime.appliedServerCommands() >= stopAtApplied)) {
+                requeueDeferredChunkGenPrefix(batch, i);
                 break;
+            }
+            long t0 = budgeted ? System.nanoTime() : 0L;
+            if (!runChunkGen(sl, chunk, notifyClients)) {
+                requeueDeferredChunkGenPrefix(batch, i);
+                break;
+            }
+            if (budgeted) {
+                chunkGenTickCount++;
+                chunkGenTickNanos = ChunkGenBudget.addElapsed(chunkGenTickNanos, t0, System.nanoTime());
             }
         }
     }
@@ -14200,8 +14294,29 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (ad.serverLevelLoading) {
             ad.enqueuePendingChunkGen(ad.pendingSpawnChunkGen, chunk);
-        } else if (!ad.runChunkGen(sl, chunk, false)) {
-            ad.enqueuePendingChunkGen(ad.deferredChunkGen, chunk);
+        } else {
+            boolean trackBudget = !ad.serverStopping
+                && ad.runtime.isInitialized()
+                && !ad.runtime.isShutdown()
+                && (ad.runtime.activeHooksMask() & HostAbi.HOOK_CHUNK_GEN) != 0L;
+            if (trackBudget && ChunkGenBudget.shouldDeferInline(
+                ad.deferredChunkGen.size(),
+                MAX_PENDING_CHUNK_GEN,
+                ad.chunkGenTickCount,
+                ad.chunkGenTickNanos,
+                DEFAULT_MAX_CHUNK_GEN_PER_TICK,
+                DEFAULT_CHUNK_GEN_BUDGET_NANOS
+            )) {
+                ad.enqueuePendingChunkGen(ad.deferredChunkGen, chunk);
+            } else {
+                long t0 = trackBudget ? System.nanoTime() : 0L;
+                if (!ad.runChunkGen(sl, chunk, false)) {
+                    ad.enqueuePendingChunkGen(ad.deferredChunkGen, chunk);
+                } else if (trackBudget) {
+                    ad.chunkGenTickCount++;
+                    ad.chunkGenTickNanos = ChunkGenBudget.addElapsed(ad.chunkGenTickNanos, t0, System.nanoTime());
+                }
+            }
         }
     }
 
@@ -17045,8 +17160,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (ad.runtime.isInitialized()) {
             if (!ad.deferredChunkGen.isEmpty()) {
-                ad.flushPendingChunkGen(srv, ad.deferredChunkGen, true);
+                ad.flushPendingChunkGen(srv, ad.deferredChunkGen, true, true, Long.MAX_VALUE, true);
             }
+            ad.chunkGenTickCount = 0;
+            ad.chunkGenTickNanos = 0L;
             if (ad.hasDeferredChunkGenWrites()) {
                 ad.drainDeferredChunkGenWrites(true);
             }
