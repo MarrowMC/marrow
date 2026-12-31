@@ -7753,6 +7753,13 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_dimension_sun_angle(b_sl[0u64], dim)
     }
+    fn block_pick_item(dim: i32, x: i32, y: i32, z: i32) -> Option<(u64, u32)> {
+        if h == 0u64 { return .None }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_block_pick_item(b_sl[0u64], dim, x, y, z)
+    }
     fn breaking_overlays(mut out: [marrow.BreakOverlay]) -> Option<marrow.BreakOverlayCount> {
         if h == 0u64 { return .None }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

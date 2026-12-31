@@ -1795,6 +1795,8 @@ public final class Mc264ServerPolicy {
                 hcShouldTickBlocksAt(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_DIMENSION_SUN_ANGLE ->
                 hcDimensionSunAngle(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BLOCK_PICK_ITEM ->
+                hcBlockPickItem(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_MAP_CREATE_IMAGE ->
                 hcMapCreateImage(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SET_MAP_OFF_MAP_MARKER ->
@@ -3131,6 +3133,7 @@ public final class Mc264ServerPolicy {
         setClientFoodMax(ServerPolicyCodec.PLAYER_FOOD_MAX_DEFAULT);
         clientSprintBlocked = false;
         clearRemoteBoatFriction();
+        clearRemoteBlockPickItems();
     }
 
     /** Sends {@code player}'s active {@code food_max} when syncing initial {@code MBS1} state (no-op at {@code 20}). */
@@ -4476,6 +4479,12 @@ public final class Mc264ServerPolicy {
     private static final int[] BLOCK_PICK_SLOT_COUNTS = new int[ServerPolicyCodec.MAX_MOD_SLOTS];
     private static volatile boolean hasAnyBlockPickItem;
 
+    // #4133: remote-client replicated item hashes for block_set_pick_item (MBS1_BLOCK_PICK_ITEM_SET; no NBT).
+    private record RemoteBlockPickEntry(int ownerSlot, long itemHash) {}
+    private static final Object REMOTE_BLOCK_PICK_LOCK = new Object();
+    private static final HashMap<BlockPickKey, RemoteBlockPickEntry> REMOTE_BLOCK_PICK_ITEMS = new HashMap<>();
+    private static volatile boolean hasAnyRemoteBlockPickItem;
+
     /** Returns {@code true} when at least one per-position {@code block_set_pick_item} override is active. */
     static boolean hasAnyBlockPickItem() {
         return hasAnyBlockPickItem;
@@ -4530,9 +4539,9 @@ public final class Mc264ServerPolicy {
         }
     }
 
-    static void clearBlockPickItem(int dim, long posLong) {
+    static boolean clearBlockPickItem(int dim, long posLong) {
         if (!hasAnyBlockPickItem) {
-            return;
+            return false;
         }
         synchronized (BLOCK_PICK_LOCK) {
             BlockPickEntry prev = BLOCK_PICK_ITEMS.remove(new BlockPickKey(dim, posLong));
@@ -4541,21 +4550,126 @@ public final class Mc264ServerPolicy {
                     BLOCK_PICK_SLOT_COUNTS[prev.ownerSlot()]--;
                 }
                 hasAnyBlockPickItem = !BLOCK_PICK_ITEMS.isEmpty();
+                return true;
             }
+            return false;
         }
     }
 
-    private static void clearBlockPickItemsForSlot(int slot) {
+    static void clearBlockPickItemAndSync(Mc264Adapter ad, MinecraftServer srv, int dim, long posLong) {
+        if (clearBlockPickItem(dim, posLong) && ad != null && srv != null
+            && Mc264CollisionPolicy.hasRemotePlayers(ad, srv)) {
+            Mc264CollisionPolicy.broadcastToRemote(ad, srv, encodeBlockPickItemFrame(0, dim, posLong, 0L));
+        }
+    }
+
+    static boolean clearBlockPickItemsForSlot(int slot) {
         if (!hasAnyBlockPickItem || slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
-            return;
+            return false;
         }
         synchronized (BLOCK_PICK_LOCK) {
             if (BLOCK_PICK_SLOT_COUNTS[slot] == 0) {
-                return;
+                return false;
             }
             BLOCK_PICK_ITEMS.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
             BLOCK_PICK_SLOT_COUNTS[slot] = 0;
             hasAnyBlockPickItem = !BLOCK_PICK_ITEMS.isEmpty();
+            return true;
+        }
+    }
+
+    static byte[] encodeBlockPickItemFrame(int ownerSlot, int dim, long posLong, long itemHash) {
+        byte[] b = new byte[HostCallCodec.MBS1_BLOCK_PICK_ITEM_SET_BYTES];
+        HostCallCodec.putLe32(b, 0, HostCallCodec.MBS1_MAGIC);
+        HostCallCodec.putLe16(b, 4, HostCallCodec.MBS1_VERSION);
+        HostCallCodec.putLe16(b, 6, HostCallCodec.MBS1_BLOCK_PICK_ITEM_SET);
+        HostCallCodec.putLe32(b, 8, ownerSlot);
+        HostCallCodec.putLe32(b, 12, dim);
+        HostCallCodec.putLe64(b, 16, posLong);
+        HostCallCodec.putLe64(b, 24, itemHash);
+        return b;
+    }
+
+    static boolean onClientBlockPickItemFrame(byte[] data) {
+        if (data == null || data.length != HostCallCodec.MBS1_BLOCK_PICK_ITEM_SET_BYTES) {
+            return false;
+        }
+        int slot = HostCallCodec.getLe32(data, 8);
+        int dim = HostCallCodec.getLe32(data, 12);
+        long posLong = HostCallCodec.getLe64(data, 16);
+        long itemHash = HostCallCodec.getLe64(data, 24);
+        if (slot < 0 || slot >= ServerPolicyCodec.MAX_MOD_SLOTS) {
+            return false;
+        }
+        if (itemHash != 0L && HostCallCodec.isClientRenderStackKey(itemHash)) {
+            return false;
+        }
+        BlockPickKey key = new BlockPickKey(dim, posLong);
+        synchronized (REMOTE_BLOCK_PICK_LOCK) {
+            if (itemHash == 0L) {
+                REMOTE_BLOCK_PICK_ITEMS.remove(key);
+            } else {
+                if (!REMOTE_BLOCK_PICK_ITEMS.containsKey(key)
+                    && REMOTE_BLOCK_PICK_ITEMS.size() >= ServerPolicyCodec.BLOCK_PICK_ITEM_MAX_GLOBAL) {
+                    return false;
+                }
+                REMOTE_BLOCK_PICK_ITEMS.put(key, new RemoteBlockPickEntry(slot, itemHash));
+            }
+            hasAnyRemoteBlockPickItem = !REMOTE_BLOCK_PICK_ITEMS.isEmpty();
+        }
+        return true;
+    }
+
+    static long lookupRemoteBlockPickItemHash(int dim, long posLong) {
+        if (!hasAnyRemoteBlockPickItem) {
+            return 0L;
+        }
+        synchronized (REMOTE_BLOCK_PICK_LOCK) {
+            RemoteBlockPickEntry e = REMOTE_BLOCK_PICK_ITEMS.get(new BlockPickKey(dim, posLong));
+            return e != null ? e.itemHash() : 0L;
+        }
+    }
+
+    static void clearRemoteBlockPickItemsForSlot(int slot) {
+        if (!hasAnyRemoteBlockPickItem) {
+            return;
+        }
+        synchronized (REMOTE_BLOCK_PICK_LOCK) {
+            REMOTE_BLOCK_PICK_ITEMS.entrySet().removeIf(e -> e.getValue().ownerSlot() == slot);
+            hasAnyRemoteBlockPickItem = !REMOTE_BLOCK_PICK_ITEMS.isEmpty();
+        }
+    }
+
+    private static void clearRemoteBlockPickItems() {
+        if (!hasAnyRemoteBlockPickItem) {
+            return;
+        }
+        synchronized (REMOTE_BLOCK_PICK_LOCK) {
+            REMOTE_BLOCK_PICK_ITEMS.clear();
+            hasAnyRemoteBlockPickItem = false;
+        }
+    }
+
+    static void syncBlockPickItemsToPlayer(ServerPlayer player) {
+        if (!hasAnyBlockPickItem || player == null) {
+            return;
+        }
+        java.util.ArrayList<byte[]> frames;
+        synchronized (BLOCK_PICK_LOCK) {
+            if (BLOCK_PICK_ITEMS.isEmpty()) {
+                return;
+            }
+            frames = new java.util.ArrayList<>(BLOCK_PICK_ITEMS.size());
+            for (Map.Entry<BlockPickKey, BlockPickEntry> e : BLOCK_PICK_ITEMS.entrySet()) {
+                long ih = Mc264EnchantRules.resolveItemHash(e.getValue().stack());
+                if (ih != 0L) {
+                    frames.add(encodeBlockPickItemFrame(
+                        e.getValue().ownerSlot(), e.getKey().dim(), e.getKey().posLong(), ih));
+                }
+            }
+        }
+        for (byte[] frame : frames) {
+            Mc264CollisionPolicy.sendOne(player, frame);
         }
     }
 
@@ -4597,7 +4711,7 @@ public final class Mc264ServerPolicy {
         }
         long posLong = BlockPos.asLong(x, y, z);
         if (itemHash == 0L) {
-            clearBlockPickItem(dim, posLong);
+            clearBlockPickItemAndSync(ad, srv, dim, posLong);
             out[0] = 1;
             return 1;
         }
@@ -4630,8 +4744,115 @@ public final class Mc264ServerPolicy {
         if (stack == null || stack.isEmpty()) {
             return 1;
         }
-        out[0] = putBlockPickItem(ownerSlot, dim, posLong, stack) ? (byte) 1 : (byte) 0;
+        boolean ok = putBlockPickItem(ownerSlot, dim, posLong, stack);
+        if (ok && Mc264CollisionPolicy.hasRemotePlayers(ad, srv)) {
+            Mc264CollisionPolicy.broadcastToRemote(
+                ad, srv, encodeBlockPickItemFrame(ownerSlot, dim, posLong, itemHash));
+        }
+        out[0] = ok ? (byte) 1 : (byte) 0;
         return 1;
+    }
+
+    /** Pure encoder for {@link ServerPolicyCodec#SYNC_OP_BLOCK_PICK_ITEM} (16 B, zero MC {@code <clinit>}). */
+    static int encodeBlockPickItemResp(byte[] out, long itemHash, int metaId) {
+        HostCallCodec.putLe64(out, 0, 0L);
+        HostCallCodec.putLe64(out, 8, 0L);
+        if (itemHash != 0L && metaId != ComponentInternBridge.META_ID_INVALID) {
+            out[0] = 1;
+            HostCallCodec.putLe32(out, 4, metaId);
+            HostCallCodec.putLe64(out, 8, itemHash);
+        }
+        return ServerPolicyCodec.BLOCK_PICK_ITEM_RESP_BYTES;
+    }
+
+    private static int peekPickItemMetaId(Mc264Adapter ad, ItemStack stack) {
+        if (ad == null || stack == null || stack.isEmpty() || stack.getComponentsPatch().isEmpty()) {
+            return ComponentInternBridge.META_ID_EMPTY;
+        }
+        long m = ad.lookupItemStackMeta(stack);
+        if (m <= 0L || m >= Integer.toUnsignedLong(ComponentInternBridge.META_ID_INVALID)) {
+            return ComponentInternBridge.META_ID_EMPTY;
+        }
+        return (int) m;
+    }
+
+    /**
+     * Resolves and encodes the effective pick-block {@code (item_hash, meta_id)} for an already-loaded
+     * {@link BlockState} at {@code pos} in {@code lvl} with {@code includeData = false} and
+     * non-inserting {@code meta_id} lookup (never loads chunks, never grows the intern table).
+     */
+    static int resolveAndEncodeBlockPickItem(
+        Mc264Adapter ad, Level lvl, int dim, BlockPos pos, BlockState state, byte[] out
+    ) {
+        if (lvl == null || pos == null || state == null || state.isAir()) {
+            return encodeBlockPickItemResp(out, 0L, 0);
+        }
+        Block blk = state.getBlock();
+        boolean isMarrow = blk instanceof MarrowBlock || blk instanceof MarrowBlockBases.MarrowBlockRef;
+        if (isMarrow) {
+            long posLong = pos.asLong();
+            if (lvl.isClientSide() && hasAnyRemoteBlockPickItem) {
+                long rh = lookupRemoteBlockPickItemHash(dim, posLong);
+                if (rh != 0L) {
+                    return encodeBlockPickItemResp(out, rh, ComponentInternBridge.META_ID_EMPTY);
+                }
+            }
+            if (hasAnyBlockPickItem) {
+                ItemStack posPick = lookupBlockPickItem(dim, posLong);
+                if (posPick != null && !posPick.isEmpty()) {
+                    long ih = Mc264EnchantRules.resolveItemHash(posPick);
+                    if (ih != 0L) {
+                        return encodeBlockPickItemResp(out, ih, peekPickItemMetaId(ad, posPick));
+                    }
+                }
+            }
+        }
+        ItemStack clone = null;
+        try {
+            clone = Mc264CraftBlockOps.overrideBaseCloneItemStack(state, lvl, pos);
+            if (clone == null || clone.isEmpty()) {
+                clone = state.getCloneItemStack(lvl, pos, false);
+            }
+        } catch (RuntimeException ex) {
+            return encodeBlockPickItemResp(out, 0L, 0);
+        }
+        long ih = Mc264EnchantRules.resolveItemHash(clone);
+        if (ih == 0L) {
+            return encodeBlockPickItemResp(out, 0L, 0);
+        }
+        return encodeBlockPickItemResp(out, ih, peekPickItemMetaId(ad, clone));
+    }
+
+    /** Common, read-only, zero-load handler for {@link ServerPolicyCodec#SYNC_OP_BLOCK_PICK_ITEM}. */
+    static int hcBlockPickItem(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ServerPolicyCodec.BLOCK_PICK_ITEM_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < ServerPolicyCodec.BLOCK_PICK_ITEM_RESP_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int dim = HostCallCodec.getLe32(in, 0);
+        int x = HostCallCodec.getLe32(in, 4);
+        int y = HostCallCodec.getLe32(in, 8);
+        int z = HostCallCodec.getLe32(in, 12);
+        MinecraftServer srv = ad != null && !ad.isServerStoppingOrStopped() ? ad.server() : null;
+        Level lvl = Mc264BiomeClimate.resolveLevelForDim(srv, ad, dim);
+        if (lvl == null || lvl.isOutsideBuildHeight(y)) {
+            return encodeBlockPickItemResp(out, 0L, 0);
+        }
+        BlockPos pos = new BlockPos(x, y, z);
+        if (!lvl.isInValidBounds(pos)) {
+            return encodeBlockPickItemResp(out, 0L, 0);
+        }
+        net.minecraft.world.level.chunk.ChunkSource cs = lvl.getChunkSource();
+        if (cs == null) {
+            return encodeBlockPickItemResp(out, 0L, 0);
+        }
+        LevelChunk chunk = cs.getChunkNow(x >> 4, z >> 4);
+        if (chunk == null || chunk.isEmpty()) {
+            return encodeBlockPickItemResp(out, 0L, 0);
+        }
+        return resolveAndEncodeBlockPickItem(ad, lvl, dim, pos, chunk.getBlockState(pos), out);
     }
     /**
      * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_DRAGON_KILLED_BEFORE}

@@ -23650,6 +23650,14 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-1057.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFF2E53DBCE241E47L, 0L, 5141, "0.3.28"),
             HostAbi.MC_26_4_1, true).ok(), "i4122: prior 1057-op SDK_SCHEMA_HASH stays compatible");
+        checkEq(983, ServerPolicyCodec.SYNC_OP_BLOCK_PICK_ITEM, "i4133: SYNC_OP_BLOCK_PICK_ITEM == 983");
+        checkEq(16, ServerPolicyCodec.BLOCK_PICK_ITEM_REQ_BYTES, "i4133: req bytes");
+        checkEq(16, ServerPolicyCodec.BLOCK_PICK_ITEM_RESP_BYTES, "i4133: resp bytes");
+        checkEq(21, HostCallCodec.MBS1_BLOCK_PICK_ITEM_SET, "i4133: MBS1_BLOCK_PICK_ITEM_SET == 21");
+        checkEq(32, HostCallCodec.MBS1_BLOCK_PICK_ITEM_SET_BYTES, "i4133: MBS1_BLOCK_PICK_ITEM_SET_BYTES == 32");
+        check(VersionPolicy.checkClotCompat("prev-1058.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9B81E7C2A305F701L, 0L, 5141, "0.3.29"),
+            HostAbi.MC_26_4_1, true).ok(), "i4133: prior 1058-op v0.3.29 SDK_SCHEMA_HASH stays compatible");
         checkEq(461, ClientVfxCodec.SYNC_OP_RETARGET_BREAKING_OVERLAY, "i4055: SYNC_OP_RETARGET_BREAKING_OVERLAY == 461");
         check(ClientVfxCodec.isClientSyncOp(461) && !ClientVfxCodec.isCommonSyncOp(461), "i4055: client-only 461");
         checkEq(64, HostQueryCodec.OP_COMPONENT_PREVIEW_CLIENT, "i4063: OP_COMPONENT_PREVIEW_CLIENT == 64");

@@ -2055,6 +2055,7 @@ public final class Mc264PillarOPr1Test {
                 check(Mc264ServerPolicy.putBlockPickItem(1, 0, pk, trophy), "i1896: re-put 2");
                 Mc264ServerPolicy.reset();
                 check(!Mc264ServerPolicy.hasAnyBlockPickItem(), "i1896: reset cleared");
+
             }
 
             // Highest active slot wins, clearSlot restores lower slot, onPlayerLeave & stop clear.
@@ -2588,6 +2589,50 @@ public final class Mc264PillarOPr1Test {
         checkEq(0, out[0], "i1896: null adapter false");
         check(!Mc264ServerPolicy.hasAnyBlockPickItem(), "i1896: initially idle");
         check(Mc264ServerPolicy.resolveBlockPickItem(null, null) == null, "i1896: null level null");
+
+        // #4133: SYNC_OP_BLOCK_PICK_ITEM framing, encoder, and MBS1_BLOCK_PICK_ITEM_SET S2C round-trip.
+        byte[] bpOut = new byte[16];
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_PICK_ITEM, new byte[15], 15, bpOut, 16),
+            "i4133: short req");
+        checkEq(HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_PICK_ITEM, null, 16, bpOut, 16),
+            "i4133: null req");
+        checkEq(HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_PICK_ITEM, new byte[16], 16, bpOut, 15),
+            "i4133: small out");
+        checkEq(16,
+            Mc264ServerPolicy.handleSyncCall(null, ServerPolicyCodec.SYNC_OP_BLOCK_PICK_ITEM, new byte[16], 16, bpOut, 16),
+            "i4133: null adapter -> 16 B absent");
+        checkEq(0, bpOut[0], "i4133: null adapter absent");
+        checkEq(16, Mc264ServerPolicy.encodeBlockPickItemResp(bpOut, 0x1234_5678_9ABC_DEF0L, 42), "i4133: enc len");
+        check(bpOut[0] == 1 && bpOut[1] == 0 && bpOut[2] == 0 && bpOut[3] == 0
+            && HostCallCodec.getLe32(bpOut, 4) == 42
+            && HostCallCodec.getLe64(bpOut, 8) == 0x1234_5678_9ABC_DEF0L, "i4133: enc payload");
+        Mc264ServerPolicy.encodeBlockPickItemResp(bpOut, 0x1234L, com.marrow.hostcore.ComponentInternBridge.META_ID_INVALID);
+        checkEq(0, bpOut[0], "i4133: enc rejects META_ID_INVALID");
+        long rpk = Mc264CollisionPolicy.packPos(7, 64, -9);
+        byte[] fSet = Mc264ServerPolicy.encodeBlockPickItemFrame(3, 0, rpk, 0xCAFE_BABEL);
+        checkEq(32, fSet.length, "i4133: MBS1 frame 32 B");
+        check(Mc264CollisionPolicy.onClientPayload(null, fSet), "i4133: MBS1 set ok");
+        check(Mc264ServerPolicy.lookupRemoteBlockPickItemHash(0, rpk) == 0xCAFE_BABEL, "i4133: remote lookup");
+        check(!Mc264CollisionPolicy.onClientPayload(null, java.util.Arrays.copyOf(fSet, 31)), "i4133: MBS1 short rejected");
+        check(!Mc264CollisionPolicy.onClientPayload(null,
+            Mc264ServerPolicy.encodeBlockPickItemFrame(-1, 0, rpk, 0x11L)), "i4133: MBS1 bad slot rejected");
+        check(!Mc264CollisionPolicy.onClientPayload(null,
+            Mc264ServerPolicy.encodeBlockPickItemFrame(3, 0, rpk, HostCallCodec.CLIENT_RENDER_STACK_KEY_TAG | (2L << 20) | 9L)),
+            "i4133: MBS1 render key rejected");
+        Mc264ServerPolicy.clearRemoteBlockPickItemsForSlot(4);
+        check(Mc264ServerPolicy.lookupRemoteBlockPickItemHash(0, rpk) == 0xCAFE_BABEL, "i4133: other slot kept");
+        Mc264ServerPolicy.clearRemoteBlockPickItemsForSlot(3);
+        check(Mc264ServerPolicy.lookupRemoteBlockPickItemHash(0, rpk) == 0L, "i4133: owner slot cleared");
+        check(Mc264CollisionPolicy.onClientPayload(null, fSet), "i4133: MBS1 re-set");
+        check(Mc264CollisionPolicy.onClientPayload(null,
+            Mc264ServerPolicy.encodeBlockPickItemFrame(0, 0, rpk, 0L)), "i4133: MBS1 clear");
+        check(Mc264ServerPolicy.lookupRemoteBlockPickItemHash(0, rpk) == 0L, "i4133: cleared by 0 hash");
+        check(Mc264CollisionPolicy.onClientPayload(null, fSet), "i4133: MBS1 re-set 2");
+        Mc264ServerPolicy.resetRemoteClient();
+        check(Mc264ServerPolicy.lookupRemoteBlockPickItemHash(0, rpk) == 0L, "i4133: resetRemoteClient cleared");
     }
 
     private static void testIssue1789MinecartMaxSpeed() {
@@ -3470,6 +3515,33 @@ public final class Mc264PillarOPr1Test {
                 checkEq(0, Mc264ServerPolicy.dimensionFlagsOf(overworld)
                     & com.marrow.hostcore.ServerPolicyCodec.DIM_FLAG_HAS_FIXED_TIME,
                     "i4118: rotating skylit has no fixed-time bit");
+
+                // #4133: resolveAndEncodeBlockPickItem on air, vanilla stone (not masked by Marrow-only override),
+                // and MarrowBlockRef (server, integrated-client, and remote-client MBS1 override).
+                byte[] rOut = new byte[16];
+                BlockPos bp = new BlockPos(10, 64, -20);
+                long bpk = bp.asLong();
+                Mc264ServerPolicy.resolveAndEncodeBlockPickItem(null, overworld, 0, bp,
+                    net.minecraft.world.level.block.Blocks.AIR.defaultBlockState(), rOut);
+                checkEq(0, rOut[0], "i4133: air -> absent");
+                var stoneH = net.minecraft.core.registries.BuiltInRegistries.ITEM.wrapAsHolder(net.minecraft.world.item.Items.STONE);
+                if (stoneH instanceof net.minecraft.core.Holder.Reference<?> ref) {
+                    ref.bindComponents(net.minecraft.core.component.DataComponentMap.EMPTY);
+                }
+                var goldH = net.minecraft.core.registries.BuiltInRegistries.ITEM.wrapAsHolder(net.minecraft.world.item.Items.GOLD_INGOT);
+                if (goldH instanceof net.minecraft.core.Holder.Reference<?> ref) {
+                    ref.bindComponents(net.minecraft.core.component.DataComponentMap.EMPTY);
+                }
+                net.minecraft.world.item.ItemStack goldStack =
+                    new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.GOLD_INGOT, 1);
+                check(Mc264ServerPolicy.putBlockPickItem(1, 0, bpk, goldStack), "i4133: put override");
+                Mc264ServerPolicy.resolveAndEncodeBlockPickItem(null, overworld, 0, bp,
+                    net.minecraft.world.level.block.Blocks.STONE.defaultBlockState(), rOut);
+                checkEq(1, rOut[0], "i4133: stone present");
+                checkEq(0, HostCallCodec.getLe32(rOut, 4), "i4133: stone meta 0");
+                check(HostCallCodec.getLe64(rOut, 8) == com.marrow.hostcore.Xxh64.hash("minecraft:stone"),
+                    "i4133: vanilla stone not masked by Marrow-only override");
+                Mc264ServerPolicy.clearBlockPickItem(0, bpk);
 
                 // Per-map rule wins over per-dimension rule, and clamps to [minY, maxY].
                 check(Mc264ServerPolicy.setMapScan(0, -1, 64, 0, 255), "i1654: dim rule 64");

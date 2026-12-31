@@ -5286,7 +5286,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         int dim = dimensionId(level);
-        Mc264ServerPolicy.clearBlockPickItem(dim, pos.asLong());
+        Mc264ServerPolicy.clearBlockPickItemAndSync(ad, level.getServer(), dim, pos.asLong());
         ad.publishedContainers.evictPosition(dim, pos.getX(), pos.getY(), pos.getZ());
     }
 

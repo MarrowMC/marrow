@@ -14894,6 +14894,61 @@ test "issue_1896_bmod_and_sim_block_set_pick_item" {
         assert WorldWrite.block_set_pick_item(0i32, 3i32, 64i32, 4i32, 0u64, 99u32)
     }
     assert sim_block_pick_item(sim, 0i32, 3i32, 64i32, 4i32) is .None
+
+    // #4133: WorldRead.block_pick_item codec and SimHost precedence.
+    assert OP_WR_BLOCK_PICK_ITEM == 0x010705u32
+    let preq: [u8; 16] = [0u8; 16]
+    assert encode_block_pick_item_req(mut preq, -1i32, 10i32, 64i32, -20i32)
+    assert decode_block_pick_item_req(preq) == .Some((-1i32, 10i32, 64i32, -20i32))
+    assert decode_block_pick_item_req(preq[0u64..15u64]) is .None
+    let presp: [u8; 16] = [0u8; 16]
+    assert encode_block_pick_item_resp(mut presp, .Some((0xCAFE_BABEu64, 9u32)))
+    assert decode_block_pick_item_resp(presp) == .Some((0xCAFE_BABEu64, 9u32))
+    presp[1u64] = 1u8
+    assert decode_block_pick_item_resp(presp) is .None
+    assert encode_block_pick_item_resp(mut presp, .Some((0xCAFEu64, META_ID_INVALID)))
+    assert decode_block_pick_item_resp(presp) is .None
+    assert encode_block_pick_item_resp(mut presp, .None)
+    assert decode_block_pick_item_resp(presp) is .None
+
+    std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| {
+        st.block_ops.block_meta.insert(100u32, BlockMeta {
+            block_hash: 0x100u64, block_item_hash: 0x101u64, clone_item_hash: 0x102u64,
+            fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 100u32,
+            light_emission: 0u8, flags: 0u8,
+        })
+        st.block_ops.block_meta.insert(200u32, BlockMeta {
+            block_hash: 0x200u64, block_item_hash: 0x201u64, clone_item_hash: 0u64,
+            fluid_hash: 0u64, fluid_bucket_hash: 0u64, host_state_id: 200u32,
+            light_emission: 0u8, flags: 0u8,
+        })
+    })
+    provide { SimHost(sim) } {
+        // Air and unloaded dim return None.
+        assert WorldRead.block_pick_item(0i32, 5i32, 64i32, 6i32) is .None
+        assert WorldRead.block_pick_item(999i32, 5i32, 64i32, 6i32) is .None
+        WorldWrite.set_block(0i32, 5i32, 64i32, 6i32, 100u32)
+        // Unloaded chunk returns None (never loads).
+        assert WorldRead.block_pick_item(0i32, 5i32, 64i32, 6i32) is .None
+        sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+        // Base BlockMeta.clone_item_hash
+        assert WorldRead.block_pick_item(0i32, 5i32, 64i32, 6i32) == .Some((0x102u64, 0u32))
+        // set_block_shape pick_item_hash overrides base
+        assert WorldWrite.set_block_shape(0i32, 5i32, 64i32, 6i32, 0u8, [], 0x303u64)
+        assert WorldRead.block_pick_item(0i32, 5i32, 64i32, 6i32) == .Some((0x303u64, 0u32))
+        // set_block_imitate (IMITATE_CLONE_ITEM) overrides set_block_shape
+        assert WorldWrite.set_block_imitate(0i32, 5i32, 64i32, 6i32, 200u32, 0.0f32, IMITATE_CLONE_ITEM)
+        assert WorldRead.block_pick_item(0i32, 5i32, 64i32, 6i32) == .Some((0x201u64, 0u32))
+        // block_set_pick_item overrides everything (and keeps meta_id)
+        assert WorldWrite.block_set_pick_item(0i32, 5i32, 64i32, 6i32, 0x404u64, 12u32)
+        assert WorldRead.block_pick_item(0i32, 5i32, 64i32, 6i32) == .Some((0x404u64, 12u32))
+        // Clearing block_set_pick_item falls back to imitate
+        assert WorldWrite.block_set_pick_item(0i32, 5i32, 64i32, 6i32, 0u64, 0u32)
+        assert WorldRead.block_pick_item(0i32, 5i32, 64i32, 6i32) == .Some((0x201u64, 0u32))
+        // Unloaded dimension returns None
+        sim_set_dimension_flags(sim, 0i32, 0u32)
+        assert WorldRead.block_pick_item(0i32, 5i32, 64i32, 6i32) is .None
+    }
 }
 
 test "issue_1916_bmod_anvil_set_consume_wire_and_gates" {

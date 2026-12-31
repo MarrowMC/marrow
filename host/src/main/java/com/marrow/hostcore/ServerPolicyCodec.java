@@ -1042,6 +1042,12 @@ public final class ServerPolicyCodec {
     public static final int SERVER_SCREEN_FLAG_RETURN_CARRIED = 1;
     /** Bitmask of all valid {@code WorldWrite.open_screen_ex} flag bits. */
     public static final int SERVER_SCREEN_FLAG_MASK = SERVER_SCREEN_FLAG_RETURN_CARRIED;
+    /** {@code WorldRead.block_pick_item} (common, read-only, zero-load; {@code 16 B} -> {@code 16 B} optional {@code (item_hash, meta_id)}). */
+    public static final int SYNC_OP_BLOCK_PICK_ITEM = 983;
+    /** Exact request byte size for {@link #SYNC_OP_BLOCK_PICK_ITEM} ({@code dim:i32, x:i32, y:i32, z:i32}). */
+    public static final int BLOCK_PICK_ITEM_REQ_BYTES = 16;
+    /** Exact response byte size for {@link #SYNC_OP_BLOCK_PICK_ITEM} ({@code present:u8, pad:[u8;3], meta_id:u32, item_hash:u64}). */
+    public static final int BLOCK_PICK_ITEM_RESP_BYTES = 16;
     /** Request byte size for {@link #SYNC_OP_WORLD_BACKUP_START} ({@code keep:u32, label_len:u32, label:[u8;32]}). */
     public static final int WORLD_BACKUP_START_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_WORLD_BACKUP_STATUS}. */

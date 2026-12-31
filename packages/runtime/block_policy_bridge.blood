@@ -168,6 +168,8 @@ pub const SYNC_OP_SHOULD_TICK_BLOCKS_AT: u32 = 978u32
 pub const SYNC_OP_DAMAGE_STACK: u32 = 979u32
 /// `CFG_HOST_SYNC_CALL` opcode for server-only, read-only `WorldRead.dimension_sun_angle`.
 pub const SYNC_OP_DIMENSION_SUN_ANGLE: u32 = 980u32
+/// `CFG_HOST_SYNC_CALL` opcode for common, read-only `WorldRead.block_pick_item`.
+pub const SYNC_OP_BLOCK_PICK_ITEM: u32 = 983u32
 /// Host sync opcode: server-only, read-only `WorldRead.command_arg_entities`.
 pub const SYNC_OP_COMMAND_ARG_ENTITIES: u32 = 944u32
 /// Host sync opcode: set server weather for a weather-capable dimension (`WorldWrite.set_world_weather`, mutating).
@@ -5857,6 +5859,49 @@ pub fn rtw_damage_stack(
     let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_DAMAGE_STACK, req, mut out)
     if rc != 20i32 { return refused }
     marrow.decode_damage_stack_resp(out, stack) ?? refused
+}
+
+/// Runtime implementation of common, read-only, zero-load `WorldRead.block_pick_item`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_block_pick_item(b: HostBridge, dim: i32, x: i32, y: i32, z: i32) -> Option<(u64, u32)> needs { sys.SysC } {
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return .None }
+        return marrow.sim_block_pick_item_locked(b.sim, dim, x, y, z)
+    }
+    let req: [u8; 16] = [0u8; 16]
+    if !marrow.encode_block_pick_item_req(mut req, dim, x, y, z) { return .None }
+    let out: [u8; 16] = [0u8; 16]
+    if rt_host_sync_call_read(b, SYNC_OP_BLOCK_PICK_ITEM, req, mut out) != 16i32 { return .None }
+    marrow.decode_block_pick_item_resp(out)
+}
+
+/// Raw-pointer dispatcher for `OP_WR_BLOCK_PICK_ITEM` (`0x010705`, common, read-only `WorldRead`).
+pub fn rt_dispatch_wr_block_pick_item_raw(
+    bh: u64,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    if in_len.to_u64() != marrow.BLOCK_PICK_ITEM_REQ_WIRE_BYTES || in_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    if out_cap.to_u64() < marrow.BLOCK_PICK_ITEM_RESP_WIRE_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 16] = [0u8; 16]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let .Some((dim, x, y, z)) = marrow.decode_block_pick_item_req(req) else {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let val: Option<(u64, u32)> = rtw_block_pick_item(b_sl[0u64], dim, x, y, z)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    let out: [u8; 16] = [0u8; 16]
+    let _ = marrow.encode_block_pick_item_resp(mut out, val)
+    sys.SysC.msys_mem_write(out_ptr, out)
+    16i32
 }
 
 /// Runtime implementation of server-only, read-only `WorldRead.dimension_sun_angle`.

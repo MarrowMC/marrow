@@ -10261,6 +10261,14 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_DIMENSION_SUN_ANGLE, req, mut resp) else { return .None }
         decode_dimension_sun_angle_resp(resp[0u64..n])
     }
+    fn block_pick_item(dim: i32, x: i32, y: i32, z: i32) -> Option<(u64, u32)> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        let req: [u8; 16] = [0u8; 16]
+        if !encode_block_pick_item_req(mut req, dim, x, y, z) { return .None }
+        let resp: [u8; 16] = [0u8; 16]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PICK_ITEM, req, mut resp) else { return .None }
+        decode_block_pick_item_resp(resp[0u64..n])
+    }
     fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let want: u64 = if out.len() < BREAKING_OVERLAYS_MAX { out.len() } else { BREAKING_OVERLAYS_MAX }

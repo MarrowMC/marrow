@@ -1361,6 +1361,10 @@ public final class HostCallCodec {
     public static final int MBS1_WEAPON_AMMO_REC_BYTES = 20;
     /** Maximum records per {@link #MBS1_WEAPON_AMMO_RULES_SET} frame. */
     public static final int MBS1_WEAPON_AMMO_SYNC_CHUNK = 1024;
+    /** S2C frame syncing a per-position {@code WorldWrite.block_set_pick_item} item hash ({@code 0} clears; never carries server-only NBT). */
+    public static final int MBS1_BLOCK_PICK_ITEM_SET = 21;
+    /** Exact wire byte size of {@link #MBS1_BLOCK_PICK_ITEM_SET} ({@code 8} B header + {@code slot:u32, dim:i32, posLong:i64, itemHash:u64}). */
+    public static final int MBS1_BLOCK_PICK_ITEM_SET_BYTES = 32;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

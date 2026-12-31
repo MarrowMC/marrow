@@ -8746,6 +8746,10 @@ pub fn sim_command_arg_entities_locked(st: SimBlockPolicyState, name: str, mut o
 
 /// Fixed little-endian request size for `WorldWrite.block_set_pick_item` (`28` bytes: `dim:i32, x:i32, y:i32, z:i32, item_hash:u64, meta_id:u32`).
 pub const BLOCK_SET_PICK_ITEM_REQ_WIRE_BYTES: u64 = 28u64
+/// Fixed little-endian request size for `WorldRead.block_pick_item` (`16` bytes: `dim:i32, x:i32, y:i32, z:i32`).
+pub const BLOCK_PICK_ITEM_REQ_WIRE_BYTES: u64 = 16u64
+/// Fixed little-endian response size for `WorldRead.block_pick_item` (`16` bytes: `present:u8, pad:[u8;3], meta_id:u32, item_hash:u64`).
+pub const BLOCK_PICK_ITEM_RESP_WIRE_BYTES: u64 = 16u64
 /// Maximum active `WorldWrite.block_set_pick_item` overrides per mod slot (`4096`).
 pub const BLOCK_PICK_ITEM_MAX_PER_SLOT: u64 = 4_096u64
 /// Maximum active `WorldWrite.block_set_pick_item` overrides across all mod slots (`16384`).
@@ -8887,6 +8891,127 @@ pub fn sim_block_pick_item(
         }
         .None
     })
+}
+
+/// Encodes a 16-byte little-endian `WorldRead.block_pick_item` request (`dim, x, y, z`) into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_pick_item_req(mut out: [u8], dim: i32, x: i32, y: i32, z: i32) -> bool {
+    if out.len() < BLOCK_PICK_ITEM_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, dim)
+    wire.put_i32_le(mut out, 4u64, x)
+    wire.put_i32_le(mut out, 8u64, y)
+    wire.put_i32_le(mut out, 12u64, z)
+    true
+}
+
+/// Decodes an exact 16-byte `WorldRead.block_pick_item` request into `(dim, x, y, z)`.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_pick_item_req(raw: [u8]) -> Option<(i32, i32, i32, i32)> {
+    if raw.len() != BLOCK_PICK_ITEM_REQ_WIRE_BYTES {
+        return .None
+    }
+    .Some((
+        wire.get_i32_le(raw, 0u64),
+        wire.get_i32_le(raw, 4u64),
+        wire.get_i32_le(raw, 8u64),
+        wire.get_i32_le(raw, 12u64),
+    ))
+}
+
+/// Encodes a 16-byte little-endian `WorldRead.block_pick_item` response into `out`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_pick_item_resp(mut out: [u8], val: Option<(u64, u32)>) -> bool {
+    if out.len() < BLOCK_PICK_ITEM_RESP_WIRE_BYTES {
+        return false
+    }
+    wire.put_u64_le(mut out, 0u64, 0u64)
+    wire.put_u64_le(mut out, 8u64, 0u64)
+    if val is .Some((item_hash, meta_id)) {
+        if item_hash != 0u64 && meta_id != META_ID_INVALID {
+            out[0u64] = 1u8
+            wire.put_u32_le(mut out, 4u64, meta_id)
+            wire.put_u64_le(mut out, 8u64, item_hash)
+        }
+    }
+    true
+}
+
+/// Decodes an exact 16-byte `WorldRead.block_pick_item` response into `Option<(item_hash, meta_id)>`.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_pick_item_resp(raw: [u8]) -> Option<(u64, u32)> {
+    if raw.len() != BLOCK_PICK_ITEM_RESP_WIRE_BYTES {
+        return .None
+    }
+    if raw[0u64] != 1u8 || raw[1u64] != 0u8 || raw[2u64] != 0u8 || raw[3u64] != 0u8 {
+        return .None
+    }
+    let meta_id: u32 = wire.get_u32_le(raw, 4u64)
+    let item_hash: u64 = wire.get_u64_le(raw, 8u64)
+    if item_hash == 0u64 || meta_id == META_ID_INVALID {
+        return .None
+    }
+    .Some((item_hash, meta_id))
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_clone_item_hash_for_state(st: SimState, state_id: u32) -> u64 {
+    if state_id == 0u32 { return 0u64 }
+    match st.block_ops.block_meta.lookup(state_id) {
+        .Some(m) => if m.clone_item_hash != 0u64 { m.clone_item_hash } else { m.block_item_hash },
+        .None => 0u64,
+    }
+}
+
+/// Reads the effective `WorldRead.block_pick_item` result at `(dim, x, y, z)` from a locked `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_pick_item_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> Option<(u64, u32)> {
+    if (sim_dimension_flags_locked(st, dim) & DIM_FLAG_LOADED) == 0u32 {
+        return .None
+    }
+    if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) {
+        return .None
+    }
+    let sid: u32 = get_block_locked(st, dim, x, y, z)
+    if sid == 0u32 {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < st.block_policy.block_pick_items.len() {
+        let cur: SimBlockPickItem = st.block_policy.block_pick_items[i]
+        if cur.dim == dim && cur.x == x && cur.y == y && cur.z == z {
+            return .Some((cur.item_hash, cur.meta_id))
+        }
+        i += 1u64
+    }
+    let im_i: u64 = st.fluid_block.imitates.len()
+    while im_i > 0u64 {
+        im_i -= 1u64
+        let im: SimBlockImitate = st.fluid_block.imitates[im_i]
+        if im.dim == dim && im.x == x && im.y == y && im.z == z {
+            if im.state_id != 0u32 && (im.flags & IMITATE_CLONE_ITEM) != 0u32 {
+                let ih: u64 = sim_clone_item_hash_for_state(st, im.state_id)
+                if ih != 0u64 { return .Some((ih, 0u32)) }
+            }
+            break
+        }
+    }
+    let sh_i: u64 = 0u64
+    while sh_i < st.block_policy.shapes.len() {
+        if st.block_policy.shapes[sh_i].dim == dim
+            && st.block_policy.shapes[sh_i].x == x
+            && st.block_policy.shapes[sh_i].y == y
+            && st.block_policy.shapes[sh_i].z == z
+        {
+            let ph: u64 = st.block_policy.shapes[sh_i].pick_item_hash
+            if ph != 0u64 { return .Some((ph, 0u32)) }
+            break
+        }
+        sh_i += 1u64
+    }
+    let bh: u64 = sim_clone_item_hash_for_state(st, sid)
+    if bh != 0u64 { .Some((bh, 0u32)) } else { .None }
 }
 
 /// Fixed little-endian byte size of one `MPTV` `.PortalTravel` mailbox payload (`64` bytes).

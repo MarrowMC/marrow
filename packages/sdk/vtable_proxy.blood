@@ -8103,6 +8103,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_dimension_sun_angle_locked(st, dim)
         })
     }
+    fn block_pick_item(dim: i32, x: i32, y: i32, z: i32) -> Option<(u64, u32)> {
+        std.sync.Shared.with_mutex<SimState, Option<(u64, u32)>>(s, |mut st: SimState| -> Option<(u64, u32)> {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
+                return .None
+            }
+            sim_block_pick_item_locked(st, dim, x, y, z)
+        })
+    }
     fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
         let snap: Option<(u32, Vec<BreakOverlay>)> = std.sync.Shared.with_mutex<SimState, Option<(u32, Vec<BreakOverlay>)>>(
             s,

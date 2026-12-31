@@ -22,7 +22,7 @@ Your NeoForge instincts carry straight over to Marrow. You still separate conten
 | DataComponentType | `StackHandle.aux_val` + `component.ComponentInternTable` | 64-bit inline scalar for hot fields; interned canonical `MCP1` `ComponentPatch` bytes for structured data. |
 | PayloadRegistrar | `net.PacketRouter` + `net.BitWriter` / `BitReader` | Explicit direction masks, per-player rate limits, and `DirtyFields` deltas. |
 | Gradle runClient restart | `marrow dev` (fast native reload) | Rebuilds one shadow-copied mod library on save and restores state. |
-| GameTest / JUnit | `marrow.SimHost` (`marrow test`) | Runs all 17 SDK v3 services (1058 opcodes) in memory in under 10 ms with no JVM. |
+| GameTest / JUnit | `marrow.SimHost` (`marrow test`) | Runs all 17 SDK v3 services (1059 opcodes) in memory in under 10 ms with no JVM. |
 
 ## Start a port with marrow import {#import}
 

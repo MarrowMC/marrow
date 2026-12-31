@@ -459,6 +459,7 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_PLAYER_DISPLAY_NAME), "set_player_display_name routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_RAID_WAVES), "set_raid_waves routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_SET_PICK_ITEM), "block_set_pick_item routed");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_PICK_ITEM), "block_pick_item routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ANVIL_ADJUST_WEAR), "anvil_adjust_wear routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_ANVIL_SET_CONSUME), "anvil_set_consume routed");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_CONSUME_STACK), "player_consume_stack routed");
@@ -793,6 +794,7 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_SHOULD_TICK_BLOCKS_AT"), "should_tick_blocks_at must be read-only");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_SUN_ANGLE"), "dimension_sun_angle must be read-only");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_FLAGS"), "dimension_flags must be read-only");
+        check(readOnlyOps.contains("SYNC_OP_BLOCK_PICK_ITEM"), "block_pick_item must be read-only");
         check(readOnlyOps.contains("SYNC_OP_DIMENSION_IS_DAY"), "dimension_is_day must be read-only");
         check(readOnlyOps.contains("SYNC_OP_MAP_INFO"), "map_info must be read-only");
         check(readOnlyOps.contains("SYNC_OP_POI_FIND"), "poi_find must be read-only");
