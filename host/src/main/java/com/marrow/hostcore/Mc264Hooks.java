@@ -133,6 +133,9 @@ public final class Mc264Hooks {
     public static final String IFACE_BLOCK_STATE_LIGHT_ACCESS = "com/marrow/bridge/MarrowBlockStateLightAccess";
     public static final String ITEM_DISPLAY = "com/marrow/mc264/Mc264ItemDisplay";
     public static final String CREATIVE_VARIANTS = "com/marrow/mc264/Mc264CreativeVariants";
+    public static final String WORKER_PRIORITY = "com/marrow/hostcore/WorkerPriority";
+    public static final String CREATIVE_PREWARM = "com/marrow/mc264/Mc264CreativePrewarm";
+    public static final String CREATIVE_TAB_ACCESS = "com/marrow/mc264/CreativeModeTabAccess";
     public static final String SPAWN_HOOKS = "com/marrow/mc264/Mc264SpawnHooks";
     public static final String ENTITY_TRAITS = "com/marrow/mc264/Mc264EntityTraits";
     public static final String ENTITY_TRAITS_CLIENT = "com/marrow/mc264/Mc264EntityTraitsClient";
@@ -608,6 +611,8 @@ public final class Mc264Hooks {
         "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/Item$TooltipContext;Lnet/minecraft/world/item/component/TooltipDisplay;Ljava/util/function/Consumer;Lnet/minecraft/world/item/TooltipFlag;)V";
     public static final String DESC_ITEM_TOOLTIP_HOOK =
         "(Lnet/minecraft/world/item/ItemStack;Lnet/minecraft/world/item/component/TooltipDisplay;Lnet/minecraft/world/item/TooltipFlag;Ljava/util/function/Consumer;)V";
+    /** Vanilla's {@code Worker-Main} thread class, declared in {@code Util.makeExecutor}. */
+    public static final String CLS_UTIL_WORKER = "net/minecraft/util/Util$2";
     public static final String CLS_CREATIVE_MODE_TAB = "net/minecraft/world/item/CreativeModeTab";
     public static final String CLS_CREATIVE_MODE_TABS = "net/minecraft/world/item/CreativeModeTabs";
     public static final String CLS_SCREEN = "net/minecraft/client/gui/screens/Screen";
@@ -3734,6 +3739,12 @@ public final class Mc264Hooks {
                 CREATIVE_VARIANTS, "overrideIconItem",
                 "(Lnet/minecraft/world/item/CreativeModeTab;)Lnet/minecraft/world/item/ItemStack;",
                 Arg.THIS),
+            Hook.headVeto(
+                "buildContents",
+                "(Lnet/minecraft/world/item/CreativeModeTab$ItemDisplayParameters;)V",
+                CREATIVE_PREWARM, "install",
+                "(Lnet/minecraft/world/item/CreativeModeTab;Lnet/minecraft/world/item/CreativeModeTab$ItemDisplayParameters;)Z",
+                Arg.THIS, Arg.aload(1)),
             Hook.tail(
                 "buildContents",
                 "(Lnet/minecraft/world/item/CreativeModeTab$ItemDisplayParameters;)V",
@@ -4502,6 +4513,9 @@ public final class Mc264Hooks {
     );
 
     private static final Map<String, List<Hook>> CLIENT_HOOKS = Map.ofEntries(
+        Map.entry(CLS_UTIL_WORKER, List.of(
+            Hook.head("onStart", "()V", WORKER_PRIORITY, "lowerCurrentThread", "()V")
+        )),
         Map.entry(CLS_CLIENT_MAIN, List.of(GAME_SHUTDOWN_HOOK)),
         Map.entry(CLS_OPTIONS, List.of(
             Hook.head("load", "()V",
@@ -7553,6 +7567,25 @@ public final class Mc264Hooks {
                 changed = true;
             }
             return changed ? cur : null;
+        }
+        if (CLS_CREATIVE_MODE_TAB.equals(internalName)) {
+            byte[] base = patched != null ? patched : classBytes;
+            byte[] next = ClassFileHooker.implementFieldAccessors(
+                base,
+                CREATIVE_TAB_ACCESS,
+                List.of(
+                    new ClassFileHooker.FieldAccessor(
+                        "displayItemsGenerator",
+                        "Lnet/minecraft/world/item/CreativeModeTab$DisplayItemsGenerator;",
+                        "marrow$getDisplayItemsGenerator",
+                        null),
+                    new ClassFileHooker.FieldAccessor(
+                        "displayItems", "Ljava/util/Collection;", null, "marrow$setDisplayItems"),
+                    new ClassFileHooker.FieldAccessor(
+                        "displayItemsSearchTab", "Ljava/util/Set;", null, "marrow$setDisplayItemsSearchTab")
+                ),
+                resolver);
+            return next != null ? next : patched;
         }
         if (CLS_PLAYER_ADVANCEMENTS.equals(internalName)) {
             byte[] base = patched != null ? patched : classBytes;

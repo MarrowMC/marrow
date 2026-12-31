@@ -32,12 +32,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
@@ -70,6 +72,7 @@ import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.TagKey;
 import net.minecraft.tags.TagLoader;
 import net.minecraft.util.Mth;
+import net.minecraft.util.Util;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.flag.FeatureFlags;
@@ -258,7 +261,63 @@ public final class Mc264RegistrySwapTest {
             }
         }
 
+        private static List<String> creativeTabContents() {
+            List<String> out = new ArrayList<>();
+            for (CreativeModeTab tab : CreativeModeTabs.allTabs()) {
+                for (Collection<ItemStack> items : List.of(tab.getDisplayItems(), tab.getSearchTabDisplayItems())) {
+                    out.add(tab.getDisplayName().getString());
+                    items.forEach(stack -> out.add(stack + " " + stack.getComponentsPatch()));
+                }
+            }
+            return out;
+        }
+
+        /** Contents prepared on a worker must match the ones the render thread builds, with and without mod items. */
+        private static void checkCreativePrewarm(HolderLookup.Provider lookup, boolean modItems) {
+            MarrowCreativeReset.resetTabsCache();
+            CreativeModeTabs.tryRebuildTabContents(FeatureFlags.DEFAULT_FLAGS, false, lookup);
+            List<String> builtOnOpen = creativeTabContents();
+            checkEq(modItems, builtOnOpen.stream().anyMatch(s -> s.contains("packa:")), "mod items in the creative tabs");
+            CreativeModeTab.ItemDisplayParameters params =
+                new CreativeModeTab.ItemDisplayParameters(FeatureFlags.DEFAULT_FLAGS, false, lookup);
+
+            prewarmCreativeTabs(params);
+            check(!Mc264CreativePrewarm.install(CreativeModeTabs.getDefaultTab(),
+                    new CreativeModeTab.ItemDisplayParameters(FeatureFlags.DEFAULT_FLAGS, true, lookup)),
+                "prewarmed tabs are not used for other parameters");
+            check(CreativeModeTabs.tryRebuildTabContents(FeatureFlags.DEFAULT_FLAGS, false, lookup),
+                "CreativeModeTabs rebuilds from prewarmed tabs");
+            check(!Mc264CreativePrewarm.install(CreativeModeTabs.getDefaultTab(), params), "the rebuild used the prewarmed tab");
+            checkEq(builtOnOpen, creativeTabContents(), "prewarmed tab contents");
+
+            prewarmCreativeTabs(params);
+            check(!Mc264CreativePrewarm.install(CreativeModeTabs.searchTab(), params),
+                "prewarmed search tab waits for the tabs it was built from");
+            prewarmCreativeTabs(params);
+            for (CreativeModeTab tab : CreativeModeTabs.allTabs()) {
+                if (tab.getType() == CreativeModeTab.Type.CATEGORY) {
+                    check(Mc264CreativePrewarm.install(tab, params), "prewarmed tab installs for matching parameters");
+                }
+            }
+            checkEq(!modItems, Mc264CreativePrewarm.install(CreativeModeTabs.searchTab(), params),
+                "prewarmed search tab installs only without mod items");
+            checkEq(builtOnOpen, creativeTabContents(), "prewarmed search tab contents");
+
+            prewarmCreativeTabs(params);
+            MarrowCreativeReset.resetTabsCache();
+            check(!Mc264CreativePrewarm.install(CreativeModeTabs.getDefaultTab(), params), "a tab reset drops prewarmed tabs");
+        }
+
+        private static void prewarmCreativeTabs(CreativeModeTab.ItemDisplayParameters params) {
+            MarrowCreativeReset.resetTabsCache();
+            Mc264CreativePrewarm.prepare(params.enabledFeatures(), params.hasPermissions(), params.holders());
+            check(((ForkJoinPool) Util.backgroundExecutor().service()).awaitQuiescence(60, TimeUnit.SECONDS),
+                "creative tab prewarm finished");
+        }
+
         static int runAll() throws Exception {
+            checkEq(Mc264CreativePrewarm.expectedScreenClassCount(), Mc264CreativePrewarm.loadScreenClasses(),
+                "all 26.4.1 creative screen classes preload cleanly");
             testFullClasspathVerify();
             testCanonicalContentHash();
 
@@ -547,6 +606,8 @@ public final class Mc264RegistrySwapTest {
             check(!CreativeModeTabs.tryRebuildTabContents(FeatureFlags.DEFAULT_FLAGS, false, tabLookup),
                 "CreativeModeTabs caches parameters on repeat call");
 
+            checkCreativePrewarm(tabLookup, true);
+
             // 3. Pack A -> Pack B (identical registry sizes!)
             runtime.loadContentDefs(packB);
             Mc264RegistrySwap.FullRebuildResult resB = Mc264ClientRegistrySwap.fullRebuild(adapter);
@@ -606,6 +667,7 @@ public final class Mc264RegistrySwapTest {
             assertExactVanillaSizes(vBlocks, vItems, vEntities, vSounds, vTabs, vRenderers, vStates, vDci, vByBlock,
                 "after Pack B -> vanilla");
             applyAllPendingComponents(reloadableLookup);
+            checkCreativePrewarm(tabLookup, false);
 
             // 5. vanilla -> Pack A (exact identical registry_id_digest and numeric IDs!)
             runtime.loadContentDefs(packA);
