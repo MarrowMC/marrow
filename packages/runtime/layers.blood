@@ -753,7 +753,11 @@ priv layer RuntimeHost(h: u64): RtHost needs { sys.SysC } {
         let b_sl24: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx24)
         match b_sl24[0u64].config.lookup(key) {
             .Some(v) => v,
-            .None => fallback.clone(),
+            .None => if key == CFG_VANILLA_TAGS_MTAG_HEX && b_sl24[0u64].vanilla_mtag.len() > 0u64 {
+                prim.encode_hex_bytes(b_sl24[0u64].vanilla_mtag.view_of())
+            } else {
+                fallback.clone()
+            },
         }
     }
     fn set_cfg(key: str, val: str) {

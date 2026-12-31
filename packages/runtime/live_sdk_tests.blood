@@ -313,6 +313,141 @@ test "issue_4015_vanilla_tags_mtag_region_ready_on_publish_and_reload" {
         rt_shutdown()
     }
 }
+test "issue_4149_vanilla_tags_mtag_hex_served_on_demand_from_region" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        rt_shutdown()
+        assert test_set_cfg(0u64, "game_dir", "") == 0i32
+        let bh: u64 = bridge_handle()
+        let uh: u64 = ui_handle()
+        let slot: u32 = BUILTIN_MOD_COUNT
+        RtC.mrt_slot_caps_set(slot, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE)
+        defer RtC.mrt_slot_caps_set(slot, 0u64, 0u32)
+        let vctx: marrow.VtableCallCtx = lt_mock_vctx(slot, abi_vtable.SVC_ALL_MASK)
+
+        let tag_a: u64 = content.id_hash("minecraft", "planks")
+        let entry_a: u64 = content.id_hash("minecraft", "oak_planks")
+        let entry_b: u64 = content.id_hash("minecraft", "birch_planks")
+        let mt_a: Vec<u8> = lst_build_mtag_single(1u64, tag_a, entry_a, entry_a)
+        let mt_b: Vec<u8> = lst_build_mtag_single(1u64, tag_a, entry_b, entry_b)
+        let hex_a: str = lst_to_lower_hex(mt_a.view_of())
+        let hex_b: str = lst_to_lower_hex(mt_b.view_of())
+
+        // Multi-chunk payload (1300 raw bytes -> 2600 hex chars): spans 3 x 512-byte
+        // streaming chunks and bmod_call_cfg_str's 517 -> 1024 -> 2048 -> 4096 growth.
+        let mt_big: Vec<u8> = Vec.filled<u8>(1300u64, 0u8)
+        let bi: u64 = 0u64
+        while bi < mt_big.len() {
+            mt_big[bi] = ((bi * 37u64 + 13u64) & 0xFFu64).to_u8()
+            bi += 1u64
+        }
+        wire.put_u32_le(mut mt_big.view_of_mut(), 0u64, RT_MTAG_MAGIC)
+        wire.put_u32_le(mut mt_big.view_of_mut(), 4u64, RT_MTAG_VERSION)
+        let hex_big: str = lst_to_lower_hex(mt_big.view_of())
+
+        let bad: [u8; 48] = [0u8; 48]
+        let addr_a: u64 = test_alloc_copy(mt_a.view_of())
+        let addr_b: u64 = test_alloc_copy(mt_b.view_of())
+        let addr_big: u64 = test_alloc_copy(mt_big.view_of())
+        let addr_bad: u64 = test_alloc_copy(bad)
+        defer RtC.mrt_free(addr_a)
+        defer RtC.mrt_free(addr_b)
+        defer RtC.mrt_free(addr_big)
+        defer RtC.mrt_free(addr_bad)
+
+        // 1. Before publish: returns caller fallback.
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Core = marrow.BmodCoreLayer(vctx) } {
+                assert marrow.Core.cfg_get_str(CFG_VANILLA_TAGS_MTAG_HEX, "fb") == "fb"
+            }
+        }
+        assert provide { RuntimeHost(bh) } { RtHost.cfg(CFG_VANILLA_TAGS_MTAG_HEX, "fb") } == "fb"
+
+        // 2. Publish mt_a via binary region: served on demand without storing hex in b.config.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_a}:${mt_a.len()}") == 0i32
+        let req: Vec<u8> = marrow.encode_str_pair_req(CFG_VANILLA_TAGS_MTAG_HEX, "")
+        let req_ptr: u64 = test_alloc_copy(req.view_of())
+        defer RtC.mrt_free(req_ptr)
+        let need_a: u64 = 5u64 + hex_a.len()
+        let out_ptr: u64 = RtC.mrt_alloc_zero(need_a)
+        defer RtC.mrt_free(out_ptr)
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_CORE, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, slot, marrow.OP_CORE_CFG_GET_STR,
+            req_ptr, req.len().to_u32(), 0u64, need_a.to_u32(), uh, bh,
+        ) == abi_vtable.SVC_ERR_BAD_ARG
+        assert svc_dispatch_with_handles(
+            abi_vtable.SVC_CORE, abi_vtable.SVC_ALL_MASK, BMOD_SLOT_FLAG_ACTIVE,
+            0u64, slot, marrow.OP_CORE_CFG_GET_STR,
+            req_ptr, req.len().to_u32(), out_ptr, (need_a - 1u64).to_u32(), uh, bh,
+        ) == abi_vtable.SVC_ERR_TOO_SMALL
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Core = marrow.BmodCoreLayer(vctx) } {
+                assert marrow.Core.cfg_get_str(CFG_VANILLA_TAGS_MTAG_HEX, "") == hex_a
+            }
+        }
+        assert provide { RuntimeHost(bh) } { RtHost.cfg(CFG_VANILLA_TAGS_MTAG_HEX, "") } == hex_a
+        {
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b.config.get_view(CFG_VANILLA_TAGS_MTAG_HEX).is_none()
+            rt_slot_put<HostBridge>(bh, move b)
+        }
+
+        // 3. Multi-chunk payload across 512-byte streaming boundary and SDK buffer growth.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_big}:${mt_big.len()}") == 0i32
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Core = marrow.BmodCoreLayer(vctx) } {
+                assert marrow.Core.cfg_get_str(CFG_VANILLA_TAGS_MTAG_HEX, "") == hex_big
+            }
+        }
+
+        // 4. Rejected bad region preserves prior payload; reload with mt_b replaces it.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_bad}:48") == -2i32
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Core = marrow.BmodCoreLayer(vctx) } {
+                assert marrow.Core.cfg_get_str(CFG_VANILLA_TAGS_MTAG_HEX, "") == hex_big
+            }
+        }
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_b}:${mt_b.len()}") == 0i32
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Core = marrow.BmodCoreLayer(vctx) } {
+                assert marrow.Core.cfg_get_str(CFG_VANILLA_TAGS_MTAG_HEX, "") == hex_b
+            }
+        }
+
+        // 5. Clear (server stop / remote disconnect) stops serving prior tags.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "") == 0i32
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Core = marrow.BmodCoreLayer(vctx) } {
+                assert marrow.Core.cfg_get_str(CFG_VANILLA_TAGS_MTAG_HEX, "fb") == "fb"
+            }
+        }
+
+        // 6. Binary region publish/clear drops any stale legacy hex entry in b.config,
+        //    and an explicit legacy empty write shadows an unsynced vanilla_mtag.
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_HEX, hex_a) == 0i32
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "${addr_b}:${mt_b.len()}") == 0i32
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Core = marrow.BmodCoreLayer(vctx) } {
+                assert marrow.Core.cfg_get_str(CFG_VANILLA_TAGS_MTAG_HEX, "") == hex_b
+            }
+        }
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_HEX, "") == 0i32
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Core = marrow.BmodCoreLayer(vctx) } {
+                assert marrow.Core.cfg_get_str(CFG_VANILLA_TAGS_MTAG_HEX, "fb") == ""
+            }
+        }
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_HEX, hex_a) == 0i32
+        assert test_set_cfg(0u64, CFG_VANILLA_TAGS_MTAG_REGION, "") == 0i32
+        provide { marrow.VtableInvoker = LtMrtInvoker } {
+            provide { marrow.Core = marrow.BmodCoreLayer(vctx) } {
+                assert marrow.Core.cfg_get_str(CFG_VANILLA_TAGS_MTAG_HEX, "fb") == "fb"
+            }
+        }
+
+        rt_shutdown()
+    }
+}
 
 test "issue_155_redstone_live_mirror_and_action_rings" {
     provide { sys.SysC, RtC } {

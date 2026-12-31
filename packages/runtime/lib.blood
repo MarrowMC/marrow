@@ -16826,6 +16826,7 @@ priv fn rt_apply_vanilla_tags_mtag_region(
             let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             defer rt_box_put<HostBridge>(bh, move b_bx)
             let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            let _rm: Option<str> = b_sl[0u64].config.remove(CFG_VANILLA_TAGS_MTAG_HEX)
             b_sl[0u64].vanilla_mtag.clear()
             b_sl[0u64].vanilla_mtag_len = 0u64
             b_sl[0u64].vanilla_mtag_hash = 0u64
@@ -16857,6 +16858,7 @@ priv fn rt_apply_vanilla_tags_mtag_region(
     let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
     defer rt_box_put<HostBridge>(bh, move b_bx)
     let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let _rm: Option<str> = b_sl[0u64].config.remove(CFG_VANILLA_TAGS_MTAG_HEX)
     b_sl[0u64].vanilla_mtag = move raw_buf
     b_sl[0u64].vanilla_mtag_len = 0u64
     b_sl[0u64].vanilla_mtag_hash = 0u64
