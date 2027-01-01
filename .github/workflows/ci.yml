@@ -890,13 +890,10 @@ jobs:
             exit 1
           }
 
-          $summaryRe = [regex]::new('picked=(\d+)\s+executed=(\d+)\s+passed=(\d+)\s+failed=(\d+)\s+skipped=(\d+)\s+refused=(\d+)')
           $testDeclRe = [regex]::new('(?m)^\s*test\s+"')
-
-          $totalPassed = 0
-          $totalPicked = 0
-          $totalRefused = 0
           $failures = [System.Collections.Generic.List[string]]::new()
+          $expectTests = @{}
+          $byPkg = @{}
 
           foreach ($pkg in $members) {
             if (-not (Test-Path -LiteralPath $pkg -PathType Container)) {
@@ -910,57 +907,187 @@ jobs:
                 break
               }
             }
-            if (-not $hasTests) {
-              Write-Host "[skip] $pkg (0 test blocks)"
+            $expectTests[$pkg] = $hasTests
+            $byPkg[$pkg] = [pscustomobject]@{
+              picked  = 0
+              passed  = 0
+              failed  = 0
+              skipped = 0
+              refused = 0
+              cached  = 0
+              details = [System.Collections.Generic.List[string]]::new()
+            }
+          }
+
+          $jsonFile = Join-Path $env:RUNNER_TEMP 'blood-workspace-test.json'
+          $errFile = Join-Path $env:RUNNER_TEMP 'blood-workspace-test.err'
+          if (Test-Path -LiteralPath $jsonFile) { Remove-Item -LiteralPath $jsonFile -Force }
+          if (Test-Path -LiteralPath $errFile) { Remove-Item -LiteralPath $errFile -Force }
+
+          $sw = [System.Diagnostics.Stopwatch]::StartNew()
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          & $env:MARROW_BLOOD --no-color --db $env:BLOOD_DB --json test --timeout 120 > $jsonFile 2> $errFile
+          $ec = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          $sw.Stop()
+          $elapsedSec = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+
+          $rawJson = if (Test-Path -LiteralPath $jsonFile) { Get-Content -Raw -Encoding utf8 $jsonFile } else { '' }
+          $rawErr = if (Test-Path -LiteralPath $errFile) { Get-Content -Raw -Encoding utf8 $errFile } else { '' }
+          $report = $null
+          $parseErr = ''
+          if (-not [string]::IsNullOrWhiteSpace($rawJson)) {
+            try {
+              $report = $rawJson | ConvertFrom-Json -Depth 64
+            } catch {
+              $parseErr = $_.Exception.Message
+            }
+          } else {
+            $parseErr = 'empty stdout'
+          }
+
+          $hasSchema = ($null -ne $report) -and
+            ($null -ne $report.PSObject.Properties['choices']) -and
+            ($null -ne $report.PSObject.Properties['picked'])
+          if (-not $hasSchema) {
+            Write-Host "::group::FAIL workspace (exit $ec, invalid JSON report)"
+            if ($parseErr) { Write-Host "parse error: $parseErr" }
+            if ($rawErr) { Write-Host "--- stderr ---"; Write-Host $rawErr }
+            if ($rawJson) { Write-Host "--- stdout ---"; Write-Host $rawJson }
+            Write-Host "::endgroup::"
+            Write-Host "::error::blood --json test exited $ec without a valid JSON report."
+            exit 1
+          }
+
+          $sortedMembers = @($members | Sort-Object { $_.Length } -Descending)
+          $refusedChoiceNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+
+          foreach ($choice in @($report.choices)) {
+            if ($null -eq $choice) { continue }
+            $cName = [string]$choice.name
+            $cPath = ([string]$choice.path).Replace('\', '/')
+            $owner = $null
+            foreach ($m in $sortedMembers) {
+              if ($cPath -eq $m -or $cPath.StartsWith("$m/")) {
+                $owner = $m
+                break
+              }
+            }
+            $bucket = if ($owner -and $byPkg.ContainsKey($owner)) { $byPkg[$owner] } else { $null }
+            $refusalText = if ($null -ne $choice.refusal) { [string]$choice.refusal } else { '' }
+            $isCached = [bool]$choice.cached
+            $obs = $choice.observation
+            $stop = if ($null -ne $obs -and $null -ne $obs.stop) { [string]$obs.stop } else { '' }
+            $obsDetail = if ($null -ne $obs -and $null -ne $obs.detail) { [string]$obs.detail } else { '' }
+
+            if ($refusalText -ne '') {
+              if ($cName -ne '') { [void]$refusedChoiceNames.Add($cName) }
+              if ($null -ne $bucket) {
+                $bucket.picked += 1
+                $bucket.refused += 1
+                $bucket.details.Add("REFUSED ${cName}: ${refusalText}")
+              } else {
+                $failures.Add("unattributed refusal (${cName}, path=${cPath}): ${refusalText}")
+              }
+            } elseif ($stop -eq 'Complete') {
+              if ($null -ne $bucket) {
+                $bucket.picked += 1
+                $bucket.passed += 1
+                if ($isCached) { $bucket.cached += 1 }
+              }
+            } elseif ($stop -eq 'Skipped') {
+              if ($null -ne $bucket) {
+                $bucket.picked += 1
+                $bucket.skipped += 1
+              }
+            } else {
+              $why = if ($obsDetail -ne '') { "${stop}: ${obsDetail}" } elseif ($stop -ne '') { $stop } else { 'missing observation' }
+              if ($null -ne $bucket) {
+                $bucket.picked += 1
+                $bucket.failed += 1
+                $bucket.details.Add("FAIL ${cName}: ${why}")
+              } else {
+                $failures.Add("unattributed failure (${cName}, path=${cPath}): ${why}")
+              }
+            }
+          }
+
+          foreach ($ref in @($report.refusals)) {
+            if ($null -eq $ref) { continue }
+            $rName = [string]$ref.name
+            if ($rName -ne '' -and $refusedChoiceNames.Contains($rName)) { continue }
+            $rWhy = [string]$ref.why
+            $rNorm = $rName.Replace('\', '/')
+            $owner = $null
+            foreach ($m in $sortedMembers) {
+              if ($rNorm -eq $m -or $rNorm.StartsWith("$m/")) {
+                $owner = $m
+                break
+              }
+            }
+            if ($owner -and $byPkg.ContainsKey($owner)) {
+              $byPkg[$owner].refused += 1
+              $byPkg[$owner].details.Add("REFUSED ${rName}: ${rWhy}")
+            } else {
+              $failures.Add("workspace refusal (${rName}): ${rWhy}")
+            }
+          }
+
+          foreach ($pkg in $members) {
+            if (-not $expectTests.ContainsKey($pkg)) { continue }
+            $b = $byPkg[$pkg]
+            if (-not $expectTests[$pkg]) {
+              if ($b.failed -gt 0 -or $b.refused -gt 0) {
+                Write-Host "::group::FAIL $pkg ($($b.passed)/$($b.picked) passed, $($b.failed) failed, $($b.refused) refused)"
+                foreach ($d in $b.details) { Write-Host $d }
+                Write-Host "::endgroup::"
+                $failures.Add("${pkg}: failed=$($b.failed) refused=$($b.refused)")
+              } else {
+                Write-Host "[skip] $pkg (0 test blocks)"
+              }
               continue
             }
-
-            $ErrorActionPreference = 'Continue'
-            $PSNativeCommandUseErrorActionPreference = $false
-            $raw = & $env:MARROW_BLOOD --no-color --db $env:BLOOD_DB test $pkg --timeout 120 2>&1
-            $ec = $LASTEXITCODE
-            $ErrorActionPreference = 'Stop'
-
-            $lines = @($raw | ForEach-Object { $_.ToString() })
-            $combined = $lines -join "`n"
-            $sm = $summaryRe.Match($combined)
-            if (-not $sm.Success) {
-              Write-Host "::group::FAIL $pkg (exit $ec, no summary)"
-              $lines | ForEach-Object { Write-Host $_ }
-              Write-Host "::endgroup::"
-              $failures.Add("${pkg}: exit=$ec without blood test summary")
-              continue
-            }
-
-            $picked = [int]$sm.Groups[1].Value
-            $passed = [int]$sm.Groups[3].Value
-            $failed = [int]$sm.Groups[4].Value
-            $refused = [int]$sm.Groups[6].Value
-            $totalPicked += $picked
-            $totalPassed += $passed
-            $totalRefused += $refused
-
-            if ($picked -eq 0) {
+            if ($b.picked -eq 0 -and $b.refused -eq 0) {
               $failures.Add("${pkg}: picked=0 despite declared test blocks")
               continue
             }
-            if ($failed -gt 0 -or $refused -gt 0 -or $ec -ne 0) {
-              Write-Host "::group::FAIL $pkg ($passed/$picked passed, $failed failed, $refused refused, exit $ec)"
-              $lines | ForEach-Object { Write-Host $_ }
+            if ($b.failed -gt 0 -or $b.refused -gt 0) {
+              Write-Host "::group::FAIL $pkg ($($b.passed)/$($b.picked) passed, $($b.failed) failed, $($b.refused) refused)"
+              foreach ($d in $b.details) { Write-Host $d }
               Write-Host "::endgroup::"
-              $failures.Add("${pkg}: failed=$failed refused=$refused exit=$ec")
+              $failures.Add("${pkg}: failed=$($b.failed) refused=$($b.refused)")
               continue
             }
-
-            Write-Host "[pass] $pkg ($passed/$picked)"
+            $cacheNote = if ($b.cached -gt 0) { ", $($b.cached) cached" } else { '' }
+            Write-Host "[pass] $pkg ($($b.passed)/$($b.picked)$cacheNote)"
           }
 
-          Write-Host "Workspace tests summary: members=$($members.Count) passed=$totalPassed picked=$totalPicked refused=$totalRefused failures=$($failures.Count)"
+          $totalPicked = [int]$report.picked
+          $totalPassed = [int]$report.passed
+          $totalFailed = [int]$report.failed
+          $totalRefused = [int]$report.refused
+          $totalCached = [int]$report.cached
+          $totalOmitted = [int]$report.omitted
+
+          if ($totalOmitted -gt 0) {
+            $failures.Add("workspace: omitted=$totalOmitted test(s)")
+          }
+          if ($ec -ne 0 -and $failures.Count -eq 0) {
+            $failures.Add("workspace: blood test exited $ec (failed=$totalFailed refused=$totalRefused omitted=$totalOmitted)")
+          }
+          if (-not [string]::IsNullOrWhiteSpace($rawErr)) {
+            Write-Host "::group::blood test stderr (exit $ec)"
+            Write-Host $rawErr
+            Write-Host "::endgroup::"
+          }
+
+          Write-Host "Workspace tests summary: members=$($members.Count) passed=$totalPassed picked=$totalPicked cached=$totalCached failed=$totalFailed refused=$totalRefused omitted=$totalOmitted failures=$($failures.Count) elapsed=${elapsedSec}s"
           if ($env:GITHUB_STEP_SUMMARY) {
-            "### Blood workspace tests ($($env:RUNNER_OS))`n- Members: $($members.Count)`n- Passed: $totalPassed / $totalPicked`n- Refused: $totalRefused`n- Failing packages: $($failures.Count)`n" |
+            "### Blood workspace tests ($($env:RUNNER_OS))`n- Members: $($members.Count)`n- Passed: $totalPassed / $totalPicked`n- Cached: $totalCached`n- Failed: $totalFailed`n- Refused: $totalRefused`n- Omitted: $totalOmitted`n- Failing packages: $($failures.Count)`n- Elapsed: ${elapsedSec}s`n" |
               Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
-          if ($failures.Count -gt 0 -or $totalRefused -gt 0) {
+          if ($failures.Count -gt 0 -or $totalFailed -gt 0 -or $totalRefused -gt 0 -or $totalOmitted -gt 0 -or $ec -ne 0) {
             foreach ($f in $failures) {
               Write-Host "::error::$f"
             }

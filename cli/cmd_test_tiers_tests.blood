@@ -98,12 +98,12 @@ test "cli_test_tiers_filter_parsers_and_report_json" {
     }
     assert parse_blood_test_counts("no summary here") is .None
 
-    // Unrelated load refusal detection.
-    let other_ref: str = "refused request: [load]\n  at mods/broken/lib.blood:12:4: syntax error\n"
-    assert detect_unrelated_load_refusal(other_ref, "packages/core/pack") == .Some("mods/broken")
-    let own_ref: str = "refused request: [load]\n  at packages/core/pack/lib.blood:4:1: bad token\n"
-    assert detect_unrelated_load_refusal(own_ref, "packages/core/pack") is .None
-    assert detect_unrelated_load_refusal("normal failure", "cli") is .None
+    // Batched JSON parser rejects non-JSON and schema-mismatched output.
+    assert parse_blood_test_json_by_pkg("", ["cli"]) is .None
+    assert parse_blood_test_json_by_pkg("not json at all", ["cli"]) is .None
+    assert parse_blood_test_json_by_pkg("{}", ["cli"]) is .None
+    assert parse_blood_test_json_by_pkg("{\"picked\":0,\"choices\":\"bad\"}", ["cli"]) is .None
+    assert parse_blood_test_json_by_pkg("{\"choices\":[]}", ["cli"]) is .None
 
     // Deterministic JSON report matches run.ts schema.
     let rows: Vec<McDriverRow> = [
@@ -143,6 +143,153 @@ test "cli_test_tiers_filter_parsers_and_report_json" {
     assert j1.contains("\"marrow_dll\":null")
     assert j1.contains("marrow-agent-core.jar")
     assert j1.contains("marrow-bridge-core.jar")
+}
+
+test "cli_test_tiers_parse_blood_test_json_by_pkg" {
+    let rels: [str] = ["packages/core/prim", "packages/core/prim/sub", "cli"]
+    let sample: str = "{\"picked\":6,\"passed\":2,\"failed\":2,\"skipped\":1,\"refused\":2,\"cached\":1,\"omitted\":0,\"choices\":[".clone()
+    sample.push("{\"name\":\"prim.ok_cached\",\"path\":\"packages\\\\core\\\\prim\\\\tests.blood\",\"cached\":true,\"refusal\":null,\"observation\":{\"stop\":\"Complete\",\"detail\":\"\"}},")
+    sample.push("{\"name\":\"prim.sub.ok\",\"path\":\"packages/core/prim/sub/t.blood\",\"cached\":false,\"refusal\":null,\"observation\":{\"stop\":\"Complete\"}},")
+    sample.push("{\"name\":\"prim.skip\",\"path\":\"packages/core/prim/tests.blood\",\"cached\":false,\"refusal\":null,\"observation\":{\"stop\":\"Skipped\"}},")
+    sample.push("{\"name\":\"cli.boom\",\"path\":\"cli/t.blood\",\"cached\":false,\"refusal\":null,\"observation\":{\"stop\":\"Failed\",\"detail\":\"assert 1 == 2\"}},")
+    sample.push("{\"name\":\"cli.bad_type\",\"path\":\"cli/t.blood\",\"cached\":false,\"refusal\":\"[check] expected u64\",\"observation\":null},")
+    sample.push("{\"name\":\"other.orphan_fail\",\"path\":\"outside/lib.blood\",\"cached\":false,\"refusal\":null,\"observation\":{\"stop\":\"Failed\",\"detail\":\"orphan boom\"}}")
+    sample.push("],\"refusals\":[")
+    sample.push("{\"name\":\"cli.bad_type\",\"why\":\"[check] expected u64\"},")
+    sample.push("{\"name\":\"workspace.load\",\"why\":\"[load] broken sibling\"}")
+    sample.push("]}")
+
+    match parse_blood_test_json_by_pkg(sample, rels) {
+        .Some(b) => {
+            assert b.total_picked == 6u64
+            assert b.total_passed == 2u64
+            assert b.total_failed == 2u64
+            assert b.total_skipped == 1u64
+            assert b.total_refused == 2u64
+            assert b.total_cached == 1u64
+            assert b.total_omitted == 0u64
+
+            // packages/core/prim (backslash path + cached + skipped).
+            assert b.pkgs[0u64].picked == 2u64
+            assert b.pkgs[0u64].passed == 1u64
+            assert b.pkgs[0u64].cached == 1u64
+            assert b.pkgs[0u64].skipped == 1u64
+            assert b.pkgs[0u64].failed == 0u64
+            assert b.pkgs[0u64].refused == 0u64
+
+            // packages/core/prim/sub (longest-prefix match).
+            assert b.pkgs[1u64].picked == 1u64
+            assert b.pkgs[1u64].passed == 1u64
+            assert b.pkgs[1u64].cached == 0u64
+
+            // cli (1 failed, 1 refused, deduplicated against refusals[]).
+            assert b.pkgs[2u64].picked == 2u64
+            assert b.pkgs[2u64].failed == 1u64
+            assert b.pkgs[2u64].refused == 1u64
+            assert b.pkgs[2u64].first_detail.contains("cli.boom")
+
+            // Unattributed: cli.bad_type must NOT be duplicated; only workspace.load remains.
+            assert b.unattributed_refusals.len() == 1u64
+            assert b.unattributed_refusals[0u64].contains("workspace.load")
+            assert b.unattributed_failures.len() == 1u64
+            assert b.unattributed_failures[0u64].contains("other.orphan_fail")
+
+            // Row emission adds unit:workspace fail when unattributed failures/refusals exist.
+            let rows: Vec<McDriverRow> = Vec.new<McDriverRow>()
+            tt_append_batch_rows(b, 1u8, "", 50u64, mut rows)
+            assert rows.len() == 4u64
+            assert rows[0u64].status == "pass"
+            assert rows[0u64].detail.contains("1 cached")
+            assert rows[1u64].status == "pass"
+            assert rows[2u64].status == "fail"
+            assert rows[3u64].scenario == "unit:workspace"
+            assert rows[3u64].status == "fail"
+        },
+        .None => assert false,
+    }
+
+    // Refused test present in both choices[] and refusals[] with no other refusal
+    // produces zero unattributed refusals and no spurious unit:workspace row.
+    let dedup_only: str = "{\"picked\":1,\"passed\":0,\"failed\":0,\"skipped\":0,\"refused\":1,\"cached\":0,\"omitted\":0,".clone()
+    dedup_only.push("\"choices\":[{\"name\":\"cli.ref\",\"path\":\"cli/a.blood\",\"cached\":false,\"refusal\":\"[check] nope\",\"observation\":null}],")
+    dedup_only.push("\"refusals\":[{\"name\":\"cli.ref\",\"why\":\"[check] nope\"}]}")
+    match parse_blood_test_json_by_pkg(dedup_only, ["cli"]) {
+        .Some(b) => {
+            assert b.pkgs[0u64].refused == 1u64
+            assert b.unattributed_refusals.len() == 0u64
+            let rows: Vec<McDriverRow> = Vec.new<McDriverRow>()
+            tt_append_batch_rows(b, 1u8, "", 10u64, mut rows)
+            assert rows.len() == 1u64
+            assert rows[0u64].scenario == "unit:cli"
+            assert rows[0u64].status == "refused"
+        },
+        .None => assert false,
+    }
+
+    // False-green guard: total_failed > attr_failed (even with empty choices) and
+    // total_omitted > 0 and non-zero exit with 0 attributed failures all emit unit:workspace fail.
+    let mismatch_fail: str = "{\"picked\":1,\"passed\":0,\"failed\":1,\"skipped\":0,\"refused\":0,\"cached\":0,\"omitted\":0,\"choices\":[],\"refusals\":[]}"
+    match parse_blood_test_json_by_pkg(mismatch_fail, ["cli"]) {
+        .Some(b) => {
+            let rows: Vec<McDriverRow> = Vec.new<McDriverRow>()
+            tt_append_batch_rows(b, 1u8, "error: unattributed", 5u64, mut rows)
+            assert rows.len() == 2u64
+            assert rows[1u64].scenario == "unit:workspace"
+            assert rows[1u64].status == "fail"
+        },
+        .None => assert false,
+    }
+
+    let omitted_json: str = "{\"picked\":0,\"passed\":0,\"failed\":0,\"skipped\":0,\"refused\":0,\"cached\":0,\"omitted\":2,\"choices\":[],\"refusals\":[]}"
+    match parse_blood_test_json_by_pkg(omitted_json, ["cli"]) {
+        .Some(b) => {
+            let rows: Vec<McDriverRow> = Vec.new<McDriverRow>()
+            tt_append_batch_rows(b, 0u8, "", 5u64, mut rows)
+            assert rows.len() == 2u64
+            assert rows[1u64].scenario == "unit:workspace"
+            assert rows[1u64].status == "fail"
+        },
+        .None => assert false,
+    }
+
+    let nz_clean: str = "{\"picked\":0,\"passed\":0,\"failed\":0,\"skipped\":0,\"refused\":0,\"cached\":0,\"omitted\":0,\"choices\":[],\"refusals\":[]}"
+    match parse_blood_test_json_by_pkg(nz_clean, ["cli"]) {
+        .Some(b) => {
+            let rows: Vec<McDriverRow> = Vec.new<McDriverRow>()
+            tt_append_batch_rows(b, 2u8, "error: crashed", 5u64, mut rows)
+            assert rows.len() == 2u64
+            assert rows[1u64].scenario == "unit:workspace"
+            assert rows[1u64].status == "fail"
+        },
+        .None => assert false,
+    }
+
+    // Truncated / malformed JSON must fail closed (return .None).
+    let trunc_choices: str = "{\"picked\":1,\"choices\":[{\"name\":\"a\",\"path\":\"cli/a.blood\",\"observation\":{\"stop\":\"Complete\"}},{\"name\":\"b\""
+    assert parse_blood_test_json_by_pkg(trunc_choices, ["cli"]) is .None
+    let trunc_refs: str = "{\"picked\":0,\"choices\":[],\"refusals\":[{\"name\":\"x\",\"why\":\"y\"},{\"name\":"
+    assert parse_blood_test_json_by_pkg(trunc_refs, ["cli"]) is .None
+    let trunc_tail: str = "{\"picked\":0,\"choices\":[],\"refusals\":[]"
+    assert parse_blood_test_json_by_pkg(trunc_tail, ["cli"]) is .None
+    let bad_elem: str = "{\"picked\":1,\"choices\":[123]}"
+    assert parse_blood_test_json_by_pkg(bad_elem, ["cli"]) is .None
+
+    // Multi-byte UTF-8 truncation at byte 180 must not trap on continuation bytes.
+    // "→" is 3 bytes in UTF-8 (0xE2 0x86 0x92).
+    let pad178: str = ""
+    let k: u64 = 0u64
+    while k < 178u64 {
+        pad178 = "${pad178}a"
+        k += 1u64
+    }
+    let c178: str = tt_clamp_detail("${pad178}→tail")
+    assert c178.len() == 178u64
+    let c179: str = tt_clamp_detail("${pad178}a→tail")
+    assert c179.len() == 179u64
+    let c180: str = tt_clamp_detail("${pad178}aa→tail")
+    assert c180.len() == 180u64
+    let c_exact: str = tt_clamp_detail("${pad178[0u64..177u64]}→tail")
+    assert c_exact.len() == 180u64
 }
 
 test "cli_test_tiers_help_dry_run_and_strict_wiring" {
