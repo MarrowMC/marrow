@@ -2,6 +2,59 @@
 
 What changed in Marrow, newest first.
 
+## 2027-01-01 v0.3.32
+
+### Highlights
+
+- **Custom-Recipe Shift-Click Stall Fixed**: Shift-click crafting and repeated `RecipeManager.getRecipeFor` scans in large modpacks no longer trigger `CraftEval` broadcast storms. Marrow now caches hits and misses in a bounded per-tick `1,024`-entry LRU cache, routes `CraftEval` to the owning namespace, and short-circuits on the first match. ([#4180](https://github.com/MarrowMC/marrow/pull/4180))
+- **Five Bloodstream Visual Fixes**: Bloodstream now renders the block-breaking crack overlay (native v2 and external `BSZP` `.zip` packs), lights the first-person hand and third-person player from a player-anchored handheld light, breaks up water wave striping and filters grazing swells, classifies suffixed/prefixed modded leaf sprites as `MAT_LEAVES` with softer canopy shading, and uses symmetric central differences for rotation-invariant Auto-PBR normals. ([#4181](https://github.com/MarrowMC/marrow/pull/4181), [#4176](https://github.com/MarrowMC/marrow/pull/4176), [#4183](https://github.com/MarrowMC/marrow/pull/4183), [#4185](https://github.com/MarrowMC/marrow/pull/4185), [#4188](https://github.com/MarrowMC/marrow/pull/4188))
+- **Custom 3D Wearable Meshes and Outer-Layer Hiding**: `Gpu.entity_attachments_set` now supports `ATTACH_KIND_MESH` and `ATTACH_FLAG_HIDE_OUTER_LAYER` so client mods can attach owned, textured `Vertex32` meshes to animated player bones (third-person, first-person arm, and `Ui.entity` previews) and hide the matching flat outer skin layer without z-fighting. ([#4189](https://github.com/MarrowMC/marrow/pull/4189))
+- **No Ghost Block Placement on Interactive Blocks (`BLK_CONSUME_USE_CLIENT`)**: Interactive modded blocks can opt into `content.BLK_CONSUME_USE_CLIENT` to return `InteractionResult.SUCCESS` on the client and skip ghost `BlockItem` placement prediction while still sending the use packet and preserving sneak-placing. ([#4169](https://github.com/MarrowMC/marrow/pull/4169))
+- **Batched `blood --json test` and Zero Schema Bump**: `marrow test-tiers --tier 1` and CI now batch workspace tests into a single `blood --json test` call reusing the locked Blood store for verdict caching, alongside Blood `0.0.30` `Ffi.links` / `@sealed` / `std.test` adoption and a test-teardown fix. `SDK_SCHEMA_HASH` stays unchanged at `0xC0A1FC72FDBAD0CE` (`1,067` ops), so existing `v0.3.31` `.clot` builds remain directly compatible with no rebuild needed. ([#4172](https://github.com/MarrowMC/marrow/pull/4172), [#4170](https://github.com/MarrowMC/marrow/pull/4170), [#4173](https://github.com/MarrowMC/marrow/pull/4173), [#4174](https://github.com/MarrowMC/marrow/pull/4174))
+
+### Core & Runtime
+
+#### Improvements
+
+- **Faster `CraftEval` dispatch**: Replace the single-slot custom-recipe cache with a bounded per-tick `1,024`-entry LRU `MarrowCustomRecipe.EvalCache` (exact slot counts on hits for stateful handlers; miss reuse while slot counts stay `<=` the missed count across `64 -> 1` decrements; invalidated on tick, server, pack/data/component epoch, `/reload`, registry append, and stop), guard with exact `hasActiveExtHook(EXT_HOOK_ID_CRAFT_EVAL)` and `hasPendingServerCommands()`, route `CraftEval` to slot(s) owning the recipe namespace (falling back to broadcast for `minecraft`, `marrow`, `c`, unknown/datapack namespaces, and non-recipe `CRAFT_KIND_*`), and short-circuit on `craft_matched`. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4177](https://github.com/MarrowMC/marrow/issues/4177). ([#4180](https://github.com/MarrowMC/marrow/pull/4180))
+- **Blood `0.0.30` idioms & layout checks**: Migrate FFI manifests and generated fused-pack manifests to ordered `Ffi.links`, mark `marrow.JobStateLease<T>` as `@sealed`, and add `std.mem.offset_of` layout assertions for `BmodHeader`, `MarrowServiceVtable`, `HostFrame`, `EventRecord`, and `CmdHeader` ([#4170](https://github.com/MarrowMC/marrow/pull/4170)). Adopt `std.test` helpers (`assert_close`, `assert_contains`, `assert_ne`, and bounded `wait_until`) across 10 test files in `core`, `game`, and `runtime` ([#4174](https://github.com/MarrowMC/marrow/pull/4174)). Thanks [@jimman2003](https://github.com/jimman2003).
+
+#### Bug fixes
+
+- Register deferred `rt_shutdown()` after `defer RtC.mrt_free(...)` and temp-tree cleanup in four `packages/runtime` tests (LIFO order) so test teardown shuts down before freeing `HostFrame`, fixing a macOS test-exit heap use-after-free (production `HostCoreRuntime.shutdown()` was already ordered properly). ([#4173](https://github.com/MarrowMC/marrow/pull/4173))
+
+### SDK
+
+#### Improvements
+
+- **Mesh entity attachments**: Extend `Gpu.entity_attachments_set` (unchanged 56-byte LE record) with `ATTACH_KIND_MESH = 4` (`entity_attachment_mesh`, up to `16,384` vertices / `65,536` indices, lazy host sync via bounded `WearableMeshCache` of `512` entries / `16 MiB` and internal `SYNC_OP_WEARABLE_MESH_SYNC = 322`, atomic stale/foreign-handle rejection, `SimHost` parity) and `ATTACH_FLAG_HIDE_OUTER_LAYER = 1 << 6` (hiding the matching `PlayerModel` outer layer in 3P after `setupAnim` and gating `showSleeve` in 1P when a drawable replacement applies), supporting 3P, 1P arm, `Ui.entity` previews, and Bloodstream (native v2 and `BSZP`). Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4186](https://github.com/MarrowMC/marrow/issues/4186). ([#4189](https://github.com/MarrowMC/marrow/pull/4189))
+- **Client block-use consumption**: Add opt-in `content.BLK_CONSUME_USE_CLIENT` (`1 << 25` in `BlockDef.flags`, synced automatically over `MPS1`) so interactive modded blocks return `InteractionResult.SUCCESS` on the client and skip ghost `BlockItem` placement prediction while still sending `ServerboundUseItemOnPacket` and preserving sneak-placing. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#4168](https://github.com/MarrowMC/marrow/issues/4168). ([#4169](https://github.com/MarrowMC/marrow/pull/4169))
+- **Schema compatibility**: `SDK_SCHEMA_HASH` (`0xC0A1FC72FDBAD0CE`, `1,067` opcodes, `393` prior / `394` total compatible ABI v4 hashes), `ABI_SCHEMA_HASH` (`0x115DB6A9205AF6A3`), `HOOK_ACTIVE_COUNT` (`57`), `EXT_HOOK_COUNT` (`48`), and `MEXT` tags (`39`) are all unchanged from `v0.3.31`. Existing `v0.3.31` `.clot` files load directly with zero schema bump.
+
+### Renderer
+
+#### Bug fixes
+
+- **Auto-PBR normals**: Replace one-sided forward differences with symmetric, atlas-clamped central differences in `bs_terrain.glsl` (with transparent-neighbor and back-face bitangent guards on cutout terrain), removing block-to-block contrast washout on randomly rotated faces such as grass, sand, stone, dirt, and netherrack. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4187](https://github.com/MarrowMC/marrow/issues/4187). ([#4188](https://github.com/MarrowMC/marrow/pull/4188))
+- **Modded leaf classification & canopy shading**: Classify suffixed and prefixed leaf sprites (`*_leaves_*`, `leaves_*`, excluding litter/carpet/pile/slab/stairs/wall/block/crate/bag/bale) as `MAT_LEAVES` in `BloodstreamMaterialAtlas`, raise base leaf roughness from `0.62` to `0.76`, and soften outer-vs-inner cutout canopy shading with `skyLight`-gated diffuse transmission and a higher SSS floor (zero in caves). Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4182](https://github.com/MarrowMC/marrow/issues/4182). ([#4185](https://github.com/MarrowMC/marrow/pull/4185))
+- **Water wave periodicity & grazing swells**: Add wrap-safe 2D domain warp, balanced golden-angle base swells with coupled Nyquist fade, and analytical grazing-angle footprint filtering with slope-variance roughness transfer across all Bloodstream `WATER_*` modes to remove mid-range cross-hatching and distant diagonal striping. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4179](https://github.com/MarrowMC/marrow/issues/4179). ([#4183](https://github.com/MarrowMC/marrow/pull/4183))
+- **Block-breaking crack overlay**: Restore vanilla `RenderPipelines.crumbling` in native Bloodstream v2 via a single-attachment `bs_crumbling` pass executed only when crumbling draws occur (zero idle overhead), and in external `BSZP` `.zip` shaderpacks by routing `gbuffers_damagedblock` through standard vertex input with `BLEND_CRUMBLING` and `STAGE_DESTROY`. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4178](https://github.com/MarrowMC/marrow/issues/4178). ([#4181](https://github.com/MarrowMC/marrow/pull/4181))
+- **Dynamic handheld light**: Illuminate the first-person hand/held item and third-person `LocalPlayer` model with native Bloodstream's dynamic handheld light, and anchor the light origin on the player (`heldLightPos` in `BsLights`) instead of the camera. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4175](https://github.com/MarrowMC/marrow/issues/4175). ([#4176](https://github.com/MarrowMC/marrow/pull/4176))
+
+### CLI & Installers
+
+#### Improvements
+
+- Batch workspace `blood test` runs into one `blood --json test` invocation in `marrow test-tiers --tier 1` and CI, reusing the persistent locked Blood store for local verdict caching with fail-closed streaming JSON parsing, refusal deduplication, and unattributed-failure / `omitted > 0` checks. Thanks [@jimman2003](https://github.com/jimman2003). ([#4172](https://github.com/MarrowMC/marrow/pull/4172))
+
+### Site & Docs
+
+#### Improvements
+
+- Update `README.md`, `quickstart.md`, and `gen_registry.ts` `SEED_RUNTIME` to `v0.3.32` (Blood `0.0.30`, `host: "26.4.1+1"`, `1,067` SDK v3 opcodes, `SDK_SCHEMA_HASH = 0xC0A1FC72FDBAD0CE` unchanged, `393` prior compatible ABI v4 hashes; all 30 historical release pins preserved), alongside `first-block.md` docs for `BLK_CONSUME_USE_CLIENT` ([#4169](https://github.com/MarrowMC/marrow/pull/4169)).
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.31...v0.3.32
+
 ## 2027-01-01 v0.3.31
 
 ### Highlights
