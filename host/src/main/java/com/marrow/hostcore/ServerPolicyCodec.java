@@ -1048,6 +1048,78 @@ public final class ServerPolicyCodec {
     public static final int BLOCK_PICK_ITEM_REQ_BYTES = 16;
     /** Exact response byte size for {@link #SYNC_OP_BLOCK_PICK_ITEM} ({@code present:u8, pad:[u8;3], meta_id:u32, item_hash:u64}). */
     public static final int BLOCK_PICK_ITEM_RESP_BYTES = 16;
+    /** {@code WorldWrite.region_clone} (server-only, mutating; {@code 52 B} -> {@code 12 B} {@code status:i32, blocks:u32, entities:u32}). */
+    public static final int SYNC_OP_REGION_CLONE = 984;
+    /** {@code WorldWrite.region_fill} (server-only, mutating; {@code 36 B} -> {@code 8 B} changed blocks or {@code REGION_ERR_*}). */
+    public static final int SYNC_OP_REGION_FILL = 985;
+    /** {@code WorldRead.region_diff} (server-only, read-only, zero-load; {@code 56 B} -> {@code 8 B} index). */
+    public static final int SYNC_OP_REGION_DIFF = 986;
+    /** {@code WorldRead.region_first_block} (server-only, read-only, zero-load; {@code 32 B} -> {@code 8 B} index). */
+    public static final int SYNC_OP_REGION_FIRST_BLOCK = 987;
+    /** {@code WorldWrite.tick_hold} (server-only, mutating; {@code 8 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_TICK_HOLD = 988;
+    /** {@code WorldWrite.world_save} (server-only, mutating; {@code 0 B} -> {@code 8 B} ticket, 0 when refused). */
+    public static final int SYNC_OP_WORLD_SAVE = 989;
+    /** {@code WorldRead.world_save_state} (server-only, read-only; {@code 0 B} -> {@code 24 B} {@code writing:u64, done:u64, ok:u64}). */
+    public static final int SYNC_OP_WORLD_SAVE_STATE = 990;
+    /** {@code WorldRead.region_loaded} (server-only, read-only, zero-load; {@code 32 B} -> {@code 1 B} bool). */
+    public static final int SYNC_OP_REGION_LOADED = 991;
+    /** Maximum blocks of one region call (mirrors {@code marrow.REGION_MAX_BLOCKS}). */
+    public static final int REGION_MAX_BLOCKS = 262_144;
+    /** State ID that matches no block state (mirrors {@code marrow.REGION_ANY_STATE}). */
+    public static final int REGION_ANY_STATE = -1;
+    /** {@link #SYNC_OP_REGION_CLONE} flag bit 0: also copy entities. */
+    public static final int REGION_ENTITIES = 1;
+    /** {@link #SYNC_OP_REGION_CLONE} / {@link #SYNC_OP_REGION_DIFF} flag bit 1: leave out the air of the source. */
+    public static final int REGION_SKIP_AIR = 2;
+    /** {@link #SYNC_OP_REGION_CLONE} flag bit 2: permit operator-only content (the runtime clears it without {@code .Host}). */
+    public static final int REGION_ALLOW_OPERATOR = 4;
+    /** Bitmask of all valid {@link #SYNC_OP_REGION_CLONE} flag bits. */
+    public static final int REGION_CLONE_FLAGS_MASK = REGION_ENTITIES | REGION_SKIP_AIR | REGION_ALLOW_OPERATOR;
+    /** Region status: done. */
+    public static final int REGION_OK = 0;
+    /** Region status: an argument is not valid, or the box leaves the build height. */
+    public static final int REGION_ERR_BAD_ARG = -1;
+    /** Region status: the dimension or a chunk is not loaded. */
+    public static final int REGION_ERR_NOT_LOADED = -2;
+    /** Region status: source and destination overlap. */
+    public static final int REGION_ERR_OVERLAP = -3;
+    /** Region status: the source holds operator-only content. */
+    public static final int REGION_ERR_OPERATOR = -4;
+    /** Region status: an entity could not be copied. */
+    public static final int REGION_ERR_ENTITY = -5;
+    /** Region status: no running server on this thread, or the game failed. */
+    public static final int REGION_ERR_UNAVAILABLE = -6;
+    /** Region read result: no difference, or no block found. */
+    public static final long REGION_NONE = -1L;
+    /** Region read result: the dimension or a chunk is not loaded. */
+    public static final long REGION_UNLOADED = -2L;
+    /** Region read result: an argument is not valid. */
+    public static final long REGION_BAD_ARG = -3L;
+    /** Region read result: no running server on this thread, or the game failed. */
+    public static final long REGION_UNAVAILABLE = -4L;
+    /** Exact request byte size for {@link #SYNC_OP_REGION_CLONE} (box 28 B, {@code dst_dim:i32, dx:i32, dy:i32, dz:i32, rotation:u32, flags:u32}). */
+    public static final int REGION_CLONE_REQ_BYTES = 52;
+    /** Exact response byte size for {@link #SYNC_OP_REGION_CLONE}. */
+    public static final int REGION_CLONE_RESP_BYTES = 12;
+    /** Exact request byte size for {@link #SYNC_OP_REGION_FILL} (box 28 B, {@code state_id:u32, only_state:u32}). */
+    public static final int REGION_FILL_REQ_BYTES = 36;
+    /** Exact request byte size for {@link #SYNC_OP_REGION_DIFF} (as {@link #SYNC_OP_REGION_CLONE}, then {@code ignore_state:u32}). */
+    public static final int REGION_DIFF_REQ_BYTES = 56;
+    /** Exact request byte size for {@link #SYNC_OP_REGION_FIRST_BLOCK} (box 28 B, {@code ignore_state:u32}). */
+    public static final int REGION_FIRST_BLOCK_REQ_BYTES = 32;
+    /** Exact request byte size for {@link #SYNC_OP_REGION_LOADED} (box 28 B, {@code entities:u32} 0 or 1). */
+    public static final int REGION_LOADED_REQ_BYTES = 32;
+    /** Exact request byte size for {@link #SYNC_OP_TICK_HOLD} ({@code mod_slot:u32, ticks:u32}). */
+    public static final int TICK_HOLD_REQ_BYTES = 8;
+    /** Longest {@code WorldWrite.tick_hold} lease in server ticks. */
+    public static final int TICK_HOLD_MAX_TICKS = 1200;
+    /** Exact response byte size for {@link #SYNC_OP_WORLD_SAVE_STATE}. */
+    public static final int WORLD_SAVE_STATE_RESP_BYTES = 24;
+    /** Most saves that {@code WorldWrite.world_save} starts in any {@link #WORLD_SAVE_WINDOW_TICKS}, for all mods together. */
+    public static final int WORLD_SAVE_MAX_PER_WINDOW = 4;
+    /** Server ticks in which at most {@link #WORLD_SAVE_MAX_PER_WINDOW} saves start. */
+    public static final int WORLD_SAVE_WINDOW_TICKS = 80;
     /** Request byte size for {@link #SYNC_OP_WORLD_BACKUP_START} ({@code keep:u32, label_len:u32, label:[u8;32]}). */
     public static final int WORLD_BACKUP_START_REQ_BYTES = 40;
     /** Response byte size for {@link #SYNC_OP_WORLD_BACKUP_STATUS}. */

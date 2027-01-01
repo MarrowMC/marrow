@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 453] = [
+    let ops: [u32; 461] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -659,6 +659,14 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_SCREEN_RETURN_CARRIED,
         SYNC_OP_DIMENSION_SUN_ANGLE,
         SYNC_OP_BLOCK_PICK_ITEM,
+        SYNC_OP_REGION_CLONE,
+        SYNC_OP_REGION_FILL,
+        SYNC_OP_REGION_DIFF,
+        SYNC_OP_REGION_FIRST_BLOCK,
+        SYNC_OP_TICK_HOLD,
+        SYNC_OP_WORLD_SAVE,
+        SYNC_OP_WORLD_SAVE_STATE,
+        SYNC_OP_REGION_LOADED,
         SYNC_OP_ENCHANTMENT_DENY_PAIR,
         SYNC_OP_ENCHANTMENT_DENY,
         SYNC_OP_PLAYER_HAS_ADVANCEMENT,
@@ -900,6 +908,14 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_PLAYER_TOSS == 981u32
     assert SYNC_OP_SCREEN_RETURN_CARRIED == 982u32
     assert SYNC_OP_BLOCK_PICK_ITEM == 983u32
+    assert SYNC_OP_REGION_CLONE == 984u32
+    assert SYNC_OP_REGION_FILL == 985u32
+    assert SYNC_OP_REGION_DIFF == 986u32
+    assert SYNC_OP_REGION_FIRST_BLOCK == 987u32
+    assert SYNC_OP_TICK_HOLD == 988u32
+    assert SYNC_OP_WORLD_SAVE == 989u32
+    assert SYNC_OP_WORLD_SAVE_STATE == 990u32
+    assert SYNC_OP_REGION_LOADED == 991u32
     assert SYNC_OP_ENCHANTMENT_DENY_PAIR == 936u32
     assert SYNC_OP_ENCHANTMENT_DENY == 937u32
     assert SYNC_OP_PLAYER_HAS_ADVANCEMENT == 938u32
@@ -1931,6 +1947,16 @@ test "issue_1258_ctl_save_flush_commits_dirty_blobs_immediately" {
 
         // Second immediate flush while clean returns 0.
         assert rt_flush_dirty_world_blobs_now(mut core, 1_000_000_002u64) == 0u32
+
+        // What cannot be written is reported, and waits for the next try. Here a folder is in the way.
+        let in_the_way: str = path_join(paths.temp, "folder")
+        assert try { std.sys.Fs.make_dir_all(in_the_way)?; true } catch { std.sys.IoError { .. } => false }
+        assert rt_save_blob_put(mut core, 0u32, "gravemod", 0x42u64, "grave-items-v2")
+        assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_ERR_DENIED
+        assert save.DirtySaveTracker.any_dirty(core.dirty_saves)
+        lt_rm_tree_quiet(paths.temp)
+        assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_OK
+        assert !save.DirtySaveTracker.any_dirty(core.dirty_saves)
 
         // Uninitialized core returns CTL_OK without touching disk.
         let uninit: RuntimeCore = RuntimeCore.new()

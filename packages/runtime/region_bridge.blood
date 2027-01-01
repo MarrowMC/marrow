@@ -1,0 +1,256 @@
+namespace runtime
+
+// Runtime bridge for box operations and world control:
+//   - `WorldWrite.region_clone`, `WorldWrite.region_fill`, `WorldRead.region_diff`, `WorldRead.region_first_block`,
+//     `WorldRead.region_loaded`
+//   - `WorldWrite.tick_hold`
+//   - `WorldWrite.world_save`, `WorldRead.world_save_state`
+// The sync payloads are the SDK request and response bytes; `tick_hold` puts the mod slot in front.
+
+/// Host sync opcode for `WorldWrite.region_clone`.
+pub const SYNC_OP_REGION_CLONE: u32 = 984u32
+/// Host sync opcode for `WorldWrite.region_fill`.
+pub const SYNC_OP_REGION_FILL: u32 = 985u32
+/// Host sync opcode for read-only `WorldRead.region_diff`.
+pub const SYNC_OP_REGION_DIFF: u32 = 986u32
+/// Host sync opcode for read-only `WorldRead.region_first_block`.
+pub const SYNC_OP_REGION_FIRST_BLOCK: u32 = 987u32
+/// Host sync opcode for `WorldWrite.tick_hold` (`mod_slot: u32@0, ticks: u32@4`).
+pub const SYNC_OP_TICK_HOLD: u32 = 988u32
+/// Host sync opcode for `WorldWrite.world_save`.
+pub const SYNC_OP_WORLD_SAVE: u32 = 989u32
+/// Host sync opcode for read-only `WorldRead.world_save_state`.
+pub const SYNC_OP_WORLD_SAVE_STATE: u32 = 990u32
+/// Host sync opcode for read-only `WorldRead.region_loaded`.
+pub const SYNC_OP_REGION_LOADED: u32 = 991u32
+
+/// Returns `true` for the `WorldRead` opcodes of this bridge.
+@budget(max_heap_allocs: 0)
+pub fn rt_is_wr_region_op(op: u32) -> bool {
+    op >= marrow.OP_WR_REGION_DIFF && op <= marrow.OP_WR_REGION_LOADED
+}
+
+/// Returns `true` for the `WorldWrite` opcodes of this bridge.
+@budget(max_heap_allocs: 0)
+pub fn rt_is_ww_region_op(op: u32) -> bool {
+    op >= marrow.OP_WW_REGION_CLONE && op <= marrow.OP_WW_WORLD_SAVE
+}
+
+// A real server answers through the host; a bridge without one works on its simulated world.
+@budget(max_heap_allocs: 0)
+priv fn rg_has_host(b: HostBridge) -> bool {
+    rt_bridge_uses_live_world(b) || b.host_sync_call_fn != 0u64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rg_denied(b: HostBridge) -> bool {
+    b.mod_cfg.remote_session || (rg_has_host(b) && !b.is_server_hook)
+}
+
+// Returns `true` when a change may go to the host now, and sends queued slot clears ahead of it.
+priv fn rg_host_write_ready(mut b: HostBridge) -> bool needs { sys.SysC } {
+    if rg_denied(b) || b.host_sync_call_fn == 0u64 || !rt_host_sync_mut_allowed(b) { return false }
+    rt_block_policy_flush_pending(mut b)
+    true
+}
+
+/// Runtime implementation of `WorldWrite.region_clone`. `allow_op` is whether the mod holds `.Host`.
+pub fn rtw_region_clone(
+    mut b: HostBridge,
+    allow_op: bool,
+    src: marrow.BlockRegion,
+    dst_dim: i32,
+    dx: i32,
+    dy: i32,
+    dz: i32,
+    rotation: u8,
+    flags: u32,
+) -> marrow.RegionCloneResult needs { sys.SysC } {
+    let args: i32 = marrow.region_clone_args_status(src, dst_dim, dx, dy, dz, rotation, flags)
+    if args != marrow.REGION_OK { return marrow.region_clone_failed(args) }
+    let fl: u32 = if allow_op { flags } else { flags & (~marrow.REGION_ALLOW_OPERATOR) }
+    if !rg_has_host(b) {
+        if b.mod_cfg.remote_session { return marrow.region_clone_failed(marrow.REGION_ERR_UNAVAILABLE) }
+        return marrow.sim_region_clone_locked(mut b.sim, src, dst_dim, dx, dy, dz, rotation, fl, allow_op)
+    }
+    if !rg_host_write_ready(mut b) { return marrow.region_clone_failed(marrow.REGION_ERR_UNAVAILABLE) }
+    let req: [u8; 52] = [0u8; 52]
+    if !marrow.encode_region_clone_req(mut req, src, dst_dim, dx, dy, dz, rotation, fl) {
+        return marrow.region_clone_failed(marrow.REGION_ERR_BAD_ARG)
+    }
+    let out: [u8; 12] = [0u8; 12]
+    if rt_host_sync_call_mut(b, SYNC_OP_REGION_CLONE, req, mut out) != 12i32 {
+        return marrow.region_clone_failed(marrow.REGION_ERR_UNAVAILABLE)
+    }
+    marrow.decode_region_clone_resp(out) ?? marrow.region_clone_failed(marrow.REGION_ERR_UNAVAILABLE)
+}
+
+/// Runtime implementation of `WorldWrite.region_fill`.
+pub fn rtw_region_fill(mut b: HostBridge, area: marrow.BlockRegion, state_id: u32, only_state: u32) -> i64 needs { sys.SysC } {
+    if !marrow.block_region_valid(area) || state_id == marrow.REGION_ANY_STATE { return marrow.REGION_ERR_BAD_ARG.to_i64() }
+    if !rg_has_host(b) {
+        if b.mod_cfg.remote_session { return marrow.REGION_ERR_UNAVAILABLE.to_i64() }
+        return marrow.sim_region_fill_locked(mut b.sim, area, state_id, only_state)
+    }
+    if !rg_host_write_ready(mut b) { return marrow.REGION_ERR_UNAVAILABLE.to_i64() }
+    let req: [u8; 36] = [0u8; 36]
+    if !marrow.encode_region_fill_req(mut req, area, state_id, only_state) { return marrow.REGION_ERR_BAD_ARG.to_i64() }
+    let out: [u8; 8] = [0u8; 8]
+    if rt_host_sync_call_mut(b, SYNC_OP_REGION_FILL, req, mut out) != 8i32 { return marrow.REGION_ERR_UNAVAILABLE.to_i64() }
+    wire.get_i64_le(out, 0u64)
+}
+
+/// Runtime implementation of read-only `WorldRead.region_diff`.
+pub fn rtw_region_diff(
+    b: HostBridge,
+    a: marrow.BlockRegion,
+    b_dim: i32,
+    bx: i32,
+    by: i32,
+    bz: i32,
+    rotation: u8,
+    flags: u32,
+    ignore_state: u32,
+) -> i64 needs { sys.SysC } {
+    if !marrow.region_diff_args_ok(a, b_dim, bx, by, bz, rotation, flags) { return marrow.REGION_BAD_ARG }
+    if rg_denied(b) { return marrow.REGION_UNAVAILABLE }
+    if !rg_has_host(b) {
+        return marrow.sim_region_diff_locked(b.sim, a, b_dim, bx, by, bz, rotation, flags, ignore_state)
+    }
+    let req: [u8; 56] = [0u8; 56]
+    if !marrow.encode_region_diff_req(mut req, a, b_dim, bx, by, bz, rotation, flags, ignore_state) { return marrow.REGION_BAD_ARG }
+    let out: [u8; 8] = [0u8; 8]
+    if rt_host_sync_call_read(b, SYNC_OP_REGION_DIFF, req, mut out) != 8i32 { return marrow.REGION_UNAVAILABLE }
+    wire.get_i64_le(out, 0u64)
+}
+
+/// Runtime implementation of read-only `WorldRead.region_first_block`.
+pub fn rtw_region_first_block(b: HostBridge, area: marrow.BlockRegion, ignore_state: u32) -> i64 needs { sys.SysC } {
+    if !marrow.block_region_valid(area) { return marrow.REGION_BAD_ARG }
+    if rg_denied(b) { return marrow.REGION_UNAVAILABLE }
+    if !rg_has_host(b) { return marrow.sim_region_first_block_locked(b.sim, area, ignore_state) }
+    let req: [u8; 32] = [0u8; 32]
+    if !marrow.encode_region_first_block_req(mut req, area, ignore_state) { return marrow.REGION_BAD_ARG }
+    let out: [u8; 8] = [0u8; 8]
+    if rt_host_sync_call_read(b, SYNC_OP_REGION_FIRST_BLOCK, req, mut out) != 8i32 { return marrow.REGION_UNAVAILABLE }
+    wire.get_i64_le(out, 0u64)
+}
+
+/// Runtime implementation of read-only `WorldRead.region_loaded`.
+pub fn rtw_region_loaded(b: HostBridge, area: marrow.BlockRegion, entities: bool) -> bool needs { sys.SysC } {
+    if !marrow.block_region_valid(area) || rg_denied(b) { return false }
+    if !rg_has_host(b) { return marrow.sim_region_loaded_locked(b.sim, area) }
+    let req: [u8; 32] = [0u8; 32]
+    if !marrow.encode_region_loaded_req(mut req, area, entities) { return false }
+    let out: [u8; 1] = [0u8; 1]
+    rt_host_sync_call_read(b, SYNC_OP_REGION_LOADED, req, mut out) == 1i32 && out[0u64] == 1u8
+}
+
+/// Runtime implementation of `WorldWrite.tick_hold` for `mod_slot`.
+pub fn rtw_tick_hold(mut b: HostBridge, mod_slot: u32, ticks: u32) -> bool needs { sys.SysC } {
+    if ticks > marrow.TICK_HOLD_MAX_TICKS || mod_slot >= MAX_MOD_SLOTS || mod_slot >= BP_MAX_SLOTS { return false }
+    if !rg_has_host(b) {
+        if b.mod_cfg.remote_session { return false }
+        return marrow.sim_tick_hold_locked(mut b.sim, ticks)
+    }
+    if !rg_host_write_ready(mut b) { return false }
+    let req: [u8; 8] = [0u8; 8]
+    wire.put_u32_le(mut req, 0u64, mod_slot)
+    wire.put_u32_le(mut req, 4u64, ticks)
+    let out: [u8; 1] = [0u8; 1]
+    let ok: bool = rt_host_sync_call_mut(b, SYNC_OP_TICK_HOLD, req, mut out) == 1i32 && out[0u64] == 1u8
+    // The host lets go of the hold when it clears this slot (disable, reload, or quarantine).
+    if ok && ticks > 0u32 { rt_block_policy_mark_slot(mut b, mod_slot) }
+    ok
+}
+
+/// Runtime implementation of `WorldWrite.world_save`.
+pub fn rtw_world_save(mut b: HostBridge) -> u64 needs { sys.SysC } {
+    if !rg_has_host(b) {
+        if b.mod_cfg.remote_session { return 0u64 }
+        return marrow.sim_world_save_locked(mut b.sim)
+    }
+    if !rg_host_write_ready(mut b) { return 0u64 }
+    let req: [u8; 0] = []
+    let out: [u8; 8] = [0u8; 8]
+    if rt_host_sync_call_mut(b, SYNC_OP_WORLD_SAVE, req, mut out) != 8i32 { return 0u64 }
+    wire.get_u64_le(out, 0u64)
+}
+
+/// Runtime implementation of read-only `WorldRead.world_save_state`.
+pub fn rtw_world_save_state(b: HostBridge) -> marrow.WorldSaveState needs { sys.SysC } {
+    if rg_denied(b) { return marrow.world_save_state_empty() }
+    if !rg_has_host(b) { return marrow.sim_world_save_state_locked(b.sim) }
+    let req: [u8; 0] = []
+    let out: [u8; 24] = [0u8; 24]
+    if rt_host_sync_call_read(b, SYNC_OP_WORLD_SAVE_STATE, req, mut out) != 24i32 { return marrow.world_save_state_empty() }
+    marrow.decode_world_save_state_resp(out) ?? marrow.world_save_state_empty()
+}
+
+// Returns the exact request size and the response size of an opcode of this bridge.
+@budget(max_heap_allocs: 0)
+priv fn rg_sizes(op: u32) -> Option<(u64, u64)> {
+    if op == marrow.OP_WR_REGION_DIFF { return .Some((marrow.REGION_DIFF_REQ_BYTES, 8u64)) }
+    if op == marrow.OP_WR_REGION_FIRST_BLOCK { return .Some((marrow.REGION_FIRST_BLOCK_REQ_BYTES, 8u64)) }
+    if op == marrow.OP_WR_WORLD_SAVE_STATE { return .Some((0u64, marrow.WORLD_SAVE_STATE_RESP_BYTES)) }
+    if op == marrow.OP_WR_REGION_LOADED { return .Some((marrow.REGION_LOADED_REQ_BYTES, 1u64)) }
+    if op == marrow.OP_WW_REGION_CLONE { return .Some((marrow.REGION_CLONE_REQ_BYTES, marrow.REGION_CLONE_RESP_BYTES)) }
+    if op == marrow.OP_WW_REGION_FILL { return .Some((marrow.REGION_FILL_REQ_BYTES, 8u64)) }
+    if op == marrow.OP_WW_TICK_HOLD { return .Some((4u64, 1u64)) }
+    if op == marrow.OP_WW_WORLD_SAVE { return .Some((0u64, 8u64)) }
+    .None
+}
+
+/// Raw-pointer dispatcher for every opcode of `rt_is_wr_region_op` and `rt_is_ww_region_op`
+/// (server-only: `SVC_ERR_DENIED` on client hooks and in remote sessions).
+pub fn rt_dispatch_region_raw(
+    bh: u64,
+    granted_caps: u64,
+    mod_slot: u32,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let .Some((want_in, want_out)) = rg_sizes(op) else { return abi_vtable.SVC_ERR_UNKNOWN_OP }
+    if in_len.to_u64() != want_in || (want_in > 0u64 && in_ptr == 0u64) { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap.to_u64() < want_out { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let buf: [u8; 56] = [0u8; 56]
+    if want_in > 0u64 { sys.SysC.msys_mem_copy(in_ptr, mut buf[0u64..want_in]) }
+    let req: [u8] = buf[0u64..want_in]
+    let out: [u8; 24] = [0u8; 24]
+
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    if rg_denied(b_sl[0u64]) { return abi_vtable.SVC_ERR_DENIED }
+
+    if op == marrow.OP_WW_REGION_CLONE {
+        let .Some((r, d, x, y, z, rot, fl)) = marrow.decode_region_clone_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        let allow_op: bool = (granted_caps & abi_vtable.SVC_BIT_ADMIN) != 0u64
+        let _e: bool = marrow.encode_region_clone_resp(mut out, rtw_region_clone(mut b_sl[0u64], allow_op, r, d, x, y, z, rot, fl))
+    } else if op == marrow.OP_WW_REGION_FILL {
+        let .Some((r, sid, only)) = marrow.decode_region_fill_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        wire.put_i64_le(mut out, 0u64, rtw_region_fill(mut b_sl[0u64], r, sid, only))
+    } else if op == marrow.OP_WR_REGION_DIFF {
+        let .Some((r, d, x, y, z, rot, fl, ig)) = marrow.decode_region_diff_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        wire.put_i64_le(mut out, 0u64, rtw_region_diff(b_sl[0u64], r, d, x, y, z, rot, fl, ig))
+    } else if op == marrow.OP_WR_REGION_FIRST_BLOCK {
+        let .Some((r, ig)) = marrow.decode_region_first_block_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        wire.put_i64_le(mut out, 0u64, rtw_region_first_block(b_sl[0u64], r, ig))
+    } else if op == marrow.OP_WR_REGION_LOADED {
+        let .Some((r, entities)) = marrow.decode_region_loaded_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        out[0u64] = if rtw_region_loaded(b_sl[0u64], r, entities) { 1u8 } else { 0u8 }
+    } else if op == marrow.OP_WW_TICK_HOLD {
+        out[0u64] = if rtw_tick_hold(mut b_sl[0u64], mod_slot, wire.get_u32_le(req, 0u64)) { 1u8 } else { 0u8 }
+    } else if op == marrow.OP_WW_WORLD_SAVE {
+        wire.put_u64_le(mut out, 0u64, rtw_world_save(mut b_sl[0u64]))
+    } else {
+        let _e: bool = marrow.encode_world_save_state_resp(mut out, rtw_world_save_state(b_sl[0u64]))
+    }
+    sys.SysC.msys_mem_write(out_ptr, out[0u64..want_out])
+    want_out.to_i32()
+}

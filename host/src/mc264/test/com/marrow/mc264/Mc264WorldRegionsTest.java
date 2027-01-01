@@ -1,0 +1,378 @@
+package com.marrow.mc264;
+
+import com.marrow.hostcore.HostCallCodec;
+import com.marrow.hostcore.ServerPolicyCodec;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.ticks.LevelChunkTicks;
+import net.minecraft.world.ticks.SavedTick;
+import net.minecraft.world.ticks.ScheduledTick;
+import net.minecraft.world.ticks.TickPriority;
+
+/** Tests for {@link Mc264WorldRegions} that need no running server. */
+public final class Mc264WorldRegionsTest {
+    private static void check(boolean cond, String msg) {
+        if (!cond) throw new AssertionError(msg);
+    }
+
+    private static Mc264WorldRegions.Box box(int x, int y, int z, int sx, int sy, int sz) {
+        return new Mc264WorldRegions.Box(0, x, y, z, sx, sy, sz);
+    }
+
+    private static void testBoxLimits() {
+        check(box(0, 0, 0, 64, 64, 64).valid(), "64 cubed is the largest cube");
+        check(!box(0, 0, 0, 64, 64, 65).valid(), "above the limit");
+        check(!box(0, 0, 0, 0, 1, 1).valid() && !box(0, 0, 0, 1, -1, 1).valid(), "empty and negative sizes");
+        check(!box(0, 0, 0, 65536, 65536, 1).valid() && !box(0, 0, 0, 262144, 262144, 262144).valid(), "no overflow");
+        check(box(Integer.MAX_VALUE, 0, 0, 1, 1, 1).valid() && !box(Integer.MAX_VALUE, 0, 0, 2, 1, 1).valid(), "int range");
+        check(box(0, 0, 0, 4, 4, 4).overlaps(box(3, 3, 3, 1, 1, 1)), "shared corner block");
+        check(!box(0, 0, 0, 4, 4, 4).overlaps(box(4, 0, 0, 4, 4, 4)), "neighbors do not overlap");
+        check(!box(0, 0, 0, 4, 4, 4).overlaps(new Mc264WorldRegions.Box(-1, 0, 0, 0, 4, 4, 4)), "other dimension");
+    }
+
+    private static void testPlacementIsOneToOneAndMatchesPoints() {
+        Random rng = new Random(984);
+        for (int round = 0; round < 400; round++) {
+            Mc264WorldRegions.Box src = box(rng.nextInt(200) - 100, rng.nextInt(50), rng.nextInt(200) - 100,
+                1 + rng.nextInt(7), 1 + rng.nextInt(4), 1 + rng.nextInt(7));
+            int rot = round & 3;
+            Mc264WorldRegions.Placement p = Mc264WorldRegions.Placement.of(src, 1, 500, 64, -300, rot);
+            check(p != null && p.dst().volume() == src.volume(), "same volume");
+            Set<Long> seen = new HashSet<>();
+            for (int y = src.y(); y <= src.maxY(); y++) {
+                for (int z = src.z(); z <= src.maxZ(); z++) {
+                    for (int x = src.x(); x <= src.maxX(); x++) {
+                        int bx = p.blockX(x, z);
+                        int by = p.blockY(y);
+                        int bz = p.blockZ(x, z);
+                        check(p.dst().contains(bx, by, bz), "stays in the turned box");
+                        check(seen.add((bx + 1000L) * 4_000_000L + (by + 1000L) * 2000L + bz + 1000L), "no two blocks land on one");
+                        // The middle of a block is the middle of the block that it becomes.
+                        check(p.pointX(x + 0.5, z + 0.5) == bx + 0.5 && p.pointZ(x + 0.5, z + 0.5) == bz + 0.5, "points follow blocks");
+                    }
+                }
+            }
+        }
+        // A quarter turn clockwise brings north-west to north-east, like a structure block.
+        Mc264WorldRegions.Placement cw = Mc264WorldRegions.Placement.of(box(0, 0, 0, 3, 1, 2), 0, 10, 0, 10, 1);
+        check(cw.dst().sx() == 2 && cw.dst().sz() == 3, "sides swap");
+        check(cw.blockX(0, 0) == 11 && cw.blockZ(0, 0) == 10, "north-west goes to north-east");
+        check(Mc264WorldRegions.Placement.of(box(0, 0, 0, 1, 1, 1), 0, 0, 0, 0, 4) == null, "unknown rotation");
+    }
+
+    private static CompoundTag entity(UUID id, double x, double y, double z) {
+        CompoundTag t = new CompoundTag();
+        t.store("UUID", UUIDUtil.CODEC, id);
+        t.store("Pos", Vec3.CODEC, new Vec3(x, y, z));
+        return t;
+    }
+
+    private static void testEntityDataMoves() {
+        Mc264WorldRegions.Placement p = Mc264WorldRegions.Placement.of(box(0, 64, 0, 8, 4, 8), 0, 100, 80, 200, 1);
+        UUID horse = UUID.randomUUID();
+        UUID rider = UUID.randomUUID();
+        UUID llama = UUID.randomUUID();
+        UUID stranger = UUID.randomUUID();
+        CompoundTag a = entity(horse, 1.5, 65.0, 2.25);
+        CompoundTag onTop = entity(rider, 1.5, 66.0, 2.25);
+        onTop.putIntArray("sleeping_pos", new int[] {50, 64, 50});
+        ListTag riders = new ListTag();
+        riders.add(onTop);
+        a.put("Passengers", riders);
+        ListTag seats = new ListTag();
+        for (UUID who : List.of(rider, stranger)) {
+            CompoundTag seat = new CompoundTag();
+            seat.putInt("seat", 2);
+            seat.putLong("u0", who.getMostSignificantBits());
+            seat.putLong("u1", who.getLeastSignificantBits());
+            seats.add(seat);
+        }
+        a.put(MarrowEntity.KEY_SAVED_SEATS, seats);
+        a.putIntArray("home_pos", new int[] {7, 64, 0});
+        a.putIntArray("far_pos", new int[] {50, 64, 50});
+        CompoundTag b = entity(llama, 3.0, 64.0, 3.0);
+        CompoundTag lead = new CompoundTag();
+        lead.store("UUID", UUIDUtil.CODEC, horse);
+        b.put("leash", lead);
+        CompoundTag c = entity(UUID.randomUUID(), 4.0, 64.0, 4.0);
+        CompoundTag lead2 = new CompoundTag();
+        lead2.store("UUID", UUIDUtil.CODEC, stranger);
+        c.put("leash", lead2);
+        CompoundTag d = entity(UUID.randomUUID(), 4.0, 64.0, 4.0);
+        d.putIntArray("leash", new int[] {2, 65, 1});
+        CompoundTag e = entity(UUID.randomUUID(), 4.0, 64.0, 4.0);
+        e.putIntArray("leash", new int[] {-1, 65, 1});
+
+        Mc264WorldRegions.moveEntityData(List.of(a, b, c, d, e), p);
+
+        UUID newHorse = a.read("UUID", UUIDUtil.CODEC).orElseThrow();
+        check(!newHorse.equals(horse), "fresh UUID");
+        check(a.read("Pos", Vec3.CODEC).orElseThrow().equals(new Vec3(100 + 8 - 2.25, 81.0, 201.5)), "turned position");
+        check(List.of(107, 80, 207).equals(ints(a, "home_pos")), "home inside the region moves");
+        check(List.of(50, 64, 50).equals(ints(a, "far_pos")), "positions outside stay");
+        CompoundTag moved = (CompoundTag) a.getListOrEmpty("Passengers").get(0);
+        check(!moved.read("UUID", UUIDUtil.CODEC).orElseThrow().equals(rider), "riders get fresh UUIDs too");
+        UUID newRider = moved.read("UUID", UUIDUtil.CODEC).orElseThrow();
+        CompoundTag taken = (CompoundTag) a.getListOrEmpty(MarrowEntity.KEY_SAVED_SEATS).get(0);
+        check(newRider.equals(new UUID(taken.getLongOr("u0", 0L), taken.getLongOr("u1", 0L))) && taken.getIntOr("seat", 0) == 2, "a rider keeps its seat");
+        CompoundTag other = (CompoundTag) a.getListOrEmpty(MarrowEntity.KEY_SAVED_SEATS).get(1);
+        check(stranger.equals(new UUID(other.getLongOr("u0", 0L), other.getLongOr("u1", 0L))), "the seat of somebody else stays");
+        check(!moved.contains("sleeping_pos"), "a bed outside the region would pull the copy back");
+        CompoundTag bLeash = (CompoundTag) b.get("leash");
+        check(bLeash.read("UUID", UUIDUtil.CODEC).orElseThrow().equals(newHorse), "a leash follows the copied holder");
+        check(!c.contains("leash"), "a leash to an entity that stays is dropped");
+        check(List.of(106, 81, 202).equals(ints(d, "leash")), "a leash knot inside moves");
+        check(!e.contains("leash"), "a leash knot outside is dropped");
+    }
+
+    private static List<String> names(List<SavedTick<String>> ticks) {
+        return ticks.stream().map(t -> t.type() + t.delay()).toList();
+    }
+
+    private static void testPlannedTicks() {
+        Mc264WorldRegions.Box b = box(0, 64, 0, 4, 4, 4);
+        check(b.index(0, 64, 0) == 0 && b.index(1, 64, 0) == 1 && b.index(0, 64, 1) == 4 && b.index(3, 67, 3) == 63, "X, then Z, then Y");
+        // As read from disk: the chunk is loaded and does not tick yet.
+        LevelChunkTicks<String> t = new LevelChunkTicks<>(List.of(
+            new SavedTick<>("repeater", new BlockPos(1, 64, 1), 4, TickPriority.HIGH),
+            new SavedTick<>("outside", new BlockPos(9, 64, 1), 2, TickPriority.NORMAL)));
+        check(t.getAll().findAny().isEmpty(), "the game keeps them apart");
+        check(names(Mc264WorldRegions.ticksIn(t, 100L, b)).equals(List.of("repeater4")), "ticks from disk are copied too");
+        // Later ones follow in the order in which they were planned, whatever their time.
+        t.schedule(new ScheduledTick<>("late", new BlockPos(2, 64, 1), 130L, TickPriority.NORMAL, 7L));
+        t.schedule(new ScheduledTick<>("soon", new BlockPos(3, 64, 1), 103L, TickPriority.NORMAL, 8L));
+        check(names(Mc264WorldRegions.ticksIn(t, 100L, b)).equals(List.of("repeater4", "late30", "soon3")), "order");
+
+        Mc264WorldRegions.clearTicks(t, 100L, at -> at.getX() == 20);
+        check(t.getAll().count() == 2L, "nothing there: ticks from disk stay as they are");
+        Mc264WorldRegions.clearTicks(t, 100L, at -> at.getX() == 1 || at.getX() == 3);
+        check(names(Mc264WorldRegions.ticksIn(t, 100L, b)).equals(List.of("late30")), "cleared, also from disk");
+        check(t.hasScheduledTick(new BlockPos(9, 64, 1), "outside") && t.count() == 2, "others stay");
+        t.schedule(new ScheduledTick<>("repeater", new BlockPos(1, 64, 1), 105L, TickPriority.HIGH, 9L));
+        check(t.count() == 3, "a cleared place can be planned again");
+    }
+
+    private static List<Integer> ints(CompoundTag t, String key) {
+        List<Integer> out = new ArrayList<>();
+        for (int v : t.getIntArray(key).orElseThrow()) out.add(v);
+        return out;
+    }
+
+    /** Game time with the rules of {@code ServerTickRateManager}. */
+    private static final class FakeTime implements Mc264WorldRegions.GameTime {
+        boolean frozen;
+        boolean sprinting;
+        boolean frozenBeforeSprint;
+        int steps;
+        int packets;
+
+        @Override
+        public boolean frozen() {
+            return frozen;
+        }
+
+        @Override
+        public void setFrozen(boolean f) {
+            frozen = f;
+            packets++;
+        }
+
+        @Override
+        public void endRuns() {
+            if (sprinting) {
+                sprinting = false;
+                frozen = frozenBeforeSprint;
+            }
+            steps = 0;
+        }
+
+        void sprint() {
+            sprinting = true;
+            frozenBeforeSprint = frozen;
+            frozen = false;
+        }
+    }
+
+    private static void testTickHold() {
+        Mc264WorldRegions.TickHold h = new Mc264WorldRegions.TickHold();
+        FakeTime t = new FakeTime();
+        h.set(3, 2, 100L, t);
+        check(t.frozen && h.isHeld(), "stops at once");
+        h.tick(100L, t);
+        h.tick(101L, t);
+        check(t.frozen && t.packets == 1, "holds for two ticks without more packets");
+        h.tick(102L, t);
+        check(!t.frozen && !h.isHeld(), "ends by itself");
+
+        // Time stays stopped until every mod has let go.
+        h.set(1, 10, 200L, t);
+        h.set(2, 50, 200L, t);
+        h.set(1, 0, 201L, t);
+        check(t.frozen, "the other mod still holds");
+        h.clearSlot(2, null);
+        check(t.frozen, "cleared from another thread: the next tick lets go");
+        h.tick(202L, t);
+        check(!t.frozen, "let go");
+
+        // A world that was frozen before stays frozen.
+        t.frozen = true;
+        h.set(1, 5, 300L, t);
+        h.set(1, 0, 301L, t);
+        check(t.frozen, "an operator's freeze is kept");
+
+        // An operator's unfreeze during the hold counts when the hold ends.
+        h.set(1, 5, 400L, t);
+        t.frozen = false;
+        h.tick(401L, t);
+        check(t.frozen, "the hold wins while it lasts");
+        h.set(1, 0, 402L, t);
+        check(!t.frozen, "then time goes on");
+
+        // A sprint ends, and the state from before the sprint comes back afterwards.
+        t.sprint();
+        t.steps = 4;
+        h.set(1, 5, 500L, t);
+        check(t.frozen && !t.sprinting && t.steps == 0, "sprint and step end");
+        t.sprint();
+        h.tick(501L, t);
+        check(t.frozen && !t.sprinting, "a new sprint ends too");
+        h.clearSlot(1, t);
+        check(!t.frozen, "back to running");
+        h.set(1, 5, 600L, t);
+        h.releaseAll(t);
+        check(!t.frozen && !h.isHeld(), "a stopping server runs again");
+    }
+
+    private static long[] state(Mc264WorldRegions.SaveQueue q) {
+        byte[] out = new byte[ServerPolicyCodec.WORLD_SAVE_STATE_RESP_BYTES];
+        q.encode(out);
+        return new long[] {HostCallCodec.getLe64(out, 0), HostCallCodec.getLe64(out, 8), HostCallCodec.getLe64(out, 16)};
+    }
+
+    private static void checkState(Mc264WorldRegions.SaveQueue q, long writing, long done, long ok, String msg) {
+        long[] s = state(q);
+        check(s[0] == writing && s[1] == done && s[2] == ok, msg + ": " + s[0] + " " + s[1] + " " + s[2]);
+    }
+
+    private static void testSaveLimit() {
+        Mc264WorldRegions.SaveQueue q = new Mc264WorldRegions.SaveQueue();
+        int max = ServerPolicyCodec.WORLD_SAVE_MAX_PER_WINDOW;
+        int window = ServerPolicyCodec.WORLD_SAVE_WINDOW_TICKS;
+        int[] begun = new int[3 * window];
+        for (int t = 0; t < begun.length; t++) {
+            int now = t;
+            q.request();
+            q.tick(t, () -> true, () -> {
+                begun[now]++;
+                return true;
+            });
+        }
+        for (int t = 0; t < begun.length; t++) {
+            check(begun[t] == (t % window < max ? 1 : 0), "a mod that always asks gets " + max + " saves in " + window + " ticks: " + t);
+        }
+        q.reset();
+        q.request();
+        q.tick(begun.length, () -> true, () -> true);
+        checkState(q, 0L, 1L, 1L, "a new server starts over");
+    }
+
+    private static void testSaveQueue() {
+        Mc264WorldRegions.SaveQueue q = new Mc264WorldRegions.SaveQueue();
+        int[] saves = {0};
+        q.tick(1L, () -> true, () -> {
+            throw new AssertionError("nothing was asked for");
+        });
+        check(q.request() == 1L && q.request() == 1L, "requests share a ticket");
+        q.tick(2L, () -> false, () -> true);
+        checkState(q, 0L, 0L, 0L, "waits until the server is ready");
+        q.tick(3L, () -> true, () -> {
+            saves[0]++;
+            checkState(q, 1L, 0L, 0L, "the save sees its own ticket");
+            check(q.request() == 2L, "a request during the save waits for the next one");
+            return true;
+        });
+        check(saves[0] == 1, "one save");
+        checkState(q, 0L, 1L, 1L, "done");
+        q.tick(4L, () -> true, () -> false);
+        checkState(q, 0L, 2L, 0L, "a failed save says so");
+        q.request();
+        try {
+            q.tick(100L, () -> true, () -> {
+                throw new IllegalStateException("disk");
+            });
+            throw new AssertionError("must pass the error on");
+        } catch (IllegalStateException expected) {
+            checkState(q, 0L, 3L, 0L, "an error ends the save");
+        }
+        q.reset();
+        check(q.request() == 1L, "a new server starts over");
+    }
+
+    private static void testRequestsWithoutServer() {
+        byte[] out = new byte[64];
+        byte[] in = new byte[64];
+        for (int i = 16; i <= 24; i += 4) HostCallCodec.putLe32(in, i, 2);
+        HostCallCodec.putLe32(in, 32, 100);
+        check(Mc264WorldRegions.hcRegionClone(null, in, 51, out, 12) == HostCallCodec.HC_ERR_BAD_ARG, "clone size");
+        check(Mc264WorldRegions.hcRegionClone(null, in, 52, out, 11) == HostCallCodec.HC_ERR_TOO_SMALL, "clone reply size");
+        check(Mc264WorldRegions.hcRegionClone(null, in, 52, out, 12) == 12, "clone reply");
+        check(HostCallCodec.getLe32(out, 0) == ServerPolicyCodec.REGION_ERR_UNAVAILABLE, "no server");
+        HostCallCodec.putLe32(in, 32, 1);
+        Mc264WorldRegions.hcRegionClone(null, in, 52, out, 12);
+        check(HostCallCodec.getLe32(out, 0) == ServerPolicyCodec.REGION_ERR_OVERLAP, "overlap");
+        HostCallCodec.putLe32(in, 48, 8);
+        Mc264WorldRegions.hcRegionClone(null, in, 52, out, 12);
+        check(HostCallCodec.getLe32(out, 0) == ServerPolicyCodec.REGION_ERR_BAD_ARG, "unknown flag");
+        check(Mc264WorldRegions.hcRegionDiff(null, in, 56, out, 8) == 8
+            && HostCallCodec.getLe64(out, 0) == ServerPolicyCodec.REGION_BAD_ARG, "diff flag");
+        check(Mc264WorldRegions.hcRegionFirstBlock(null, in, 32, out, 8) == 8
+            && HostCallCodec.getLe64(out, 0) == ServerPolicyCodec.REGION_UNAVAILABLE, "first block without server");
+        out[0] = 1;
+        check(Mc264WorldRegions.hcRegionLoaded(null, in, 32, out, 1) == 1 && out[0] == 0, "nothing is loaded without server");
+        check(Mc264WorldRegions.hcRegionLoaded(null, in, 31, out, 1) == HostCallCodec.HC_ERR_BAD_ARG, "loaded size");
+        check(Mc264WorldRegions.hcRegionFill(null, in, 36, out, 8) == 8
+            && HostCallCodec.getLe64(out, 0) == ServerPolicyCodec.REGION_ERR_UNAVAILABLE, "fill without server");
+        check(Mc264WorldRegions.hcTickHold(null, in, 8, out, 1) == 1 && out[0] == 0, "hold without server");
+        check(Mc264WorldRegions.hcWorldSave(null, in, 0, out, 8) == 8 && HostCallCodec.getLe64(out, 0) == 0L, "save without server");
+        check(Mc264WorldRegions.hcWorldSaveState(null, null, 0, out, 24) == 24, "save state");
+    }
+
+    /** NBT codecs need the game's logging and network jars, which the compile-only class path leaves out. */
+    private static boolean hasRuntimeCodecs() {
+        ClassLoader cl = Mc264WorldRegionsTest.class.getClassLoader();
+        for (String name : new String[] {"com.mojang.logging.LogUtils", "org.slf4j.Logger", "io.netty.handler.codec.EncoderException"}) {
+            try {
+                Class.forName(name, false, cl);
+            } catch (ClassNotFoundException e) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static void main(String[] args) {
+        testBoxLimits();
+        testPlacementIsOneToOneAndMatchesPoints();
+        boolean codecs = hasRuntimeCodecs();
+        if (codecs) testEntityDataMoves();
+        testTickHold();
+        try {
+            testPlannedTicks();
+        } catch (NoClassDefFoundError e) {
+            System.out.println("[Mc264WorldRegionsTest] SKIP planned ticks (compile-only MARROW_MC264_CP): " + e.getMessage());
+        }
+        testSaveQueue();
+        testSaveLimit();
+        testRequestsWithoutServer();
+        System.out.println("[Mc264WorldRegionsTest] PASS" + (codecs ? "" : " (entity data skipped on compile-only CP)"));
+    }
+}

@@ -36,7 +36,8 @@ import net.minecraft.world.phys.Vec3;
 public class MarrowEntity extends PathfinderMob implements MarrowSeatedEntity, MarrowSoundedEntity {
     private static final String KEY_DEF_ID = "marrow_def_id";
     private static final String KEY_TRANSIENT_ID = "marrow_transient_id";
-    private static final String KEY_SAVED_SEATS = "marrow_saved_seats";
+    /** Each entry has the seat of one rider and the two halves of its UUID, {@code u0} and {@code u1}. */
+    static final String KEY_SAVED_SEATS = "marrow_saved_seats";
     private static final float DEG_TO_RAD = 0.017453292f;
     private static final int EMPTY_SEAT = -1;
     private static final int MAX_PACKED_SEATS = 16;

@@ -1829,6 +1829,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         runtime.clearEmittedComparator();
         publishedContainers.onServerStop();
         Mc264ChunkTickets.reset();
+        Mc264WorldRegions.reset();
         Mc264ServerPolicy.reset();
         Mc264Projectiles.resetWatches();
         Mc264DetachedContainers.reset();
@@ -13571,6 +13572,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.syncHostPerfAccel();
         ad.acts.stop(ad.server != null ? ad.server : srv);
         Mc264ChunkTickets.reset();
+        Mc264WorldRegions.reset();
         Mc264ServerPolicy.reset();
         Mc264Projectiles.resetWatches();
         Mc264DetachedContainers.reset();
@@ -17222,6 +17224,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264FakePlayer.drainDeferredSyntheticActs(srv, ad);
             Mc264StagedChunkGen.flushPendingBiomeResends(ad, srv);
             Mc264WorldBackup.onServerTickAfter(ad, srv);
+            Mc264WorldRegions.onServerTickAfter(ad, srv);
             if (!ad.timelineSidecar.isJobActive() && !ad.timelineSidecar.isFlushPending()
                 && !Mc264WorldBackup.isSavePaused()) {
                 ad.playerOps.flushPendingPlayerSaves(srv, ad);
@@ -17273,6 +17276,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    /** Head hook on {@code MinecraftServer.reportChunkSaveFailure}, for chunks and their entities. Any thread. */
+    public static void onChunkSaveFailure() {
+        Mc264WorldRegions.onChunkSaveFailure();
+    }
+
     /**
      * Head hook on {@code MinecraftServer.stopServer()}. Runs before
      * {@code PlayerList.removeAllForShutdown()} and {@code saveAllChunks()} so deferred chunk-gen
@@ -17303,6 +17311,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264WorldBackup.onBeforeServerStop(ad, srv);
         Mc264DetachedContainers.onBeforeServerStop(ad, srv);
         Mc264ChunkTickets.onBeforeServerStop(ad, srv);
+        Mc264WorldRegions.onBeforeServerStop(srv);
         Mc264ServerPolicy.onBeforeServerStop(ad, srv);
         Mc264BlockCollider.resetServer();
         Mc264EntityCarrier.reset();
@@ -17425,6 +17434,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.runtime.clearEmittedComparator();
             ad.publishedContainers.onServerStop();
             Mc264ChunkTickets.reset();
+            Mc264WorldRegions.reset();
             Mc264ServerPolicy.reset();
         Mc264Projectiles.resetWatches();
             Mc264DetachedContainers.reset();

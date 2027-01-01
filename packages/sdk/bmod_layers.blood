@@ -10269,6 +10269,37 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PICK_ITEM, req, mut resp) else { return .None }
         decode_block_pick_item_resp(resp[0u64..n])
     }
+    fn region_diff(a: BlockRegion, b_dim: i32, bx: i32, by: i32, bz: i32, rotation: u8, flags: u32, ignore_state: u32) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return REGION_UNAVAILABLE }
+        if !region_diff_args_ok(a, b_dim, bx, by, bz, rotation, flags) { return REGION_BAD_ARG }
+        let req: [u8; 56] = [0u8; 56]
+        if !encode_region_diff_req(mut req, a, b_dim, bx, by, bz, rotation, flags, ignore_state) { return REGION_BAD_ARG }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_REGION_DIFF, req, mut resp) else { return REGION_UNAVAILABLE }
+        decode_i64_resp(resp[0u64..n]) ?? REGION_UNAVAILABLE
+    }
+    fn region_first_block(area: BlockRegion, ignore_state: u32) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return REGION_UNAVAILABLE }
+        if !block_region_valid(area) { return REGION_BAD_ARG }
+        let req: [u8; 32] = [0u8; 32]
+        if !encode_region_first_block_req(mut req, area, ignore_state) { return REGION_BAD_ARG }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_REGION_FIRST_BLOCK, req, mut resp) else { return REGION_UNAVAILABLE }
+        decode_i64_resp(resp[0u64..n]) ?? REGION_UNAVAILABLE
+    }
+    fn region_loaded(area: BlockRegion, entities: bool) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !block_region_valid(area) { return false }
+        let req: [u8; 32] = [0u8; 32]
+        if !encode_region_loaded_req(mut req, area, entities) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_REGION_LOADED, req)
+    }
+    fn world_save_state() -> WorldSaveState {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return world_save_state_empty() }
+        let req: [u8; 0] = []
+        let resp: [u8; 24] = [0u8; 24]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_WORLD_SAVE_STATE, req, mut resp) else { return world_save_state_empty() }
+        decode_world_save_state_resp(resp[0u64..n]) ?? world_save_state_empty()
+    }
     fn breaking_overlays(mut out: [BreakOverlay]) -> Option<BreakOverlayCount> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let want: u64 = if out.len() < BREAKING_OVERLAYS_MAX { out.len() } else { BREAKING_OVERLAYS_MAX }
@@ -12043,6 +12074,36 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
             return false
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_SCREEN, req)
+    }
+    fn region_clone(src: BlockRegion, dst_dim: i32, dx: i32, dy: i32, dz: i32, rotation: u8, flags: u32) -> RegionCloneResult {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return region_clone_failed(REGION_ERR_UNAVAILABLE) }
+        let args: i32 = region_clone_args_status(src, dst_dim, dx, dy, dz, rotation, flags)
+        if args != REGION_OK { return region_clone_failed(args) }
+        let req: [u8; 52] = [0u8; 52]
+        if !encode_region_clone_req(mut req, src, dst_dim, dx, dy, dz, rotation, flags) { return region_clone_failed(REGION_ERR_BAD_ARG) }
+        let resp: [u8; 12] = [0u8; 12]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_REGION_CLONE, req, mut resp) else { return region_clone_failed(REGION_ERR_UNAVAILABLE) }
+        decode_region_clone_resp(resp[0u64..n]) ?? region_clone_failed(REGION_ERR_UNAVAILABLE)
+    }
+    fn region_fill(area: BlockRegion, state_id: u32, only_state: u32) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return REGION_ERR_UNAVAILABLE.to_i64() }
+        if !block_region_valid(area) || state_id == REGION_ANY_STATE { return REGION_ERR_BAD_ARG.to_i64() }
+        let req: [u8; 36] = [0u8; 36]
+        if !encode_region_fill_req(mut req, area, state_id, only_state) { return REGION_ERR_BAD_ARG.to_i64() }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_REGION_FILL, req, mut resp) else { return REGION_ERR_UNAVAILABLE.to_i64() }
+        decode_i64_resp(resp[0u64..n]) ?? REGION_ERR_UNAVAILABLE.to_i64()
+    }
+    fn tick_hold(ticks: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || ticks > TICK_HOLD_MAX_TICKS { return false }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, ticks)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_TICK_HOLD, req)
+    }
+    fn world_save() -> u64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return 0u64 }
+        let req: [u8; 0] = []
+        bmod_call_u64(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_WORLD_SAVE, req)
     }
     fn open_screen_ex(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !server_screen_flags_valid(flags) {

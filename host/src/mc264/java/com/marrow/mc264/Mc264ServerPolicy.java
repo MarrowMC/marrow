@@ -1880,6 +1880,22 @@ public final class Mc264ServerPolicy {
                 hcPlayerSleepAt(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE ->
                 Mc264WeaponAmmoRules.hcWeaponAmmoRule(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_REGION_CLONE ->
+                Mc264WorldRegions.hcRegionClone(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_REGION_FILL ->
+                Mc264WorldRegions.hcRegionFill(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_REGION_DIFF ->
+                Mc264WorldRegions.hcRegionDiff(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_REGION_FIRST_BLOCK ->
+                Mc264WorldRegions.hcRegionFirstBlock(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_TICK_HOLD ->
+                Mc264WorldRegions.hcTickHold(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_WORLD_SAVE ->
+                Mc264WorldRegions.hcWorldSave(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_WORLD_SAVE_STATE ->
+                Mc264WorldRegions.hcWorldSaveState(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_REGION_LOADED ->
+                Mc264WorldRegions.hcRegionLoaded(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_START ->
                 Mc264WorldBackup.hcWorldBackupStart(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WORLD_BACKUP_STATUS ->

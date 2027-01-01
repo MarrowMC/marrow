@@ -6150,6 +6150,36 @@ pub shareable service WorldRead {
     /// `.None` to callers). In `SimHost`, defaults to running normally at `20.0` TPS and is
     /// updated with `sim_set_server_tick_state`.
     fn server_tick_state() -> Option<ServerTickState>
+    /// Compares the blocks of region `a` with the box whose lowest corner is `(bx, by, bz)` in
+    /// `b_dim`, turned by `rotation` (`BLOCK_ROT_*`), and returns `REGION_NONE` (`-1`) when they are
+    /// the same. Otherwise returns the index in `a` of the first block that differs (X fastest, then
+    /// Z, then Y; `block_region_pos` gives its position).
+    ///
+    /// Two blocks are the same when `b` has the turned state of `a` and both have the same
+    /// block-entity data, components included. Reads the real world, not the block mirror behind
+    /// `WorldRead.get_block`: it sees what earlier region calls wrote, but not yet the `set_block` and
+    /// `fill_box` calls of this hook. After a `WorldWrite.region_clone` with the same arguments the
+    /// result is `REGION_NONE`.
+    ///
+    /// `REGION_SKIP_AIR` leaves out the air of `a`; `ignore_state` leaves out the blocks of `a` with
+    /// exactly that state (`REGION_ANY_STATE` leaves out none). Returns `REGION_UNLOADED`,
+    /// `REGION_BAD_ARG` (also above `REGION_MAX_BLOCKS` or outside the build height), or
+    /// `REGION_UNAVAILABLE` when it cannot compare. Never loads chunks. Server-only.
+    fn region_diff(a: BlockRegion, b_dim: i32, bx: i32, by: i32, bz: i32, rotation: u8, flags: u32, ignore_state: u32) -> i64
+    /// Returns the index (see `block_region_pos`) of the first block in `area` that is neither air
+    /// nor exactly `ignore_state` (`REGION_ANY_STATE` ignores none), or `REGION_NONE` (`-1`) when there
+    /// is no such block. Reads the real world like `region_diff` and returns the same negative codes.
+    /// Never loads chunks. Server-only.
+    fn region_first_block(area: BlockRegion, ignore_state: u32) -> i64
+    /// Returns `true` when every chunk of `area` is loaded right now, so that the region calls can
+    /// work on it. With `entities`, the entities of those chunks must be there too: the game reads them
+    /// from disk a moment after the blocks, and `region_clone` with `REGION_ENTITIES` waits for
+    /// them. Reads the real world, not the block mirror behind `is_loaded`. Returns `false` for an
+    /// invalid region and outside the build height. Never loads chunks. Server-only.
+    fn region_loaded(area: BlockRegion, entities: bool) -> bool
+    /// Returns how far the saves asked for with `WorldWrite.world_save` are. Returns
+    /// `world_save_state_empty()` on client hooks, in a remote session, and without a server. Server-only.
+    fn world_save_state() -> WorldSaveState
     /// Reads an online server player's statistic value (`ServerStatsCounter.getValue`), using the
     /// same `STAT_*` constants (`0..=STAT_TYPE_MAX`) and registry ID `target_hash` conventions as
     /// `WorldWrite.player_award_stat`. Returns `0` when the player is offline/unknown/synthetic,
@@ -8571,6 +8601,63 @@ pub shareable service WorldWrite {
     /// returns (or drops when removed, disconnected, or full) the carried stack once when the screen
     /// closes, is replaced, or ends on death, disconnect, respawn, server stop, or mod unload.
     fn open_screen_ex(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool
+    /// Copies region `src` to the box whose lowest corner is `(dx, dy, dz)` in `dst_dim`, turned by
+    /// `rotation` (`BLOCK_ROT_*`), within this call. The copy is complete when it returns.
+    ///
+    /// Works like `/clone ... strict`: no neighbor updates, no item drops, no `onPlace` or `onRemove`
+    /// logic. Copies block states, block-entity data with its components, and scheduled block and
+    /// fluid ticks, and replaces what the destination held. `REGION_ENTITIES` also copies the entities
+    /// whose block position lies in `src`, with their riders and new UUIDs. Riders go with the vehicle
+    /// at the bottom; players are never copied. `REGION_SKIP_AIR` leaves the destination as it is
+    /// where `src` has air. The source is never changed: clear it with `region_fill`.
+    ///
+    /// Region calls work on the real world at once. `set_block`, `fill_box`, and other queued writes
+    /// of the same hook land after them, so do not mix both on the same blocks in one hook.
+    ///
+    /// Refused before anything changes: an invalid region or more than `REGION_MAX_BLOCKS` blocks, a
+    /// box outside the build height (`REGION_ERR_BAD_ARG`), chunks that are not loaded
+    /// (`REGION_ERR_NOT_LOADED`; hold them with `chunk_ticket` and ask `region_loaded`), overlapping boxes
+    /// (`REGION_ERR_OVERLAP`), and operator-only content without `REGION_ALLOW_OPERATOR` and `.Host`
+    /// (`REGION_ERR_OPERATOR`). When an entity cannot be copied, the result is `REGION_ERR_ENTITY` and
+    /// no copied entity is left; `blocks` tells whether blocks were written.
+    ///
+    /// Block positions in an entity's own data (its bed, hive, or leash knot) move along when they lie
+    /// in `src`. The memories of a villager and what Marrow or a mod keeps for a position do not.
+    /// Server-only (`.WorldWrite`), not in `ChunkGen` hooks.
+    fn region_clone(src: BlockRegion, dst_dim: i32, dx: i32, dy: i32, dz: i32, rotation: u8, flags: u32) -> RegionCloneResult
+    /// Sets every block in `area` to `state_id` within this call, or only those with exactly the
+    /// state `only_state` (`REGION_ANY_STATE` for all), and returns how many changed.
+    ///
+    /// Like `/fill ... strict`: no neighbor updates and no item drops, containers included. A block
+    /// that only gets another state keeps its block-entity data. Entities stay. Returns a negative
+    /// `REGION_ERR_*` code when nothing was changed. Never loads chunks. Server-only (`.WorldWrite`),
+    /// not in `ChunkGen` hooks.
+    fn region_fill(area: BlockRegion, state_id: u32, only_state: u32) -> i64
+    /// Stops game time for the next `ticks` server ticks (at most `TICK_HOLD_MAX_TICKS`), as
+    /// `/tick freeze` does: players can move and build, everything else waits. Mods keep getting
+    /// `on_server_tick`. Calling it again sets a new end; `0` lets time go on at once.
+    ///
+    /// The hold ends by itself, when the mod is disabled, reloaded, or quarantined, and when the
+    /// server stops, so a mod can never leave a world frozen. Time stays stopped until every mod has
+    /// let go, and then returns to what it was: a world that was frozen before the hold stays frozen,
+    /// but an operator's `/tick freeze` during a hold ends with it. A hold also ends a running `/tick
+    /// sprint` or `/tick step`. An operator's `/tick unfreeze` can let one tick through, so check
+    /// `runs_normally` in `WorldRead.server_tick_state`. Returns `false` when `ticks` is too large or
+    /// there is no running server. Server-only (`.WorldWrite`).
+    fn tick_hold(ticks: u32) -> bool
+    /// Asks for the whole world to be saved like `/save-all flush`: players, chunks, entities, and
+    /// every mod's `Save` data. Returns a ticket, or `0` when it is refused.
+    ///
+    /// The save runs at the end of the server tick. All requests until then share one save and one
+    /// ticket. It waits while a backup runs, and when `WORLD_SAVE_MAX_PER_WINDOW` saves were written
+    /// within the last `WORLD_SAVE_WINDOW_TICKS` ticks. Works after `/save-off`.
+    ///
+    /// When `WorldRead.world_save_state().done` has reached the ticket and `ok` is `true`, the chunks,
+    /// their entities, and the `Save` data of every mod are on disk as they were when the save ran.
+    /// `ok` is `false` when any of them could not be written, for example on a full disk. For the files
+    /// of players and `level.dat` the game only logs an error.
+    /// Server-only (`.WorldWrite`).
+    fn world_save() -> u64
     /// Registers or updates a `PortBus` endpoint at `(dim, x, y, z, face, domain)` with `access`
     /// (`PORT_ACCESS_*`) and `capacity` (`>= 0`). Registering a port the mod already has empties it.
     /// After a live reload, `on_init` and `on_state_load` get the ports that the previous build left

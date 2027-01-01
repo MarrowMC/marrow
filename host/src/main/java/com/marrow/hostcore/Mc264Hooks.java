@@ -835,6 +835,10 @@ public final class Mc264Hooks {
                 ADAPTER, "onServerTick", "(Lnet/minecraft/server/MinecraftServer;)V", Arg.THIS),
             Hook.tail("saveAllChunks", "(ZZZ)Z",
                 ADAPTER, "onServerSave", "(Lnet/minecraft/server/MinecraftServer;)V", Arg.THIS),
+            // saveAllChunks says true even when a chunk could not be written. Runs on an IO thread.
+            Hook.head("reportChunkSaveFailure",
+                "(Ljava/lang/Throwable;Lnet/minecraft/world/level/chunk/storage/RegionStorageInfo;Lnet/minecraft/world/level/ChunkPos;)V",
+                ADAPTER, "onChunkSaveFailure", "()V"),
             // Mark shutdown start and flush deferred chunk-gen before removeAllForShutdown/saveAllChunks,
             // and tear down world_dir on exit (normal return or thrown exception).
             Hook.head("stopServer", "()V",
