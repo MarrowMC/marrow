@@ -26535,7 +26535,7 @@ public final class HostCoreRuntimeTest {
         checkEq(464, ClientVfxCodec.SYNC_OP_POSED_SPACE_RENDER_POSE, "posed_wri: render_pose 464");
         checkEq(56, ClientVfxCodec.POSED_SPACE_RENDER_POSE_REQ_BYTES, "posed_wri: render_pose req bytes 56");
         checkEq(48, ClientVfxCodec.POSED_WRI_MAILBOX_BYTES, "posed_wri: mailbox bytes 48");
-        check(VersionPolicy.isCompatibleSdkSchemaHash(0xB7B87DDD341AC2F6L), "posed_wri: compat current hash");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xB7B87DDD341AC2F6L), "posed_wri: compat Branch 3 hash");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xA9D317B917B14730L), "posed_wri: compat Branch 2 hash");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xBB471CFBDF794CACL), "posed_wri: compat Branch 1 hash");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xC0A1FC72FDBAD0CEL), "posed_wri: compat v0.3.31 hash");
@@ -26604,6 +26604,50 @@ public final class HostCoreRuntimeTest {
             check(!dispatched, "posed_wri: dispatch skipped when HOOK_WORLD_RENDER_INSTANCED inactive");
             check(Math.abs(Double.longBitsToDouble(rt.hostFrame().getLong(RenderFrameSync.HF_CAM_POS)) - 1.0) < 1e-9, "posed_wri: shared hostFrame cam_x untouched");
             checkEq(0, rt.hostFrame().getInt(HostAbi.HF_DIMENSION_ID), "posed_wri: shared hostFrame dim untouched");
+
+            // BlockRelocate ext hook (ID 49): MRL1 mailbox save/restore, region publish/clear, non-cancellable,
+            // and enterBlockRelocating passive break/place suppression.
+            checkEq(49, HostCoreRuntime.EXT_HOOK_ID_BLOCK_RELOCATE,
+                "block_relocate: ext hook ID 49");
+            checkEq(0x314C_524D, HostCoreRuntime.BLOCK_RELOCATE_MAGIC,
+                "block_relocate: MRL1 magic");
+            checkEq(32, HostCoreRuntime.BLOCK_RELOCATE_BYTES,
+                "block_relocate: 32 B mailbox");
+            check(!rt.isInBlockRelocating(), "block_relocate: initially inactive");
+            rt.enterBlockRelocating();
+            check(rt.isInBlockRelocating(), "block_relocate: active inside scope");
+            rt.enterBlockRelocating();
+            rt.exitBlockRelocating();
+            check(rt.isInBlockRelocating(), "block_relocate: nested scope stays active");
+            rt.exitBlockRelocating();
+            check(!rt.isInBlockRelocating(), "block_relocate: inactive after exit");
+
+            byte[] relocEntries = new byte[ServerPolicyCodec.BLOCK_RELOCATE_ENTRY_BYTES * 2];
+            HostCallCodec.putLe32(relocEntries, 0, 0);
+            HostCallCodec.putLe32(relocEntries, 4, 1);
+            HostCallCodec.putLe32(relocEntries, 8, 64);
+            HostCallCodec.putLe32(relocEntries, 12, 2);
+            HostCallCodec.putLe32(relocEntries, 16, 3);
+            HostCallCodec.putLe32(relocEntries, 20, 4);
+            HostCallCodec.putLe32(relocEntries, 24, 65);
+            HostCallCodec.putLe32(relocEntries, 28, 5);
+            relocEntries[40] = 1;
+            HostCallCodec.putLe32(relocEntries, 44, 0x09);
+
+            long mboxBase = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+            rt.hostFrame().putLong(mboxBase, 0x1122334455667788L);
+            rt.hostFrame().putLong(mboxBase + 24L, 0x8877665544332211L);
+            int relocOut = rt.dispatchBlockRelocate(42L, 1, 0x09, relocEntries, 2);
+            checkEq(0, relocOut & (HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT),
+                "block_relocate: cancel bits stripped");
+            checkEq(0x1122334455667788L, rt.hostFrame().getLong(mboxBase),
+                "block_relocate: mailbox word 0 restored");
+            checkEq(0x8877665544332211L, rt.hostFrame().getLong(mboxBase + 24L),
+                "block_relocate: mailbox word 3 restored");
+            checkEq(-1, rt.dispatchBlockRelocate(0L, 1, 0, relocEntries, 1),
+                "block_relocate: rejects zero batchId");
+            checkEq(-1, rt.dispatchBlockRelocate(1L, 4, 0, relocEntries, 1),
+                "block_relocate: rejects rotYSteps > 3");
         } finally {
             rt.shutdown();
             b.shutdown();

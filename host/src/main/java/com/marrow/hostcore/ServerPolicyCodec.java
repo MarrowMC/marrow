@@ -2,13 +2,13 @@ package com.marrow.hostcore;
 
 /**
  * Internal {@link HostCoreRuntime#CFG_HOST_SYNC_CALL} opcodes and wire bounds for server-side
- * runtime policy operations (reserved range {@code 900..999}, enforced by {@code SyncOpRegistryTest}).
+ * runtime policy operations (reserved range {@code 900..1099}, enforced by {@code SyncOpRegistryTest}).
  */
 public final class ServerPolicyCodec {
     /** Inclusive start of the reserved {@code ServerPolicyCodec} sync-opcode block. */
     public static final int SERVER_POLICY_SYNC_OP_BASE = 900;
     /** Inclusive end of the reserved {@code ServerPolicyCodec} sync-opcode block. */
-    public static final int SERVER_POLICY_SYNC_OP_END = 999;
+    public static final int SERVER_POLICY_SYNC_OP_END = 1099;
 
     /** Maximum mod slot count (matches {@code runtime.MAX_MOD_SLOTS}). */
     public static final int MAX_MOD_SLOTS = 1024;
@@ -1021,6 +1021,71 @@ public final class ServerPolicyCodec {
     public static final int SYNC_OP_PLAYER_ACT_BLOCK_PROXIED = 995;
     /** {@code WorldWrite.player_act_block_proxied_take} (server-only, mutating; {@code 8 B} -> {@code 20 B} result). */
     public static final int SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE = 996;
+    /** {@code WorldWrite.relocate_blocks_later} (server-only, mutating; {@code 8 B + count * 48 B} -> {@code 8 B} batch_id). */
+    public static final int SYNC_OP_RELOCATE_BLOCKS_LATER = 997;
+    /** {@code WorldWrite.set_block_data} (server-only, mutating; {@code 32 B + data_len} -> {@code 1 B} ok). */
+    public static final int SYNC_OP_SET_BLOCK_DATA = 998;
+    /** {@code WorldRead.block_data} (common, read-only; {@code 32 B} -> {@code 8 B + copied} status/bytes). */
+    public static final int SYNC_OP_BLOCK_DATA_GET = 999;
+    /** {@code WorldRead.block_data_rev} (common, read-only; {@code 28 B} -> {@code 8 B} rev). */
+    public static final int SYNC_OP_BLOCK_DATA_REV = 1000;
+
+    /** Fixed wire byte size of one {@code BlockRelocateEntry} ({@code 48 B}). */
+    public static final int BLOCK_RELOCATE_ENTRY_BYTES = 48;
+    /** Host-call header byte size for {@link #SYNC_OP_RELOCATE_BLOCKS_LATER} ({@code owner_slot:u32 + count:u32}). */
+    public static final int BLOCK_RELOCATE_HC_HDR_BYTES = 8;
+    /** Maximum {@code BlockRelocateEntry} records in one relocation batch ({@code 16_384}). */
+    public static final int BLOCK_RELOCATE_MAX_ENTRIES = 16_384;
+    /** Maximum pending deferred relocation batches queued globally ({@code 64}). */
+    public static final int BLOCK_RELOCATE_MAX_PENDING = 64;
+    /** Maximum pending deferred relocation batches queued per owning mod slot ({@code 16}). */
+    public static final int BLOCK_RELOCATE_MAX_PENDING_PER_SLOT = 16;
+    /** Maximum deferred relocation batches drained per post-dispatch pass ({@code 16}). */
+    public static final int BLOCK_RELOCATE_MAX_PER_DRAIN = 16;
+    /** Maximum absolute horizontal block coordinate for block relocation and block data ({@code 30_000_000}). */
+    public static final int BLOCK_RELOCATE_MAX_XZ = 30_000_000;
+    /** Maximum absolute vertical block coordinate for block relocation and block data ({@code 20_000_000}). */
+    public static final int BLOCK_RELOCATE_MAX_Y = 20_000_000;
+    /** Bitmask of all valid {@code RELOC_FLAG_*} bits ({@code 0x0F}). */
+    public static final int RELOC_FLAGS_MASK = 0x0F;
+
+    /** Maximum byte length of one engine-managed per-block data blob ({@code 64 KiB}). */
+    public static final int BLOCK_DATA_MAX_BYTES = 65_536;
+    /** Maximum total live per-block data bytes retained for one owning mod ({@code 64 MiB}). */
+    public static final long BLOCK_DATA_MAX_PER_MOD_BYTES = 67_108_864L;
+    /** Maximum total live per-block data bytes retained globally on the server ({@code 256 MiB}). */
+    public static final long BLOCK_DATA_MAX_TOTAL_BYTES = 268_435_456L;
+    /** Maximum total live per-block data entries retained globally on the server ({@code 1_000_000}). */
+    public static final int BLOCK_DATA_MAX_TOTAL_ENTRIES = 1_000_000;
+    /** Maximum total live per-block data bytes retained globally in the client mirror ({@code 64 MiB}). */
+    public static final long BLOCK_DATA_MAX_CLIENT_TOTAL_BYTES = 67_108_864L;
+    /** Maximum total live per-block data entries retained globally in the client mirror ({@code 262_144}). */
+    public static final int BLOCK_DATA_MAX_CLIENT_TOTAL_ENTRIES = 262_144;
+    /** Maximum engine-managed per-block data entries stored in one chunk across all mods ({@code 4096}). */
+    public static final int BLOCK_DATA_MAX_ENTRIES_PER_CHUNK = 4096;
+    /** Maximum engine-managed per-block data entries stored in one chunk by a single mod ({@code 2048}). */
+    public static final int BLOCK_DATA_MAX_ENTRIES_PER_MOD_PER_CHUNK = 2048;
+    /** Maximum synced block-data payload bytes sent per chunk watch or posed-space upsert ({@code 2 MiB}). */
+    public static final int BLOCK_DATA_MAX_SYNC_BYTES_PER_CHUNK = 2 * 1024 * 1024;
+    /** {@code WorldWrite.set_block_data} flag: sync updates and deletions to tracking clients. */
+    public static final int BLOCK_DATA_FLAG_SYNC_CLIENT = 1 << 0;
+    /** Bitmask of all valid {@code BLOCK_DATA_FLAG_*} bits. */
+    public static final int BLOCK_DATA_FLAGS_MASK = BLOCK_DATA_FLAG_SYNC_CLIENT;
+    /** Host-call header byte size for {@link #SYNC_OP_SET_BLOCK_DATA} ({@code 32 B} before payload). */
+    public static final int BLOCK_DATA_SET_HC_HDR_BYTES = 32;
+    /** Host-call request byte size for {@link #SYNC_OP_BLOCK_DATA_GET} ({@code 32 B}). */
+    public static final int BLOCK_DATA_GET_HC_REQ_BYTES = 32;
+    /** Host-call response header byte size for {@link #SYNC_OP_BLOCK_DATA_GET} ({@code 8 B} status before payload). */
+    public static final int BLOCK_DATA_GET_RESP_HDR_BYTES = 8;
+    /** Host-call request byte size for {@link #SYNC_OP_BLOCK_DATA_REV} ({@code 28 B}). */
+    public static final int BLOCK_DATA_REV_HC_REQ_BYTES = 28;
+
+    /** Returns {@code true} when {@code (x, y, z)} lies within valid block-relocate / block-data bounds. */
+    public static boolean isValidBlockRelocateCoords(int x, int y, int z) {
+        return x >= -BLOCK_RELOCATE_MAX_XZ && x <= BLOCK_RELOCATE_MAX_XZ
+            && z >= -BLOCK_RELOCATE_MAX_XZ && z <= BLOCK_RELOCATE_MAX_XZ
+            && y >= -BLOCK_RELOCATE_MAX_Y && y <= BLOCK_RELOCATE_MAX_Y;
+    }
 
     /** Fixed wire byte size of {@code PosedSpaceDesc} ({@code 112 B}). */
     public static final int POSED_SPACE_DESC_BYTES = 112;
@@ -1445,7 +1510,7 @@ public final class ServerPolicyCodec {
 
     private ServerPolicyCodec() {}
 
-    /** Returns {@code true} when {@code op} falls in the {@code 900..999} {@link ServerPolicyCodec} range. */
+    /** Returns {@code true} when {@code op} falls in the {@code 900..1099} {@link ServerPolicyCodec} range. */
     public static boolean isServerPolicySyncOp(int op) {
         return op >= SERVER_POLICY_SYNC_OP_BASE && op <= SERVER_POLICY_SYNC_OP_END;
     }

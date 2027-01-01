@@ -1009,7 +1009,7 @@ public final class MarrowBlockBases {
         }
         // LevelChunk.setBlockState invokes affectNeighborsAfterRemoval before markUnsaved.
         Mc264Adapter.markServerSectionDirty(level, pos);
-        if (!runtime.isInBlockPlaceRollback()) {
+        if (!runtime.isInBlockPlaceRollback() && !runtime.isInBlockRelocating()) {
             runtime.onBlockEvent(
                 false, true, HostAbi.EV_BLOCK_BREAK, 0L,
                 Mc264Adapter.dimensionId(level), pos.getX(), pos.getY(), pos.getZ(),
@@ -1022,7 +1022,7 @@ public final class MarrowBlockBases {
         HostCoreRuntime runtime, Block self, ServerLevel level, BlockPos pos, BlockState state
     ) {
         fireRemoved(runtime, self, level, pos);
-        if (runtime != null && !runtime.isInBlockPlaceRollback()) {
+        if (runtime != null && !runtime.isInBlockPlaceRollback() && !runtime.isInBlockRelocating()) {
             Mc264Adapter.onPassiveBlockBreakCommitted(
                 level, pos, state != null ? state : (self != null ? self.defaultBlockState() : null)
             );

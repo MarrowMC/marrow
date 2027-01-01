@@ -1,0 +1,178 @@
+namespace marrow
+
+// Unit tests for generic batch block relocation (`.BlockRelocate`), `SET_BLOCK_FLAG_RELOCATING`,
+// and engine-managed per-block data (`set_block_data`, `block_data`, `block_data_rev`).
+
+test "block_relocate_codecs_flags_and_simhost_end_to_end" {
+    // 1. Entry & MRL1 event codec round-trips and bounds rejection.
+    let e0: BlockRelocateEntry = BlockRelocateEntry.with_block_hash(
+        0i32, 10i32, 64i32, -5i32,
+        2i32, 20i32, 70i32, 15i32,
+        std.hash.xxh64("test:machine", 0u64),
+        1u8,
+        RELOC_FLAG_ASSEMBLE | RELOC_FLAG_PRESERVE_NET,
+    )
+    let ebuf: [u8; 48] = [0u8; 48]
+    assert !encode_block_relocate_entry(mut ebuf[0u64..47u64], e0)
+    assert encode_block_relocate_entry(mut ebuf, e0)
+    assert decode_block_relocate_entry(ebuf) == .Some(e0)
+    // Non-zero pad0 bytes (41..43) must be rejected.
+    ebuf[41u64] = 1u8
+    assert decode_block_relocate_entry(ebuf) is .None
+    ebuf[41u64] = 0u8
+    ebuf[43u64] = 2u8
+    assert decode_block_relocate_entry(ebuf) is .None
+    ebuf[43u64] = 0u8
+
+    let bad_rot: BlockRelocateEntry = BlockRelocateEntry.new(0i32, 0i32, 0i32, 0i32, 0i32, 1i32, 0i32, 0i32, 4u8, 0u32)
+    assert !block_relocate_entry_valid(bad_rot)
+    assert !encode_block_relocate_entry(mut ebuf, bad_rot)
+
+    let bad_flags: BlockRelocateEntry = BlockRelocateEntry.new(0i32, 0i32, 0i32, 0i32, 0i32, 1i32, 0i32, 0i32, 0u8, 0x10u32)
+    assert !block_relocate_entry_valid(bad_flags)
+
+    let ev: BlockRelocateEvent = BlockRelocateEvent {
+        batch_id: 77u64,
+        count: 3u32,
+        flags: RELOC_FLAG_ASSEMBLE | RELOC_FLAG_PRESERVE_NET,
+        rot_y_steps: 2u8,
+        pad0: [0u8; 3],
+        pad1: 0u32,
+    }
+    let mbuf: [u8; 32] = [0u8; 32]
+    assert encode_block_relocate_event(mut mbuf, ev)
+    assert decode_block_relocate_event(mbuf) == .Some(ev)
+    let ctx: EventContext = block_relocate_event_context(ev)
+    assert ctx.hook_id == HOOK_ID_BLOCK_RELOCATE && ctx.flags == ev.flags
+    // Reserved bytes 7 and 24..31 must be zero.
+    mbuf[7u64] = 1u8
+    assert decode_block_relocate_event(mbuf) is .None
+    mbuf[7u64] = 0u8
+    mbuf[24u64] = 1u8
+    assert decode_block_relocate_event(mbuf) is .None
+    mbuf[24u64] = 0u8
+    mbuf[6u64] = 5u8
+    assert decode_block_relocate_event(mbuf) is .None
+
+    // 2. SimHost: block_data set/get/too-small/rev/owner isolation/client sync/break vs relocating.
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, true)
+    sim_set_chunk_loaded(s, 2i32, 0i32, 0i32, true)
+
+    let owner_a: u64 = std.hash.xxh64("mod_a", 0u64)
+    let owner_b: u64 = std.hash.xxh64("mod_b", 0u64)
+
+    provide { SimHost(s) } {
+        assert WorldWrite.set_block_flags(0i32, 1i32, 64i32, 1i32, 10u32, SET_BLOCK_UPDATE_CLIENTS)
+        assert WorldWrite.set_block_flags(0i32, 2i32, 64i32, 1i32, 11u32, SET_BLOCK_UPDATE_CLIENTS)
+        assert WorldWrite.set_block_flags(0i32, 3i32, 64i32, 1i32, 12u32, SET_BLOCK_UPDATE_CLIENTS)
+    }
+
+    sim_set_block_data_owner(s, owner_a)
+    provide { SimHost(s) } {
+        assert WorldWrite.set_block_data(0i32, 1i32, 64i32, 1i32, [1u8, 2u8, 3u8, 4u8], BLOCK_DATA_FLAG_SYNC_CLIENT)
+        assert WorldWrite.set_block_data(0i32, 2i32, 64i32, 1i32, [5u8, 6u8], 0u32)
+        assert WorldWrite.set_block_data(0i32, 3i32, 64i32, 1i32, [7u8, 8u8, 9u8], BLOCK_DATA_FLAG_SYNC_CLIENT)
+        // Reject invalid flags.
+        assert !WorldWrite.set_block_data(0i32, 1i32, 64i32, 1i32, [1u8], 0x2u32)
+
+        let rev1: u64 = WorldRead.block_data_rev(0i32, 1i32, 64i32, 1i32)
+        assert rev1 > 0u64
+        let tiny: [u8; 2] = [0u8; 2]
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut tiny) == 4i64
+        let buf: [u8; 8] = [0u8; 8]
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut buf) == 4i64
+        assert buf[0u64] == 1u8 && buf[3u64] == 4u8
+    }
+
+    // Owner B cannot see or overwrite Owner A's data; 1-byte empty-slice probe returns 1 (distinct from -1 absent).
+    sim_set_block_data_owner(s, owner_b)
+    provide { SimHost(s) } {
+        let buf: [u8; 8] = [0u8; 8]
+        let empty: [u8; 0] = []
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut empty) == -1i64
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut buf) == -1i64
+        assert WorldRead.block_data_rev(0i32, 1i32, 64i32, 1i32) == 0u64
+        assert WorldWrite.set_block_data(0i32, 1i32, 64i32, 1i32, [99u8], 0u32)
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut empty) == 1i64
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut buf) == 1i64 && buf[0u64] == 99u8
+    }
+
+    // Client mirror receives only BLOCK_DATA_FLAG_SYNC_CLIENT entries.
+    sim_set_block_data_owner(s, owner_a)
+    sim_set_block_data_client_view(s, true)
+    provide { SimHost(s) } {
+        let buf: [u8; 8] = [0u8; 8]
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut buf) == 4i64
+        assert WorldRead.block_data(0i32, 2i32, 64i32, 1i32, mut buf) == -1i64
+    }
+    sim_set_block_data_client_view(s, false)
+
+    // SET_BLOCK_FLAG_RELOCATING preserves block_data when clearing a block; non-relocating clears it.
+    provide { SimHost(s) } {
+        assert WorldWrite.set_block_flags(0i32, 1i32, 64i32, 1i32, 0u32, SET_BLOCK_UPDATE_CLIENTS | SET_BLOCK_FLAG_RELOCATING)
+        let buf: [u8; 8] = [0u8; 8]
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut buf) == 4i64
+    }
+
+    // 3. Cyclic batch relocation: (1,64,1) -> (2,64,1) -> (3,64,1) -> (1,64,1).
+    let cycle: [BlockRelocateEntry; 3] = [
+        BlockRelocateEntry.new(0i32, 1i32, 64i32, 1i32, 0i32, 2i32, 64i32, 1i32, 1u8, RELOC_FLAG_PRESERVE_NET),
+        BlockRelocateEntry.new(0i32, 2i32, 64i32, 1i32, 0i32, 3i32, 64i32, 1i32, 1u8, RELOC_FLAG_PRESERVE_NET),
+        BlockRelocateEntry.new(0i32, 3i32, 64i32, 1i32, 0i32, 1i32, 64i32, 1i32, 1u8, RELOC_FLAG_PRESERVE_NET),
+    ]
+    let bid: u64 = provide { SimHost(s) } {
+        // Reject empty and duplicate src/dst batches.
+        assert WorldWrite.relocate_blocks_later([]) == 0u64
+        let dup_dst: [BlockRelocateEntry; 2] = [
+            BlockRelocateEntry.new(0i32, 1i32, 64i32, 1i32, 0i32, 5i32, 64i32, 1i32, 0u8, 0u32),
+            BlockRelocateEntry.new(0i32, 2i32, 64i32, 1i32, 0i32, 5i32, 64i32, 1i32, 0u8, 0u32),
+        ]
+        assert WorldWrite.relocate_blocks_later(dup_dst) == 0u64
+        WorldWrite.relocate_blocks_later(cycle)
+    }
+    assert bid > 0u64
+
+    let .Some(drained_ev) = sim_drain_next_block_relocate(s) else { assert false; return }
+    assert drained_ev.batch_id == bid && drained_ev.count == 3u32 && drained_ev.rot_y_steps == 1u8
+    provide { SimHost(s) } {
+        // Non-cancellable check.
+        Core.cancel_event()
+        assert Core.event_context().hook_id == HOOK_ID_BLOCK_RELOCATE
+
+        // Chunked cursor read via WorldRead.block_relocate_entries.
+        let page0: [BlockRelocateEntry; 2] = [block_relocate_entry_empty(); 2]
+        assert WorldRead.block_relocate_entries(0u32, mut page0) == 2u32
+        assert page0[0u64] == cycle[0u64] && page0[1u64] == cycle[1u64]
+        let page1: [BlockRelocateEntry; 2] = [block_relocate_entry_empty(); 2]
+        assert WorldRead.block_relocate_entries(2u32, mut page1) == 1u32
+        assert page1[0u64] == cycle[2u64]
+        assert WorldRead.block_relocate_entries(3u32, mut page1) == 0u32
+
+        // Verify all 3 blobs rotated cyclically with zero overwrites!
+        let buf: [u8; 8] = [0u8; 8]
+        assert WorldRead.block_data(0i32, 2i32, 64i32, 1i32, mut buf) == 4i64 && buf[0u64] == 1u8
+        assert WorldRead.block_data(0i32, 3i32, 64i32, 1i32, mut buf) == 2i64 && buf[0u64] == 5u8
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut buf) == 3i64 && buf[0u64] == 7u8
+        // Short non-empty probe buffer returns required length without overwriting caller bytes.
+        let short_probe: [u8; 2] = [0xABu8, 0xCDu8]
+        assert WorldRead.block_data(0i32, 1i32, 64i32, 1i32, mut short_probe) == 3i64
+        assert short_probe[0u64] == 0xABu8 && short_probe[1u64] == 0xCDu8
+    }
+    assert !sim_event_cancelled(s)
+    sim_end_block_relocate(s)
+
+    // Non-relocating block break removes all owners' data at that block.
+    assert sim_break_block_for_data(s, 0i32, 2i32, 64i32, 1i32) == 2u32
+    provide { SimHost(s) } {
+        let buf: [u8; 8] = [0u8; 8]
+        assert WorldRead.block_data(0i32, 2i32, 64i32, 1i32, mut buf) == -1i64
+    }
+    sim_set_block_data_owner(s, owner_b)
+    provide { SimHost(s) } {
+        let buf: [u8; 8] = [0u8; 8]
+        assert WorldRead.block_data(0i32, 2i32, 64i32, 1i32, mut buf) == -1i64
+    }
+
+    std.sync.Shared.release_mutex<SimState>(move s)
+}

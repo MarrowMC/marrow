@@ -1320,3 +1320,157 @@ test "issue_2907_scoped_world_handle_instance_identity_and_zero_alloc" {
     assert WorldPool.remove(mut b, hb).is_some()
     assert WorldPool.resolve_scoped(b, sb) is .None
 }
+
+@budget(max_heap_allocs: 0)
+priv fn probe_relocate_two_phase_zero_alloc(
+    mut pool: WorldPool,
+    moves: [RelocateMove],
+    mut moved_out: [WorldHandle],
+) -> u32 {
+    let sc_sparse: [u32; 8] = [0u32; 8]
+    let sc_dense: [u32; 8] = [0u32; 8]
+    let sc_src: [DimPos; 8] = [zero_pos(); 8]
+    let sc_dst: [DimPos; 8] = [zero_pos(); 8]
+    let sc_state: [u8; 8] = [0u8; 8]
+    let (_, moved): (u64, u32) = pos_map_relocate_two_phase(
+        mut pool,
+        moves,
+        mut sc_sparse,
+        mut sc_dense,
+        mut sc_src,
+        mut sc_dst,
+        mut sc_state,
+        mut moved_out,
+    )
+    moved
+}
+
+test "WorldPool relocate_batch cyclic overlapping 90deg and SidePortTable rotate_y" {
+    // 1. rotate_face_y quarter-turn cycle (N -> E -> S -> W -> N) and vertical preservation.
+    assert rotate_face_y(FACE_DOWN, 1u8) == FACE_DOWN
+    assert rotate_face_y(FACE_UP, 3u8) == FACE_UP
+    assert rotate_face_y(FACE_NORTH, 0u8) == FACE_NORTH
+    assert rotate_face_y(FACE_NORTH, 1u8) == FACE_EAST
+    assert rotate_face_y(FACE_NORTH, 2u8) == FACE_SOUTH
+    assert rotate_face_y(FACE_NORTH, 3u8) == FACE_WEST
+    assert rotate_face_y(FACE_NORTH, 4u8) == FACE_NORTH
+    assert rotate_face_y(FACE_EAST, 1u8) == FACE_SOUTH
+    assert rotate_face_y(FACE_SOUTH, 1u8) == FACE_WEST
+    assert rotate_face_y(FACE_WEST, 1u8) == FACE_NORTH
+    assert rotate_face_y(6u8, 1u8) == 6u8
+
+    // 2. Cyclic swap A -> B -> C -> A preserves handles, dense_idx, mb_root, and parallel SoA columns.
+    let pool: WorldPool = WorldPool.with_capacity(16u64)
+    let ports: SidePortTable = SidePortTable.with_capacity(16u64)
+    let payloads: Vec<u64> = Vec.new<u64>()
+
+    let pa: DimPos = DimPos.new(0i32, 0i32, 64i32, 0i32)
+    let pb: DimPos = DimPos.new(0i32, 16i32, 64i32, 0i32)
+    let pc: DimPos = DimPos.new(2i32, 32i32, 64i32, -16i32)
+
+    let .Some((ha, da)) = WorldPool.insert(mut pool, pa, 10u16, 1u16) else { assert false; return }
+    SidePortTable.on_insert(mut ports)
+    payloads.push(1111u64)
+    let .Some((hb, db)) = WorldPool.insert(mut pool, pb, 20u16, 2u16) else { assert false; return }
+    SidePortTable.on_insert(mut ports)
+    payloads.push(2222u64)
+    let .Some((hc, dc)) = WorldPool.insert(mut pool, pc, 30u16, 3u16) else { assert false; return }
+    SidePortTable.on_insert(mut ports)
+    payloads.push(3333u64)
+
+    assert WorldPool.set_multiblock_root(mut pool, ha, ha)
+    assert WorldPool.set_multiblock_root(mut pool, hb, ha)
+    assert WorldPool.set_multiblock_root(mut pool, hc, ha)
+
+    // Configure all 5 SidePortTable columns on dense row da.
+    let item_m: u8 = resource.kind_mask_bit(.Item)
+    let fluid_m: u8 = resource.kind_mask_bit(.Fluid)
+    let energy_m: u8 = resource.kind_mask_bit(.Energy)
+    assert SidePortTable.set_mode(mut ports, da, FACE_NORTH, item_m, .Output)
+    assert SidePortTable.set_channel(mut ports, da, FACE_NORTH, 5u8)
+    assert SidePortTable.set_wrench_disabled(mut ports, da, FACE_NORTH, true)
+    assert SidePortTable.set_redstone_mode(mut ports, da, FACE_NORTH, REDSTONE_HIGH)
+    assert SidePortTable.set_mode(mut ports, da, FACE_EAST, fluid_m, .Input)
+    assert SidePortTable.set_channel(mut ports, da, FACE_EAST, 9u8)
+    assert SidePortTable.set_redstone_mode(mut ports, da, FACE_EAST, REDSTONE_LOW)
+    assert SidePortTable.set_mode(mut ports, da, FACE_UP, energy_m, .Energy)
+    assert SidePortTable.set_channel(mut ports, da, FACE_UP, 12u8)
+
+    let cycle: [RelocateMove; 3] = [
+        RelocateMove.new(pa, pb),
+        RelocateMove.new(pb, pc),
+        RelocateMove.new(pc, pa),
+    ]
+    let out_h: [WorldHandle; 3] = [WORLD_HANDLE_INVALID; 3]
+    assert WorldPool.relocate_batch(mut pool, cycle, mut out_h) == 3u32
+
+    // Handles, dense indices, multiblock roots, and parallel SoA payloads stay identical.
+    assert WorldPool.dense_of(pool, ha) == .Some(da)
+    assert WorldPool.dense_of(pool, hb) == .Some(db)
+    assert WorldPool.dense_of(pool, hc) == .Some(dc)
+    assert WorldPool.pos_of(pool, ha) == .Some(pb)
+    assert WorldPool.pos_of(pool, hb) == .Some(pc)
+    assert WorldPool.pos_of(pool, hc) == .Some(pa)
+    assert WorldPool.get_at(pool, pb) == .Some(ha)
+    assert WorldPool.get_at(pool, pc) == .Some(hb)
+    assert WorldPool.get_at(pool, pa) == .Some(hc)
+    assert WorldPool.multiblock_root(pool, hb) == ha
+    assert WorldPool.multiblock_root(pool, hc) == ha
+    assert payloads[da.to_u64()] == 1111u64
+    assert payloads[db.to_u64()] == 2222u64
+    assert payloads[dc.to_u64()] == 3333u64
+
+    // All old and new chunks are marked dirty.
+    let dirty: Vec<DimChunk> = Vec.new<DimChunk>()
+    assert WorldPool.drain_dirty(mut pool, mut dirty) == 3u32
+    assert contains_chunk(dirty, DimPos.chunk(pa))
+    assert contains_chunk(dirty, DimPos.chunk(pb))
+    assert contains_chunk(dirty, DimPos.chunk(pc))
+
+    // 3. SidePortTable.rotate_y permutes horizontal faces across all 5 columns while preserving UP/DOWN.
+    assert SidePortTable.rotate_y(mut ports, da, 1u8)
+    assert SidePortTable.get_mode(ports, da, FACE_EAST) == .Output
+    assert SidePortTable.get_kind_mask(ports, da, FACE_EAST) == item_m
+    assert SidePortTable.get_channel(ports, da, FACE_EAST) == 5u8
+    assert SidePortTable.is_wrench_disabled(ports, da, FACE_EAST)
+    assert SidePortTable.get_redstone_mode(ports, da, FACE_EAST) == REDSTONE_HIGH
+    assert SidePortTable.get_mode(ports, da, FACE_SOUTH) == .Input
+    assert SidePortTable.get_kind_mask(ports, da, FACE_SOUTH) == fluid_m
+    assert SidePortTable.get_channel(ports, da, FACE_SOUTH) == 9u8
+    assert !SidePortTable.is_wrench_disabled(ports, da, FACE_SOUTH)
+    assert SidePortTable.get_redstone_mode(ports, da, FACE_SOUTH) == REDSTONE_LOW
+    assert SidePortTable.get_mode(ports, da, FACE_NORTH) == .Disabled
+    assert SidePortTable.get_mode(ports, da, FACE_UP) == .Energy
+    assert SidePortTable.get_channel(ports, da, FACE_UP) == 12u8
+    // Rotating 3 more times returns to the original orientation.
+    assert SidePortTable.rotate_y(mut ports, da, 3u8)
+    assert SidePortTable.get_mode(ports, da, FACE_NORTH) == .Output
+    assert SidePortTable.is_wrench_disabled(ports, da, FACE_NORTH)
+    assert SidePortTable.get_redstone_mode(ports, da, FACE_NORTH) == REDSTONE_HIGH
+    assert !SidePortTable.rotate_y(mut ports, 99u32, 1u8)
+
+    // 4. Blocked chain rollback: A -> B, B -> OCCUPIED leaves both A and B intact at original positions.
+    let occ_pos: DimPos = DimPos.new(0i32, 100i32, 64i32, 100i32)
+    let .Some((h_occ, _)) = WorldPool.insert(mut pool, occ_pos, 99u16, 0u16) else { assert false; return }
+    let blocked: [RelocateMove; 2] = [
+        RelocateMove.new(pa, pb),
+        RelocateMove.new(pb, occ_pos),
+    ]
+    let empty_out: Vec<WorldHandle> = Vec.new<WorldHandle>()
+    assert WorldPool.relocate_batch(mut pool, blocked, mut empty_out.view_of_mut()) == 0u32
+    assert WorldPool.get_at(pool, pa) == .Some(hc)
+    assert WorldPool.get_at(pool, pb) == .Some(ha)
+    assert WorldPool.get_at(pool, occ_pos) == .Some(h_occ)
+
+    // 5. Verify zero-allocation inner two-phase relocation under @budget(max_heap_allocs: 0).
+    let z_moves: [RelocateMove; 3] = [
+        RelocateMove.new(pa, pc),
+        RelocateMove.new(pc, pb),
+        RelocateMove.new(pb, pa),
+    ]
+    let z_out: [WorldHandle; 3] = [WORLD_HANDLE_INVALID; 3]
+    assert probe_relocate_two_phase_zero_alloc(mut pool, z_moves, mut z_out) == 3u32
+    assert WorldPool.get_at(pool, pc) == .Some(hc)
+    assert WorldPool.get_at(pool, pb) == .Some(hb)
+    assert WorldPool.get_at(pool, pa) == .Some(ha)
+}

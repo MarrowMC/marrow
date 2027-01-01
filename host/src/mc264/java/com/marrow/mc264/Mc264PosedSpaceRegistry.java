@@ -1816,6 +1816,7 @@ public final class Mc264PosedSpaceRegistry {
                 }
                 if (!timelineRewindInProgress) {
                     broadcastAllRemote(ad, srv, encodeMbs1Upsert(sp));
+                    Mc264BlockData.syncPosedSpaceToRemotePlayers(ad, sp);
                 }
             }
         }
@@ -1952,7 +1953,10 @@ public final class Mc264PosedSpaceRegistry {
         PENDING_POSE_PREV_DIM.remove(Integer.valueOf(spaceId));
         hasPendingPoseBroadcasts = !PENDING_POSE_PREV_DIM.isEmpty();
         if (!ad.runtime().isDedicatedServer()) {
-            CLIENT.free(ownerSlot, spaceId);
+            PosedSpace clientRemoved = CLIENT.free(ownerSlot, spaceId);
+            if (clientRemoved != null) {
+                Mc264BlockData.onClientPosedSpaceFreed(ad, clientRemoved);
+            }
         }
         if (!timelineRewindInProgress) {
             broadcastAllRemote(ad, srv, encodeMbs1Free(ownerSlot, spaceId));
@@ -2243,16 +2247,19 @@ public final class Mc264PosedSpaceRegistry {
         }
         int ownerSlot = HostCallCodec.getLe32(data, 8);
         int spaceId = HostCallCodec.getLe32(data, 12);
+        PosedSpace removed;
         synchronized (CLIENT_SYNC_LOCK) {
-            if (CLIENT.free(ownerSlot, spaceId) == null) {
+            removed = CLIENT.free(ownerSlot, spaceId);
+            if (removed == null) {
                 return false;
             }
             byte[] payload = new byte[9];
             payload[0] = HostCoreRuntime.POSED_SPACE_CLIENT_SYNC_FREE;
             System.arraycopy(data, MBS1_HDR, payload, 1, 8);
             mirrorClientToNative(ad, payload);
-            return true;
         }
+        Mc264BlockData.onClientPosedSpaceFreed(ad, removed);
+        return true;
     }
 
     private static void mirrorClientToNative(Mc264Adapter ad, byte[] payload) {

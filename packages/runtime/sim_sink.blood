@@ -1517,6 +1517,8 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_DIM_WORLDGEN_JSON
         || op == SYNC_OP_FEATURE_GET_BLOCKS
         || op == SYNC_OP_BLOCK_OUTLINE_BOXES
+        || op == SYNC_OP_BLOCK_DATA_GET
+        || op == SYNC_OP_BLOCK_DATA_REV
 }
 
 /// Returns `true` for every `CFG_HOST_SYNC_CALL` opcode that mutates live JVM state
@@ -1856,6 +1858,8 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_RETARGET_BREAKING_OVERLAY
         || op == SYNC_OP_SET_BLOCK_QUADS
         || op == SYNC_OP_POSED_SPACE_RENDER_POSE
+        || op == SYNC_OP_RELOCATE_BLOCKS_LATER
+        || op == SYNC_OP_SET_BLOCK_DATA
     {
         return true
     }

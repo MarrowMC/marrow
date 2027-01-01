@@ -446,6 +446,8 @@ public final class HostCoreRuntime {
     public static final String CFG_PROXIED_ACTOR_REGION = "marrow.proxied_actor_region";
     /** Host-only config key publishing the 48 B posed WRI pass context mailbox (`render_space_id`, `src_dim`, `space_epoch`, `frame_seq`, `world_cam[3]`). */
     public static final String CFG_POSED_WRI_REGION = "marrow.posed_wri_region";
+    /** Host-only config key publishing {@code "<addr>:<count>"} of staged {@code BlockRelocateEntry} records for {@code .BlockRelocate}. */
+    public static final String CFG_BLOCK_RELOCATE_REGION = "marrow.block_relocate_region";
 
     /** Host-only binary control key mirroring client posed-space sync frames into {@code HostBridge.client_posed_spaces}. */
     public static final String CTL_POSED_SPACE_CLIENT_SYNC = "marrow.ctl.posed_space.client_sync";
@@ -1031,6 +1033,14 @@ public final class HostCoreRuntime {
     /** {@code MLT1} flag: registered dimension type ID exceeded 128 UTF-8 bytes ({@code dim_type_hash} stays full). */
     public static final int SERVER_LEVEL_TICK_FLAG_TYPE_TRUNCATED = 1 << 2;
     private final long[] serverLevelPreTickSaved = new long[SERVER_LEVEL_PRE_TICK_BYTES / 8];
+    /** Server-only, non-cancellable batch block relocation callback ({@code MRL1}, 32 B). */
+    public static final int EXT_HOOK_ID_BLOCK_RELOCATE = 49;
+    /** Little-endian {@code "MRL1"} magic for {@code .BlockRelocate} mailbox payloads (distinct from {@code MBR1} {@code .BlockRandomTick}). */
+    public static final int BLOCK_RELOCATE_MAGIC = 0x314C_524D;
+    /** Wire format version for {@code MRL1} mailbox payloads. */
+    public static final int BLOCK_RELOCATE_VERSION = 1;
+    /** Fixed little-endian byte size of one {@code MRL1} payload ({@code 32 <= 192}). */
+    public static final int BLOCK_RELOCATE_BYTES = 32;
     /** Little-endian {@code "MAD1"} magic for {@code .Advancement} mailbox payloads (24 B). */
     public static final int ADVANCEMENT_MAGIC = 0x3144_414D;
     /** Wire format version for {@code MAD1} mailbox payloads. */
@@ -1916,6 +1926,7 @@ public final class HostCoreRuntime {
     private final RetainedRegion eventHitRegion = new RetainedRegion(CFG_EVENT_HIT_REGION, "EVENT_HIT");
     private final RetainedRegion proxiedActorRegion = new RetainedRegion(CFG_PROXIED_ACTOR_REGION, "PROXIED_ACTOR");
     private final RetainedRegion posedWriRegion = new RetainedRegion(CFG_POSED_WRI_REGION, "POSED_WRI");
+    private final RetainedRegion blockRelocateRegion = new RetainedRegion(CFG_BLOCK_RELOCATE_REGION, "BLOCK_RELOCATE");
     private final RetainedRegion lootMailboxRegion = new RetainedRegion(CFG_LOOT_MAILBOX_REGION, "LOOT_MAILBOX");
     private final RetainedRegion portIoRegion = new RetainedRegion(CFG_PORT_IO_REGION, "PORT_IO");
     private final RetainedRegion craftEvalRegion = new RetainedRegion(CFG_CRAFT_EVAL_REGION, "CRAFT_EVAL");
@@ -2604,6 +2615,7 @@ public final class HostCoreRuntime {
         }
     };
     private final ThreadLocal<int[]> blockPlaceRollbackDepth = ThreadLocal.withInitial(() -> new int[1]);
+    private final ThreadLocal<int[]> blockRelocatingDepth = ThreadLocal.withInitial(() -> new int[1]);
     private volatile boolean modernPatchBridgeBound;
     private volatile ComponentInternBridge.StackSerializer<?> componentSerializer;
 
@@ -8437,6 +8449,10 @@ public final class HostCoreRuntime {
         if (!isClientSide && fromPassiveRemoval && eventKind == HostAbi.EV_BLOCK_BREAK && isInBlockPlaceRollback()) {
             return 0;
         }
+        if (!isClientSide && isInBlockRelocating()
+            && (eventKind == HostAbi.EV_BLOCK_BREAK || eventKind == HostAbi.EV_BLOCK_PLACE)) {
+            return 0;
+        }
         if (!isClientSide && isInHostCall()) {
             final long explicitHash = pendingBlockEventHash.get()[0];
             final int explicitStateId = pendingBlockEventStateId.get()[0];
@@ -8596,6 +8612,10 @@ public final class HostCoreRuntime {
         int extraFlags
     ) {
         if (!isClientSide && fromPassiveRemoval && eventKind == HostAbi.EV_BLOCK_BREAK && isInBlockPlaceRollback()) {
+            return 0;
+        }
+        if (!isClientSide && isInBlockRelocating()
+            && (eventKind == HostAbi.EV_BLOCK_BREAK || eventKind == HostAbi.EV_BLOCK_PLACE)) {
             return 0;
         }
         return worldEventGate.fireWithDefId(
@@ -9138,6 +9158,7 @@ public final class HostCoreRuntime {
         resetPlayerDestroyScopesOnTick();
         destroyDropGuard.remove();
         blockPlaceRollbackDepth.remove();
+        blockRelocatingDepth.remove();
         clearAllHandledItemUseOn();
         activeServerCommandActor.remove();
         deferredPostDispatch.get().clear();
@@ -9213,6 +9234,7 @@ public final class HostCoreRuntime {
         eventHitRegion.clearOnShutdown();
         proxiedActorRegion.clearOnShutdown();
         posedWriRegion.clearOnShutdown();
+        blockRelocateRegion.clearOnShutdown();
         lootMailboxRegion.clearOnShutdown();
         portIoRegion.clearOnShutdown();
         craftEvalRegion.clearOnShutdown();
@@ -9436,7 +9458,8 @@ public final class HostCoreRuntime {
             || id == EXT_HOOK_ID_PORTAL_TRAVEL
             || id == EXT_HOOK_ID_CONTAINER_OPEN
             || id == EXT_HOOK_ID_COMMAND_SUGGEST
-            || id == EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK;
+            || id == EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK
+            || id == EXT_HOOK_ID_BLOCK_RELOCATE;
     }
 
     /** Returns {@code true} when at least one active mod slot subscribes to an extended hook. */
@@ -12466,6 +12489,85 @@ public final class HostCoreRuntime {
         }
     }
 
+
+    /**
+     * Dispatches a deferred batch block relocation ({@link #EXT_HOOK_ID_BLOCK_RELOCATE}, {@code MRL1}, 32 B)
+     * with {@code encodedEntries[0..entryCount*48)} staged via {@link #CFG_BLOCK_RELOCATE_REGION}.
+     *
+     * <p>Always invokes the native runtime when initialized (even when zero mods subscribe to
+     * {@code .BlockRelocate}) so native {@code PortBus} endpoints and {@code RtOpenMenuTable} entries
+     * migrate atomically before subscribed mods receive {@code on_block_relocate}. Saves and restores
+     * the 32-byte mailbox slice, skips re-entrant dispatches, strips cancel bits, and returns
+     * {@code < 0} if native dispatch did not run.
+     */
+    public int dispatchBlockRelocate(
+        long batchId,
+        int rotYSteps,
+        int flags,
+        byte[] encodedEntries,
+        int entryCount
+    ) {
+        if (shutdownDone || !initialized || batchId == 0L || encodedEntries == null
+            || entryCount <= 0 || entryCount > ServerPolicyCodec.BLOCK_RELOCATE_MAX_ENTRIES
+            || rotYSteps < 0 || rotYSteps > 3
+            || (flags & ~ServerPolicyCodec.RELOC_FLAGS_MASK) != 0) {
+            return -1;
+        }
+        final int byteLen = entryCount * ServerPolicyCodec.BLOCK_RELOCATE_ENTRY_BYTES;
+        if (encodedEntries.length < byteLen) {
+            return -1;
+        }
+        if (isInHostCall() || skipIfInNativeDispatch("EXT_HOOK_BLOCK_RELOCATE", EXT_HOOK_ACTIVE_BIT)) {
+            return -1;
+        }
+        final long base = HostAbi.HF_COMBAT_LOOT_MAILBOX;
+        int out;
+        synchronized (serverEventDispatchLock()) {
+            OffHeapRegion frame = acquireServerEventFrameLocked();
+            if (frame == null || shutdownDone) {
+                return -1;
+            }
+            OffHeapRegion staged = blockRelocateRegion.ensureCapacity(byteLen);
+            if (staged == null) {
+                return -1;
+            }
+            staged.putBytes(0L, encodedEntries, 0, byteLen);
+            backend.releaseFence();
+            int cfgRc = backend.setConfig(0L, CFG_BLOCK_RELOCATE_REGION,
+                Long.toUnsignedString(staged.address()) + ":" + Integer.toUnsignedString(entryCount));
+            if (cfgRc != 0) {
+                return -1;
+            }
+            final long s0 = frame.getLong(base);
+            final long s1 = frame.getLong(base + 8L);
+            final long s2 = frame.getLong(base + 16L);
+            final long s3 = frame.getLong(base + 24L);
+            try {
+                frame.putInt(base, BLOCK_RELOCATE_MAGIC);
+                frame.putShort(base + 4L, (short) BLOCK_RELOCATE_VERSION);
+                frame.putByte(base + 6L, (byte) rotYSteps);
+                frame.putByte(base + 7L, (byte) 0);
+                frame.putLong(base + 8L, batchId);
+                frame.putInt(base + 16L, entryCount);
+                frame.putInt(base + 20L, flags);
+                frame.putInt(base + 24L, 0);
+                frame.putInt(base + 28L, 0);
+                out = dispatchCoreWithFrame(
+                    EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_BLOCK_RELOCATE),
+                    frame
+                );
+            } finally {
+                frame.putLong(base, s0);
+                frame.putLong(base + 8L, s1);
+                frame.putLong(base + 16L, s2);
+                frame.putLong(base + 24L, s3);
+                backend.setConfig(0L, CFG_BLOCK_RELOCATE_REGION, "");
+            }
+        }
+        drainDeferredPostDispatch();
+        drainServerCommands();
+        return out < 0 ? out : (out & ~(HostAbi.OUT_CANCEL_EVENT | HostAbi.OUT_CANCEL_INTERACT));
+    }
 
     /**
      * Dispatches the non-cancellable server-side {@code .ServerLevelPreTick} extended hook
@@ -20363,6 +20465,7 @@ public final class HostCoreRuntime {
         }
         g.overflowDepth = 0;
         blockPlaceRollbackDepth.get()[0] = 0;
+        blockRelocatingDepth.get()[0] = 0;
     }
 
     /**
@@ -20394,6 +20497,28 @@ public final class HostCoreRuntime {
     /** Returns {@code true} while the current thread is rolling back a cancelled block placement. */
     public boolean isInBlockPlaceRollback() {
         return blockPlaceRollbackDepth.get()[0] > 0;
+    }
+
+    /**
+     * Enters a thread-local scope marking block transfers as relocating ({@code SET_BLOCK_FLAG_RELOCATING})
+     * so passive break/place triggers for unsubscribed mods are suppressed and engine-managed
+     * {@code block_data} is preserved. Always pair with {@link #exitBlockRelocating()} in a {@code finally} block.
+     */
+    public void enterBlockRelocating() {
+        blockRelocatingDepth.get()[0]++;
+    }
+
+    /** Exits the innermost thread-local block-relocating scope (no-op when inactive). */
+    public void exitBlockRelocating() {
+        int[] d = blockRelocatingDepth.get();
+        if (d[0] > 0) {
+            d[0]--;
+        }
+    }
+
+    /** Returns {@code true} while the current thread is executing a {@code SET_BLOCK_FLAG_RELOCATING} transfer. */
+    public boolean isInBlockRelocating() {
+        return blockRelocatingDepth.get()[0] > 0;
     }
 
     /**
@@ -26860,6 +26985,34 @@ public final class HostCoreRuntime {
                 this.published = true;
             }
             return cur;
+        }
+
+        synchronized OffHeapRegion ensureCapacity(int minBytes) {
+            if (shutdownDone || minBytes <= 0 || backend == null || !backend.isBound()) {
+                return null;
+            }
+            OffHeapRegion cur = this.region;
+            if (cur != null && !cur.isClosed() && cur.byteSize() >= (long) minBytes) {
+                return cur;
+            }
+            long align = Math.max(64L, HostAbi.ALIGNMENT);
+            OffHeapRegion allocated = closeable
+                ? backend.allocAlignedCloseable((long) minBytes, align)
+                : backend.allocAligned((long) minBytes, align);
+            if (allocated == null || allocated.address() == 0L || allocated.byteSize() < (long) minBytes) {
+                retireOffHeapRegion(allocated, tag + "_RETIRE_FAIL");
+                diagRing.warn(tag + "_ALLOC_FAIL", "Failed allocating " + cfgKey + " len=" + minBytes);
+                return null;
+            }
+            OffHeapRegion prev = this.region;
+            this.region = allocated;
+            this.publishedAddr = allocated.address();
+            this.publishedLen = minBytes;
+            this.published = false;
+            if (prev != null) {
+                retireOffHeapRegion(prev, tag + "_RETIRE_FAIL");
+            }
+            return allocated;
         }
 
         synchronized boolean publish(byte[] bytes, int minBytes, int maxBytes) {

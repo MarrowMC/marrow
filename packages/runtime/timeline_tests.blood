@@ -2675,7 +2675,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 180] = [
+        let read_ops: [u32; 182] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2856,8 +2856,10 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_PLAYER_MOVEMENT_SAMPLE,
             SYNC_OP_COMMAND_ARG_ENTITIES,
             SYNC_OP_CONTAINER_SIGNAL_OF,
+            SYNC_OP_BLOCK_DATA_GET,
+            SYNC_OP_BLOCK_DATA_REV,
         ]
-        let mut_ops: [u32; 314] = [
+        let mut_ops: [u32; 316] = [
             SYNC_OP_DAMAGE_PLAYER_ITEM,
             SYNC_OP_XP_ORB_SET,
             SYNC_OP_ENTITY_DATA_SET,
@@ -3149,6 +3151,8 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             SYNC_OP_POSED_SPACE_UPDATE_POSE,
             SYNC_OP_POSED_SPACE_FREE,
             SYNC_OP_POSED_SPACE_RENDER_POSE,
+            SYNC_OP_RELOCATE_BLOCKS_LATER,
+            SYNC_OP_SET_BLOCK_DATA,
             SYNC_OP_PLAYER_ACT_BLOCK_PROXIED,
             SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE,
             SYNC_OP_PLAYER_SLEEP_AT,
@@ -3183,7 +3187,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             assert rt_host_sync_op_is_mutating(mut_ops[i])
             assert !rt_host_sync_op_is_read_only(mut_ops[i])
         }
-        let unknown_ops: [u32; 3] = [0u32, 99u32, 999u32]
+        let unknown_ops: [u32; 3] = [0u32, 99u32, 1099u32]
         for i in 0u64..unknown_ops.len() {
             assert !rt_host_sync_op_is_read_only(unknown_ops[i])
             assert !rt_host_sync_op_is_mutating(unknown_ops[i])
@@ -3202,7 +3206,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         assert RtC.mrt_slot_get(SLOT_SIM_SINK) == 0u64
         tlt_spy_reset(spy_mem)
         assert tlt_sync_call_read_zero_alloc(b, HC_PLACE_BLOCK_AS, req, mut out) == -1i32
-        assert tlt_sync_call_read_zero_alloc(b, 999u32, req, mut out) == -1i32
+        assert tlt_sync_call_read_zero_alloc(b, 1099u32, req, mut out) == -1i32
         assert tlt_spy_read(spy_mem).0 == 0u64
 
         // Forecast and Coalesce: all 51 mutating ops + unknown ops are blocked (0 host calls);

@@ -290,8 +290,8 @@ public final class SyncOpRegistryTest {
         checkReflectedClass(ServerPolicyCodec.class,
             ServerPolicyCodec.SERVER_POLICY_SYNC_OP_BASE, ServerPolicyCodec.SERVER_POLICY_SYNC_OP_END, reflected);
 
-        // 2. Dispatch predicates used by Mc264Adapter are pairwise disjoint across 0..1000.
-        for (int op = 0; op <= 1000; op++) {
+        // 2. Dispatch predicates used by Mc264Adapter are pairwise disjoint across 0..1100.
+        for (int op = 0; op <= 1100; op++) {
             int hits = 0;
             if (PlayerOpsCodec.isPlayerSyncOp(op)) hits++;
             if (PublishedSlotTable.isContainerSyncOp(op)) hits++;
@@ -505,6 +505,10 @@ public final class SyncOpRegistryTest {
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_POSED_SPACE_FREE), "posed_space_free routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED), "player_act_block_proxied routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE), "player_act_block_proxied_take routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RELOCATE_BLOCKS_LATER), "relocate_blocks_later routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_SET_BLOCK_DATA), "set_block_data routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_DATA_GET), "block_data_get routed to serverPolicy");
+        check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_BLOCK_DATA_REV), "block_data_rev routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DIMENSION_SUN_ANGLE), "dimension_sun_angle routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_PLAYER_HAS_ADVANCEMENT), "player_has_advancement routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_DRAGON_KILLED_BEFORE), "dragon_killed_before routed to serverPolicy");
@@ -550,8 +554,8 @@ public final class SyncOpRegistryTest {
             "set_random_tick_rate routed to serverPolicy");
         check(ServerPolicyCodec.isServerPolicySyncOp(ServerPolicyCodec.SYNC_OP_RANDOM_TICK_WATCH),
             "random_tick_watch routed to serverPolicy");
-        check(!ServerPolicyCodec.isServerPolicySyncOp(899) && !ServerPolicyCodec.isServerPolicySyncOp(1000),
-            "serverPolicy range is strictly 900..999");
+        check(!ServerPolicyCodec.isServerPolicySyncOp(899) && !ServerPolicyCodec.isServerPolicySyncOp(1100),
+            "serverPolicy range is strictly 900..1099");
         check(!HostCallCodec.isHostCallOp(300), "op 300 not swallowed by hostCall range");
 
         // 3. Sibling internal opcode namespaces stay collision-free.
@@ -833,6 +837,10 @@ public final class SyncOpRegistryTest {
         check(readOnlyOps.contains("SYNC_OP_BLOCK_COLLIDER_COMPRESSIONS"), "block_collider_compressions must be read-only");
         check(readOnlyOps.contains("SYNC_OP_PLAYER_MOVEMENT_SAMPLE"), "player_movement_sample must be read-only");
         check(readOnlyOps.contains("SYNC_OP_COMMAND_ARG_ENTITIES"), "command_arg_entities must be read-only");
+        check(mutatingOps.contains("SYNC_OP_RELOCATE_BLOCKS_LATER"), "relocate_blocks_later must be mutating");
+        check(mutatingOps.contains("SYNC_OP_SET_BLOCK_DATA"), "set_block_data must be mutating");
+        check(readOnlyOps.contains("SYNC_OP_BLOCK_DATA_GET"), "block_data_get must be read-only");
+        check(readOnlyOps.contains("SYNC_OP_BLOCK_DATA_REV"), "block_data_rev must be read-only");
         check(mutatingOps.contains("SYNC_OP_MAP_CREATE_IMAGE"), "map_create_image must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_MAP_OFF_MAP_MARKER"), "set_map_off_map_marker must be mutating");
         check(mutatingOps.contains("SYNC_OP_SET_BLOCK_TYPE_INSIDE_EFFECT"), "set_block_type_inside_effect must be mutating");

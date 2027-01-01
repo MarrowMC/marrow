@@ -957,3 +957,77 @@ test "PortBus get_at, cap, and monotonic generation track every mutation with ze
     assert PortBus.get_at(bus, 0u64) is .None
     assert pb_check_invariants(bus)
 }
+
+test "port bus relocate_batch cyclic 90deg face rotation and collision rollback" {
+    assert rotate_port_face_y(FACE_DOWN, 1u8) == FACE_DOWN
+    assert rotate_port_face_y(FACE_UP, 2u8) == FACE_UP
+    assert rotate_port_face_y(FACE_NONE, 3u8) == FACE_NONE
+    assert rotate_port_face_y(FACE_NORTH, 1u8) == FACE_EAST
+    assert rotate_port_face_y(FACE_EAST, 1u8) == FACE_SOUTH
+    assert rotate_port_face_y(FACE_SOUTH, 1u8) == FACE_WEST
+    assert rotate_port_face_y(FACE_WEST, 1u8) == FACE_NORTH
+
+    let bus: PortBus = PortBus.new()
+    let custom_dom: PortDomain = PortDomain.Custom { id: 0xDEAD_BEEF_0000_0009u64 }
+
+    let ka: PortEndpointKey = PortEndpointKey.new(0i32, 0i32, 64i32, 0i32, FACE_NORTH, PortDomain.Item)
+    let ka_up: PortEndpointKey = PortEndpointKey.new(0i32, 0i32, 64i32, 0i32, FACE_UP, custom_dom)
+    let kb: PortEndpointKey = PortEndpointKey.new(0i32, 1i32, 64i32, 0i32, FACE_EAST, PortDomain.Energy)
+    let kc: PortEndpointKey = PortEndpointKey.new(0i32, 2i32, 64i32, 0i32, FACE_NONE, PortDomain.Fluid)
+
+    assert PortBus.register_port(mut bus, ka, 1u16, PortAccess.Both, 1001u64, 7u32, 32i64, 64i64, PORT_SLOT_FILTERED)
+    assert PortBus.register_port(mut bus, ka_up, 2u16, PortAccess.Insert, 2002u64, 0u32, 50i64, 100i64, 0u32)
+    assert PortBus.register_port(mut bus, kb, 1u16, PortAccess.Extract, 3003u64, 0u32, 500i64, 1000i64, 0u32)
+    assert PortBus.register_port(mut bus, kc, 3u16, PortAccess.Both, 4004u64, 2u32, 250i64, 1000i64, 0u32)
+
+    // Cyclic swap A -> B -> C -> A with 90-degree clockwise Y rotation (rot_y_steps = 1).
+    let moves: [PortRelocateMove; 3] = [
+        PortRelocateMove.new(0i32, 0i32, 64i32, 0i32, 0i32, 1i32, 64i32, 0i32, 1u8),
+        PortRelocateMove.new(0i32, 1i32, 64i32, 0i32, 0i32, 2i32, 64i32, 0i32, 1u8),
+        PortRelocateMove.new(0i32, 2i32, 64i32, 0i32, 0i32, 0i32, 64i32, 0i32, 1u8),
+    ]
+    assert PortBus.relocate_batch(mut bus, moves) == 4u64
+    assert pb_check_invariants(bus)
+
+    // A's NORTH Item moved to B with face EAST; A's UP Custom moved to B with face UP preserved.
+    let ka_dst: PortEndpointKey = PortEndpointKey.new(0i32, 1i32, 64i32, 0i32, FACE_EAST, PortDomain.Item)
+    let ka_up_dst: PortEndpointKey = PortEndpointKey.new(0i32, 1i32, 64i32, 0i32, FACE_UP, custom_dom)
+    let kb_dst: PortEndpointKey = PortEndpointKey.new(0i32, 2i32, 64i32, 0i32, FACE_SOUTH, PortDomain.Energy)
+    let kc_dst: PortEndpointKey = PortEndpointKey.new(0i32, 0i32, 64i32, 0i32, FACE_NONE, PortDomain.Fluid)
+
+    let .Some(va) = PortBus.get_port(bus, ka_dst) else { assert false; return }
+    assert va.owner_mod_slot == 1u16 && va.amount == 32i64 && va.resource_hash == 1001u64 && va.meta_id == 7u32
+    let .Some(vau) = PortBus.get_port(bus, ka_up_dst) else { assert false; return }
+    assert vau.owner_mod_slot == 2u16 && vau.amount == 50i64 && vau.resource_hash == 2002u64
+    let .Some(vb) = PortBus.get_port(bus, kb_dst) else { assert false; return }
+    assert vb.owner_mod_slot == 1u16 && vb.amount == 500i64 && vb.resource_hash == 3003u64
+    let .Some(vc) = PortBus.get_port(bus, kc_dst) else { assert false; return }
+    assert vc.owner_mod_slot == 3u16 && vc.amount == 250i64 && vc.resource_hash == 4004u64 && vc.meta_id == 2u32
+    assert PortBus.get_port(bus, ka) is .None
+    assert PortBus.get_port(bus, kb) is .None
+    assert PortBus.get_port(bus, kc) is .None
+
+    // Overwritten destination purges non-relocating endpoints at dst and moves all src endpoints
+    // cleanly in O(n + k) (matching Mc264BlockData.relocateBatch).
+    let k_occ: PortEndpointKey = PortEndpointKey.new(0i32, 9i32, 64i32, 0i32, FACE_SOUTH, PortDomain.Item)
+    assert PortBus.register_port(mut bus, k_occ, 9u16, PortAccess.Both, 9999u64, 0u32, 1i64, 8i64, 0u32)
+    let overwrite: [PortRelocateMove; 1] = [
+        PortRelocateMove.new(0i32, 1i32, 64i32, 0i32, 0i32, 9i32, 64i32, 0i32, 1u8),
+    ]
+    // Both ka_dst (EAST -> SOUTH Item) and ka_up_dst (UP Custom) migrate to (9,64,0); old k_occ is purged.
+    assert PortBus.relocate_batch(mut bus, overwrite) == 2u64
+    assert PortBus.get_port(bus, ka_dst) is .None
+    let .Some(moved_item) = PortBus.get_port(bus, k_occ) else { assert false; return }
+    assert moved_item.owner_mod_slot == 1u16 && moved_item.resource_hash == 1001u64 && moved_item.amount == 32i64
+    assert PortBus.get_port(bus, PortEndpointKey.new(0i32, 9i32, 64i32, 0i32, FACE_UP, custom_dom)).is_some()
+    assert pb_check_invariants(bus)
+
+    // Duplicate dst batch rejected without mutating bus.
+    let dup_dst: [PortRelocateMove; 2] = [
+        PortRelocateMove.new(0i32, 2i32, 64i32, 0i32, 0i32, 20i32, 64i32, 0i32, 0u8),
+        PortRelocateMove.new(0i32, 0i32, 64i32, 0i32, 0i32, 20i32, 64i32, 0i32, 0u8),
+    ]
+    assert PortBus.relocate_batch(mut bus, dup_dst) == 0u64
+    assert PortBus.get_port(bus, kb_dst).is_some()
+    assert pb_check_invariants(bus)
+}

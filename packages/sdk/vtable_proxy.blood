@@ -3089,6 +3089,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 && hid != HOOK_ID_COMMAND_SUGGEST
                 && hid != HOOK_ID_CLIENT_PROTOCOL
                 && hid != HOOK_ID_SERVER_LEVEL_PRE_TICK
+                && hid != HOOK_ID_BLOCK_RELOCATE
             {
                 st.event_cancelled = true
             }
@@ -8844,6 +8845,51 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_raycast_shapes_ex_locked(st, dim, origin, dir, max_dist, flags)
         })
     }
+    fn block_relocate_entries(offset: u32, mut out: [BlockRelocateEntry]) -> u32 {
+        let cap: u64 = out.len()
+        if cap == 0u64 {
+            return 0u32
+        }
+        let (got, items): (u32, Vec<BlockRelocateEntry>) = std.sync.Shared.with_mutex<SimState, (u32, Vec<BlockRelocateEntry>)>(
+            s,
+            |mut st: SimState| -> (u32, Vec<BlockRelocateEntry>) {
+                let buf: Vec<BlockRelocateEntry> = Vec.filled<BlockRelocateEntry>(cap, block_relocate_entry_empty())
+                let n: u32 = sim_block_relocate_entries_locked(st, offset, mut buf.view_of_mut())
+                (n, move buf)
+            },
+        )
+        let i: u64 = 0u64
+        while i < got.to_u64() && i < cap {
+            out[i] = items[i]
+            i += 1u64
+        }
+        got
+    }
+    fn block_data(dim: i32, x: i32, y: i32, z: i32, mut out: [u8]) -> i64 {
+        let cap: u64 = out.len()
+        let (status, buf): (i64, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (i64, Vec<u8>)>(
+            s,
+            |mut st: SimState| -> (i64, Vec<u8>) {
+                let tmp: Vec<u8> = Vec.filled<u8>(cap, 0u8)
+                let rc: i64 = sim_block_data_locked(st, dim, x, y, z, mut tmp.view_of_mut())
+                (rc, move tmp)
+            },
+        )
+        if status > 0i64 && status.to_u64() <= cap {
+            let i: u64 = 0u64
+            let n: u64 = status.to_u64()
+            while i < n {
+                out[i] = buf[i]
+                i += 1u64
+            }
+        }
+        status
+    }
+    fn block_data_rev(dim: i32, x: i32, y: i32, z: i32) -> u64 {
+        std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            sim_block_data_rev_locked(st, dim, x, y, z)
+        })
+    }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         std.sync.Shared.with_mutex<SimState, Option<f64>>(s, |mut st: SimState| -> Option<f64> {
             sim_item_attribute_modifier_locked(st, item_hash, meta_id, attr_hash, slot)
@@ -13683,7 +13729,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let .Some((min_y, max_y)) = sim_world_spawn_y_bounds_locked(st, dim) else { return false }
             if y < min_y || y > max_y { return false }
             if !sim_is_chunk_loaded_locked(st, dim, x >> 4i32, z >> 4i32) { return false }
-            set_block_locked(mut st, dim, x, y, z, state_id)
+            let _: bool = set_block_locked_ex_reloc(
+                mut st, dim, x, y, z, state_id, true, true, (flags & SET_BLOCK_FLAG_RELOCATING) != 0u32,
+            )
             st.fluid_block.last_set_block_flags = .Some(flags)
             true
         })
@@ -14567,6 +14615,22 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 kind: PROXIED_ACT_ATTACK_BLOCK, face, item_slot: PROXIED_SLOT_HAND, flags,
                 hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
             })
+        })
+    }
+    fn relocate_blocks_later(entries: [BlockRelocateEntry]) -> u64 {
+        std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return 0u64
+            }
+            sim_relocate_blocks_later_locked(mut st, entries)
+        })
+    }
+    fn set_block_data(dim: i32, x: i32, y: i32, z: i32, data: [u8], flags: u32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return false
+            }
+            sim_set_block_data_locked(mut st, dim, x, y, z, data, flags)
         })
     }
     fn furnace_award_experience(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {

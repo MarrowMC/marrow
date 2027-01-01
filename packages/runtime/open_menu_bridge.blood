@@ -633,6 +633,44 @@ pub fn rt_open_menu_clear_all(mut t: RtOpenMenuTable) {
     t.entries.clear()
 }
 
+/// Atomically re-keys every active `RtPlayerOpenMenu` whose target `(dim, x, y, z)` matches a
+/// source entry in `entries` to the corresponding destination `(dst_dim, dst_x, dst_y, dst_z)`.
+///
+/// Each player entry is matched at most once against the batch so cyclic swaps (`A -> B -> C -> A`)
+/// and overlapping shifts never cascade or lose open screens. Runs with zero heap allocations and
+/// returns the number of open menus re-keyed.
+@budget(max_heap_allocs: 0)
+pub fn rt_open_menu_relocate_batch(
+    mut t: RtOpenMenuTable,
+    entries: [marrow.BlockRelocateEntry],
+) -> u32 {
+    let mn: u64 = t.entries.len()
+    let en: u64 = entries.len()
+    if mn == 0u64 || en == 0u64 {
+        return 0u32
+    }
+    let updated: u32 = 0u32
+    let i: u64 = 0u64
+    while i < mn {
+        let cur: RtPlayerOpenMenu = t.entries[i]
+        let j: u64 = 0u64
+        while j < en {
+            let e: marrow.BlockRelocateEntry = entries[j]
+            if cur.dim == e.src_dim && cur.x == e.src_x && cur.y == e.src_y && cur.z == e.src_z {
+                t.entries[i].dim = e.dst_dim
+                t.entries[i].x = e.dst_x
+                t.entries[i].y = e.dst_y
+                t.entries[i].z = e.dst_z
+                updated += 1u32
+                break
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+    updated
+}
+
 @budget(max_heap_allocs: 0)
 priv fn rt_open_menu_to_sdk(e: RtPlayerOpenMenu) -> marrow.PlayerOpenMenu {
     marrow.PlayerOpenMenu {

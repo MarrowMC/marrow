@@ -824,6 +824,70 @@ public final class Mc264PlayerOps {
         return e;
     }
 
+    /** Captures one open-menu entry actually moved by {@link #relocateOpenMenus} for exact rollback. */
+    static final class RelocatedMenuRestore {
+        final OpenMenuEntry entry;
+        final int prevDim;
+        final int prevX;
+        final int prevY;
+        final int prevZ;
+
+        RelocatedMenuRestore(OpenMenuEntry entry, int prevDim, int prevX, int prevY, int prevZ) {
+            this.entry = entry;
+            this.prevDim = prevDim;
+            this.prevX = prevX;
+            this.prevY = prevY;
+            this.prevZ = prevZ;
+        }
+    }
+
+    /**
+     * Atomically re-keys every active tracked open-menu target position {@code (dim, x, y, z)}
+     * matching any source coordinate in {@code moves} to its destination coordinate so open player
+     * screens survive batch block relocation without cascading cyclic moves. Returns the exact
+     * moved entries for rollback (or {@code null} when no open menu matched).
+     */
+    List<RelocatedMenuRestore> relocateOpenMenus(List<Mc264BlockData.Move> moves) {
+        if (openMenus.isEmpty() || moves == null || moves.isEmpty()) {
+            return null;
+        }
+        ArrayList<RelocatedMenuRestore> moved = null;
+        for (OpenMenuEntry e : openMenus.values()) {
+            if (e == null || !e.hasPos) {
+                continue;
+            }
+            for (int i = 0, n = moves.size(); i < n; i++) {
+                Mc264BlockData.Move m = moves.get(i);
+                if (e.dim == m.srcDim && e.x == m.srcX && e.y == m.srcY && e.z == m.srcZ) {
+                    if (moved == null) {
+                        moved = new ArrayList<>(4);
+                    }
+                    moved.add(new RelocatedMenuRestore(e, e.dim, e.x, e.y, e.z));
+                    e.dim = m.dstDim;
+                    e.x = m.dstX;
+                    e.y = m.dstY;
+                    e.z = m.dstZ;
+                    break;
+                }
+            }
+        }
+        return moved;
+    }
+
+    /** Restores only the exact open-menu entries previously moved by {@link #relocateOpenMenus}. */
+    void rollbackRelocatedOpenMenus(List<RelocatedMenuRestore> moved) {
+        if (moved == null || moved.isEmpty()) {
+            return;
+        }
+        for (int i = 0, n = moved.size(); i < n; i++) {
+            RelocatedMenuRestore r = moved.get(i);
+            r.entry.dim = r.prevDim;
+            r.entry.x = r.prevX;
+            r.entry.y = r.prevY;
+            r.entry.z = r.prevZ;
+        }
+    }
+
     /** Scopes the clicked block position across a single vanilla {@code ServerPlayerGameMode.useItemOn}. */
     void beginUseItemOn(int playerId, int dim, int x, int y, int z) {
         pendingUseValid = true;

@@ -2361,7 +2361,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
             }
             // LevelChunk.setBlockState invokes affectNeighborsAfterRemoval before markUnsaved.
             Mc264Adapter.markServerSectionDirty(level, pos);
-            if (!runtime.isInBlockPlaceRollback()) {
+            if (!runtime.isInBlockPlaceRollback() && !runtime.isInBlockRelocating()) {
                 runtime.onBlockEvent(
                     false,
                     true,

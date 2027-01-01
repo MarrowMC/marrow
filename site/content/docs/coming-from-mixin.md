@@ -14,7 +14,7 @@ Mixin lets any mod rewrite any Minecraft method at launch. That power comes with
 | @Mixin + @Inject | 57 typed engine hooks (`hooks: [...]`) | Shared contract across all mods; `0.3 ns` skip when unused. |
 | @Inject(..., cancellable = true) | `marrow.Core.cancel_event()` on vetoable hooks | Supported on `Input`, `BlockPlace`, `BlockBreak`, `BlockInteract`, `CommandExec`, `ClientCommand`, and `ScreenMouse`. |
 | @Redirect / @ModifyVariable | Typed overrides & runtime config | Use `Gpu.set_fov`, `Gpu.set_camera`, `WorldWrite.player_set_move`, or `fog.rgba`. |
-| @Accessor / @Invoker | `needs { ... }` + `caps: [...]` | Explicit, audited access through the 17 SDK v3 services (1079 opcodes). |
+| @Accessor / @Invoker | `needs { ... }` + `caps: [...]` | Explicit, audited access through the 17 SDK v3 services (1084 opcodes). |
 | refmap.json | None | Mods never name an obfuscated or Mojang-mapped JVM class. |
 | Custom Block/Item subclass | `MarrowBlock` / `MarrowItem` / `MarrowEntity` | Direct-compiled in `com.marrow.mc264`, registered from `MCNT` before freeze. |
 | PackRepository injection | `VirtualPackV2` / `MarrowPackResources` | Serves `assets/<ns>/...` and `data/<ns>/...` straight from `.clot`. |
@@ -51,6 +51,7 @@ Marrow reserves a 64-bit `active_hooks_mask` in the shared 4,096-byte `HostFrame
 | Extended client chat line added | `.ChatLineAdded` (dispatched via `BMOD_OP_EXT_HOOK`, 0 canonical `HOOK_*` bits) | Dispatched on `26.4.1` (client-only, non-cancellable, requires `.Hud`) |
 | Extended client play protocol | `.ClientProtocol` (`BMOD_OP_EXT_HOOK`, no canonical bit) | Local client mods only, non-cancellable, requires `.WorldRead` |
 | Extended server level pre-tick | `.ServerLevelPreTick` (dispatched via `BMOD_OP_EXT_HOOK`, 0 canonical `HOOK_*` bits) | Dispatched on `26.4.1` (server-only, non-cancellable, head of `ServerLevel.tick` before `tickTime`/`tickBlockEntities`, requires `.WorldRead`) |
+| Extended batch block relocate | `.BlockRelocate` (dispatched via `BMOD_OP_EXT_HOOK`, 0 canonical `HOOK_*` bits) | Dispatched on `26.4.1` (server-only, non-cancellable, drained after `WorldWrite.relocate_blocks_later` migrates `PortBus`, open menus, and `block_data`, requires `.WorldRead`) |
 | Extended advancement completed | `.Advancement` (dispatched via `BMOD_OP_EXT_HOOK`, 0 canonical `HOOK_*` bits) | Dispatched on `26.4.1` (server-only, non-cancellable, requires `.WorldRead`) |
 | Extended server chat message | `.ChatMessage` (dispatched via `BMOD_OP_EXT_HOOK`, 0 canonical `HOOK_*` bits) | Dispatched on `26.4.1` (server-only, cancellable player chat before broadcast, requires `.WorldRead`; `.WorldWrite` to set/cancel) |
 | Extended block random tick | `.BlockRandomTick` (dispatched via `BMOD_OP_EXT_HOOK`, 0 canonical `HOOK_*` bits) | Dispatched on `26.4.1` (server-only, opt-in via `WorldWrite.random_tick_watch`, cancellable in `ServerLevel.tickChunk`, requires `.WorldWrite`) |
@@ -222,4 +223,4 @@ When a Mixin throws inside a tick or render loop, the whole JVM crashes and stac
 ## 7. What if the hook you need does not exist yet? {#missing-hook}
 
 > [!WARNING] Add one canonical hook instead of monkey-patching
-> If your mod genuinely needs a Minecraft touchpoint outside the 57 existing hooks, do not bolt on an ad-hoc bytecode patch or third-party Mixin loader. Add **one** canonical hook to unified `host-core` under `host/src/` (`marrow-agent-core.jar`), assign the next free bit (`57..59`, or add an `EXT_HOOK_*` since `60..63` are reserved) in `packages/core/wire` and `packages/core/manifest`, and expose any payload through the 17-service capability-split SDK v3 (1079 opcodes). Every mod gets the same conflict-free contract, and `host/` absorbs future Minecraft update churn once for everyone.
+> If your mod genuinely needs a Minecraft touchpoint outside the 57 existing hooks, do not bolt on an ad-hoc bytecode patch or third-party Mixin loader. Add **one** canonical hook to unified `host-core` under `host/src/` (`marrow-agent-core.jar`), assign the next free bit (`57..59`, or add an `EXT_HOOK_*` since `60..63` are reserved) in `packages/core/wire` and `packages/core/manifest`, and expose any payload through the 17-service capability-split SDK v3 (1084 opcodes). Every mod gets the same conflict-free contract, and `host/` absorbs future Minecraft update churn once for everyone.

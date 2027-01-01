@@ -215,7 +215,7 @@ test "player_ops MWM1, MEM1 ext, CFG_HOST_SYNC_CALL privacy, and vtable capabili
 }
 
 test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
-    let ops: [u32; 466] = [
+    let ops: [u32; 470] = [
         // 1..49: player / XP orb / entity inspect
         SYNC_OP_DAMAGE_PLAYER_ITEM,
         SYNC_OP_ENDER_CHEST_SLOTS,
@@ -662,6 +662,10 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
         SYNC_OP_POSED_SPACE_FREE,
         SYNC_OP_PLAYER_ACT_BLOCK_PROXIED,
         SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE,
+        SYNC_OP_RELOCATE_BLOCKS_LATER,
+        SYNC_OP_SET_BLOCK_DATA,
+        SYNC_OP_BLOCK_DATA_GET,
+        SYNC_OP_BLOCK_DATA_REV,
         SYNC_OP_DIMENSION_SUN_ANGLE,
         SYNC_OP_BLOCK_PICK_ITEM,
         SYNC_OP_REGION_CLONE,
@@ -774,6 +778,10 @@ test "CFG_HOST_SYNC_CALL opcodes are pairwise distinct and in reserved ranges" {
     assert SYNC_OP_SET_TOAST_SUPPRESS == 229u32
     assert SYNC_OP_SCREEN_BUTTON_HIDE == 230u32
     assert SYNC_OP_SET_CREATE_WORLD_SEED == 231u32
+    assert SYNC_OP_RELOCATE_BLOCKS_LATER == 997u32
+    assert SYNC_OP_SET_BLOCK_DATA == 998u32
+    assert SYNC_OP_BLOCK_DATA_GET == 999u32
+    assert SYNC_OP_BLOCK_DATA_REV == 1000u32
     assert SYNC_OP_GAMEPAD_STATE_GET == 232u32
     assert SYNC_OP_SET_CHAT_LINE_STYLE == 225u32
     assert SYNC_OP_CLIPBOARD_SET_SCREENSHOT == 218u32

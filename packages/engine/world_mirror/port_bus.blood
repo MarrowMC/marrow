@@ -275,6 +275,88 @@ pub fn opposite_face(face: u8) -> u8 {
     }
 }
 
+/// Rotates canonical face `face` clockwise around `+Y` by `rot_y_steps & 3` quarter turns.
+///
+/// Horizontal ring: `FACE_NORTH -> FACE_EAST -> FACE_SOUTH -> FACE_WEST -> FACE_NORTH`.
+/// Preserves `FACE_DOWN`, `FACE_UP`, and `FACE_NONE` (or any face `>= FACE_COUNT`).
+@budget(max_heap_allocs: 0)
+pub fn rotate_port_face_y(face: u8, rot_y_steps: u8) -> u8 {
+    let steps: u8 = rot_y_steps & 3u8
+    if steps == 0u8 {
+        return face
+    }
+    let idx: u8 = if face == FACE_NORTH {
+        0u8
+    } else if face == FACE_EAST {
+        1u8
+    } else if face == FACE_SOUTH {
+        2u8
+    } else if face == FACE_WEST {
+        3u8
+    } else {
+        return face
+    }
+    let next: u8 = (idx + steps) & 3u8
+    if next == 0u8 {
+        FACE_NORTH
+    } else if next == 1u8 {
+        FACE_EAST
+    } else if next == 2u8 {
+        FACE_SOUTH
+    } else {
+        FACE_WEST
+    }
+}
+
+/// One atomic block coordinate move for `PortBus.relocate_batch`.
+@derive(Copy, Eq)
+pub struct PortRelocateMove {
+    /// Source dimension ID.
+    pub src_dim: i32
+    /// Source block X coordinate.
+    pub src_x: i32
+    /// Source block Y coordinate.
+    pub src_y: i32
+    /// Source block Z coordinate.
+    pub src_z: i32
+    /// Destination dimension ID.
+    pub dst_dim: i32
+    /// Destination block X coordinate.
+    pub dst_x: i32
+    /// Destination block Y coordinate.
+    pub dst_y: i32
+    /// Destination block Z coordinate.
+    pub dst_z: i32
+    /// Clockwise 90-degree Y-axis rotation steps (`0..=3`) applied to horizontal faces.
+    pub rot_y_steps: u8
+}
+
+/// Constructs a `PortRelocateMove`.
+@budget(max_heap_allocs: 0)
+pub fn PortRelocateMove.new(
+    src_dim: i32,
+    src_x: i32,
+    src_y: i32,
+    src_z: i32,
+    dst_dim: i32,
+    dst_x: i32,
+    dst_y: i32,
+    dst_z: i32,
+    rot_y_steps: u8,
+) -> PortRelocateMove {
+    PortRelocateMove {
+        src_dim: src_dim,
+        src_x: src_x,
+        src_y: src_y,
+        src_z: src_z,
+        dst_dim: dst_dim,
+        dst_x: dst_x,
+        dst_y: dst_y,
+        dst_z: dst_z,
+        rot_y_steps: rot_y_steps,
+    }
+}
+
 priv fn pb_step_i32_checked(v: i32, delta: i32) -> Option<i32> {
     if delta > 0i32 && v > PB_I32_MAX - delta {
         return .None
@@ -1368,6 +1450,214 @@ pub fn PortBus.drain_dirty_endpoints(mut bus: PortBus, mut out: [PortEndpointKey
         }
     }
     wrote
+}
+
+priv const PB_SENTINEL_DENSE: u32 = std.u32.MAX
+
+@derive(Copy, Eq)
+priv struct PbMoveLookupSlot {
+    pub occupied: u8
+    pub src_dim: i32
+    pub src_x: i32
+    pub src_y: i32
+    pub src_z: i32
+    pub move_idx: u32
+}
+
+priv fn pb_empty_move_slot() -> PbMoveLookupSlot {
+    PbMoveLookupSlot {
+        occupied: 0u8,
+        src_dim: 0i32,
+        src_x: 0i32,
+        src_y: 0i32,
+        src_z: 0i32,
+        move_idx: 0u32,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pb_insert_index_unchecked(mut bus: PortBus, key: PortEndpointKey, dense_idx: u32) {
+    let mask: u64 = bus.index_mask
+    let idx: u64 = PortEndpointKey.hash(key) & mask
+    while bus.index[idx].occupied != 0u8 {
+        idx = (idx + 1u64) & mask
+    }
+    bus.index[idx] = PortBusIndexSlot {
+        key: key,
+        occupied: 1u8,
+        dense_idx: dense_idx,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pb_find_move_idx(
+    table: [PbMoveLookupSlot],
+    mask: u64,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<u64> {
+    let cap: u64 = table.len()
+    let idx: u64 = wm_hash5(dim, x, y, z, 0u8) & mask
+    let probes: u64 = 0u64
+    while probes < cap {
+        let s: PbMoveLookupSlot = table[idx]
+        if s.occupied == 0u8 {
+            return .None
+        }
+        if s.src_dim == dim && s.src_x == x && s.src_y == y && s.src_z == z {
+            return .Some(s.move_idx.to_u64())
+        }
+        idx = (idx + 1u64) & mask
+        probes += 1u64
+    }
+    .None
+}
+
+/// Atomically relocates all live `PortBus` endpoints matching any source coordinate in `moves` to
+/// their corresponding destination coordinates, rotating horizontal cardinal faces clockwise around
+/// `+Y` by `rot_y_steps & 3` (`0..=3` x 90 deg) while preserving `PortAccess`, `owner_mod_slot`,
+/// `flags`, resource, metadata, amount, and capacity across all built-in and custom `PortDomain`s.
+///
+/// Aligns with `Mc264BlockData.relocateBatch` in strict `O(n + k)` time: rejects batches with
+/// duplicate source or destination block coordinates, purges non-relocating endpoints sitting at
+/// overwritten destination coordinates, and atomically migrates all moving endpoints (including
+/// arbitrary cycles and chains) in two phases. Marks old and new keys dirty for host mirror sync
+/// and returns the number of endpoints relocated.
+pub fn PortBus.relocate_batch(mut bus: PortBus, moves: [PortRelocateMove]) -> u64 {
+    let mn: u64 = moves.len()
+    if bus.count == 0u64 || mn == 0u64 {
+        return 0u64
+    }
+    // Guard open-addressing table capacity against 100% load if a direct caller passes an oversized batch.
+    if mn >= MAX_PORT_BUS_ENDPOINTS * 2u64 {
+        return 0u64
+    }
+    let mcap: u64 = wm_next_pow2(mn * 2u64, 8u64, MAX_PORT_BUS_ENDPOINTS * 4u64)
+    let mmask: u64 = mcap - 1u64
+    let mtab: Vec<PbMoveLookupSlot> = Vec.filled<PbMoveLookupSlot>(mcap, pb_empty_move_slot())
+    let dtab: Vec<PbMoveLookupSlot> = Vec.filled<PbMoveLookupSlot>(mcap, pb_empty_move_slot())
+    let mi: u64 = 0u64
+    while mi < mn {
+        let mv: PortRelocateMove = moves[mi]
+        // Reject duplicate src block coordinates in O(1) amortized.
+        let sidx: u64 = wm_hash5(mv.src_dim, mv.src_x, mv.src_y, mv.src_z, 0u8) & mmask
+        while mtab[sidx].occupied != 0u8 {
+            if mtab[sidx].src_dim == mv.src_dim
+                && mtab[sidx].src_x == mv.src_x
+                && mtab[sidx].src_y == mv.src_y
+                && mtab[sidx].src_z == mv.src_z
+            {
+                return 0u64
+            }
+            sidx = (sidx + 1u64) & mmask
+        }
+        mtab[sidx] = PbMoveLookupSlot {
+            occupied: 1u8,
+            src_dim: mv.src_dim,
+            src_x: mv.src_x,
+            src_y: mv.src_y,
+            src_z: mv.src_z,
+            move_idx: mi.to_u32(),
+        }
+        // Reject duplicate dst block coordinates in O(1) amortized.
+        let didx: u64 = wm_hash5(mv.dst_dim, mv.dst_x, mv.dst_y, mv.dst_z, 0u8) & mmask
+        while dtab[didx].occupied != 0u8 {
+            if dtab[didx].src_dim == mv.dst_dim
+                && dtab[didx].src_x == mv.dst_x
+                && dtab[didx].src_y == mv.dst_y
+                && dtab[didx].src_z == mv.dst_z
+            {
+                return 0u64
+            }
+            didx = (didx + 1u64) & mmask
+        }
+        dtab[didx] = PbMoveLookupSlot {
+            occupied: 1u8,
+            src_dim: mv.dst_dim,
+            src_x: mv.dst_x,
+            src_y: mv.dst_y,
+            src_z: mv.dst_z,
+            move_idx: mi.to_u32(),
+        }
+        mi += 1u64
+    }
+
+    let mtab_v: [PbMoveLookupSlot] = mtab.view_of()
+    let dtab_v: [PbMoveLookupSlot] = dtab.view_of()
+
+    // Phase 0: Purge any non-relocating endpoints sitting at overwritten destination coordinates
+    // (i.e. present in `dtab` and NOT in `mtab`), matching Mc264BlockData.relocateBatch.
+    let evict_keys: Vec<PortEndpointKey> = Vec.new<PortEndpointKey>()
+    let eu: u64 = 0u64
+    while eu < bus.count {
+        let k: PortEndpointKey = bus.endpoints[eu].key
+        if pb_find_move_idx(mtab_v, mmask, k.dim, k.x, k.y, k.z).is_none()
+            && pb_find_move_idx(dtab_v, mmask, k.dim, k.x, k.y, k.z).is_some()
+        {
+            evict_keys.push(k)
+        }
+        eu += 1u64
+    }
+    let ei: u64 = 0u64
+    while ei < evict_keys.len() {
+        let _ = PortBus.unregister_port(mut bus, evict_keys[ei])
+        ei += 1u64
+    }
+
+    // Phase 1: Match and detach all moving endpoints from `bus.index` in O(count).
+    let m_du: Vec<u32> = Vec.new<u32>()
+    let m_old: Vec<PortEndpointKey> = Vec.new<PortEndpointKey>()
+    let m_new: Vec<PortEndpointKey> = Vec.new<PortEndpointKey>()
+
+    let du: u64 = 0u64
+    while du < bus.count {
+        let k: PortEndpointKey = bus.endpoints[du].key
+        if pb_find_move_idx(mtab_v, mmask, k.dim, k.x, k.y, k.z) is .Some(found_mi) {
+            let mv: PortRelocateMove = moves[found_mi]
+            let new_face: u8 = rotate_port_face_y(k.face, mv.rot_y_steps)
+            let nk: PortEndpointKey = PortEndpointKey.new(
+                mv.dst_dim, mv.dst_x, mv.dst_y, mv.dst_z, new_face, k.domain,
+            )
+            if nk != k {
+                if pb_find_index(bus, k) is .Some(ii) {
+                    pb_remove_index_at(mut bus, ii)
+                    m_du.push(du.to_u32())
+                    m_old.push(k)
+                    m_new.push(nk)
+                }
+            }
+        }
+        du += 1u64
+    }
+
+    let kcnt: u64 = m_du.len()
+    if kcnt == 0u64 {
+        return 0u64
+    }
+
+    // Phase 2: Reinsert all detached endpoints at their destinations in a single O(k) pass.
+    // Unique src/dst coordinates + Phase 0 purge guarantee every `nk` is unoccupied.
+    bus.next_gen = pb_next_gen(bus.next_gen)
+    let gen: u64 = bus.next_gen
+    let moved: u64 = 0u64
+    let c: u64 = 0u64
+    while c < kcnt {
+        let ed: u64 = m_du[c].to_u64()
+        let ok_key: PortEndpointKey = m_old[c]
+        let nk_key: PortEndpointKey = m_new[c]
+        pb_insert_index_unchecked(mut bus, nk_key, m_du[c])
+        let was_dirty: bool = (bus.endpoints[ed].flags & PB_FLAG_DIRTY) != 0u32
+        bus.endpoints[ed].flags = bus.endpoints[ed].flags & ~PB_FLAG_DIRTY
+        pb_mark_dirty_removed(mut bus, ok_key, was_dirty)
+        bus.endpoints[ed].key = nk_key
+        bus.endpoints[ed].generation = gen
+        pb_mark_dirty_live(mut bus, ed)
+        moved += 1u64
+        c += 1u64
+    }
+    moved
 }
 
 /// Removes all registered endpoints in dimension `dim`, queueing each removed key

@@ -1,0 +1,1127 @@
+namespace marrow
+
+// Generic batch block relocation protocol (`.BlockRelocate`, `EXT_HOOK_ID = 49`) and
+// engine-managed owner-isolated per-block data sidecar (`WorldWrite.set_block_data`,
+// `WorldRead.block_data`, `WorldRead.block_data_rev`).
+
+/// Little-endian FourCC magic (`"MRL1"`) for `.BlockRelocate` mailbox payloads.
+pub const BLOCK_RELOCATE_MAGIC: u32 = wire.BLOCK_RELOCATE_MAGIC
+/// Wire format version for `MRL1` `.BlockRelocate` mailbox payloads (`1`).
+pub const BLOCK_RELOCATE_VERSION: u16 = wire.BLOCK_RELOCATE_VERSION
+/// Fixed little-endian byte size of one `MRL1` payload (`32` bytes).
+pub const BLOCK_RELOCATE_BYTES: u64 = wire.BLOCK_RELOCATE_BYTES
+
+/// Fixed little-endian wire byte size of one `BlockRelocateEntry` (`48` bytes).
+pub const BLOCK_RELOCATE_ENTRY_WIRE_BYTES: u64 = 48u64
+/// Maximum number of `BlockRelocateEntry` items accepted in one batch (`16_384`).
+pub const BLOCK_RELOCATE_MAX_ENTRIES: u32 = 16_384u32
+/// Maximum pending deferred block relocation batches queued globally (`64`).
+pub const BLOCK_RELOCATE_MAX_PENDING: u32 = 64u32
+/// Maximum deferred block relocation batches drained per post-dispatch pass (`16`).
+pub const BLOCK_RELOCATE_MAX_PER_DRAIN: u32 = 16u32
+/// Maximum absolute horizontal block coordinate accepted by block relocate and block data (`30_000_000`).
+pub const BLOCK_RELOCATE_MAX_XZ: i32 = 30_000_000i32
+/// Maximum absolute vertical block coordinate accepted by block relocate and block data (`20_000_000`).
+pub const BLOCK_RELOCATE_MAX_Y: i32 = 20_000_000i32
+
+/// `BlockRelocateEntry.flags` / `BlockRelocateEvent.flags` bit 0: blocks moved from world into an assembly space.
+pub const RELOC_FLAG_ASSEMBLE: u32 = 1u32 << 0u32
+/// `BlockRelocateEntry.flags` / `BlockRelocateEvent.flags` bit 1: blocks returned from an assembly space into a world.
+pub const RELOC_FLAG_DISASSEMBLE: u32 = 1u32 << 1u32
+/// `BlockRelocateEntry.flags` / `BlockRelocateEvent.flags` bit 2: blocks moved between two distinct assembly spaces.
+pub const RELOC_FLAG_SPLIT: u32 = 1u32 << 2u32
+/// `BlockRelocateEntry.flags` / `BlockRelocateEvent.flags` bit 3: adjacent blocks in the batch keep relative topology.
+pub const RELOC_FLAG_PRESERVE_NET: u32 = 1u32 << 3u32
+/// Bitmask of all valid `RELOC_FLAG_*` bits (`0x0F`).
+pub const RELOC_FLAGS_MASK: u32 = RELOC_FLAG_ASSEMBLE | RELOC_FLAG_DISASSEMBLE | RELOC_FLAG_SPLIT | RELOC_FLAG_PRESERVE_NET
+
+/// Maximum byte length of one engine-managed per-block data blob (`64 KiB`).
+pub const BLOCK_DATA_MAX_BYTES: u64 = 65_536u64
+/// Maximum total live per-block data bytes retained for one owning mod (`64 MiB`).
+pub const BLOCK_DATA_MAX_PER_MOD_BYTES: u64 = 67_108_864u64
+/// Maximum engine-managed per-block data entries stored in a single chunk (`4096`).
+pub const BLOCK_DATA_MAX_ENTRIES_PER_CHUNK: u32 = 4096u32
+
+/// `WorldWrite.set_block_data` flag bit 0: sync blob updates and deletions to clients tracking the chunk
+/// (including virtual chunk tracking for posed coordinate spaces).
+pub const BLOCK_DATA_FLAG_SYNC_CLIENT: u32 = 1u32 << 0u32
+/// Bitmask of all valid `BLOCK_DATA_FLAG_*` bits.
+pub const BLOCK_DATA_FLAGS_MASK: u32 = BLOCK_DATA_FLAG_SYNC_CLIENT
+
+/// Fixed header byte size of `OP_WW_SET_BLOCK_DATA` requests (`24` bytes before payload bytes).
+pub const BLOCK_DATA_SET_REQ_HDR_BYTES: u64 = 24u64
+/// Fixed request byte size of `OP_WR_BLOCK_DATA` (`20` bytes).
+pub const BLOCK_DATA_GET_REQ_BYTES: u64 = 20u64
+/// Fixed header byte size of `OP_WR_BLOCK_DATA` responses (`8` bytes before payload bytes).
+pub const BLOCK_DATA_GET_RESP_HDR_BYTES: u64 = 8u64
+/// Fixed request byte size of `OP_WR_BLOCK_DATA_REV` (`16` bytes).
+pub const BLOCK_DATA_REV_REQ_BYTES: u64 = 16u64
+
+/// One atomic coordinate move inside a deferred block relocation batch (`48` bytes, `@repr(C)`).
+@repr(C)
+@derive(Copy, Eq)
+pub struct BlockRelocateEntry {
+    /// Source dimension ID.
+    pub src_dim: i32
+    /// Source block X coordinate.
+    pub src_x: i32
+    /// Source block Y coordinate.
+    pub src_y: i32
+    /// Source block Z coordinate.
+    pub src_z: i32
+    /// Destination dimension ID.
+    pub dst_dim: i32
+    /// Destination block X coordinate.
+    pub dst_x: i32
+    /// Destination block Y coordinate.
+    pub dst_y: i32
+    /// Destination block Z coordinate.
+    pub dst_z: i32
+    /// Optional canonical `xxh64("ns:block", 0)` of the relocated block (`0` if unspecified).
+    pub block_hash: u64
+    /// Clockwise 90-degree Y-axis rotation steps (`0..=3`) applied to horizontal block orientation and ports.
+    pub rot_y_steps: u8
+    /// Reserved alignment padding (`0`).
+    pub pad0: [u8; 3]
+    /// Per-entry `RELOC_FLAG_*` bitmask.
+    pub flags: u32
+}
+
+/// Constructs a `BlockRelocateEntry` with `block_hash = 0`.
+@budget(max_heap_allocs: 0)
+pub fn BlockRelocateEntry.new(
+    src_dim: i32,
+    src_x: i32,
+    src_y: i32,
+    src_z: i32,
+    dst_dim: i32,
+    dst_x: i32,
+    dst_y: i32,
+    dst_z: i32,
+    rot_y_steps: u8,
+    flags: u32,
+) -> BlockRelocateEntry {
+    BlockRelocateEntry {
+        src_dim,
+        src_x,
+        src_y,
+        src_z,
+        dst_dim,
+        dst_x,
+        dst_y,
+        dst_z,
+        block_hash: 0u64,
+        rot_y_steps,
+        pad0: [0u8; 3],
+        flags,
+    }
+}
+
+/// Constructs a `BlockRelocateEntry` carrying an explicit canonical `block_hash`.
+@budget(max_heap_allocs: 0)
+pub fn BlockRelocateEntry.with_block_hash(
+    src_dim: i32,
+    src_x: i32,
+    src_y: i32,
+    src_z: i32,
+    dst_dim: i32,
+    dst_x: i32,
+    dst_y: i32,
+    dst_z: i32,
+    block_hash: u64,
+    rot_y_steps: u8,
+    flags: u32,
+) -> BlockRelocateEntry {
+    BlockRelocateEntry {
+        src_dim,
+        src_x,
+        src_y,
+        src_z,
+        dst_dim,
+        dst_x,
+        dst_y,
+        dst_z,
+        block_hash,
+        rot_y_steps,
+        pad0: [0u8; 3],
+        flags,
+    }
+}
+
+/// Returns a zeroed `BlockRelocateEntry`.
+@budget(max_heap_allocs: 0)
+pub fn block_relocate_entry_empty() -> BlockRelocateEntry {
+    BlockRelocateEntry {
+        src_dim: 0i32,
+        src_x: 0i32,
+        src_y: 0i32,
+        src_z: 0i32,
+        dst_dim: 0i32,
+        dst_x: 0i32,
+        dst_y: 0i32,
+        dst_z: 0i32,
+        block_hash: 0u64,
+        rot_y_steps: 0u8,
+        pad0: [0u8; 3],
+        flags: 0u32,
+    }
+}
+
+/// Returns `true` when `(x, y, z)` lies within valid world coordinate bounds.
+@budget(max_heap_allocs: 0)
+pub fn block_relocate_coords_valid(x: i32, y: i32, z: i32) -> bool {
+    x >= -BLOCK_RELOCATE_MAX_XZ && x <= BLOCK_RELOCATE_MAX_XZ
+        && z >= -BLOCK_RELOCATE_MAX_XZ && z <= BLOCK_RELOCATE_MAX_XZ
+        && y >= -BLOCK_RELOCATE_MAX_Y && y <= BLOCK_RELOCATE_MAX_Y
+}
+
+/// Returns `true` when `entry` satisfies coordinate, rotation (`0..=3`), and flag bounds.
+@budget(max_heap_allocs: 0)
+pub fn block_relocate_entry_valid(entry: BlockRelocateEntry) -> bool {
+    block_relocate_coords_valid(entry.src_x, entry.src_y, entry.src_z)
+        && block_relocate_coords_valid(entry.dst_x, entry.dst_y, entry.dst_z)
+        && entry.rot_y_steps <= 3u8
+        && (entry.flags & (~RELOC_FLAGS_MASK)) == 0u32
+}
+
+/// Encodes `entry` into a 48-byte little-endian slice at offset `0`.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_relocate_entry(mut dst: [u8], entry: BlockRelocateEntry) -> bool {
+    if dst.len() < BLOCK_RELOCATE_ENTRY_WIRE_BYTES || !block_relocate_entry_valid(entry) {
+        return false
+    }
+    wire.put_i32_le(mut dst, 0u64, entry.src_dim)
+    wire.put_i32_le(mut dst, 4u64, entry.src_x)
+    wire.put_i32_le(mut dst, 8u64, entry.src_y)
+    wire.put_i32_le(mut dst, 12u64, entry.src_z)
+    wire.put_i32_le(mut dst, 16u64, entry.dst_dim)
+    wire.put_i32_le(mut dst, 20u64, entry.dst_x)
+    wire.put_i32_le(mut dst, 24u64, entry.dst_y)
+    wire.put_i32_le(mut dst, 28u64, entry.dst_z)
+    wire.put_u64_le(mut dst, 32u64, entry.block_hash)
+    dst[40u64] = entry.rot_y_steps
+    dst[41u64] = 0u8
+    dst[42u64] = 0u8
+    dst[43u64] = 0u8
+    wire.put_u32_le(mut dst, 44u64, entry.flags)
+    true
+}
+
+/// Decodes and validates a 48-byte little-endian `BlockRelocateEntry`.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_relocate_entry(src: [u8]) -> Option<BlockRelocateEntry> {
+    if src.len() < BLOCK_RELOCATE_ENTRY_WIRE_BYTES {
+        return .None
+    }
+    if src[41u64] != 0u8 || src[42u64] != 0u8 || src[43u64] != 0u8 {
+        return .None
+    }
+    let e: BlockRelocateEntry = BlockRelocateEntry {
+        src_dim: wire.get_i32_le(src, 0u64),
+        src_x: wire.get_i32_le(src, 4u64),
+        src_y: wire.get_i32_le(src, 8u64),
+        src_z: wire.get_i32_le(src, 12u64),
+        dst_dim: wire.get_i32_le(src, 16u64),
+        dst_x: wire.get_i32_le(src, 20u64),
+        dst_y: wire.get_i32_le(src, 24u64),
+        dst_z: wire.get_i32_le(src, 28u64),
+        block_hash: wire.get_u64_le(src, 32u64),
+        rot_y_steps: src[40u64],
+        pad0: [0u8; 3],
+        flags: wire.get_u32_le(src, 44u64),
+    }
+    if !block_relocate_entry_valid(e) {
+        return .None
+    }
+    .Some(e)
+}
+
+/// Typed server-side event passed to `pub fn on_block_relocate(ev: marrow.BlockRelocateEvent)`.
+///
+/// Read the full batch entries zero-alloc inside `on_block_relocate` via
+/// `WorldRead.block_relocate_entries(offset, mut out)`. Non-cancellable (`Core.cancel_event()` is a no-op).
+@repr(C)
+@derive(Copy, Eq)
+pub struct BlockRelocateEvent {
+    /// Non-zero monotonic batch identifier returned by `WorldWrite.relocate_blocks_later`.
+    pub batch_id: u64
+    /// Total number of `BlockRelocateEntry` records in this batch (`1..=BLOCK_RELOCATE_MAX_ENTRIES`).
+    pub count: u32
+    /// Union of `RELOC_FLAG_*` bits across entries in this batch.
+    pub flags: u32
+    /// Clockwise 90-degree Y-axis rotation steps (`0..=3`, from the batch's first entry).
+    pub rot_y_steps: u8
+    /// Reserved alignment padding (`0`).
+    pub pad0: [u8; 3]
+    /// Reserved padding (`0`).
+    pub pad1: u32
+}
+
+/// Encodes `ev` into a 32-byte little-endian `MRL1` v1 mailbox payload.
+@budget(max_heap_allocs: 0)
+pub fn encode_block_relocate_event(mut dst: [u8], ev: BlockRelocateEvent) -> bool {
+    if dst.len() < wire.BLOCK_RELOCATE_BYTES {
+        return false
+    }
+    if ev.batch_id == 0u64
+        || ev.count == 0u32
+        || ev.count > BLOCK_RELOCATE_MAX_ENTRIES
+        || ev.rot_y_steps > 3u8
+        || (ev.flags & (~RELOC_FLAGS_MASK)) != 0u32
+    {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < wire.BLOCK_RELOCATE_BYTES {
+        dst[i] = 0u8
+        i += 1u64
+    }
+    wire.put_u32_le(mut dst, 0u64, wire.BLOCK_RELOCATE_MAGIC)
+    wire.put_u16_le(mut dst, 4u64, wire.BLOCK_RELOCATE_VERSION)
+    dst[6u64] = ev.rot_y_steps
+    dst[7u64] = 0u8
+    wire.put_u64_le(mut dst, 8u64, ev.batch_id)
+    wire.put_u32_le(mut dst, 16u64, ev.count)
+    wire.put_u32_le(mut dst, 20u64, ev.flags)
+    wire.put_u32_le(mut dst, 24u64, 0u32)
+    wire.put_u32_le(mut dst, 28u64, 0u32)
+    true
+}
+
+/// Decodes and validates a 32-byte little-endian `MRL1` v1 `BlockRelocateEvent`.
+@budget(max_heap_allocs: 0)
+pub fn decode_block_relocate_event(src: [u8]) -> Option<BlockRelocateEvent> {
+    if src.len() < wire.BLOCK_RELOCATE_BYTES {
+        return .None
+    }
+    if wire.get_u32_le(src, 0u64) != wire.BLOCK_RELOCATE_MAGIC
+        || wire.get_u16_le(src, 4u64) != wire.BLOCK_RELOCATE_VERSION
+    {
+        return .None
+    }
+    let rot_y_steps: u8 = src[6u64]
+    if src[7u64] != 0u8 || wire.get_u32_le(src, 24u64) != 0u32 || wire.get_u32_le(src, 28u64) != 0u32 {
+        return .None
+    }
+    let batch_id: u64 = wire.get_u64_le(src, 8u64)
+    let count: u32 = wire.get_u32_le(src, 16u64)
+    let flags: u32 = wire.get_u32_le(src, 20u64)
+    if batch_id == 0u64
+        || count == 0u32
+        || count > BLOCK_RELOCATE_MAX_ENTRIES
+        || rot_y_steps > 3u8
+        || (flags & (~RELOC_FLAGS_MASK)) != 0u32
+    {
+        return .None
+    }
+    .Some(BlockRelocateEvent {
+        batch_id,
+        count,
+        flags,
+        rot_y_steps,
+        pad0: [0u8; 3],
+        pad1: 0u32,
+    })
+}
+
+/// Builds the `EventContext` exposed via `Core.event_context()` while `on_block_relocate` runs.
+@budget(max_heap_allocs: 0)
+pub fn block_relocate_event_context(ev: BlockRelocateEvent) -> EventContext {
+    let ctx: EventContext = event_context_empty()
+    ctx.hook_id = HOOK_ID_BLOCK_RELOCATE
+    ctx.flags = ev.flags
+    ctx
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic SimHost state for block relocation & engine-managed block data
+// ---------------------------------------------------------------------------
+
+/// One simulated engine-managed per-block data blob stored in `SimHost`.
+pub struct SimBlockDataEntry {
+    /// Owning mod hash (`xxh64(mod_id, 0)`).
+    pub owner_mod_hash: u64
+    /// Dimension ID.
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Monotonic non-zero revision bumped on write and relocation.
+    pub rev: u64
+    /// `BLOCK_DATA_FLAG_*` bitmask.
+    pub flags: u32
+    /// Opaque payload bytes.
+    pub data: Vec<u8>
+}
+
+/// One queued deferred relocation batch recorded in `SimHost`.
+pub struct SimRelocateBatch {
+    /// Assigned monotonic batch ID.
+    pub batch_id: u64
+    /// Batch entries.
+    pub entries: Vec<BlockRelocateEntry>
+}
+
+/// One simulated client sync delta recorded when `BLOCK_DATA_FLAG_SYNC_CLIENT` is set.
+pub struct SimBlockDataSyncDelta {
+    /// Owning mod hash.
+    pub owner_mod_hash: u64
+    /// Dimension ID.
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+    /// Monotonic revision (`0` for deletion).
+    pub rev: u64
+    /// `BLOCK_DATA_FLAG_*` bitmask.
+    pub flags: u32
+    /// Synced payload bytes (empty for deletion).
+    pub data: Vec<u8>
+}
+
+/// Deterministic `SimHost` state for `.BlockRelocate`, `relocate_blocks_later`, and `block_data`.
+pub struct SimBlockRelocateState {
+    /// Next non-zero monotonic relocation batch ID.
+    pub next_batch_id: u64
+    /// Queued deferred relocation batches awaiting drain.
+    pub pending_batches: Vec<SimRelocateBatch>
+    /// Active batch entries readable via `WorldRead.block_relocate_entries` during `on_block_relocate`.
+    pub active_entries: Vec<BlockRelocateEntry>
+    /// Next non-zero monotonic revision counter for `block_data`.
+    pub next_data_rev: u64
+    /// Server-side owner-isolated per-block data store.
+    pub server_data: Vec<SimBlockDataEntry>
+    /// Client-side synced per-block data mirror (populated when `BLOCK_DATA_FLAG_SYNC_CLIENT` is set).
+    pub client_data: Vec<SimBlockDataEntry>
+    /// Recorded client sync deltas for offline verification.
+    pub sync_deltas: Vec<SimBlockDataSyncDelta>
+    /// Simulated active owner mod hash (`0` falls back to deterministic hash of `active_mod_slot`).
+    pub owner_mod_hash_override: u64
+    /// When `true`, `WorldRead.block_data` / `block_data_rev` read from `client_data` instead of `server_data`.
+    pub read_client_view: bool
+}
+
+/// Returns an empty `SimBlockRelocateState`.
+pub fn sim_block_relocate_state_new() -> SimBlockRelocateState {
+    SimBlockRelocateState {
+        next_batch_id: 1u64,
+        pending_batches: Vec.new<SimRelocateBatch>(),
+        active_entries: Vec.new<BlockRelocateEntry>(),
+        next_data_rev: 1u64,
+        server_data: Vec.new<SimBlockDataEntry>(),
+        client_data: Vec.new<SimBlockDataEntry>(),
+        sync_deltas: Vec.new<SimBlockDataSyncDelta>(),
+        owner_mod_hash_override: 0u64,
+        read_client_view: false,
+    }
+}
+
+priv fn sim_clone_bytes(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    let i: u64 = 0u64
+    while i < src.len() {
+        out.push(src[i])
+        i += 1u64
+    }
+    move out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_resolve_owner_hash(st: SimState) -> u64 {
+    if st.automation.block_relocate.owner_mod_hash_override != 0u64 {
+        return st.automation.block_relocate.owner_mod_hash_override
+    }
+    0xB10C_DA7A_0000_0000u64 | (st.active_mod_slot.to_u64() + 1u64)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_next_data_rev(mut br: SimBlockRelocateState) -> u64 {
+    let r: u64 = if br.next_data_rev == 0u64 { 1u64 } else { br.next_data_rev }
+    br.next_data_rev = if r == std.u64.MAX { 1u64 } else { r + 1u64 }
+    r
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_find_block_data_idx(
+    list: [SimBlockDataEntry],
+    owner_hash: u64,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<u64> {
+    let i: u64 = 0u64
+    let n: u64 = list.len()
+    while i < n {
+        if list[i].owner_mod_hash == owner_hash
+            && list[i].dim == dim
+            && list[i].x == x
+            && list[i].y == y
+            && list[i].z == z
+        {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn sim_remove_block_data_at(mut list: Vec<SimBlockDataEntry>, idx: u64) {
+    let n: u64 = list.len()
+    if idx >= n {
+        return
+    }
+    let last: u64 = n - 1u64
+    let empty: SimBlockDataEntry = SimBlockDataEntry {
+        owner_mod_hash: 0u64,
+        dim: 0i32,
+        x: 0i32,
+        y: 0i32,
+        z: 0i32,
+        rev: 0u64,
+        flags: 0u32,
+        data: Vec.new<u8>(),
+    }
+    let tail: SimBlockDataEntry = try { list.pop()? } catch { std.NotFound { .. } => move empty }
+    if idx != last {
+        list[idx] = move tail
+    }
+}
+
+priv fn sim_apply_client_data_delta(
+    mut br: SimBlockRelocateState,
+    owner_hash: u64,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    rev: u64,
+    flags: u32,
+    data: [u8],
+) {
+    br.sync_deltas.push(SimBlockDataSyncDelta {
+        owner_mod_hash: owner_hash,
+        dim,
+        x,
+        y,
+        z,
+        rev,
+        flags,
+        data: sim_clone_bytes(data),
+    })
+    if data.len() == 0u64 {
+        if sim_find_block_data_idx(br.client_data.view_of(), owner_hash, dim, x, y, z) is .Some(ci) {
+            sim_remove_block_data_at(mut br.client_data, ci)
+        }
+        return
+    }
+    let entry: SimBlockDataEntry = SimBlockDataEntry {
+        owner_mod_hash: owner_hash,
+        dim,
+        x,
+        y,
+        z,
+        rev,
+        flags,
+        data: sim_clone_bytes(data),
+    }
+    if sim_find_block_data_idx(br.client_data.view_of(), owner_hash, dim, x, y, z) is .Some(ci) {
+        br.client_data[ci] = move entry
+    } else {
+        br.client_data.push(move entry)
+    }
+}
+
+/// Validates a relocation batch's length and per-entry invariants (duplicate src/dst checking is
+/// performed by `sim_relocate_blocks_later_locked` and `Mc264BlockRelocate.DeferredRelocateQueue`).
+pub fn block_relocate_batch_valid(entries: [BlockRelocateEntry]) -> bool {
+    let n: u64 = entries.len()
+    if n == 0u64 || n > BLOCK_RELOCATE_MAX_ENTRIES.to_u64() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if !block_relocate_entry_valid(entries[i]) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@derive(Copy, Eq)
+priv struct SimRelocPosSlot {
+    pub occupied: u8
+    pub dim: i32
+    pub x: i32
+    pub y: i32
+    pub z: i32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_reloc_pos_hash(dim: i32, x: i32, y: i32, z: i32) -> u64 {
+    let h: u64 = std.u64.wrapping_mul(dim.to_i64().to_u64(), 0x9E37_79B9_7F4A_7C15u64)
+        ^ std.u64.wrapping_mul(x.to_i64().to_u64(), 0xBF58_476D_1CE4_E5B9u64)
+        ^ std.u64.wrapping_mul(y.to_i64().to_u64(), 0x94D0_49BB_1331_11EBu64)
+        ^ std.u64.wrapping_mul(z.to_i64().to_u64(), 0xD6E8_FEB8_6659_FD93u64)
+    h ^ (h >> 30u64)
+}
+
+priv fn sim_reloc_pos_insert(mut tab: [SimRelocPosSlot], mask: u64, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    let idx: u64 = sim_reloc_pos_hash(dim, x, y, z) & mask
+    while tab[idx].occupied != 0u8 {
+        if tab[idx].dim == dim && tab[idx].x == x && tab[idx].y == y && tab[idx].z == z {
+            return false
+        }
+        idx = (idx + 1u64) & mask
+    }
+    tab[idx] = SimRelocPosSlot { occupied: 1u8, dim, x, y, z }
+    true
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.relocate_blocks_later`.
+pub fn sim_relocate_blocks_later_locked(mut st: SimState, entries: [BlockRelocateEntry]) -> u64 {
+    if !block_relocate_batch_valid(entries) {
+        return 0u64
+    }
+    if st.automation.block_relocate.pending_batches.len() >= BLOCK_RELOCATE_MAX_PENDING.to_u64() {
+        return 0u64
+    }
+    // Reject duplicate src or duplicate dst within the same batch in O(n) via open addressing.
+    let n: u64 = entries.len()
+    let cap: u64 = 16u64
+    while cap < n * 2u64 {
+        cap = cap << 1u64
+    }
+    let mask: u64 = cap - 1u64
+    let empty_slot: SimRelocPosSlot = SimRelocPosSlot { occupied: 0u8, dim: 0i32, x: 0i32, y: 0i32, z: 0i32 }
+    let src_tab: Vec<SimRelocPosSlot> = Vec.filled<SimRelocPosSlot>(cap, empty_slot)
+    let dst_tab: Vec<SimRelocPosSlot> = Vec.filled<SimRelocPosSlot>(cap, empty_slot)
+    let i: u64 = 0u64
+    while i < n {
+        let a: BlockRelocateEntry = entries[i]
+        if !sim_reloc_pos_insert(mut src_tab.view_of_mut(), mask, a.src_dim, a.src_x, a.src_y, a.src_z) {
+            return 0u64
+        }
+        if !sim_reloc_pos_insert(mut dst_tab.view_of_mut(), mask, a.dst_dim, a.dst_x, a.dst_y, a.dst_z) {
+            return 0u64
+        }
+        i += 1u64
+    }
+    let bid: u64 = if st.automation.block_relocate.next_batch_id == 0u64 {
+        1u64
+    } else {
+        st.automation.block_relocate.next_batch_id
+    }
+    st.automation.block_relocate.next_batch_id = if bid == std.u64.MAX { 1u64 } else { bid + 1u64 }
+    let copy_v: Vec<BlockRelocateEntry> = Vec.with_capacity<BlockRelocateEntry>(n)
+    let k: u64 = 0u64
+    while k < n {
+        copy_v.push(entries[k])
+        k += 1u64
+    }
+    st.automation.block_relocate.pending_batches.push(SimRelocateBatch {
+        batch_id: bid,
+        entries: move copy_v,
+    })
+    bid
+}
+
+/// Locked `SimHost` implementation of `WorldRead.block_relocate_entries`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_relocate_entries_locked(
+    st: SimState,
+    offset: u32,
+    mut out: [BlockRelocateEntry],
+) -> u32 {
+    let total: u64 = st.automation.block_relocate.active_entries.len()
+    let off: u64 = offset.to_u64()
+    if off >= total || out.len() == 0u64 {
+        return 0u32
+    }
+    let avail: u64 = total - off
+    let n: u64 = if avail < out.len() { avail } else { out.len() }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = st.automation.block_relocate.active_entries[off + i]
+        i += 1u64
+    }
+    n.to_u32()
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.set_block_data` for an explicit `owner_hash`.
+pub fn sim_set_block_data_for_owner_locked(
+    mut st: SimState,
+    owner_hash: u64,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    data: [u8],
+    flags: u32,
+) -> bool {
+    if owner_hash == 0u64
+        || !block_relocate_coords_valid(x, y, z)
+        || (flags & (~BLOCK_DATA_FLAGS_MASK)) != 0u32
+        || data.len() > BLOCK_DATA_MAX_BYTES
+    {
+        return false
+    }
+    if data.len() == 0u64 {
+        if sim_find_block_data_idx(st.automation.block_relocate.server_data.view_of(), owner_hash, dim, x, y, z) is .Some(idx) {
+            let was_sync: bool = (st.automation.block_relocate.server_data[idx].flags & BLOCK_DATA_FLAG_SYNC_CLIENT) != 0u32
+            sim_remove_block_data_at(mut st.automation.block_relocate.server_data, idx)
+            if was_sync {
+                sim_apply_client_data_delta(mut st.automation.block_relocate, owner_hash, dim, x, y, z, 0u64, 0u32, [])
+            }
+        }
+        return true
+    }
+    let rev: u64 = sim_next_data_rev(mut st.automation.block_relocate)
+    let entry: SimBlockDataEntry = SimBlockDataEntry {
+        owner_mod_hash: owner_hash,
+        dim,
+        x,
+        y,
+        z,
+        rev,
+        flags,
+        data: sim_clone_bytes(data),
+    }
+    let was_sync: bool = if sim_find_block_data_idx(st.automation.block_relocate.server_data.view_of(), owner_hash, dim, x, y, z) is .Some(idx) {
+        let prev: bool = (st.automation.block_relocate.server_data[idx].flags & BLOCK_DATA_FLAG_SYNC_CLIENT) != 0u32
+        st.automation.block_relocate.server_data[idx] = move entry
+        prev
+    } else {
+        st.automation.block_relocate.server_data.push(move entry)
+        false
+    }
+    if (flags & BLOCK_DATA_FLAG_SYNC_CLIENT) != 0u32 {
+        sim_apply_client_data_delta(mut st.automation.block_relocate, owner_hash, dim, x, y, z, rev, flags, data)
+    } else if was_sync {
+        sim_apply_client_data_delta(mut st.automation.block_relocate, owner_hash, dim, x, y, z, 0u64, 0u32, [])
+    }
+    true
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.set_block_data`.
+pub fn sim_set_block_data_locked(
+    mut st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    data: [u8],
+    flags: u32,
+) -> bool {
+    let owner_hash: u64 = sim_resolve_owner_hash(st)
+    sim_set_block_data_for_owner_locked(mut st, owner_hash, dim, x, y, z, data, flags)
+}
+
+/// Locked `SimHost` implementation of `WorldRead.block_data` for an explicit `owner_hash`.
+/// Returns `-1` if absent, or the total byte length (`>= 1`); copies into `out` when `out.len() >= len`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_data_for_owner_locked(
+    st: SimState,
+    owner_hash: u64,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    mut out: [u8],
+) -> i64 {
+    if owner_hash == 0u64 || !block_relocate_coords_valid(x, y, z) {
+        return -1i64
+    }
+    if st.automation.block_relocate.read_client_view {
+        let .Some(idx) = sim_find_block_data_idx(st.automation.block_relocate.client_data.view_of(), owner_hash, dim, x, y, z) else {
+            return -1i64
+        }
+        let len: u64 = st.automation.block_relocate.client_data[idx].data.len()
+        if out.len() < len {
+            return len.to_i64()
+        }
+        let i: u64 = 0u64
+        while i < len {
+            out[i] = st.automation.block_relocate.client_data[idx].data[i]
+            i += 1u64
+        }
+        return len.to_i64()
+    }
+    let .Some(idx) = sim_find_block_data_idx(st.automation.block_relocate.server_data.view_of(), owner_hash, dim, x, y, z) else {
+        return -1i64
+    }
+    let len: u64 = st.automation.block_relocate.server_data[idx].data.len()
+    if out.len() < len {
+        return len.to_i64()
+    }
+    let i: u64 = 0u64
+    while i < len {
+        out[i] = st.automation.block_relocate.server_data[idx].data[i]
+        i += 1u64
+    }
+    len.to_i64()
+}
+
+/// Locked `SimHost` implementation of `WorldRead.block_data`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_data_locked(
+    st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    mut out: [u8],
+) -> i64 {
+    let owner_hash: u64 = sim_resolve_owner_hash(st)
+    sim_block_data_for_owner_locked(st, owner_hash, dim, x, y, z, mut out)
+}
+
+/// Locked `SimHost` implementation of `WorldRead.block_data_rev` for an explicit `owner_hash`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_data_rev_for_owner_locked(st: SimState, owner_hash: u64, dim: i32, x: i32, y: i32, z: i32) -> u64 {
+    if owner_hash == 0u64 || !block_relocate_coords_valid(x, y, z) {
+        return 0u64
+    }
+    if st.automation.block_relocate.read_client_view {
+        let .Some(idx) = sim_find_block_data_idx(st.automation.block_relocate.client_data.view_of(), owner_hash, dim, x, y, z) else {
+            return 0u64
+        }
+        return st.automation.block_relocate.client_data[idx].rev
+    }
+    let .Some(idx) = sim_find_block_data_idx(st.automation.block_relocate.server_data.view_of(), owner_hash, dim, x, y, z) else {
+        return 0u64
+    }
+    st.automation.block_relocate.server_data[idx].rev
+}
+
+/// Locked `SimHost` implementation of `WorldRead.block_data_rev`.
+@budget(max_heap_allocs: 0)
+pub fn sim_block_data_rev_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> u64 {
+    let owner_hash: u64 = sim_resolve_owner_hash(st)
+    sim_block_data_rev_for_owner_locked(st, owner_hash, dim, x, y, z)
+}
+
+/// Atomically migrates `SimBlockRelocateState.server_data` across all owners for `entries`
+/// using two-phase detach-all then reinsert-all, bumping `rev` and syncing client deltas.
+pub fn sim_relocate_block_data_locked(mut st: SimState, entries: [BlockRelocateEntry]) -> u32 {
+    let n: u64 = entries.len()
+    if n == 0u64 || st.automation.block_relocate.server_data.len() == 0u64 {
+        return 0u32
+    }
+    // Phase 1: Detach all matching entries across all owners.
+    let detached: Vec<(SimBlockDataEntry, i32, i32, i32, i32)> = Vec.new<(SimBlockDataEntry, i32, i32, i32, i32)>()
+    let i: u64 = 0u64
+    while i < st.automation.block_relocate.server_data.len() {
+        let cur_dim: i32 = st.automation.block_relocate.server_data[i].dim
+        let cur_x: i32 = st.automation.block_relocate.server_data[i].x
+        let cur_y: i32 = st.automation.block_relocate.server_data[i].y
+        let cur_z: i32 = st.automation.block_relocate.server_data[i].z
+        let matched: Option<u64> = .None
+        let mi: u64 = 0u64
+        while mi < n {
+            let m: BlockRelocateEntry = entries[mi]
+            if !(m.src_dim == m.dst_dim && m.src_x == m.dst_x && m.src_y == m.dst_y && m.src_z == m.dst_z)
+                && m.src_dim == cur_dim && m.src_x == cur_x && m.src_y == cur_y && m.src_z == cur_z
+            {
+                matched = .Some(mi)
+                break
+            }
+            mi += 1u64
+        }
+        if matched is .Some(mi) {
+            let m: BlockRelocateEntry = entries[mi]
+            let prev_e: SimBlockDataEntry = SimBlockDataEntry {
+                owner_mod_hash: st.automation.block_relocate.server_data[i].owner_mod_hash,
+                dim: cur_dim,
+                x: cur_x,
+                y: cur_y,
+                z: cur_z,
+                rev: st.automation.block_relocate.server_data[i].rev,
+                flags: st.automation.block_relocate.server_data[i].flags,
+                data: sim_clone_bytes(st.automation.block_relocate.server_data[i].data.view_of()),
+            }
+            sim_remove_block_data_at(mut st.automation.block_relocate.server_data, i)
+            detached.push((move prev_e, m.dst_dim, m.dst_x, m.dst_y, m.dst_z))
+        } else {
+            i += 1u64
+        }
+    }
+    let moved: u32 = detached.len().to_u32()
+    // Emit client deletion deltas for synced source positions first.
+    let di: u64 = 0u64
+    while di < detached.len() {
+        if (detached[di].0.flags & BLOCK_DATA_FLAG_SYNC_CLIENT) != 0u32 {
+            sim_apply_client_data_delta(
+                mut st.automation.block_relocate,
+                detached[di].0.owner_mod_hash,
+                detached[di].0.dim,
+                detached[di].0.x,
+                detached[di].0.y,
+                detached[di].0.z,
+                0u64,
+                0u32,
+                [],
+            )
+        }
+        di += 1u64
+    }
+    // Phase 2: Reinsert all detached entries at destinations with bumped revisions.
+    di = 0u64
+    while di < detached.len() {
+        let dst_dim: i32 = detached[di].1
+        let dst_x: i32 = detached[di].2
+        let dst_y: i32 = detached[di].3
+        let dst_z: i32 = detached[di].4
+        let owner_hash: u64 = detached[di].0.owner_mod_hash
+        let flags: u32 = detached[di].0.flags
+        let rev: u64 = sim_next_data_rev(mut st.automation.block_relocate)
+        let bytes_copy: Vec<u8> = sim_clone_bytes(detached[di].0.data.view_of())
+        let reinserted: SimBlockDataEntry = SimBlockDataEntry {
+            owner_mod_hash: owner_hash,
+            dim: dst_dim,
+            x: dst_x,
+            y: dst_y,
+            z: dst_z,
+            rev,
+            flags,
+            data: sim_clone_bytes(bytes_copy.view_of()),
+        }
+        if sim_find_block_data_idx(st.automation.block_relocate.server_data.view_of(), owner_hash, dst_dim, dst_x, dst_y, dst_z) is .Some(ei) {
+            let prev_sync: bool = (st.automation.block_relocate.server_data[ei].flags & BLOCK_DATA_FLAG_SYNC_CLIENT) != 0u32
+            st.automation.block_relocate.server_data[ei] = move reinserted
+            if prev_sync && (flags & BLOCK_DATA_FLAG_SYNC_CLIENT) == 0u32 {
+                sim_apply_client_data_delta(
+                    mut st.automation.block_relocate,
+                    owner_hash, dst_dim, dst_x, dst_y, dst_z,
+                    0u64, 0u32, [],
+                )
+            }
+        } else {
+            st.automation.block_relocate.server_data.push(move reinserted)
+        }
+        if (flags & BLOCK_DATA_FLAG_SYNC_CLIENT) != 0u32 {
+            sim_apply_client_data_delta(
+                mut st.automation.block_relocate,
+                owner_hash,
+                dst_dim,
+                dst_x,
+                dst_y,
+                dst_z,
+                rev,
+                flags,
+                bytes_copy.view_of(),
+            )
+        }
+        di += 1u64
+    }
+    moved
+}
+
+/// Returns `true` when replacing `prev_state` with `next_state` in `SimState` changes block type
+/// (preserving `block_data` on same-block property changes when both states share a registered
+/// block name prefix before `[`).
+@budget(max_heap_allocs: 0)
+pub fn sim_block_type_changed_locked(st: SimState, prev_state: u32, next_state: u32) -> bool {
+    if prev_state == 0u32 || prev_state == next_state {
+        return false
+    }
+    if next_state == 0u32 {
+        return true
+    }
+    if st.block_state_names.get_view(prev_state) is .Some(pn) {
+        if st.block_state_names.get_view(next_state) is .Some(nn) {
+            let pl: u64 = sim_block_base_name_len(pn)
+            let nl: u64 = sim_block_base_name_len(nn)
+            if pl != nl {
+                return true
+            }
+            let i: u64 = 0u64
+            while i < pl {
+                if pn.byte(i) != nn.byte(i) {
+                    return true
+                }
+                i += 1u64
+            }
+            return false
+        }
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_block_base_name_len(name: str) -> u64 {
+    let i: u64 = 0u64
+    while i < name.len() {
+        if name.byte(i) == '[' {
+            return i
+        }
+        i += 1u64
+    }
+    name.len()
+}
+
+/// Removes all owners' simulated `block_data` at `(dim, x, y, z)` unless `relocating` is `true`.
+pub fn sim_on_block_removed_data_locked(mut st: SimState, dim: i32, x: i32, y: i32, z: i32, relocating: bool) -> u32 {
+    if relocating {
+        return 0u32
+    }
+    let removed: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.automation.block_relocate.server_data.len() {
+        if st.automation.block_relocate.server_data[i].dim == dim
+            && st.automation.block_relocate.server_data[i].x == x
+            && st.automation.block_relocate.server_data[i].y == y
+            && st.automation.block_relocate.server_data[i].z == z
+        {
+            let owner_hash: u64 = st.automation.block_relocate.server_data[i].owner_mod_hash
+            let was_sync: bool = (st.automation.block_relocate.server_data[i].flags & BLOCK_DATA_FLAG_SYNC_CLIENT) != 0u32
+            sim_remove_block_data_at(mut st.automation.block_relocate.server_data, i)
+            if was_sync {
+                sim_apply_client_data_delta(mut st.automation.block_relocate, owner_hash, dim, x, y, z, 0u64, 0u32, [])
+            }
+            removed += 1u32
+        } else {
+            i += 1u64
+        }
+    }
+    removed
+}
+
+/// Sets the simulated active mod owner hash for `block_data` isolation tests (`0` restores slot default).
+pub fn sim_set_block_data_owner(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_mod_hash: u64) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.automation.block_relocate.owner_mod_hash_override = owner_mod_hash
+    })
+}
+
+/// Toggles whether `WorldRead.block_data` / `block_data_rev` in `SimHost` read the synced client mirror.
+pub fn sim_set_block_data_client_view(s: std.sync.Shared<std.sync.Mutex<SimState>>, client_view: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.automation.block_relocate.read_client_view = client_view
+    })
+}
+
+/// Returns the number of live server-side `block_data` entries in `SimHost`.
+pub fn sim_block_data_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.automation.block_relocate.server_data.len()
+    })
+}
+
+/// Returns the number of recorded `BLOCK_DATA_FLAG_SYNC_CLIENT` deltas in `SimHost`.
+pub fn sim_block_data_sync_delta_count(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u64 {
+    std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.automation.block_relocate.sync_deltas.len()
+    })
+}
+
+/// Simulates a non-relocating block break at `(dim, x, y, z)`, deleting all owners' `block_data` there.
+pub fn sim_break_block_for_data(s: std.sync.Shared<std.sync.Mutex<SimState>>, dim: i32, x: i32, y: i32, z: i32) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        sim_on_block_removed_data_locked(mut st, dim, x, y, z, false)
+    })
+}
+
+/// Drains the oldest pending `WorldWrite.relocate_blocks_later` batch in `SimHost`, atomically
+/// migrates `block_data`, and stages `WorldRead.block_relocate_entries` + `Core.event_context()`
+/// for `on_block_relocate(ev)`. Call `sim_end_block_relocate(s)` after the handler finishes.
+///
+/// Returns `.Some(ev)` if a pending batch was drained, or `.None` when the queue is empty.
+pub fn sim_drain_next_block_relocate(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+) -> Option<BlockRelocateEvent> {
+    std.sync.Shared.with_mutex<SimState, Option<BlockRelocateEvent>>(
+        s,
+        |mut st: SimState| -> Option<BlockRelocateEvent> {
+            if st.automation.block_relocate.pending_batches.len() == 0u64 {
+                return .None
+            }
+            let batch_id: u64 = st.automation.block_relocate.pending_batches[0u64].batch_id
+            let n: u64 = st.automation.block_relocate.pending_batches[0u64].entries.len()
+            let entries_v: Vec<BlockRelocateEntry> = Vec.with_capacity<BlockRelocateEntry>(n)
+            let flags: u32 = 0u32
+            let rot0: u8 = 0u8
+            let i: u64 = 0u64
+            while i < n {
+                let e: BlockRelocateEntry = st.automation.block_relocate.pending_batches[0u64].entries[i]
+                if i == 0u64 {
+                    rot0 = e.rot_y_steps
+                }
+                flags = flags | e.flags
+                entries_v.push(e)
+                i += 1u64
+            }
+            // Shift pending_batches left by 1.
+            let rem: Vec<SimRelocateBatch> = Vec.with_capacity<SimRelocateBatch>(
+                st.automation.block_relocate.pending_batches.len() - 1u64,
+            )
+            let ri: u64 = 1u64
+            while ri < st.automation.block_relocate.pending_batches.len() {
+                let b_id: u64 = st.automation.block_relocate.pending_batches[ri].batch_id
+                let bn: u64 = st.automation.block_relocate.pending_batches[ri].entries.len()
+                let be: Vec<BlockRelocateEntry> = Vec.with_capacity<BlockRelocateEntry>(bn)
+                let bi: u64 = 0u64
+                while bi < bn {
+                    be.push(st.automation.block_relocate.pending_batches[ri].entries[bi])
+                    bi += 1u64
+                }
+                rem.push(SimRelocateBatch { batch_id: b_id, entries: move be })
+                ri += 1u64
+            }
+            st.automation.block_relocate.pending_batches = move rem
+            // Migrate server_data atomically before dispatching the hook.
+            let _: u32 = sim_relocate_block_data_locked(mut st, entries_v.view_of())
+            st.automation.block_relocate.active_entries = move entries_v
+            let ev: BlockRelocateEvent = BlockRelocateEvent {
+                batch_id,
+                count: n.to_u32(),
+                flags,
+                rot_y_steps: rot0,
+                pad0: [0u8; 3],
+                pad1: 0u32,
+            }
+            st.current_event = block_relocate_event_context(ev)
+            st.event_cancelled = false
+            .Some(ev)
+        },
+    )
+}
+
+/// Stages an explicit `.BlockRelocate` event and entries in `SimHost` so the caller can invoke
+/// `on_block_relocate(ev)` inside `provide { SimHost(s) } { ... }`.
+pub fn sim_raise_block_relocate(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ev: BlockRelocateEvent,
+    entries: [BlockRelocateEntry],
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        if ev.batch_id == 0u64 || entries.len() == 0u64 || entries.len() != ev.count.to_u64() {
+            return false
+        }
+        st.automation.block_relocate.active_entries.clear()
+        let i: u64 = 0u64
+        while i < entries.len() {
+            st.automation.block_relocate.active_entries.push(entries[i])
+            i += 1u64
+        }
+        st.current_event = block_relocate_event_context(ev)
+        st.event_cancelled = false
+        true
+    })
+}
+
+/// Clears the active `.BlockRelocate` entries and `EventContext` in `SimHost`.
+pub fn sim_end_block_relocate(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.automation.block_relocate.active_entries.clear()
+        st.current_event = event_context_empty()
+        st.event_cancelled = false
+    })
+}

@@ -1838,7 +1838,7 @@ pub const EXT_HOOK_DISPATCH_TAG: u64 = 1u64 << 62u64
 pub const EXT_HOOK_ID_MASK: u64 = 0xFFFF_FFFFu64
 
 /// Number of assigned extended hooks dispatched through `BMOD_OP_EXT_HOOK`.
-pub const EXT_HOOK_COUNT: u64 = 48u64
+pub const EXT_HOOK_COUNT: u64 = 49u64
 
 /// 1-based extended hook ID for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_ID_PLAYER_DEATH: u32 = 1u32
@@ -1975,6 +1975,8 @@ pub const EXT_HOOK_ID_COMMAND_SUGGEST: u32 = 46u32
 pub const EXT_HOOK_ID_CLIENT_PROTOCOL: u32 = 47u32
 /// 1-based extended hook ID for server-side non-cancellable `.ServerLevelPreTick` (`on_server_level_pre_tick`).
 pub const EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK: u32 = 48u32
+/// 1-based extended hook ID for server-side non-cancellable `.BlockRelocate` (`on_block_relocate`).
+pub const EXT_HOOK_ID_BLOCK_RELOCATE: u32 = 49u32
 
 /// Extended hook subscription bit (`0`) for server-side `.PlayerDeath` (`on_player_death`).
 pub const EXT_HOOK_PLAYER_DEATH: u64 = 1u64 << 0u64
@@ -2111,6 +2113,8 @@ pub const EXT_HOOK_COMMAND_SUGGEST: u64 = 1u64 << 45u64
 pub const EXT_HOOK_CLIENT_PROTOCOL: u64 = 1u64 << 46u64
 /// Extended hook subscription bit (`47`, `BMH1` word 1 bit `15`) for server-side non-cancellable `.ServerLevelPreTick` (`on_server_level_pre_tick`).
 pub const EXT_HOOK_SERVER_LEVEL_PRE_TICK: u64 = 1u64 << 47u64
+/// Extended hook subscription bit (`48`, `BMH1` word 1 bit `16`) for server-side non-cancellable `.BlockRelocate` (`on_block_relocate`).
+pub const EXT_HOOK_BLOCK_RELOCATE: u64 = 1u64 << 48u64
 
 /// Bitmask covering all assigned extended hooks (`0..EXT_HOOK_COUNT`).
 pub const EXT_HOOK_VALID_MASK: u64 = (1u64 << EXT_HOOK_COUNT) - 1u64
@@ -2509,6 +2513,14 @@ pub const SERVER_LEVEL_PRE_TICK_VERSION: u16 = 1u16
 pub const SERVER_LEVEL_PRE_TICK_TYPE_MAX_BYTES: u64 = 128u64
 /// Fixed little-endian byte size of one `MLT1` payload (`32 + 128 = 160 <= HF_COMBAT_LOOT_MAILBOX_BYTES`).
 pub const SERVER_LEVEL_PRE_TICK_BYTES: u64 = 160u64
+
+/// Little-endian FourCC magic (`"MRL1"`) for `.BlockRelocate` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`
+/// (distinct from `"MBR1"` owned by `.BlockRandomTick`).
+pub const BLOCK_RELOCATE_MAGIC: u32 = 0x314C_524Du32
+/// Wire format version for `MRL1` `.BlockRelocate` mailbox payloads.
+pub const BLOCK_RELOCATE_VERSION: u16 = 1u16
+/// Fixed little-endian byte size of one `MRL1` payload (`32 <= HF_COMBAT_LOOT_MAILBOX_BYTES`).
+pub const BLOCK_RELOCATE_BYTES: u64 = 32u64
 
 /// Little-endian FourCC magic (`"MAD1"`) for `.Advancement` mailbox payloads in `HF_COMBAT_LOOT_MAILBOX`.
 pub const ADVANCEMENT_MAGIC: u32 = 0x3144_414Du32
