@@ -85,8 +85,10 @@ vec3 evalCausticsFast(sampler2D noiseTex, vec2 xz, float timeSec, float dispersi
     );
 }
 
-// Nyquist-clamped golden-angle animated wave normal (3..6 octaves by quality profile).
-// Balances gentle broad organic swells with crisp fine ripples (no mid-distance sandpaper!).
+// Nyquist-clamped, domain-warped golden-angle animated wave normal (2..6 octaves by quality profile).
+// Pairs comparable low-frequency base swells that fade together so mid/far water never collapses
+// into a 2-wave diamond lattice or a single planar diagonal stripe, and outputs removed wave-slope
+// variance so callers can fold filtered waves into specular roughness.
 vec3 evalWaterWaveNormal(
     sampler2D noiseTex,
     vec2 worldXz,
@@ -94,49 +96,84 @@ vec3 evalWaterWaveNormal(
     float waveAmp,
     float pixelFootprintM,
     int waterMode,
-    int maxOctaves
+    int maxOctaves,
+    out float filteredSlopeVar
 ) {
-    if (waveAmp <= 0.001) return vec3(0.0, 1.0, 0.0);
+    filteredSlopeVar = 0.0;
+    if (isnan(waveAmp) || isinf(waveAmp) || waveAmp <= 0.001) return vec3(0.0, 1.0, 0.0);
 
-    vec2 grad = vec2(0.0);
-    float freq = (waterMode == WATER_WOODBLOCK) ? 0.46 : ((waterMode == WATER_REALISTIC) ? 0.36 : 0.48);
-    float amp = (waterMode == WATER_STYLIZED || waterMode == WATER_ANIME) ? 0.044
-              : ((waterMode == WATER_ICY) ? 0.030 : 0.048);
-    float speed = 1.28;
-    vec2 dir = vec2(0.86, 0.51);
+    float fp = (isnan(pixelFootprintM) || isinf(pixelFootprintM)) ? 0.005 : clamp(pixelFootprintM, 0.005, 64.0);
+    float baseFreq = (waterMode == WATER_WOODBLOCK) ? 0.46 : ((waterMode == WATER_REALISTIC) ? 0.36 : 0.48);
+    float baseAmp = ((waterMode == WATER_STYLIZED || waterMode == WATER_ANIME) ? 0.044
+                  : ((waterMode == WATER_ICY) ? 0.030 : 0.048)) * 1.12;
+
+    // Three balanced, closely spaced base swells (0..2) plus three crisp ripple octaves (3..5).
+    const float kFreqMul[6]  = float[6](1.00, 1.23, 1.54, 2.45, 3.90, 6.20);
+    const float kAmpMul[6]   = float[6](0.62, 0.56, 0.48, 0.34, 0.23, 0.15);
+    const float kSpeedMul[6] = float[6](1.00, 1.13, 1.27, 1.52, 1.82, 2.18);
     const mat2 gRot = mat2(-0.73736888, -0.67549029, 0.67549029, -0.73736888);
 
     int octaves = clamp(maxOctaves, 2, 6);
     if (waterMode == WATER_ANIME || waterMode == WATER_WOODBLOCK) octaves = min(octaves, 4);
 
+    // Couple the Nyquist fade of the base swells to the shortest active base swell so they soften
+    // together instead of dropping down to a 2-wave cross-hatch or a lone octave-0 stripe.
+    int baseCount = min(octaves, 3);
+    float refSwellLambda = BS_TWO_PI / max(baseFreq * kFreqMul[baseCount - 1], 1e-4);
+    float swellNyquist = smoothstep(fp * 2.8, fp * 8.0, refSwellLambda);
+
+    // Low-frequency 2D domain warp with exact integer divisors of CAM_MOD_ANCHOR_STEP (4096 m)
+    // so there are no seams when camPosMod recenters. Skip taps once all waves are filtered out.
+    vec2 warp = vec2(0.0);
+    float warpAmt = (waterMode == WATER_WOODBLOCK) ? 0.45 : 1.0;
+    if (swellNyquist > 0.002) {
+        vec2 warpUv0 = worldXz * (1.0 / 128.0) + vec2(timeSec * 0.0018, -timeSec * 0.0013);
+        if (maxOctaves <= 2) {
+            warp = textureLod(noiseTex, warpUv0, 0.0).rg - 0.5;
+        } else {
+            float wx = textureLod(noiseTex, warpUv0, 0.0).r - 0.5;
+            vec2 warpUv1 = worldXz * (1.0 / 64.0) + vec2(0.37 - timeSec * 0.0014, 0.71 + timeSec * 0.0019);
+            float wz = textureLod(noiseTex, warpUv1, 0.0).r - 0.5;
+            warp = vec2(wx, wz);
+        }
+    }
+    vec2 p = worldXz + warp * ((3.6 / max(baseFreq, 0.1)) * warpAmt);
+
+    vec2 grad = vec2(0.0);
+    float removedVar = 0.0;
+    vec2 dir = vec2(0.86, 0.51);
     for (int i = 0; i < octaves; i++) {
-        // Aggressive Nyquist fade prevents high-frequency sandpaper shimmer at mid/far distance.
-        float wavelength = BS_TWO_PI / freq;
-        float nyquist = smoothstep(pixelFootprintM * 2.8, pixelFootprintM * 8.0, wavelength);
-        if (nyquist <= 0.002) break;
-        float phase = dot(worldXz, dir) * freq + timeSec * speed;
-        float s = sin(phase);
-        float c = cos(phase);
-        float sharp = 0.38 + s * (0.36 + 0.26 * s); // fast exp(s-1) fit, zero SFU exp!
-        grad += dir * (c * sharp * amp * nyquist);
-        worldXz += dir * (c * amp * 0.55);
+        float freq = baseFreq * kFreqMul[i];
+        float amp = baseAmp * kAmpMul[i];
+        float wavelength = BS_TWO_PI / max(freq, 1e-4);
+        float nyquist = (i < baseCount) ? swellNyquist : smoothstep(fp * 2.8, fp * 8.0, wavelength);
+        removedVar += (0.25 * amp * amp) * max(1.0 - nyquist * nyquist, 0.0);
+        if (nyquist > 0.002) {
+            float phaseWarp = dot(warp, vec2(-dir.y, dir.x)) * (2.2 * warpAmt);
+            float env = mix(1.0, 0.78 + 0.44 * clamp(0.5 + dot(warp, dir), 0.0, 1.0), warpAmt);
+            float phase = dot(p, dir) * freq + phaseWarp + timeSec * (1.28 * kSpeedMul[i]);
+            float s = sin(phase);
+            float c = cos(phase);
+            float sharp = 0.38 + s * (0.36 + 0.26 * s); // fast exp(s-1) fit, zero SFU exp!
+            grad += dir * (c * sharp * amp * env * nyquist);
+            p += dir * (c * amp * 0.55);
+        }
         dir = gRot * dir;
-        freq *= 1.62;
-        amp *= 0.60;
-        speed *= 1.22;
     }
 
-    // Gentle close-range tileable micro-ripple (fades out cleanly before mid-distance).
-    float microFade = 1.0 - smoothstep(0.04, 0.28, pixelFootprintM);
+    // Gentle close-range tileable micro-ripple (1/8 m^-1 divides 4096 m evenly).
+    float microFade = 1.0 - smoothstep(0.06, 0.45, fp);
     if (microFade > 0.01 && waterMode != WATER_WOODBLOCK && maxOctaves >= 5) {
-        vec2 nuv = worldXz * 0.14 + vec2(timeSec * 0.024, -timeSec * 0.018);
+        vec2 nuv = p * (1.0 / 8.0) + vec2(timeSec * 0.024, -timeSec * 0.018);
         float n0 = textureLod(noiseTex, nuv, 0.0).b;
         float nx = textureLod(noiseTex, nuv + vec2(0.008, 0.0), 0.0).b;
         float nz = textureLod(noiseTex, nuv + vec2(0.0, 0.008), 0.0).b;
         grad += vec2(nx - n0, nz - n0) * (0.24 * microFade);
     }
 
-    grad *= waveAmp;
+    float safeAmp = min(waveAmp, 4.0);
+    filteredSlopeVar = clamp(removedVar * safeAmp * safeAmp, 0.0, 0.25);
+    grad *= safeAmp;
     return safeNormalize(vec3(-grad.x, 1.0, -grad.y), vec3(0.0, 1.0, 0.0));
 }
 

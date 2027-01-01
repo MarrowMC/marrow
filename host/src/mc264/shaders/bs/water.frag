@@ -225,11 +225,16 @@ void main() {
     if (isWater) {
         bool isHoriz = abs(rawGeoN.y) > 0.65;
         float waveAmp = spWaterWaveAmp();
-        float pixelFootprintM = max(dist * 2.0 * bs.viewport.w / max(abs(bs.projMat[1][1]), 0.5), 0.005);
+        float isoFootprintM = max(dist * 2.0 * bs.viewport.w / max(abs(bs.projMat[1][1]), 0.5), 0.005);
+        // Project the pixel footprint onto the horizontal XZ plane for grazing-angle Nyquist filtering
+        // (analytic, no screen-space derivatives inside non-uniform branches).
+        float safeVy = (isnan(V.y) || isinf(V.y)) ? 1.0 : abs(V.y);
+        float pixelFootprintM = clamp(isoFootprintM / max(safeVy, 0.08), 0.005, 64.0);
         int waveOct = (profile == 0u) ? 2 : ((profile == 1u) ? 4 : ((profile == 2u) ? 5 : 6));
+        float waveFilteredVar = 0.0;
 
         if (isHoriz) {
-            vec3 wn = evalWaterWaveNormal(u12, worldPosMod.xz, timeSec, waveAmp, pixelFootprintM, waterMode, waveOct);
+            vec3 wn = evalWaterWaveNormal(u12, worldPosMod.xz, timeSec, waveAmp, pixelFootprintM, waterMode, waveOct, waveFilteredVar);
             float rain = bsSaturate(bs.env0.x);
             float ripAmt = max(rain, (styleMode == STYLE_NEON_RAIN) ? 0.65 : 0.0);
             if (ripAmt > 0.02 && dist < 34.0 && skyLight > 0.5) {
@@ -377,7 +382,10 @@ void main() {
             if (waterMode == WATER_WOODBLOCK) fresnel *= 0.20;
             if (waterMode == WATER_IRIDESCENT) fresnel = clamp(fresnel + 0.12, 0.0, 0.96);
 
-            specRough = (waterMode == WATER_ICY) ? 0.042 : 0.062;
+            float baseRough = (waterMode == WATER_ICY) ? 0.042 : 0.062;
+            float baseAlpha = baseRough * baseRough;
+            float effAlpha2 = clamp(baseAlpha * baseAlpha + waveFilteredVar * 0.65, 1e-6, 0.04);
+            specRough = clamp(sqrt(sqrt(effAlpha2)), baseRough, (waterMode == WATER_ICY) ? 0.18 : 0.24);
             specF0 = f0;
             doRefl = true;
             reqSsrSteps = (waterMode == WATER_WOODBLOCK) ? 0 : ssrSteps;
