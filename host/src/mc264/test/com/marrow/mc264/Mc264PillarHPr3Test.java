@@ -4448,6 +4448,109 @@ public final class Mc264PillarHPr3Test {
                 dustT.animateTick(dustT.defaultBlockState(), sl, pos, rng);
                 check(sl.particles.isEmpty(), "i1259: empty and non-SimpleParticleType torches emit no particles");
 
+                // #4168: BLK_CONSUME_USE_CLIENT suppresses client-side BlockItem placement prediction
+                // on opt-in interactive blocks while keeping decorative blocks and server dispatch unchanged.
+                {
+                    var decoDef = lightBaseDef(305, "ei_test:deco_4168", 0, 0,
+                        McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS, McntDefs.BlockBase.NONE, 0, 0);
+                    var drawerDef = lightBaseDef(306, "ei_test:drawer_4168", 0, 0,
+                        McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS | McntDefs.BLK_CONSUME_USE_CLIENT,
+                        McntDefs.BlockBase.NONE, 0, 0);
+                    var baseDecoDef = lightBaseDef(307, "ei_test:pillar_deco_4168", 0, 0,
+                        McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_PILLAR, 0, ""), 0, 0);
+                    var baseUseDef = lightBaseDef(308, "ei_test:pillar_use_4168", 0, 0,
+                        McntDefs.BLK_OPAQUE | McntDefs.BLK_TICKLESS | McntDefs.BLK_CONSUME_USE_CLIENT,
+                        new McntDefs.BlockBase(McntDefs.BLOCK_BASE_PILLAR, 0, ""), 0, 0);
+                    MarrowBlock decoBlk = (MarrowBlock) adapter.registerBlockDef(
+                        decoDef, Identifier.parse(decoDef.id()), null, local);
+                    MarrowBlock drawerBlk = (MarrowBlock) adapter.registerBlockDef(
+                        drawerDef, Identifier.parse(drawerDef.id()), null, local);
+                    Block baseDecoBlk = adapter.registerBlockDef(
+                        baseDecoDef, Identifier.parse(baseDecoDef.id()), null, local);
+                    Block baseUseBlk = adapter.registerBlockDef(
+                        baseUseDef, Identifier.parse(baseUseDef.id()), null, local);
+                    check(!decoBlk.isConsumeUseClientFlag() && drawerBlk.isConsumeUseClientFlag(),
+                        "i4168: applyExtraFlags wires BLK_CONSUME_USE_CLIENT");
+                    check(!Mc264CraftBlockOps.isConsumeUseClientBlock(baseDecoBlk)
+                            && Mc264CraftBlockOps.isConsumeUseClientBlock(baseUseBlk),
+                        "i4168: registerBlockMetadata tracks BLK_CONSUME_USE_CLIENT for BlockBase");
+
+                    var cobble = new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.COBBLESTONE, 64);
+                    var empty = net.minecraft.world.item.ItemStack.EMPTY;
+                    var mainHand = net.minecraft.world.InteractionHand.MAIN_HAND;
+                    var cHit = new net.minecraft.world.phys.BlockHitResult(
+                        net.minecraft.world.phys.Vec3.atCenterOf(pos), net.minecraft.core.Direction.NORTH, pos, false);
+
+                    // Client: decorative block stays PASS (allows placement prediction).
+                    check(decoBlk.useItemOn(cobble, decoBlk.defaultBlockState(), clientLevel, pos, null, mainHand, cHit)
+                            == net.minecraft.world.InteractionResult.PASS,
+                        "i4168: decorative MarrowBlock.useItemOn returns PASS on client");
+                    check(decoBlk.useWithoutItem(decoBlk.defaultBlockState(), clientLevel, pos, null, cHit)
+                            == net.minecraft.world.InteractionResult.PASS,
+                        "i4168: decorative MarrowBlock.useWithoutItem returns PASS on client");
+
+                    // Client: BLK_CONSUME_USE_CLIENT returns SUCCESS (consumesAction, skips BlockItem prediction).
+                    var drawerItemRes = drawerBlk.useItemOn(
+                        cobble, drawerBlk.defaultBlockState(), clientLevel, pos, null, mainHand, cHit);
+                    check(drawerItemRes == net.minecraft.world.InteractionResult.SUCCESS && drawerItemRes.consumesAction(),
+                        "i4168: interactive MarrowBlock.useItemOn returns SUCCESS on client");
+                    check(drawerBlk.useItemOn(empty, drawerBlk.defaultBlockState(), clientLevel, pos, null, mainHand, cHit)
+                            == net.minecraft.world.InteractionResult.TRY_WITH_EMPTY_HAND,
+                        "i4168: empty-hand useItemOn still returns TRY_WITH_EMPTY_HAND");
+                    var drawerEmptyRes = drawerBlk.useWithoutItem(
+                        drawerBlk.defaultBlockState(), clientLevel, pos, null, cHit);
+                    check(drawerEmptyRes == net.minecraft.world.InteractionResult.SUCCESS && drawerEmptyRes.consumesAction(),
+                        "i4168: interactive MarrowBlock.useWithoutItem returns SUCCESS on client");
+
+                    // Client: BlockBase respects BLK_CONSUME_USE_CLIENT via fireInteract.
+                    check(!baseDecoBlk.defaultBlockState().useItemOn(cobble, clientLevel, null, mainHand, cHit).consumesAction(),
+                        "i4168: decorative BlockBase does not consume client useItemOn");
+                    check(baseUseBlk.defaultBlockState().useItemOn(cobble, clientLevel, null, mainHand, cHit).consumesAction(),
+                        "i4168: interactive BlockBase consumes client useItemOn");
+
+                    // Server: still dispatches HOOK_BLOCK_INTERACT and honors cancel_event().
+                    var prevDispatch = be.onDispatch;
+                    long prevMask = rt.hostFrame().getLong(HostAbi.HF_ACTIVE_HOOKS_MASK);
+                    final int[] cancelRc = { 0 };
+                    final int[] interactCalls = { 0 };
+                    try {
+                        rt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, prevMask | HostAbi.HOOK_BLOCK_INTERACT);
+                        rt.syncHooksMask();
+                        be.onDispatch = hb -> {
+                            if (hb == HostAbi.HOOK_BLOCK_INTERACT) {
+                                interactCalls[0]++;
+                                return cancelRc[0];
+                            }
+                            return prevDispatch.applyAsInt(hb);
+                        };
+                        var p1 = pos.offset(0, 0, 1);
+                        var h1 = new net.minecraft.world.phys.BlockHitResult(
+                            net.minecraft.world.phys.Vec3.atCenterOf(p1), net.minecraft.core.Direction.NORTH, p1, false);
+                        check(drawerBlk.useItemOn(cobble, drawerBlk.defaultBlockState(), sl, p1, null, mainHand, h1)
+                                == net.minecraft.world.InteractionResult.PASS && interactCalls[0] == 1,
+                            "i4168: server useItemOn returns PASS when hook does not cancel");
+
+                        cancelRc[0] = HostAbi.OUT_CANCEL_EVENT;
+                        var p2 = pos.offset(0, 0, 2);
+                        var h2 = new net.minecraft.world.phys.BlockHitResult(
+                            net.minecraft.world.phys.Vec3.atCenterOf(p2), net.minecraft.core.Direction.NORTH, p2, false);
+                        check(drawerBlk.useItemOn(cobble, drawerBlk.defaultBlockState(), sl, p2, null, mainHand, h2)
+                                == net.minecraft.world.InteractionResult.SUCCESS_SERVER && interactCalls[0] == 2,
+                            "i4168: server useItemOn returns SUCCESS_SERVER when hook cancels");
+
+                        var p3 = pos.offset(0, 0, 3);
+                        var h3 = new net.minecraft.world.phys.BlockHitResult(
+                            net.minecraft.world.phys.Vec3.atCenterOf(p3), net.minecraft.core.Direction.NORTH, p3, false);
+                        check(drawerBlk.useWithoutItem(drawerBlk.defaultBlockState(), sl, p3, null, h3)
+                                == net.minecraft.world.InteractionResult.SUCCESS_SERVER && interactCalls[0] == 3,
+                            "i4168: server useWithoutItem returns SUCCESS_SERVER when hook cancels");
+                    } finally {
+                        be.onDispatch = prevDispatch;
+                        rt.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, prevMask);
+                        rt.syncHooksMask();
+                    }
+                }
                 // Non-overworld dimension ID propagates cleanly.
                 check(flaggedFence != null, "i1067: flaggedFence registered");
                 setField(sl, net.minecraft.world.level.Level.class, "dimension",

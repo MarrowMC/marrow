@@ -121,6 +121,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     private volatile boolean protectFromEndPlatform;
     private volatile boolean cropFlag;
     private volatile boolean explosionImmune;
+    private volatile boolean consumeUseClient;
     private volatile boolean lightDampenFull;
     private volatile boolean animParticleEnabled = true;
     private volatile long animParticleEpoch = -1L;
@@ -1328,6 +1329,7 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
         this.protectFromEndPlatform = (flags & McntDefs.BLK_PROTECT_FROM_END_PLATFORM) != 0;
         this.cropFlag = (flags & McntDefs.BLK_CROP) != 0;
         this.explosionImmune = (flags & McntDefs.BLK_EXPLOSION_IMMUNE) != 0;
+        this.consumeUseClient = (flags & McntDefs.BLK_CONSUME_USE_CLIENT) != 0;
     }
 
     /** Marks this block as {@code MBX2_LIGHT_DAMPEN_FULL} (blocks all sky/block light like tinted glass). */
@@ -1343,6 +1345,11 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
     /** Returns {@code true} when declared with {@link McntDefs#BLK_EXPLOSION_IMMUNE}. */
     boolean isExplosionImmuneFlag() {
         return explosionImmune;
+    }
+
+    /** Returns {@code true} when declared with {@link McntDefs#BLK_CONSUME_USE_CLIENT}. */
+    boolean isConsumeUseClientFlag() {
+        return consumeUseClient;
     }
 
     /** Returns {@code true} when declared with {@link McntDefs#BLK_BYPASS_SPAWN_PROTECTION}. */
@@ -2145,6 +2152,9 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
             }
             return level.isClientSide() ? InteractionResult.SUCCESS : InteractionResult.SUCCESS_SERVER;
         }
+        if (level.isClientSide() && consumeUseClient) {
+            return InteractionResult.SUCCESS;
+        }
         return InteractionResult.PASS;
     }
 
@@ -2200,6 +2210,9 @@ public sealed class MarrowBlock extends Block implements WorldlyContainerHolder,
                 }
             }
             return level.isClientSide() ? InteractionResult.SUCCESS : InteractionResult.SUCCESS_SERVER;
+        }
+        if (level.isClientSide() && consumeUseClient) {
+            return InteractionResult.SUCCESS;
         }
         return InteractionResult.PASS;
     }
