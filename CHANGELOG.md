@@ -2,6 +2,61 @@
 
 What changed in Marrow, newest first.
 
+## 2027-01-01 v0.3.31
+
+### Highlights
+
+- **Inventory-Duplication Regression Fixed**: Pending server-side player slot writes (`CMD_SET_PLAYER_SLOT`, `CMD_SET_CARRIED`, `CMD_CONSUME_HELD`) are now preserved across concurrent inventory snapshot syncs, fixing the `v0.3.30` singleplayer item-duplication regression and the matching non-local/dedicated-server `MEM1` race. ([#4164](https://github.com/MarrowMC/marrow/pull/4164))
+- **8 New Region, Tick-Hold, and World-Save SDK Ops (`1,067` Total)**: Server mods can now copy, fill, and compare loaded block regions up to `262,144` blocks (`64^3`) with quarter-turn rotation, hold game time briefly (`WorldWrite.tick_hold`), and request a rate-limited flushed world save (`WorldWrite.world_save` / `WorldRead.world_save_state`) without requiring `.Host`. Existing ABI v4 `.clot` builds remain compatible (`393` prior hashes). ([#4159](https://github.com/MarrowMC/marrow/pull/4159))
+- **Storybook Signature Shader and Instance-Level Data Packs**: Bloodstream adds the Storybook signature shader (pack 45) on Renderpearl/SPIR-V for Vulkan and Metal 3.0, and Minecraft `26.4.1` worlds now automatically discover and mount regular `*.zip` data packs from `<gameDir>/datapacks/` (auto-enabled on new worlds and toggleable by players). ([#4160](https://github.com/MarrowMC/marrow/pull/4160), [#4165](https://github.com/MarrowMC/marrow/pull/4165))
+- **Lazy `DataFixers`, Pre-OOM Notice, and macOS `/var` Symlink Fix**: Minecraft's `DataFixers` now initialize only when an older-version upgrade needs them, a once-per-session toast and log notice warns on sustained GC pressure before running out of memory, and `marrow fuse` / `marrow audit-mods` now accept symlinked ancestor directories such as `/var` and `/tmp` on macOS. ([#4151](https://github.com/MarrowMC/marrow/pull/4151), [#4161](https://github.com/MarrowMC/marrow/pull/4161))
+- **Blood `0.0.30` Toolchain**: Marrow now builds and ships on Blood `0.0.30` (`#29ac5249`, store vintage `#0a10e4f8`, `CACHE_FORMAT` `52` / `f52/`, `hot_state_abi` `v15`, `OLDEST_CHECKOUT_PIN = 0.0.30`). Non-Windows AArch64 hosts now require Apple Clang 17+ or Clang 18+. ([#4153](https://github.com/MarrowMC/marrow/pull/4153), [#4166](https://github.com/MarrowMC/marrow/pull/4166))
+
+### Core & Runtime
+
+#### Improvements
+
+- Upgrade the pinned Blood toolchain from `0.0.28` to `0.0.29` ([#4153](https://github.com/MarrowMC/marrow/pull/4153)) and then `0.0.30` (`#29ac5249`, store vintage `#0a10e4f8`, `CACHE_FORMAT` `47 -> 52` / `f52/`, `hot_state_abi` `v15`, `OLDEST_CHECKOUT_PIN = 0.0.30`) ([#4166](https://github.com/MarrowMC/marrow/pull/4166)) across workflows, CLI/doctor checks, installer scripts, docs, and `SEED_RUNTIME.blood`, preserving all historical release Blood pins (`0.3.28..0.3.30` stay on `0.0.28`). Non-Windows AArch64 builds require Apple Clang 17+ (default on `macos-15`) or Clang 18+. Standalone `.bmod` loading is unaffected by `hot_state_abi` `v15`.
+
+#### Bug fixes
+
+- Preserve pending server-side player inventory writes across concurrent inventory syncs by deferring `forceRepublishServerPlayerInventory` and `syncServerPlayerInventories` (plus paired `MID1` sync) while `CMD_SET_PLAYER_SLOT`, `CMD_SET_CARRIED`, or `CMD_CONSUME_HELD` remain undrained, skipping client-side inventory/entity mirror sync while the server domain is in flight, and overlaying a 42-bit `pending_inv_mask` with per-slot `server_cmd` cursors until drained. Fixes the `v0.3.30` singleplayer item-duplication regression and the matching non-local/dedicated-server `MEM1` race. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#4163](https://github.com/MarrowMC/marrow/issues/4163). ([#4164](https://github.com/MarrowMC/marrow/pull/4164))
+
+### SDK
+
+#### Improvements
+
+- **Block region ops**: Add bounded, server-only `WorldWrite.region_clone`, `WorldWrite.region_fill`, `WorldRead.region_diff`, `WorldRead.region_first_block`, and `WorldRead.region_loaded` (`<= 262,144` blocks / `64^3`, zero chunk loading, overlap rejection, quarter-turn rotation `0..=3`, `MOD_BLOCK_STATE_BIT` support, scheduled tick translation/rotation, and `REGION_ENTITIES` capped at `4,096` entities / `16 MiB` NBT with fresh recursive UUIDs). Operator-only and spawner blocks/entities are refused unless `REGION_ALLOW_OPERATOR` is set and the caller holds `.Host`. Thanks [@kokemori](https://github.com/kokemori) for [#4158](https://github.com/MarrowMC/marrow/issues/4158). ([#4159](https://github.com/MarrowMC/marrow/pull/4159))
+- **Tick hold & world save**: Add server-only `WorldWrite.tick_hold` (bounded per-slot lease up to `1,200` ticks / `60 s`, preserves prior `/tick freeze`, auto-releases on disable/reload/quarantine/unload/pack-swap/stop, and yields to operator `/tick unfreeze` and `/tick sprint`), plus globally rate-limited, non-re-entrant `WorldWrite.world_save` and `WorldRead.world_save_state` (respecting `/save-off`, with `SimHost` parity). Thanks [@kokemori](https://github.com/kokemori). ([#4159](https://github.com/MarrowMC/marrow/pull/4159))
+- **Schema compatibility**: SDK v3 advances from `1,059` to `1,067` opcodes (`SDK_SCHEMA_HASH = 0xC0A1FC72FDBAD0CE`, `ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3` unchanged, `HOOK_ACTIVE_COUNT = 57`, `EXT_HOOK_COUNT = 48`, `39` `MEXT` tags), keeping `393` prior ABI v4 schema hashes compatible (`394` total, including `v0.3.30` `0xD00194369BC0651A`).
+
+### Host
+
+#### Improvements
+
+- **Instance-level data packs**: Discover and mount regular, non-symlink `*.zip` data packs from `<gameDir>/datapacks/` for Minecraft `26.4.1` `PackType.SERVER_DATA` under `marrow-datapack/<filename>` (sorted deterministically, capped at `256`, skipping hidden files, subdirectories, symlinks via `NOFOLLOW_LINKS`, and invalid ZIPs; auto-enabled on new worlds, player-toggleable, respecting existing-world `DataPacks.Disabled`). ([#4165](https://github.com/MarrowMC/marrow/pull/4165))
+- **Lazy `DataFixers` & pre-OOM notice**: Defer initializing Minecraft's `DataFixers` via an optional patch set until an older-version save or data upgrade actually calls them (saving 44 MB of memory with identical vanilla upgrade behavior), and emit a once-per-session toast and log notice (`HeapWatch` / `Mc264MemoryNotice`, guarded against cascading `OutOfMemoryError`) after 5 consecutive 5-second windows of `>= 75%` GC time and `>= 75%` retained heap. Thanks [@G9Pedro](https://github.com/G9Pedro). ([#4151](https://github.com/MarrowMC/marrow/pull/4151))
+
+### Renderer
+
+#### Improvements
+
+- Add the Storybook signature shader (pack 45) to Bloodstream on Renderpearl/SPIR-V (Vulkan and Metal 3.0, zero OpenGL paths), including original `snowflake.vert` / `snowflake.frag` (bounded to `1,024` snow columns, reversed-Z in `hdrTranslucentSubpass`), guarded divisions and clamped style/cloud modes, a smooth sun corona fade in `deferred.frag`, and near-layer DoF bleed in `style_post.frag` when `bloodstream.fx.dof` is enabled without tilt-shift (off by default). Thanks [@G9Pedro](https://github.com/G9Pedro). ([#4160](https://github.com/MarrowMC/marrow/pull/4160))
+
+### CLI & Installers
+
+#### Bug fixes
+
+- Follow symlinked ancestor directories in `marrow fuse` and `marrow audit-mods` output-path checks (via `fs_is_dir_follow` / `fs_is_non_dir_entry`) so writing under `/var -> /private/var` and `/tmp -> /private/tmp` on macOS succeeds, while keeping `fs_is_dir` `lstat` semantics for containment checks and still refusing leaf symlink overwrites, symlinks to files, and dangling symlinks. ([#4161](https://github.com/MarrowMC/marrow/pull/4161))
+
+### Site & Docs
+
+#### Improvements
+
+- Update `README.md`, `quickstart.md`, and `gen_registry.ts` `SEED_RUNTIME` to `v0.3.31` (Blood `0.0.30`, `host: "26.4.1+1"`, `1,067` SDK v3 opcodes, `SDK_SCHEMA_HASH = 0xC0A1FC72FDBAD0CE`, `393` prior compatible ABI v4 hashes; all 29 historical release pins preserved), alongside Blood `0.0.30` / `f52/` docs ([#4153](https://github.com/MarrowMC/marrow/pull/4153), [#4166](https://github.com/MarrowMC/marrow/pull/4166)) and docs for the 8 new region, tick-hold, and world-save opcodes ([#4159](https://github.com/MarrowMC/marrow/pull/4159)).
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.30...v0.3.31
+
 ## 2027-01-01 v0.3.30
 
 ### Highlights
