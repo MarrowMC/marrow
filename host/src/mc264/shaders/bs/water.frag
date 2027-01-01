@@ -335,6 +335,9 @@ void main() {
                 // Rich deep oasis-teal contrasting against scorched golden cliffs!
                 sigma = vec3(0.62, 0.18, 0.11) / clarity;
                 scatterCol = vec3(0.010, 0.18, 0.22);
+            } else if (styleMode == STYLE_STORYBOOK) {
+                sigma = vec3(0.90, 0.34, 0.11) / clarity;
+                scatterCol = vec3(0.035, 0.15, 0.46);
             } else if (waterMode == WATER_ANIME || waterMode == WATER_STYLIZED) {
                 sigma = (vec3(0.38, 0.105, 0.055) + (vec3(1.0) - wtNorm) * 0.14) / clarity;
                 scatterCol = mix(vec3(0.025, 0.26, 0.38), wtNorm * 0.24, 0.45);

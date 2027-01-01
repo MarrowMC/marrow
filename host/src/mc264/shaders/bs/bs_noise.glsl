@@ -140,6 +140,14 @@ vec3 evalWaterWaveNormal(
     return safeNormalize(vec3(-grad.x, 1.0, -grad.y), vec3(0.0, 1.0, 0.0));
 }
 
+// Cumulus density for one CLOUD_VOXEL column; shared by the cloud march and its ground shadow.
+const float VOXEL_CLOUD_CELL = 12.0;
+float voxelCloudDensity(sampler2D noiseTex, vec2 cell) {
+    float n0 = textureLod(noiseTex, (cell + 0.5) * vec2(0.0046, 0.0055), 0.0).r;
+    float n1 = textureLod(noiseTex, (cell + 0.5) * 0.027 + vec2(0.41, 0.73), 0.0).r;
+    return clamp(n0 * 0.76 + n1 * 0.24, 0.0, 1.0);
+}
+
 // Fast 2D analytical drifting cloud shadow factor (calibrated to normalized noiseTex.r [0, 1] period 4).
 float evalCloudShadow2D(
     sampler2D noiseTex,
@@ -154,14 +162,18 @@ float evalCloudShadow2D(
     if (cloudMode == CLOUD_OFF || cloudDensity <= 0.01 || lightDir.y <= 0.05) {
         return 1.0;
     }
-    float cloudY = (cloudMode == CLOUD_BLOCKY) ? 235.0 : 380.0;
+    bool cellClouds = cloudMode == CLOUD_BLOCKY || cloudMode == CLOUD_VOXEL;
+    float cloudY = cellClouds ? 235.0 : 380.0;
     float dy = max(cloudY - worldPosMod.y, 20.0);
     vec2 hitXz = worldPosMod.xz + lightDir.xz * (dy / max(lightDir.y, 0.26));
     vec2 wind = vec2(timeSec * 4.5, timeSec * 1.6);
     float effCov = clamp(coverage * (0.65 + 0.40 * cloudDensity) + rain * 0.32, 0.0, 0.94);
-    if (cloudMode == CLOUD_BLOCKY) {
-        vec2 cell = floor((hitXz + wind * 0.6) / 32.0);
-        float n = textureLod(noiseTex, (cell + 0.5) * vec2(0.0115, 0.0205), 0.0).r;
+    if (cellClouds) {
+        float cellXz = (cloudMode == CLOUD_VOXEL) ? VOXEL_CLOUD_CELL : 32.0;
+        vec2 cell = floor((hitXz + wind * 0.6) / cellXz);
+        float n = (cloudMode == CLOUD_VOXEL)
+            ? voxelCloudDensity(noiseTex, cell)
+            : textureLod(noiseTex, (cell + 0.5) * vec2(0.0115, 0.0205), 0.0).r;
         float th = clamp(0.84 - effCov * 0.54, 0.30, 0.74);
         float occ = smoothstep(th - 0.03, th + 0.06, n);
         return mix(1.0, 0.66, occ * clamp(cloudDensity, 0.0, 1.0));

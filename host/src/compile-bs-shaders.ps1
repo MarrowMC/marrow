@@ -38,7 +38,7 @@ $Glslc = Find-VulkanTool "glslc"
 $SpirvVal = Find-VulkanTool "spirv-val"
 $SpirvCross = Find-VulkanTool "spirv-cross"
 
-# Exact 45 entrypoints (38 core Bloodstream v2 + 2 persistent LOD G-buffer + 5 posed block-scene shaders).
+# Exact 47 entrypoints (40 core Bloodstream v2 + 2 persistent LOD G-buffer + 5 posed block-scene shaders).
 $Shaders = @(
     @{ Method = "fullscreenVert";         File = "fullscreen.vert";          Pc = 0;  Expect = @() },
     @{ Method = "shadowTerrainSolidVert"; File = "shadow_terrain_solid.vert"; Pc = 16; Expect = @(0, 1) },
@@ -73,6 +73,8 @@ $Shaders = @(
     @{ Method = "waterVert";              File = "water.vert";               Pc = 16; Expect = @(0, 2, 3) },
     @{ Method = "waterFrag";              File = "water.frag";               Pc = 0;  Expect = @(0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14) },
     @{ Method = "waterDepthFrag";         File = "water_depth.frag";         Pc = 0;  Expect = @(13) },
+    @{ Method = "snowflakeVert";          File = "snowflake.vert";           Pc = 0;  Expect = @(0, 1) },
+    @{ Method = "snowflakeFrag";          File = "snowflake.frag";           Pc = 0;  Expect = @() },
     @{ Method = "taaFrag";                File = "taa.frag";                 Pc = 0;  Expect = @(0, 1, 2, 3, 4, 5) },
     @{ Method = "bloomDownFrag";          File = "bloom_down.frag";          Pc = 32; Expect = @(0) },
     @{ Method = "bloomUpFrag";            File = "bloom_up.frag";            Pc = 16; Expect = @(0) },
@@ -87,8 +89,8 @@ $Shaders = @(
     @{ Method = "waterPosedFrag";              File = "water.frag";                      Pc = 0;  Expect = @(0, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14); Defines = @("MARROW_POSED") }
 )
 
-if ($Shaders.Count -ne 45) {
-    throw "Expected 45 shaders, got $($Shaders.Count)"
+if ($Shaders.Count -ne 47) {
+    throw "Expected 47 shaders, got $($Shaders.Count)"
 }
 
 $ExpectedBsFrameOffsets = @{
@@ -386,6 +388,7 @@ $Pairs = @(
     @("fullscreenVert",         "deferredFrag"),
     @("waterVert",              "waterFrag"),
     @("waterVert",              "waterDepthFrag"),
+    @("snowflakeVert",          "snowflakeFrag"),
     @("fullscreenVert",         "taaFrag"),
     @("fullscreenVert",         "bloomDownFrag"),
     @("fullscreenVert",         "bloomUpFrag"),

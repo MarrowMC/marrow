@@ -110,6 +110,7 @@ const int STYLE_DIORAMA       = 8;
 const int STYLE_COMIC_POP     = 9;
 const int STYLE_PRISM         = 10;
 const int STYLE_MIRAGE        = 11;
+const int STYLE_STORYBOOK     = 12;
 
 // Cloud modes (sp0.y).
 const int CLOUD_OFF       = 0;
@@ -117,6 +118,7 @@ const int CLOUD_BLOCKY    = 1;
 const int CLOUD_NUBIS     = 2;
 const int CLOUD_PAINTERLY = 3;
 const int CLOUD_STORM     = 4;
+const int CLOUD_VOXEL     = 5;
 
 // Sky modes (sp0.z).
 const int SKY_PHYSICAL      = 0;
@@ -432,8 +434,8 @@ float ppGradeGain()      { return bs.pp[6].z; }
 int   ppTonemapMode()    { return clamp(int(floor(bs.pp[6].w + 0.5)), 0, 5); }
 
 // StyleParams (sp[0..15])
-int   spStyleMode()            { return clamp(int(floor(bs.sp[0].x + 0.5)), 0, 11); }
-int   spCloudMode()            { return clamp(int(floor(bs.sp[0].y + 0.5)), 0, 4); }
+int   spStyleMode()            { return clamp(int(floor(bs.sp[0].x + 0.5)), 0, 12); }
+int   spCloudMode()            { return clamp(int(floor(bs.sp[0].y + 0.5)), 0, 5); }
 int   spSkyMode()              { return clamp(int(floor(bs.sp[0].z + 0.5)), 0, 7); }
 int   spWaterMode()            { return clamp(int(floor(bs.sp[0].w + 0.5)), 0, 5); }
 float spShadowSoftness()       { return clamp(bs.sp[1].x, 0.0, 4.0); }

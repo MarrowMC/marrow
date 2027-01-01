@@ -298,12 +298,28 @@ public final class BloodstreamStateTest {
         check(pkt.needsStylePass(), "FX_MOTION_BLUR -> true");
     }
 
+    private static void testSunnySnowfall() {
+        ByteBuffer bb = makeValidPacket();
+        bb.putFloat(52, -1.0f);
+        bb.putFloat(BloodstreamStatePacket.SP_OFFSET, 12.0f);
+        BloodstreamStatePacket pkt = new BloodstreamStatePacket();
+        pkt.parse(bb);
+        check(pkt.sunnySnowfall(true), "Storybook snowfall in a snowy biome -> true");
+        check(!pkt.sunnySnowfall(false), "Storybook outside a snowy biome -> false");
+        bb.putFloat(52, 1.0f); pkt.parse(bb);
+        check(!pkt.sunnySnowfall(true), "weather override wins over sunny snowfall");
+        bb.putFloat(52, -1.0f);
+        bb.putFloat(BloodstreamStatePacket.SP_OFFSET, 8.0f); pkt.parse(bb);
+        check(!pkt.sunnySnowfall(true), "other styles keep the overcast snowfall");
+    }
+
     public static void main(String[] args) {
         testValidDecodeAndOffsets();
         testAll24FlagBits();
         testRejectionsPreserveState();
         testNanInfSanitizationAndCopyParams();
         testNeedsStylePass();
+        testSunnySnowfall();
         System.out.println("[BloodstreamStateTest] PASS (" + checks + " checks)");
     }
 }

@@ -176,6 +176,10 @@ void main() {
         vec3 sat = max(mix(vec3(l0), lum, 1.32), vec3(0.0));
         vec3 zenDeep = sat * mix(vec3(1.04, 1.02, 1.0), vec3(0.64, 0.92, 1.30), smoothstep(0.05, 0.72, elev01));
         lum = mix(lum, zenDeep, 0.85) + vec3(0.08, 0.12, 0.16) * horizBand * dayVis * stormDim;
+        if (spStyleMode() == STYLE_STORYBOOK) {
+            lum *= mix(vec3(0.84, 0.92, 1.08), vec3(3.70, 2.95, 2.35), smoothstep(0.02, 0.60, elev01) * dayVis);
+            lum *= mix(vec3(1.0), vec3(0.22, 0.45, 1.05), smoothstep(0.20, 0.90, muSun) * dayVis);
+        }
     } else if (skyMode == SKY_PASTEL) {
         // Luminous, crisp pearlescent peach / lavender / opal-mint sky (Prism, not muddy grey!).
         float energy = mix(0.22, 1.15, dayVis) + twilight * 0.35;

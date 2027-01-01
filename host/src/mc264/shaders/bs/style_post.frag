@@ -3,7 +3,7 @@
 // Optional HDR Stylized Post Pass (only dispatched when active):
 // 1. Heat-haze shimmer (Mirage)
 // 2. Fast single-pass circular 4-sector Kuwahara painterly filter (Sunlit Meadow, zero duplicate taps!)
-// 3. 20-tap golden-angle Vogel-disk Bokeh DoF & Tilt-Shift (Diorama / Photo Mode)
+// 3. 20-tap (40-tap with the near layer) golden-angle Vogel-disk Bokeh DoF & Tilt-Shift (Diorama / Photo Mode)
 // 4. 8-tap per-pixel camera motion blur (FX_MOTION_BLUR)
 #include "bs_common.glsl"
 #include "bs_noise.glsl"
@@ -146,39 +146,64 @@ void main() {
         }
     }
 
-    // 3. Golden-angle 20-tap Vogel-disk Bokeh DoF & Tilt-Shift.
+    // 3. Golden-angle Vogel-disk Bokeh DoF & Tilt-Shift.
     float tiltShift = spDofTiltShift();
     bool useDof = bsHasFlag(BSV2_FLAG_FX_DOF);
     float aperture = spDofAperture();
     float focusDist = spDofFocusDist();
     if (tiltShift > 0.01 || (useDof && aperture > 0.005)) {
         float centerCoc = evalCocPx(workUv, rawDepth, tiltShift, useDof, focusDist, aperture, res.y);
-        if (centerCoc > 0.45) {
+        float gatherCoc = centerCoc;
+        bool nearBlur = useDof && tiltShift <= 0.01;
+        if (nearBlur) {
+            // A sharp pixel still receives the blur disc of a closer out-of-focus surface.
+            float probeR = 16.0 * (res.y / 1080.0);
+            for (int i = 0; i < 8; i++) {
+                vec2 o = vogelDisk(i, 8, 0.0) * probeR;
+                float sd = textureLod(u2, clamp(workUv + o * texel, vec2(0.001), vec2(0.999)), 0.0).r;
+                float sz = (sd <= 0.0) ? 1e5 : (p32 / max(sd + p22, 1e-9));
+                float sCoc = evalCocPx(uv, sd, tiltShift, useDof, focusDist, aperture, res.y);
+                if (sz < linZ - 0.15 && sCoc > length(o)) gatherCoc = max(gatherCoc, sCoc);
+            }
+        }
+        if (gatherCoc > 0.45) {
             float phi = ignTemporal(gl_FragCoord.xy, bs.camBlockPos.w) * BS_TWO_PI;
             // Gentle highlight boost on tilt-shift so Diorama sunlit leaves & clouds never clip white!
             float hiGain = (tiltShift > 0.01) ? 0.12 : 0.36;
             float cHi = 1.0 + min(bsLuma(col), 4.0) * hiGain;
             vec3 acc = col * cHi;
             float wSum = cHi;
-            const int TAPS = 20;
-            for (int i = 0; i < TAPS; i++) {
-                vec2 d = vogelDisk(i, TAPS, phi);
-                vec2 suv = clamp(workUv + d * (centerCoc * texel), vec2(0.001), vec2(0.999));
+            vec3 nearAcc = vec3(0.0);
+            float nearW = 0.0;
+            float coverage = 0.0;
+            int taps = nearBlur ? 40 : 20;
+            for (int i = 0; i < taps; i++) {
+                vec2 d = vogelDisk(i, taps, phi);
+                vec2 suv = clamp(workUv + d * (gatherCoc * texel), vec2(0.001), vec2(0.999));
                 float sd = textureLod(u2, suv, 0.0).r;
                 float sCoc = evalCocPx(suv, sd, tiltShift, useDof, focusDist, aperture, res.y);
                 float sz = (sd <= 0.0) ? 1e5 : (p32 / max(sd + p22, 1e-9));
-                float tapR = length(d) * centerCoc;
-                float w = (sz < linZ - 0.15 && tiltShift <= 0.01)
+                float tapR = length(d) * gatherCoc;
+                bool nearTap = nearBlur && sz < linZ - 0.15;
+                float w = nearTap
                     ? smoothstep(tapR - 1.0, tapR + 1.0, sCoc)
                     : smoothstep(0.0, 1.0, min(sCoc, centerCoc) + 0.5);
+                if (nearBlur && !nearTap) w *= 1.0 - smoothstep(centerCoc - 0.5, centerCoc + 1.0, tapR);
                 if (w > 0.005) {
                     vec3 sc = sanitizeHdr(textureLod(u1, suv, 0.0).rgb, 16.0);
                     float hi = 1.0 + min(bsLuma(sc), 4.0) * hiGain;
-                    acc += sc * (w * hi);
-                    wSum += w * hi;
+                    if (nearTap) {
+                        nearAcc += sc * (w * hi);
+                        nearW += w * hi;
+                        coverage += w / float(taps);
+                    } else {
+                        acc += sc * (w * hi);
+                        wSum += w * hi;
+                    }
                 }
             }
             col = acc / max(wSum, 1e-4);
+            if (nearW > 0.0) col = mix(col, nearAcc / nearW, min(coverage, 1.0));
         }
     }
 

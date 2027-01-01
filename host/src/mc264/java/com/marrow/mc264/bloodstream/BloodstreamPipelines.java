@@ -154,6 +154,7 @@ final class BloodstreamPipelines implements AutoCloseable {
     CompiledRenderPipeline deferred;
     CompiledRenderPipeline water;
     CompiledRenderPipeline waterDepthOnly;
+    CompiledRenderPipeline snowflake;
     CompiledRenderPipeline taa;
     CompiledRenderPipeline bloomDown;
     CompiledRenderPipeline bloomUp;
@@ -343,6 +344,14 @@ final class BloodstreamPipelines implements AutoCloseable {
                     List.of(ubo("u0", 0), texel("u2", 2), tex("u3", 3), tex("u13", 13)),
                     WATER_PC_BYTES, DS_OPAQUE, true, CT_EMPTY,
                     PrimitiveTopology.QUADS, targets.waterDepthSubpass);
+
+                snowflake = compile(
+                    device, "bs:snowflake",
+                    BloodstreamSpirv.snowflakeVert(), BloodstreamSpirv.snowflakeFrag(),
+                    List.of(), List.of(),
+                    List.of(ubo("u0", 0), ubo("u1", 1)),
+                    0, DS_OPAQUE, false, CT_1_TRANSLUCENT,
+                    PrimitiveTopology.TRIANGLES, targets.hdrTranslucentSubpass);
 
                 taa = compileFullscreen(
                     device, "bs:taa", fsVert, BloodstreamSpirv.taaFrag(),
@@ -1315,6 +1324,7 @@ final class BloodstreamPipelines implements AutoCloseable {
         deferred = closePipe(deferred);
         water = closePipe(water);
         waterDepthOnly = closePipe(waterDepthOnly);
+        snowflake = closePipe(snowflake);
         taa = closePipe(taa);
         bloomDown = closePipe(bloomDown);
         bloomUp = closePipe(bloomUp);

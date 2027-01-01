@@ -340,7 +340,7 @@ vec3 renderSky(vec2 uv, vec3 rayDir, vec3 sunDir, vec3 moonDir, vec3 sunIrr) {
             float disc = 1.0 - smoothstep(sunRad - edgeSoft, sunRad + edgeSoft, d);
             float rNorm = clamp(d / max(sunRad, 1e-4), 0.0, 1.0);
             float limb = squareCelestial ? 1.0 : mix(0.62, 1.0, sqrt(max(1.0 - rNorm * rNorm, 0.0)));
-            float corona = exp(-d * 22.0) * 0.42 + exp(-d * 6.5) * 0.12;
+            float corona = (exp(-d * 22.0) * 0.42 + exp(-d * 6.5) * 0.12) * smoothstep(0.82, 0.92, cosSun);
             vec3 discCol = (bsLuma(sunCol) > 0.01 ? sunCol : vec3(2.5, 1.2, 0.5)) * (4.2 * limb);
             if (skyMode == SKY_SMOG_NOIR) discCol *= 0.35;
             col += (discCol * disc + sunCol * corona) * hMask;
@@ -803,7 +803,8 @@ void main() {
                           : ((styleMode == STYLE_COMIC_POP) ? vec3(0.62, 0.66, 1.38)
                           : ((styleMode == STYLE_MIRAGE) ? vec3(0.96, 0.62, 0.42)       // deep burnt-umber!
                           : ((styleMode == STYLE_HALCYON_35) ? vec3(0.68, 1.02, 1.12)   // Kodak Vision3 emerald-teal!
-                          : vec3(0.76, 0.88, 1.24))))));                                // crisp cool sky-blue (Solstice!)
+                          : ((styleMode == STYLE_STORYBOOK) ? vec3(0.66, 0.80, 1.52)    // periwinkle snow shade
+                          : vec3(0.76, 0.88, 1.24)))))));                               // crisp cool sky-blue (Solstice!)
             float stAmt = clamp(max(spShadowTintStrength() * 0.58, celBands > 0.5 ? 0.52 : 0.0), 0.0, 0.78);
             if (styleMode == STYLE_NEON_RAIN || styleMode == STYLE_ASHEN_HOLLOW) stAmt *= 0.45;
             hemiSky = mix(hemiSky, vec3(bsLuma(hemiSky)) * coolTint, stAmt * (1.0 - shadowVis * 0.70));
