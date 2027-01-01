@@ -1,11 +1,5 @@
 namespace runtime
 
-priv fn twt_sleep_ns(ns: u64) {
-    let wf: std.sync.WaitFlag = std.sync.WaitFlag.new()
-    let _w: bool = std.sync.WaitFlag.wait_timeout(wf, ns)
-    std.sync.WaitFlag.close(move wf)
-}
-
 priv struct TwtSerialCapture {
     pub saw_op: u64
     pub saw_slot_off: u64
@@ -400,7 +394,7 @@ test "issue_1996_rt_tw_multithreaded_overlap_and_drain_depth" {
             let e_d2: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.share<std.sync.Atomic<u32>>(entered)
             let max_depth: u32 = scope {
                 let tw = fork {
-                    provide { RtC } {
+                    provide { RtC, std.sys.Clock.Live } {
                         let s: [u8; 1024] = [0u8; 1024]
                         let ws: u32 = 0u32
                         let ep: u64 = 0u64
@@ -409,30 +403,28 @@ test "issue_1996_rt_tw_multithreaded_overlap_and_drain_depth" {
                             std.sync.Atomic.store<u32>(a, 1u32, .Release)
                         })
                         let seen: u32 = 0u32
-                        let it: u32 = 0u32
-                        while it < 2000u32 && seen < 2u32 {
+                        let _ = std.test.wait_until(std.time.seconds(2), std.time.millis(1)) { =>
                             let d: u32 = RtC.mrt_tw_drain_depth_get()
                             if d > seen { seen = d }
-                            twt_sleep_ns(1_000_000u64)
-                            it += 1u32
+                            seen >= 2u32
                         }
                         RtC.mrt_tw_leave(ws, s, 1u32)
                         seen
                     }
                 }
                 let td1 = fork {
-                    provide { RtC } {
-                        while std.sync.Shared.with<std.sync.Atomic<u32>, u32>(e_d1, |a: std.sync.Atomic<u32>| -> u32 { std.sync.Atomic.load<u32>(a, .Acquire) }) == 0u32 {
-                            twt_sleep_ns(500_000u64)
+                    provide { RtC, std.sys.Clock.Live } {
+                        assert std.test.wait_until(std.time.seconds(5), std.time.nanos(500_000u64)) { =>
+                            std.sync.Shared.with<std.sync.Atomic<u32>, u32>(e_d1, |a: std.sync.Atomic<u32>| -> u32 { std.sync.Atomic.load<u32>(a, .Acquire) }) != 0u32
                         }
                         RtC.mrt_tw_drain_and_bump_world()
                         1u32
                     }
                 }
                 let td2 = fork {
-                    provide { RtC } {
-                        while std.sync.Shared.with<std.sync.Atomic<u32>, u32>(e_d2, |a: std.sync.Atomic<u32>| -> u32 { std.sync.Atomic.load<u32>(a, .Acquire) }) == 0u32 {
-                            twt_sleep_ns(500_000u64)
+                    provide { RtC, std.sys.Clock.Live } {
+                        assert std.test.wait_until(std.time.seconds(5), std.time.nanos(500_000u64)) { =>
+                            std.sync.Shared.with<std.sync.Atomic<u32>, u32>(e_d2, |a: std.sync.Atomic<u32>| -> u32 { std.sync.Atomic.load<u32>(a, .Acquire) }) != 0u32
                         }
                         RtC.mrt_tw_drain_and_bump_world()
                         1u32
@@ -732,7 +724,7 @@ test "issue_2343_rt_tw_scratch_drain_waits_for_active_worker" {
         let p_d: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.share<std.sync.Atomic<u32>>(phase)
         let (put_ok, (cnt, first_h, saw_phase)): (i32, (u32, u64, u32)) = scope {
             let tw = fork {
-                provide { RtC } {
+                provide { RtC, std.sys.Clock.Live } {
                     let s: [u8; 1024] = [0u8; 1024]
                     let ws: u32 = 0u32
                     let ep: u64 = 0u64
@@ -745,7 +737,7 @@ test "issue_2343_rt_tw_scratch_drain_waits_for_active_worker" {
                         std.sync.Atomic.store<u32>(a, 1u32, .Release)
                     })
                     // Give the drainer time to enter mrt_tw_scratch_drain and block on g_mrt_tw_cv.
-                    twt_sleep_ns(20_000_000u64)
+                    std.sys.Clock.sleep(std.time.millis(20))
                     let ok: i32 = RtC.mrt_tw_scratch_put(slot, ws, 1u32, 0x1000u64)
                     std.sync.Shared.with<std.sync.Atomic<u32>, ()>(p_w, |a: std.sync.Atomic<u32>| {
                         std.sync.Atomic.store<u32>(a, 2u32, .Release)
@@ -755,9 +747,9 @@ test "issue_2343_rt_tw_scratch_drain_waits_for_active_worker" {
                 }
             }
             let td = fork {
-                provide { RtC } {
-                    while std.sync.Shared.with<std.sync.Atomic<u32>, u32>(p_d, |a: std.sync.Atomic<u32>| -> u32 { std.sync.Atomic.load<u32>(a, .Acquire) }) == 0u32 {
-                        twt_sleep_ns(500_000u64)
+                provide { RtC, std.sys.Clock.Live } {
+                    assert std.test.wait_until(std.time.seconds(5), std.time.nanos(500_000u64)) { =>
+                        std.sync.Shared.with<std.sync.Atomic<u32>, u32>(p_d, |a: std.sync.Atomic<u32>| -> u32 { std.sync.Atomic.load<u32>(a, .Acquire) }) != 0u32
                     }
                     let out: [u8; 264] = [0u8; 264]
                     let n: u32 = RtC.mrt_tw_scratch_drain(slot, 1u32, mut out)

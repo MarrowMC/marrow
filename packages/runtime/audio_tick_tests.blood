@@ -384,15 +384,7 @@ priv fn at_call_reload(slot: u32, dll_path: str, shadow_dir: str) -> i32 needs {
 }
 
 priv fn at_wait_ge(ctl: u64, off: u64, want: u64, timeout_ns: u64) -> bool needs { sys.SysC, std.sys.Clock } {
-    let t0: u64 = std.sys.Clock.now()
-    while dl_load(ctl, off) < want {
-        let now: u64 = std.sys.Clock.now()
-        if now > t0 && (now - t0) >= timeout_ns {
-            return false
-        }
-        dl_pause_ns(2_000_000u64)
-    }
-    true
+    std.test.wait_until(std.time.nanos(timeout_ns), std.time.millis(2)) { => dl_load(ctl, off) >= want }
 }
 
 priv fn at_push_mam1_mic_pcm(ring_addr: u64, s0: u16, s1: u16, s2: u16) -> bool needs { sys.SysC } {
@@ -898,18 +890,16 @@ test "audio_tick_real_bmod_frozen_render_concurrent_allowlist_reload_quarantine_
 
             // Phase 5: Trap isolation and 3-in-60s quarantine stops the audio thread cleanly.
             dl_store(ctl, AT_OFF_TRAP_MODE, 1u64)
-            let qt0: u64 = std.sys.Clock.now()
-            let quarantined: bool = false
-            while !quarantined && (std.sys.Clock.now() - qt0) < 3_000_000_000u64 {
+            let quarantined: bool = std.test.wait_until(std.time.seconds(3), std.time.millis(5)) { =>
                 RtC.mrt_state_lock()
                 let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
                 let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
                 let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
                 loader_ensure_slot_len(mut c_sl[0u64].loader, MAX_MOD_SLOTS.to_u64())
-                quarantined = c_sl[0u64].loader.slots[0u64].quarantined
+                let q: bool = c_sl[0u64].loader.slots[0u64].quarantined
                 rt_box_put<RuntimeCore>(ch, move c_bx)
                 RtC.mrt_state_unlock()
-                if !quarantined { dl_pause_ns(5_000_000u64) }
+                q
             }
             assert quarantined
             assert (raw_read_u64(f_cli + wire.HF_ACTIVE_HOOKS_MASK) & wire.AUDIO_TICK_ACTIVE_BIT) == 0u64

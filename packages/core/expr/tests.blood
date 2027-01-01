@@ -1,9 +1,5 @@
 namespace expr
 
-priv fn approx(a: f64, b: f64, eps: f64) -> bool {
-    std.f64.abs(a - b) <= eps
-}
-
 priv fn must_compile(src: str) -> Program {
     let res: Result<Program, ExprError> = try compile(src)
     let .Ok(p) = res else {
@@ -78,7 +74,7 @@ test "precedence, associativity, and unary chains" {
     assert must_eval("24 / 6 / 2", none) == 2.0f64
     assert must_eval("17 % 5", none) == 2.0f64
     assert must_eval("-17 % 5", none) == -2.0f64
-    assert approx(must_eval("1e-3 + .5 + 5.", none), 5.501f64, 1.0e-12f64)
+    std.test.assert_close("1e-3 + .5 + 5.", must_eval("1e-3 + .5 + 5.", none), 5.501f64, 1.0e-12f64)
     assert must_eval("--5", none) == 5.0f64
     assert must_eval("---5", none) == -5.0f64
     assert must_eval("+-+7", none) == -7.0f64
@@ -144,13 +140,13 @@ test "real Bedrock Molang expressions and math built-ins" {
     let p_anim: Program = must_compile("math.sin(query.anim_time * 360) * 15")
     assert !p_anim.is_const
     let v_anim: [VarBinding; 1] = [VarBinding.new("Query.Anim_Time", 0.25f64)]
-    assert approx(eval(p_anim, v_anim, DEFAULT_MAX_STEPS)?, 15.0f64, 1.0e-12f64)
+    std.test.assert_close("sin(anim_time*360)*15", eval(p_anim, v_anim, DEFAULT_MAX_STEPS)?, 15.0f64, 1.0e-12f64)
 
     // Clamp & missing variable defaults to 0.0
     let p_clamp: Program = must_compile("math.clamp(v.rpm / 1000, 0, 1)")
-    assert approx(eval(p_clamp, [VarBinding.new("v.rpm", 2500.0f64)], 64u32)?, 1.0f64, 1.0e-12f64)
-    assert approx(eval(p_clamp, [VarBinding.new("v.rpm", -50.0f64)], 64u32)?, 0.0f64, 1.0e-12f64)
-    assert approx(eval(p_clamp, [VarBinding.new("v.rpm", 400.0f64)], 64u32)?, 0.4f64, 1.0e-12f64)
+    std.test.assert_close("clamp 2500", eval(p_clamp, [VarBinding.new("v.rpm", 2500.0f64)], 64u32)?, 1.0f64, 1.0e-12f64)
+    std.test.assert_close("clamp -50", eval(p_clamp, [VarBinding.new("v.rpm", -50.0f64)], 64u32)?, 0.0f64, 1.0e-12f64)
+    std.test.assert_close("clamp 400", eval(p_clamp, [VarBinding.new("v.rpm", 400.0f64)], 64u32)?, 0.4f64, 1.0e-12f64)
     assert eval(p_clamp, none, 64u32)? == 0.0f64
 
     // Grounded ternary
@@ -160,12 +156,12 @@ test "real Bedrock Molang expressions and math built-ins" {
     assert eval(p_gnd, none, 64u32)? == -45.0f64
 
     // Remaining math built-ins (case-insensitive)
-    assert approx(must_eval("Math.Sin(30)", none), 0.5f64, 1.0e-12f64)
-    assert approx(must_eval("math.cos(60)", none), 0.5f64, 1.0e-12f64)
-    assert approx(must_eval("math.tan(45)", none), 1.0f64, 1.0e-12f64)
-    assert approx(must_eval("math.sin_rad(math.pi / 2)", none), 1.0f64, 1.0e-12f64)
-    assert approx(must_eval("math.cos_rad(MATH.PI)", none), -1.0f64, 1.0e-12f64)
-    assert approx(must_eval("math.pi()", none), std.f64.PI, 1.0e-15f64)
+    std.test.assert_close("Math.Sin(30)", must_eval("Math.Sin(30)", none), 0.5f64, 1.0e-12f64)
+    std.test.assert_close("math.cos(60)", must_eval("math.cos(60)", none), 0.5f64, 1.0e-12f64)
+    std.test.assert_close("math.tan(45)", must_eval("math.tan(45)", none), 1.0f64, 1.0e-12f64)
+    std.test.assert_close("math.sin_rad(pi/2)", must_eval("math.sin_rad(math.pi / 2)", none), 1.0f64, 1.0e-12f64)
+    std.test.assert_close("math.cos_rad(PI)", must_eval("math.cos_rad(MATH.PI)", none), -1.0f64, 1.0e-12f64)
+    std.test.assert_close("math.pi()", must_eval("math.pi()", none), std.f64.PI, 1.0e-15f64)
     assert must_eval("math.abs(-9.5)", none) == 9.5f64
     assert must_eval("math.floor(2.9)", none) == 2.0f64
     assert must_eval("math.ceil(2.1)", none) == 3.0f64
@@ -174,16 +170,16 @@ test "real Bedrock Molang expressions and math built-ins" {
     assert std.f64.is_nan(must_eval("math.sqrt(-1)", none))
     assert must_eval("math.min(3, 7)", none) == 3.0f64
     assert must_eval("math.max(3, 7)", none) == 7.0f64
-    assert approx(must_eval("math.lerp(10, 20, 0.25)", none), 12.5f64, 1.0e-12f64)
+    std.test.assert_close("math.lerp", must_eval("math.lerp(10, 20, 0.25)", none), 12.5f64, 1.0e-12f64)
     assert must_eval("math.mod(10, 3)", none) == 1.0f64
     assert must_eval("math.mod(-10, 3)", none) == -1.0f64
     assert must_eval("math.pow(2, 10)", none) == 1024.0f64
-    assert approx(must_eval("math.exp(1)", none), std.f64.exp(1.0f64), 1.0e-12f64)
-    assert approx(must_eval("math.ln(math.exp(3.5))", none), 3.5f64, 1.0e-12f64)
+    std.test.assert_close("math.exp(1)", must_eval("math.exp(1)", none), std.f64.exp(1.0f64), 1.0e-12f64)
+    std.test.assert_close("math.ln(exp(3.5))", must_eval("math.ln(math.exp(3.5))", none), 3.5f64, 1.0e-12f64)
     assert must_eval("math.hermite_blend(0)", none) == 0.0f64
     assert must_eval("math.hermite_blend(0.5)", none) == 0.5f64
     assert must_eval("math.hermite_blend(1)", none) == 1.0f64
-    assert approx(must_eval("math.hermite_blend(0.25)", none), 0.15625f64, 1.0e-12f64)
+    std.test.assert_close("math.hermite_blend(0.25)", must_eval("math.hermite_blend(0.25)", none), 0.15625f64, 1.0e-12f64)
 }
 
 test "math.die_roll_integer is deterministic via context.rng and step-bounded" {

@@ -194,7 +194,7 @@ test "hook_required_caps covers all 54 hooks and matches canonical Cap Gate" {
     assert legacy_service_replacement_hint("marrow.UiV2").is_some()
     assert legacy_service_replacement_hint("marrow.GpuV2").is_some()
     if legacy_service_replacement_hint("marrow.World") is .Some(wh) {
-        assert wh.contains("marrow.Save (.Save)")
+        std.test.assert_contains("marrow.World hint", wh, "marrow.Save (.Save)")
     } else {
         assert false
     }
@@ -205,13 +205,13 @@ test "hook_required_caps covers all 54 hooks and matches canonical Cap Gate" {
     assert legacy_service_replacement_hint("marrow.Data").is_none()
     assert legacy_service_replacement_hint("std.sys.Fs").is_none()
     if legacy_service_replacement_hint("marrow.Host") is .Some(h) {
-        assert h.contains("marrow.Core")
-        assert h.contains("marrow.Input")
-        assert h.contains("marrow.Admin")
-        assert h.contains(".Host")
+        std.test.assert_contains("marrow.Host hint Core", h, "marrow.Core")
+        std.test.assert_contains("marrow.Host hint Input", h, "marrow.Input")
+        std.test.assert_contains("marrow.Host hint Admin", h, "marrow.Admin")
+        std.test.assert_contains("marrow.Host hint cap", h, ".Host")
     }
     if legacy_service_replacement_hint("marrow.DataV2") is .Some(h) {
-        assert h.contains("marrow.Data")
+        std.test.assert_contains("marrow.DataV2 hint", h, "marrow.Data")
     }
 }
 
@@ -225,7 +225,7 @@ test "solve_pack_v2 resolves SemVer constraints and selects compatible version" 
         .Ok { .. } => assert false,
         .Err { error } => {
             assert error is SolveError.VersionConflict { .. }
-            assert format_solve_error(error).contains("version conflict")
+            std.test.assert_contains("solve error text", format_solve_error(error), "version conflict")
         },
     }
 
@@ -520,13 +520,13 @@ test "emit_fused_dispatch_v2 emits 0-arg calls inside strict lexical provide san
         mk_v2("vitals", "0.1.0", ["1.21.1"], CAP_HUD, HOOK_CLIENT_TICK | HOOK_HUD_2D, []),
     ]
     let hud_code: str = emit_fused_dispatch_v2(hud_only)
-    assert hud_code.contains("priv layer FusedRuntimeInvoker(bh: u64, uh: u64): marrow.VtableInvoker needs { sys.SysC, RtC }")
-    assert hud_code.contains("priv fn dispatch_hot_slot(slot: u32, frame_addr: u64, hook_bit: u64) -> u32 needs { sys.SysC }")
-    assert hud_code.contains("pub fn dispatch_hook_v2(hook_bit: u64, frame_addr: u64, bh: u64, uh: u64, hot_slots: [u64]) -> u32 needs { sys.SysC, RtC }")
-    assert hud_code.contains("provide { FusedRuntimeInvoker(bh, uh) }")
-    assert hud_code.contains("provide { marrow.Core = marrow.BmodCoreLayer(ctx), marrow.Ui = marrow.BmodUiLayer(ctx) }")
-    assert hud_code.contains("vitals.on_client_tick()")
-    assert hud_code.contains("vitals.on_hud_2d()")
+    std.test.assert_contains("FusedRuntimeInvoker", hud_code, "priv layer FusedRuntimeInvoker(bh: u64, uh: u64): marrow.VtableInvoker needs { sys.SysC, RtC }")
+    std.test.assert_contains("dispatch_hot_slot", hud_code, "priv fn dispatch_hot_slot(slot: u32, frame_addr: u64, hook_bit: u64) -> u32 needs { sys.SysC }")
+    std.test.assert_contains("dispatch_hook_v2", hud_code, "pub fn dispatch_hook_v2(hook_bit: u64, frame_addr: u64, bh: u64, uh: u64, hot_slots: [u64]) -> u32 needs { sys.SysC, RtC }")
+    std.test.assert_contains("provide FusedRuntimeInvoker", hud_code, "provide { FusedRuntimeInvoker(bh, uh) }")
+    std.test.assert_contains("provide Core+Ui", hud_code, "provide { marrow.Core = marrow.BmodCoreLayer(ctx), marrow.Ui = marrow.BmodUiLayer(ctx) }")
+    std.test.assert_contains("vitals.on_client_tick", hud_code, "vitals.on_client_tick()")
+    std.test.assert_contains("vitals.on_hud_2d", hud_code, "vitals.on_hud_2d()")
     assert !hud_code.contains("vitals.on_client_tick(frame_addr)")
     assert !hud_code.contains("RuntimeCoreLayer")
     assert !hud_code.contains("RuntimeInput")
@@ -546,34 +546,34 @@ test "emit_fused_dispatch_v2 emits 0-arg calls inside strict lexical provide san
         mk_v2("ui-mod", "1.0.0", ["1.21.1"], CAP_HUD, HOOK_HUD_2D, [dep("admin_lib", "*")]),
     ]
     let mixed_code: str = emit_fused_dispatch_v2(mixed)
-    assert mixed_code.contains("marrow.Admin = marrow.BmodAdminLayer(ctx)")
-    assert mixed_code.contains("marrow.WorldWrite = marrow.BmodWorldWriteLayer(ctx)")
-    assert mixed_code.contains("marrow.Save = marrow.BmodSaveLayer(ctx)")
-    assert mixed_code.contains("admin_lib.on_init()")
-    assert mixed_code.contains("ui_mod.on_hud_2d()")
+    std.test.assert_contains("mixed Admin", mixed_code, "marrow.Admin = marrow.BmodAdminLayer(ctx)")
+    std.test.assert_contains("mixed WorldWrite", mixed_code, "marrow.WorldWrite = marrow.BmodWorldWriteLayer(ctx)")
+    std.test.assert_contains("mixed Save", mixed_code, "marrow.Save = marrow.BmodSaveLayer(ctx)")
+    std.test.assert_contains("mixed admin_lib.on_init", mixed_code, "admin_lib.on_init()")
+    std.test.assert_contains("mixed ui_mod.on_hud_2d", mixed_code, "ui_mod.on_hud_2d()")
     let ui_call_pos: u64 = mixed_code.find("ui_mod.on_hud_2d()")?
     let ui_block: str = mixed_code[(ui_call_pos - 160u64)..ui_call_pos]
-    assert ui_block.contains("marrow.Core = marrow.BmodCoreLayer(ctx), marrow.Ui = marrow.BmodUiLayer(ctx)")
+    std.test.assert_contains("ui_block Core+Ui", ui_block, "marrow.Core = marrow.BmodCoreLayer(ctx), marrow.Ui = marrow.BmodUiLayer(ctx)")
     assert !ui_block.contains("WorldWrite")
     assert !ui_block.contains("Admin")
-    assert mixed_code.contains("MOD_SVC_CAPS")
+    std.test.assert_contains("mixed MOD_SVC_CAPS", mixed_code, "MOD_SVC_CAPS")
 
     // Full 12-service capability set on a .Shared hook binds every SDK v3 layer; .Client/.Server hooks are side-scoped.
     let all_caps_code: str = emit_fused_dispatch_v2([
         mk_v2("probe", "0.1.0", ["1.21.1"], CAP_ENGINE_MASK, HOOK_INIT, []),
     ])
-    assert all_caps_code.contains("marrow.Core = marrow.BmodCoreLayer(ctx)")
-    assert all_caps_code.contains("marrow.Input = marrow.BmodInputLayer(ctx)")
-    assert all_caps_code.contains("marrow.Assets = marrow.BmodAssetsLayer(ctx)")
-    assert all_caps_code.contains("marrow.Net = marrow.BmodNetLayer(ctx)")
-    assert all_caps_code.contains("marrow.Admin = marrow.BmodAdminLayer(ctx)")
-    assert all_caps_code.contains("marrow.Ui = marrow.BmodUiLayer(ctx)")
-    assert all_caps_code.contains("marrow.Gpu = marrow.BmodGpuLayer(ctx)")
-    assert all_caps_code.contains("marrow.WorldRead = RuntimeWorldRead(bh)")
-    assert all_caps_code.contains("marrow.WorldWrite = marrow.BmodWorldWriteLayer(ctx)")
-    assert all_caps_code.contains("marrow.Save = marrow.BmodSaveLayer(ctx)")
-    assert all_caps_code.contains("marrow.Data = marrow.BmodDataLayer(ctx)")
-    assert all_caps_code.contains("marrow.InputWrite = marrow.BmodInputWriteLayer(ctx)")
+    std.test.assert_contains("all Core", all_caps_code, "marrow.Core = marrow.BmodCoreLayer(ctx)")
+    std.test.assert_contains("all Input", all_caps_code, "marrow.Input = marrow.BmodInputLayer(ctx)")
+    std.test.assert_contains("all Assets", all_caps_code, "marrow.Assets = marrow.BmodAssetsLayer(ctx)")
+    std.test.assert_contains("all Net", all_caps_code, "marrow.Net = marrow.BmodNetLayer(ctx)")
+    std.test.assert_contains("all Admin", all_caps_code, "marrow.Admin = marrow.BmodAdminLayer(ctx)")
+    std.test.assert_contains("all Ui", all_caps_code, "marrow.Ui = marrow.BmodUiLayer(ctx)")
+    std.test.assert_contains("all Gpu", all_caps_code, "marrow.Gpu = marrow.BmodGpuLayer(ctx)")
+    std.test.assert_contains("all WorldRead", all_caps_code, "marrow.WorldRead = RuntimeWorldRead(bh)")
+    std.test.assert_contains("all WorldWrite", all_caps_code, "marrow.WorldWrite = marrow.BmodWorldWriteLayer(ctx)")
+    std.test.assert_contains("all Save", all_caps_code, "marrow.Save = marrow.BmodSaveLayer(ctx)")
+    std.test.assert_contains("all Data", all_caps_code, "marrow.Data = marrow.BmodDataLayer(ctx)")
+    std.test.assert_contains("all InputWrite", all_caps_code, "marrow.InputWrite = marrow.BmodInputWriteLayer(ctx)")
     assert !all_caps_code.contains("RuntimeCoreLayer")
     assert !all_caps_code.contains("RuntimeInput")
     assert !all_caps_code.contains("RuntimeAssets")
@@ -1512,7 +1512,7 @@ test "host_dispatched_and_unwired_hooks_masks" {
     assert wire.HOST_STATUS_MC_VERSION == wire.MC_LATEST
     let m264: u64 = host_dispatched_hooks_mask(wire.MC_26_4_1)
     assert m264 == (wire.canonical_hook_wired_mask() & HOOK_VALID_MASK)
-    assert m264 != HOOK_VALID_MASK
+    std.test.assert_ne("26.4 hook mask differs from HOOK_VALID_MASK", m264, HOOK_VALID_MASK)
     assert (m264 & HOOK_INIT) == HOOK_INIT
     assert (m264 & HOOK_CONFIG_RELOAD) == HOOK_CONFIG_RELOAD
     assert (m264 & HOOK_CHUNK_GEN) == HOOK_CHUNK_GEN
