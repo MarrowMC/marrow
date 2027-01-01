@@ -1118,6 +1118,60 @@ public final class RenderpearlWorldBridgeTest {
         check((BloodstreamMaterialAtlas.classifySprite(null) & 0xFF) == 0, "null sprite -> MAT_DEFAULT");
         check((BloodstreamMaterialAtlas.classifySprite("") & 0xFF) == 0, "empty sprite -> MAT_DEFAULT");
 
+        // #4182: vanilla, suffixed/prefixed modded canopy leaves -> MAT_LEAVES; non-canopy variants excluded.
+        String[] canopyLeaves = {
+            "block/oak_leaves",
+            "block/flowering_azalea_leaves",
+            "block/pale_oak_leaves",
+            "block/orange_poplar_leaves",
+            "block/leaves",
+            "block/leaves_oak_stage_0",
+            "block/apple_oak_leaves_stage_0",
+            "block/apple_oak_leaves_stage_1",
+            "block/apple_oak_leaves_stage_2",
+            "block/golden_larch_leaves_cone",
+            "block/larch_leaves_cone",
+            "block/palm_leaves_side",
+            "block/palm_leaves_top",
+            "block/joshua_leaves_top",
+            "block/joshua_leaves_bottom",
+            "block/flowering_leaves_flower",
+        };
+        for (String sp : canopyLeaves) {
+            int packed = BloodstreamMaterialAtlas.classifySprite(sp);
+            check((packed & 0xFF) == BloodstreamMaterialAtlas.MAT_LEAVES,
+                "i4182: " + sp + " -> MAT_LEAVES (got " + (packed & 0xFF) + ")");
+            int roughByte = (packed >>> 8) & 0xFF;
+            check(roughByte == Math.round(0.76f * 255.0f),
+                "i4182: " + sp + " rough=0.76 (got " + roughByte + ")");
+        }
+        check((BloodstreamMaterialAtlas.classifySprite("block/flowering_leaves_flower") & 0xFF)
+                != BloodstreamMaterialAtlas.MAT_PLANT_SHORT,
+            "i4182: flowering_leaves_flower is not MAT_PLANT_SHORT");
+        String[] nonCanopy = {
+            "block/leaf_litter",
+            "block/big_dripleaf_top",
+            "block/small_dripleaf_side",
+            "block/bamboo_singleleaf",
+            "block/oak_leaves_carpet",
+            "block/leaves_carpet_top",
+            "block/autumn_leaves_litter",
+            "block/maple_leaves_pile",
+            "block/oak_leaves_pile_0",
+            "block/oak_leaves_slab",
+            "block/oak_leaves_stairs",
+            "block/oak_leaves_wall",
+            "block/tea_leaves_block",
+            "block/tea_leaves_crate",
+            "block/tea_leaves_bag",
+            "block/tea_leaves_bale",
+        };
+        for (String sp : nonCanopy) {
+            int mat = BloodstreamMaterialAtlas.classifySprite(sp) & 0xFF;
+            check(mat != BloodstreamMaterialAtlas.MAT_LEAVES,
+                "i4182: " + sp + " must not classify as MAT_LEAVES");
+        }
+
         // Embedded Bloodstream SPIR-V headers decode cleanly.
         byte[] waterVertSpv = BloodstreamSpirv.waterVert();
         byte[] waterFragSpv = BloodstreamSpirv.waterFrag();

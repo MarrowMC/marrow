@@ -36,8 +36,8 @@ public final class BloodstreamMaterialAtlas implements AutoCloseable {
     static final int MAT_GOLD_COPPER = 8;
     static final int MAT_CRYSTAL = 9;
     static final int MAT_SOFT = 10;
-    static final int MAT_LEAVES = 11;
-    static final int MAT_PLANT_SHORT = 12;
+    public static final int MAT_LEAVES = 11;
+    public static final int MAT_PLANT_SHORT = 12;
     static final int MAT_PLANT_TALL_BOT = 13;
     static final int MAT_PLANT_TALL_TOP = 14;
     static final int MAT_CROP = 15;
@@ -409,12 +409,12 @@ public final class BloodstreamMaterialAtlas implements AutoCloseable {
             return pack(MAT_LILY_PAD, 0.58f, 0.0f, 0.60f);
         }
 
-        // 10. Leaves & canopy foliage.
-        if (n.endsWith("_leaves") || n.equals("leaves") || n.equals("azalea_top") || n.equals("azalea_side")
+        // 10. Leaves & canopy foliage (must precede section 14 so *_leaves_flower stays MAT_LEAVES).
+        if (isCanopyLeaves(n) || n.equals("azalea_top") || n.equals("azalea_side")
             || n.equals("flowering_azalea_top") || n.equals("flowering_azalea_side")
             || n.equals("mangrove_roots_top") || n.equals("mangrove_roots_side")
             || n.equals("nether_wart_block") || n.equals("bush")) {
-            return pack(MAT_LEAVES, 0.62f, 0.0f, 0.75f);
+            return pack(MAT_LEAVES, 0.76f, 0.0f, 0.75f);
         }
 
         // 11. Tall two-block plants (bottom / top).
@@ -569,6 +569,24 @@ public final class BloodstreamMaterialAtlas implements AutoCloseable {
         }
 
         return DEFAULT_PACKED;
+    }
+
+    private static boolean isCanopyLeaves(String n) {
+        if (n.equals("leaves") || n.endsWith("_leaves")) {
+            return true;
+        }
+        if (!n.contains("_leaves_") && !n.startsWith("leaves_")) {
+            return false;
+        }
+        // Exclude flat ground-cover, litter, storage, and rigid building-block variants.
+        return !n.endsWith("_carpet") && !n.contains("_carpet_")
+            && !n.endsWith("_litter") && !n.contains("_litter_")
+            && !n.endsWith("_pile") && !n.contains("_pile_")
+            && !n.endsWith("_slab") && !n.contains("_slab_")
+            && !n.endsWith("_stairs") && !n.contains("_stairs_")
+            && !n.endsWith("_wall") && !n.contains("_wall_")
+            && !n.endsWith("_block") && !n.contains("_block_")
+            && !n.endsWith("_crate") && !n.endsWith("_bag") && !n.endsWith("_bale");
     }
 
     private static boolean isTallPlant(String n) {
