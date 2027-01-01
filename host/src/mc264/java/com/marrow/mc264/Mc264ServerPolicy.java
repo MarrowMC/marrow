@@ -1876,6 +1876,16 @@ public final class Mc264ServerPolicy {
                 Mc264FakePlayer.hcPlayerToss(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_SCREEN_RETURN_CARRIED ->
                 Mc264PlayerOps.hcScreenReturnCarried(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_POSED_SPACE_UPSERT ->
+                Mc264PosedSpaceRegistry.hcUpsert(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_POSED_SPACE_UPDATE_POSE ->
+                Mc264PosedSpaceRegistry.hcUpdatePose(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_POSED_SPACE_FREE ->
+                Mc264PosedSpaceRegistry.hcFree(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED ->
+                Mc264ProxiedBlockActs.hcActBlockProxied(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE ->
+                Mc264ProxiedBlockActs.hcActBlockProxiedTake(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT ->
                 hcPlayerSleepAt(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE ->
@@ -2433,6 +2443,7 @@ public final class Mc264ServerPolicy {
             return;
         }
         recordPlayerMoveDiscontinuity(sp.getUUID());
+        Mc264PosedSpaceRegistry.syncDimensionToPlayerIfActive(sp);
     }
 
     /**

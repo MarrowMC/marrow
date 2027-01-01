@@ -529,7 +529,7 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 128u32, name: "OP_GPU_TEX_WRITE_R8", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 129u32, name: "OP_GPU_RETARGET_BREAKING_OVERLAY", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 6u32, local_idx: 130u32, name: "OP_GPU_SET_BLOCK_QUADS", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 7u32, name: "WorldRead", side: .Common, cap_bit: 1u64 << 7u64, op_count: 265u32 })
+    svcs.push(SdkServiceSpec { id: 7u32, name: "WorldRead", side: .Common, cap_bit: 1u64 << 7u64, op_count: 268u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 1u32, name: "OP_WR_GET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 2u32, name: "OP_WR_IS_LOADED", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 3u32, name: "OP_WR_RAYCAST", wire_rev: 1u32 })
@@ -795,7 +795,10 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 263u32, name: "OP_WR_REGION_FIRST_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 264u32, name: "OP_WR_WORLD_SAVE_STATE", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 265u32, name: "OP_WR_REGION_LOADED", wire_rev: 1u32 })
-    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 281u32 })
+    ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 266u32, name: "OP_WR_POSED_SPACE_AT", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 267u32, name: "OP_WR_POSED_SPACE_SRC_TO_WORLD", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 7u32, local_idx: 268u32, name: "OP_WR_POSED_SPACE_WORLD_TO_SRC", wire_rev: 1u32 })
+    svcs.push(SdkServiceSpec { id: 8u32, name: "WorldWrite", side: .Server, cap_bit: 1u64 << 8u64, op_count: 286u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 1u32, name: "OP_WW_SET_BLOCK", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 2u32, name: "OP_WW_FILL_BOX", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 3u32, name: "OP_WW_SPAWN_ENTITY", wire_rev: 1u32 })
@@ -1077,6 +1080,11 @@ pub fn canonical_sdk_schema() -> SdkSchema {
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 279u32, name: "OP_WW_REGION_FILL", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 280u32, name: "OP_WW_TICK_HOLD", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 281u32, name: "OP_WW_WORLD_SAVE", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 282u32, name: "OP_WW_POSED_SPACE_UPSERT", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 283u32, name: "OP_WW_POSED_SPACE_UPDATE_POSE", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 284u32, name: "OP_WW_POSED_SPACE_FREE", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 285u32, name: "OP_WW_PLAYER_ACT_BLOCK_PROXIED", wire_rev: 1u32 })
+    ops.push(SdkOpSpec { svc_id: 8u32, local_idx: 286u32, name: "OP_WW_PLAYER_ACT_BLOCK_PROXIED_TAKE", wire_rev: 1u32 })
     svcs.push(SdkServiceSpec { id: 9u32, name: "Save", side: .Common, cap_bit: 1u64 << 9u64, op_count: 7u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 1u32, name: "OP_SAVE_SAVE_BLOB", wire_rev: 1u32 })
     ops.push(SdkOpSpec { svc_id: 9u32, local_idx: 2u32, name: "OP_SAVE_LOAD_BLOB", wire_rev: 1u32 })
@@ -1380,6 +1388,13 @@ pub fn sdk_compat_schema_hashes(schema: SdkSchema) -> Vec<u64> {
     let cur: u64 = sdk_schema_hash(schema)
     if cur != 0u64 {
         out.push(cur)
+    }
+    // 1067-opcode ABI v4 snapshot (17 services, v0.3.31 a0bf1913, 0xC0A1FC72FDBAD0CE).
+    let p1067_counts: [u32; 17] = [50u32, 29u32, 4u32, 22u32, 8u32, 184u32, 130u32, 265u32, 281u32, 7u32, 24u32, 23u32, 9u32, 11u32, 5u32, 6u32, 9u32]
+    if sdk_schema_hash_prefix(schema, p1067_counts) is .Some(h1067) {
+        if !out.contains(h1067) {
+            out.push(h1067)
+        }
     }
     // 1059-opcode ABI v4 snapshot (17 services, v0.3.30 c831ee598, 0xD00194369BC0651A).
     let p1059_counts: [u32; 17] = [50u32, 29u32, 4u32, 22u32, 8u32, 184u32, 130u32, 261u32, 277u32, 7u32, 24u32, 23u32, 9u32, 11u32, 5u32, 6u32, 9u32]
@@ -4254,7 +4269,7 @@ pub fn emit_sdk_opcodes(schema: SdkSchema) -> str {
 test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     let schema: SdkSchema = canonical_sdk_schema()
     assert schema.services.len() == 17u64
-    assert validate_sdk_schema(schema) == .Ok(1067u32)
+    assert validate_sdk_schema(schema) == .Ok(1075u32)
     assert sdk_schema_hash(schema) != 0u64
     let emitted: str = emit_sdk_opcodes(schema)
     assert emitted.contains("pub const OP_CORE_TICK: u32 = 0x0001u32")
@@ -5057,18 +5072,27 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("pub const OP_UI_COMPONENT_PREVIEW_CLIENT: u32 = 0x05B8u32")
     assert emitted.contains("pub const OP_GPU_SET_BLOCK_QUADS: u32 = 0x0682u32")
     assert emitted.contains("pub const OP_WR_ENTITY_PICK_RADIUS: u32 = 0x010704u32")
+    assert emitted.contains("pub const OP_WR_BLOCK_PICK_ITEM: u32 = 0x010705u32")
     assert emitted.contains("pub const OP_WW_PLAYER_TOSS: u32 = 0x010814u32")
     assert emitted.contains("pub const OP_WW_OPEN_SCREEN_EX: u32 = 0x010815u32")
-    assert emitted.contains("pub const OP_WR_BLOCK_PICK_ITEM: u32 = 0x010705u32")
     assert emitted.contains("pub const OP_WR_REGION_DIFF: u32 = 0x010706u32")
     assert emitted.contains("pub const OP_WR_REGION_FIRST_BLOCK: u32 = 0x010707u32")
     assert emitted.contains("pub const OP_WR_WORLD_SAVE_STATE: u32 = 0x010708u32")
     assert emitted.contains("pub const OP_WR_REGION_LOADED: u32 = 0x010709u32")
+    assert emitted.contains("pub const OP_WR_POSED_SPACE_AT: u32 = 0x01070Au32")
+    assert emitted.contains("pub const OP_WR_POSED_SPACE_SRC_TO_WORLD: u32 = 0x01070Bu32")
+    assert emitted.contains("pub const OP_WR_POSED_SPACE_WORLD_TO_SRC: u32 = 0x01070Cu32")
     assert emitted.contains("pub const OP_WW_REGION_CLONE: u32 = 0x010816u32")
     assert emitted.contains("pub const OP_WW_REGION_FILL: u32 = 0x010817u32")
     assert emitted.contains("pub const OP_WW_TICK_HOLD: u32 = 0x010818u32")
     assert emitted.contains("pub const OP_WW_WORLD_SAVE: u32 = 0x010819u32")
-    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1067u32")
+    assert emitted.contains("pub const OP_WW_POSED_SPACE_UPSERT: u32 = 0x01081Au32")
+    assert emitted.contains("pub const OP_WW_POSED_SPACE_UPDATE_POSE: u32 = 0x01081Bu32")
+    assert emitted.contains("pub const OP_WW_POSED_SPACE_FREE: u32 = 0x01081Cu32")
+    assert emitted.contains("pub const OP_WW_PLAYER_ACT_BLOCK_PROXIED: u32 = 0x01081Du32")
+    assert emitted.contains("pub const OP_WW_PLAYER_ACT_BLOCK_PROXIED_TAKE: u32 = 0x01081Eu32")
+    assert emitted.contains("pub const SDK_OP_COUNT: u32 = 1075u32")
+    assert emitted.contains("0xC0A1FC72FDBAD0CEu64 => true,")
     assert emitted.contains("0xD00194369BC0651Au64 => true,")
     assert emitted.contains("0x9B81E7C2A305F701u64 => true,")
     assert emitted.contains("0xFF2E53DBCE241E47u64 => true,")
@@ -5084,7 +5108,7 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("0x2A630734F3F82BCEu64 => true,")
     assert emitted.contains("0x81956BED217C6117u64 => true,")
     assert emitted.contains("0x0E7C79905CECE7B2u64 => true,")
-    assert emitted.contains("pub const SDK_SCHEMA_HASH: u64 = 0xC0A1FC72FDBAD0CEu64")
+    assert emitted.contains("pub const SDK_SCHEMA_HASH: u64 = 0xBB471CFBDF794CACu64")
     assert emitted.contains("0x1DD1708343816B56u64 => true,")
     assert emitted.contains("0xC4063BDC756DCC64u64 => true,")
     assert emitted.contains("0xED1D8066E783B451u64 => true,")
@@ -5233,7 +5257,8 @@ test "canonical_sdk_schema_validates_and_emits_136_opcodes" {
     assert emitted.contains("0xD0961EB43BB7ED70u64 => true,")
     assert emitted.contains("0x2387FFBA1CC0BC61u64 => true,")
     assert emitted.contains("0x81825B8103D2FED4u64 => true,")
-    assert emitted.contains("0xECEE3B0A4F5E264Du64 => true,")    assert emitted.contains("0x40A75CEFB8538F4Du64 => true,")
+    assert emitted.contains("0xECEE3B0A4F5E264Du64 => true,")
+    assert emitted.contains("0x40A75CEFB8538F4Du64 => true,")
     assert emitted.contains("0xCE265E7C5BF7A143u64 => true,")
     assert emitted.contains("0xD74F964DF7FEDE9Bu64 => true,")
     assert emitted.contains("0xF254AF8C6BA5AECEu64 => true,")

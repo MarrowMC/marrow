@@ -753,6 +753,8 @@ public final class Mc264PlayerOps {
         screenPeers.remove(uuid);
         deferredUses.removeForPlayer(uuid);
         deferredBreaks.removeForPlayer(uuid);
+        Mc264ProxiedBlockActs.removeForPlayer(uuid, serverTick(player));
+        Mc264PosedSpaceRegistry.onPlayerLeave(uuid);
         // PlayerList.remove calls save(player) right after onPlayerLeave returns, so drop the
         // queued save and flush dirty mod blobs now to keep both writes back-to-back.
         if (playerSaves.removePending(uuid) && !Mc264WorldBackup.isSavePaused()) {

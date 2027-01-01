@@ -1643,7 +1643,7 @@ pub fn SimBlockOpsState.new() -> SimBlockOpsState {
 pub const BLOCK_INTERACT_COMMITTED_BYTES: u64 = wire.BLOCK_INTERACT_COMMITTED_BYTES
 /// Bitmask of all `EventContext.flags` bits permitted inside an `MBI1` `.BlockInteractCommitted` payload.
 pub const BLOCK_INTERACT_COMMITTED_FLAGS_MASK: u32 =
-    1u32 | 2u32 | EV_FLAG_CREATIVE | EV_FLAG_COMMITTED | EV_FLAG_ITEM_META | EV_STATE_META_MASK
+    1u32 | 2u32 | EV_FLAG_CREATIVE | EV_FLAG_COMMITTED | EV_FLAG_ITEM_META | EV_STATE_META_MASK | EV_FLAG_PROXIED
 
 /// Encodes a `.BlockInteractCommitted` `EventContext` into a 64-byte little-endian `MBI1` v1 payload.
 /// Normalizes `ev` with `block_interact_committed_event_context` and returns `false` when `dst` is

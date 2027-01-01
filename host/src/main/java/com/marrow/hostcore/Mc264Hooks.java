@@ -142,6 +142,7 @@ public final class Mc264Hooks {
     public static final String ENTITY_CONTROL = "com/marrow/mc264/Mc264EntityControl";
     public static final String ENTITY_BASES = "com/marrow/mc264/Mc264EntityBases";
     public static final String INDUSTRY_OPS = "com/marrow/mc264/Mc264IndustryOps";
+    public static final String PROXIED_BLOCK_ACTS = "com/marrow/mc264/Mc264ProxiedBlockActs";
     public static final String PROJECTILES = "com/marrow/mc264/Mc264Projectiles";
     public static final String CUSTOM_BREWING = "com/marrow/mc264/MarrowCustomBrewingRecipe";
     public static final String RECIPE_CONDITIONS = "com/marrow/mc264/MarrowRecipeConditions";
@@ -574,6 +575,12 @@ public final class Mc264Hooks {
     public static final String CLS_CRAFTING_INPUT = "net/minecraft/world/item/crafting/CraftingInput";
     public static final String CLS_CRAFTER_BLOCK = "net/minecraft/world/level/block/CrafterBlock";
     public static final String CLS_BLOCK_ITEM = "net/minecraft/world/item/BlockItem";
+    public static final String CLS_ITEM_USED_ON_LOCATION_TRIGGER =
+        "net/minecraft/advancements/triggers/ItemUsedOnLocationTrigger";
+    public static final String CLS_ANY_BLOCK_INTERACTION_TRIGGER =
+        "net/minecraft/advancements/triggers/AnyBlockInteractionTrigger";
+    public static final String CLS_DEFAULT_BLOCK_INTERACTION_TRIGGER =
+        "net/minecraft/advancements/triggers/DefaultBlockInteractionTrigger";
     public static final String CLS_ITEM_STACK = "net/minecraft/world/item/ItemStack";
     public static final String CLS_CRAFTING_MENU = "net/minecraft/world/inventory/CraftingMenu";
     public static final String CLS_RESULT_SLOT = "net/minecraft/world/inventory/ResultSlot";
@@ -3036,6 +3043,32 @@ public final class Mc264Hooks {
                 Arg.field(CLS_SERVER_PLAYER_GAME_MODE, "player", "Lnet/minecraft/server/level/ServerPlayer;"),
                 Arg.field(CLS_SERVER_PLAYER_GAME_MODE, "gameModeForPlayer", "Lnet/minecraft/world/level/GameType;"),
                 Arg.aload(1), Arg.aload(2), Arg.aload(3), Arg.iload(4), Arg.iload(5))
+        )),
+        Map.entry(CLS_ITEM_USED_ON_LOCATION_TRIGGER, List.of(
+            // Skip advancement location checks on player.level() during cross-dimension proxied
+            // block actions so ItemUsedOnLocationTrigger.trigger never probes/loads worldLevel at srcPos.
+            Hook.headVeto(
+                "trigger",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/item/ItemInstance;)V",
+                PROXIED_BLOCK_ACTS, "shouldSuppressCrossDimLocationTrigger",
+                "(Lnet/minecraft/server/level/ServerPlayer;)Z",
+                Arg.aload(1))
+        )),
+        Map.entry(CLS_ANY_BLOCK_INTERACTION_TRIGGER, List.of(
+            Hook.headVeto(
+                "trigger",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/item/ItemInstance;)V",
+                PROXIED_BLOCK_ACTS, "shouldSuppressCrossDimLocationTrigger",
+                "(Lnet/minecraft/server/level/ServerPlayer;)Z",
+                Arg.aload(1))
+        )),
+        Map.entry(CLS_DEFAULT_BLOCK_INTERACTION_TRIGGER, List.of(
+            Hook.headVeto(
+                "trigger",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/core/BlockPos;)V",
+                PROXIED_BLOCK_ACTS, "shouldSuppressCrossDimLocationTrigger",
+                "(Lnet/minecraft/server/level/ServerPlayer;)Z",
+                Arg.aload(1))
         )),
         Map.entry(CLS_BLOCK_ITEM, List.of(
             // Bracket BlockItem.place 1:1 so pre-place snapshots stay balanced across early

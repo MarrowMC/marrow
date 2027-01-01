@@ -5113,23 +5113,48 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
             let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b_sl20[0u64])
             let eid: u64 = rt_resolve_player_entity_id(b_sl20[0u64], player_id)
             if rt_own_player(b_sl20[0u64], eid) is .Some(own) {
-                return .Some((marrow.Vec3d { x: own.x, y: own.y, z: own.z }, own.yaw, own.pitch))
+                let p0: marrow.Vec3d = marrow.Vec3d { x: own.x, y: own.y, z: own.z }
+                if rt_posed_spaces_len_for_bridge(b_sl20[0u64]) > 0u64 {
+                    let d0: i32 = match world_mirror.get_player(b_sl20[0u64].world_mirror.players, eid) {
+                        .Some(mp) => if mp.has_pose { mp.dim } else { b_sl20[0u64].dim },
+                        .None => b_sl20[0u64].dim,
+                    }
+                    if rt_posed_space_alias_player(b_sl20[0u64], player_id, eid, d0, p0, own.yaw, own.pitch) is .Some((_, ap, ay, api)) {
+                        return .Some((ap, ay, api))
+                    }
+                }
+                return .Some((p0, own.yaw, own.pitch))
             }
             let .Some(p) = world_mirror.get_player(b_sl20[0u64].world_mirror.players, eid) else {
                 return .None
             }
             if p.has_pose {
-                return .Some((marrow.Vec3d { x: p.x, y: p.y, z: p.z }, p.yaw, p.pitch))
+                let p0: marrow.Vec3d = marrow.Vec3d { x: p.x, y: p.y, z: p.z }
+                if rt_posed_space_alias_player(b_sl20[0u64], player_id, eid, p.dim, p0, p.yaw, p.pitch) is .Some((_, ap, ay, api)) {
+                    return .Some((ap, ay, api))
+                }
+                return .Some((p0, p.yaw, p.pitch))
             }
             if eid != 0u64 && eid == b_sl20[0u64].local_player_entity_id {
-                return .Some((marrow.Vec3d { x: b_sl20[0u64].cam_x, y: b_sl20[0u64].cam_y, z: b_sl20[0u64].cam_z }, b_sl20[0u64].cam_yaw, b_sl20[0u64].cam_pitch))
+                let p0: marrow.Vec3d = marrow.Vec3d { x: b_sl20[0u64].cam_x, y: b_sl20[0u64].cam_y, z: b_sl20[0u64].cam_z }
+                if rt_posed_space_alias_player(b_sl20[0u64], player_id, eid, b_sl20[0u64].dim, p0, b_sl20[0u64].cam_yaw, b_sl20[0u64].cam_pitch) is .Some((_, ap, ay, api)) {
+                    return .Some((ap, ay, api))
+                }
+                return .Some((p0, b_sl20[0u64].cam_yaw, b_sl20[0u64].cam_pitch))
             }
             return .None
         }
         let .Some(idx) = rt_find_player_idx(b_sl20[0u64].sim, player_id) else {
             return .None
         }
-        .Some((b_sl20[0u64].sim.players[idx].pos, b_sl20[0u64].sim.players[idx].yaw, b_sl20[0u64].sim.players[idx].pitch))
+        let sp_pos: marrow.Vec3d = b_sl20[0u64].sim.players[idx].pos
+        let sp_dim: i32 = b_sl20[0u64].sim.players[idx].dim
+        let sp_yaw: f32 = b_sl20[0u64].sim.players[idx].yaw
+        let sp_pitch: f32 = b_sl20[0u64].sim.players[idx].pitch
+        if rt_posed_space_alias_player(b_sl20[0u64], player_id, player_id.to_u64(), sp_dim, sp_pos, sp_yaw, sp_pitch) is .Some((_, ap, ay, api)) {
+            return .Some((ap, ay, api))
+        }
+        .Some((sp_pos, sp_yaw, sp_pitch))
     }
     fn player_dim(player_id: u32) -> Option<i32> {
         let b_bx21: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -5138,13 +5163,33 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
         if rt_bridge_uses_live_world(b_sl21[0u64]) {
             let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b_sl21[0u64])
             let eid: u64 = rt_resolve_player_entity_id(b_sl21[0u64], player_id)
+            if rt_posed_spaces_len_for_bridge(b_sl21[0u64]) > 0u64 {
+                if rt_own_player(b_sl21[0u64], eid) is .Some(own) {
+                    let p0: marrow.Vec3d = marrow.Vec3d { x: own.x, y: own.y, z: own.z }
+                    let d0: i32 = match world_mirror.get_player(b_sl21[0u64].world_mirror.players, eid) {
+                        .Some(mp) => if mp.has_pose { mp.dim } else { b_sl21[0u64].dim },
+                        .None => b_sl21[0u64].dim,
+                    }
+                    if rt_posed_space_alias_player(b_sl21[0u64], player_id, eid, d0, p0, own.yaw, own.pitch) is .Some((ad, _, _, _)) {
+                        return .Some(ad)
+                    }
+                }
+            }
             let .Some(p) = world_mirror.get_player(b_sl21[0u64].world_mirror.players, eid) else {
                 return .None
             }
             if p.has_pose {
+                let p0: marrow.Vec3d = marrow.Vec3d { x: p.x, y: p.y, z: p.z }
+                if rt_posed_space_alias_player(b_sl21[0u64], player_id, eid, p.dim, p0, p.yaw, p.pitch) is .Some((ad, _, _, _)) {
+                    return .Some(ad)
+                }
                 return .Some(p.dim)
             }
             if eid != 0u64 && eid == b_sl21[0u64].local_player_entity_id {
+                let p0: marrow.Vec3d = marrow.Vec3d { x: b_sl21[0u64].cam_x, y: b_sl21[0u64].cam_y, z: b_sl21[0u64].cam_z }
+                if rt_posed_space_alias_player(b_sl21[0u64], player_id, eid, b_sl21[0u64].dim, p0, b_sl21[0u64].cam_yaw, b_sl21[0u64].cam_pitch) is .Some((ad, _, _, _)) {
+                    return .Some(ad)
+                }
                 return .Some(b_sl21[0u64].dim)
             }
             return .None
@@ -5152,7 +5197,12 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
         let .Some(idx) = rt_find_player_idx(b_sl21[0u64].sim, player_id) else {
             return .None
         }
-        .Some(b_sl21[0u64].sim.players[idx].dim)
+        let sp_pos: marrow.Vec3d = b_sl21[0u64].sim.players[idx].pos
+        let sp_dim: i32 = b_sl21[0u64].sim.players[idx].dim
+        if rt_posed_space_alias_player(b_sl21[0u64], player_id, player_id.to_u64(), sp_dim, sp_pos, b_sl21[0u64].sim.players[idx].yaw, b_sl21[0u64].sim.players[idx].pitch) is .Some((ad, _, _, _)) {
+            return .Some(ad)
+        }
+        .Some(sp_dim)
     }
     fn player_uuid(player_id: u32) -> Option<(u64, u64)> {
         let b_bx22: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -5930,31 +5980,63 @@ priv fn rt_active_own_vehicle(b: HostBridge) -> Option<world_mirror.MirroredEnti
     world_mirror.active_own_vehicle(b.world_mirror.entities)
 }
 
-/// Returns the local player's world-space position from `HostBridge` (live `WorldMirror` player when mirrored with an authoritative pose, else `cam_x/y/z`).
-pub fn rtw_player_pos(b: HostBridge) -> marrow.Vec3d {
+/// Returns the unaliased raw `(dim, pos, yaw, pitch)` for the local player on `HostBridge`
+/// (live `WorldMirror` player when mirrored with an authoritative pose, else `cam_*` / `b.dim`).
+priv fn rtw_local_player_raw_pose(b: HostBridge) -> (i32, marrow.Vec3d, f32, f32) {
+    let raw_pos: marrow.Vec3d = marrow.Vec3d { x: b.cam_x, y: b.cam_y, z: b.cam_z }
+    let raw_dim: i32 = b.dim
+    let raw_yaw: f32 = b.cam_yaw
+    let raw_pitch: f32 = b.cam_pitch
     if rt_bridge_uses_live_world(b) && b.local_player_entity_id != 0u64 {
         if rt_own_player(b, b.local_player_entity_id) is .Some(own) {
-            return marrow.Vec3d { x: own.x, y: own.y, z: own.z }
-        }
-        if world_mirror.get_player(b.world_mirror.players, b.local_player_entity_id) is .Some(p) {
+            raw_pos = marrow.Vec3d { x: own.x, y: own.y, z: own.z }
+            raw_yaw = own.yaw
+            raw_pitch = own.pitch
+            if rt_posed_spaces_len_for_bridge(b) > 0u64 {
+                if world_mirror.get_player(b.world_mirror.players, b.local_player_entity_id) is .Some(p) && p.has_pose {
+                    raw_dim = p.dim
+                }
+            }
+        } else if world_mirror.get_player(b.world_mirror.players, b.local_player_entity_id) is .Some(p) {
             if p.has_pose {
-                return marrow.Vec3d { x: p.x, y: p.y, z: p.z }
+                raw_pos = marrow.Vec3d { x: p.x, y: p.y, z: p.z }
+                raw_dim = p.dim
+                raw_yaw = p.yaw
+                raw_pitch = p.pitch
             }
         }
     }
-    marrow.Vec3d { x: b.cam_x, y: b.cam_y, z: b.cam_z }
+    (raw_dim, raw_pos, raw_yaw, raw_pitch)
 }
 
-/// Returns the local player's active dimension identifier from `HostBridge` (live `WorldMirror` player when mirrored with an authoritative pose, else `b.dim`).
-pub fn rtw_player_dim(b: HostBridge) -> i32 {
-    if rt_bridge_uses_live_world(b) && b.local_player_entity_id != 0u64 {
-        if world_mirror.get_player(b.world_mirror.players, b.local_player_entity_id) is .Some(p) {
-            if p.has_pose {
-                return p.dim
-            }
+/// Returns the local player's world-space position from `HostBridge` (live `WorldMirror` player when mirrored with an authoritative pose, else `cam_x/y/z`), applying Behavior 2A posed-space aliasing when active.
+pub fn rtw_player_pos(b: HostBridge) -> marrow.Vec3d needs { sys.SysC } {
+    let (raw_dim, raw_pos, raw_yaw, raw_pitch): (i32, marrow.Vec3d, f32, f32) = rtw_local_player_raw_pose(b)
+    if rt_posed_spaces_len_for_bridge(b) > 0u64 {
+        let local_mc: u32 = (b.local_player_entity_id & 0xFFFF_FFFFu64).to_u32()
+        if rt_posed_space_alias_player(b, local_mc, b.local_player_entity_id, raw_dim, raw_pos, raw_yaw, raw_pitch) is .Some((_, ap, _, _)) {
+            return ap
         }
     }
-    b.dim
+    raw_pos
+}
+
+/// Returns the local player's active dimension identifier from `HostBridge` (live `WorldMirror` player when mirrored with an authoritative pose, else `b.dim`), applying Behavior 2A posed-space aliasing when active.
+pub fn rtw_player_dim(b: HostBridge) -> i32 needs { sys.SysC } {
+    let raw_dim: i32 = b.dim
+    if rt_bridge_uses_live_world(b) && b.local_player_entity_id != 0u64 {
+        if world_mirror.get_player(b.world_mirror.players, b.local_player_entity_id) is .Some(p) && p.has_pose {
+            raw_dim = p.dim
+        }
+    }
+    if rt_posed_spaces_len_for_bridge(b) > 0u64 {
+        let (_, raw_pos, raw_yaw, raw_pitch): (i32, marrow.Vec3d, f32, f32) = rtw_local_player_raw_pose(b)
+        let local_mc: u32 = (b.local_player_entity_id & 0xFFFF_FFFFu64).to_u32()
+        if rt_posed_space_alias_player(b, local_mc, b.local_player_entity_id, raw_dim, raw_pos, raw_yaw, raw_pitch) is .Some((ad, _, _, _)) {
+            return ad
+        }
+    }
+    raw_dim
 }
 
 /// Queries the adjacent `PortBus` endpoint along `face` from `(dim, x, y, z)` for `domain`.
@@ -6860,22 +6942,48 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
             let _synced_em: u32 = rt_sync_entity_mirror_from_bridge(mut b_sl53[0u64])
         }
         if player_id == marrow.LOCAL_PLAYER_ID {
-            return rtw_player_pos(b_sl53[0u64])
+            let (raw_dim, raw_pos, raw_yaw, raw_pitch): (i32, marrow.Vec3d, f32, f32) = rtw_local_player_raw_pose(b_sl53[0u64])
+            if rt_posed_spaces_len_for_bridge(b_sl53[0u64]) > 0u64 {
+                let local_mc: u32 = (b_sl53[0u64].local_player_entity_id & 0xFFFF_FFFFu64).to_u32()
+                if rt_posed_space_alias_player(b_sl53[0u64], local_mc, b_sl53[0u64].local_player_entity_id, raw_dim, raw_pos, raw_yaw, raw_pitch) is .Some((_, ap, _, _)) {
+                    return ap
+                }
+            }
+            return raw_pos
         }
         if rt_bridge_uses_live_world(b_sl53[0u64]) {
             let eid: u64 = rt_resolve_player_entity_id(b_sl53[0u64], player_id)
             if rt_own_player(b_sl53[0u64], eid) is .Some(own) {
-                return marrow.Vec3d { x: own.x, y: own.y, z: own.z }
+                let p0: marrow.Vec3d = marrow.Vec3d { x: own.x, y: own.y, z: own.z }
+                if rt_posed_spaces_len_for_bridge(b_sl53[0u64]) > 0u64 {
+                    let d0: i32 = match world_mirror.get_player(b_sl53[0u64].world_mirror.players, eid) {
+                        .Some(mp) => if mp.has_pose { mp.dim } else { b_sl53[0u64].dim },
+                        .None => b_sl53[0u64].dim,
+                    }
+                    if rt_posed_space_alias_player(b_sl53[0u64], player_id, eid, d0, p0, own.yaw, own.pitch) is .Some((_, ap, _, _)) {
+                        return ap
+                    }
+                }
+                return p0
             }
             if world_mirror.get_player(b_sl53[0u64].world_mirror.players, eid) is .Some(p) && p.has_pose {
-                return marrow.Vec3d { x: p.x, y: p.y, z: p.z }
+                let p0: marrow.Vec3d = marrow.Vec3d { x: p.x, y: p.y, z: p.z }
+                if rt_posed_space_alias_player(b_sl53[0u64], player_id, eid, p.dim, p0, p.yaw, p.pitch) is .Some((_, ap, _, _)) {
+                    return ap
+                }
+                return p0
             }
             return marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }
         }
         let i: u64 = 0u64
         while i < b_sl53[0u64].sim.players.len() {
             if b_sl53[0u64].sim.players[i].id == player_id {
-                return b_sl53[0u64].sim.players[i].pos
+                let p0: marrow.Vec3d = b_sl53[0u64].sim.players[i].pos
+                let d0: i32 = b_sl53[0u64].sim.players[i].dim
+                if rt_posed_space_alias_player(b_sl53[0u64], player_id, player_id.to_u64(), d0, p0, b_sl53[0u64].sim.players[i].yaw, b_sl53[0u64].sim.players[i].pitch) is .Some((_, ap, _, _)) {
+                    return ap
+                }
+                return p0
             }
             i += 1u64
         }
@@ -6893,7 +7001,23 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         }
         if rt_bridge_uses_live_world(b_sl54[0u64]) {
             let eid: u64 = rt_resolve_player_entity_id(b_sl54[0u64], player_id)
+            if rt_posed_spaces_len_for_bridge(b_sl54[0u64]) > 0u64 {
+                if rt_own_player(b_sl54[0u64], eid) is .Some(own) {
+                    let p0: marrow.Vec3d = marrow.Vec3d { x: own.x, y: own.y, z: own.z }
+                    let d0: i32 = match world_mirror.get_player(b_sl54[0u64].world_mirror.players, eid) {
+                        .Some(mp) => if mp.has_pose { mp.dim } else { b_sl54[0u64].dim },
+                        .None => b_sl54[0u64].dim,
+                    }
+                    if rt_posed_space_alias_player(b_sl54[0u64], player_id, eid, d0, p0, own.yaw, own.pitch) is .Some((ad, _, _, _)) {
+                        return ad
+                    }
+                }
+            }
             if world_mirror.get_player(b_sl54[0u64].world_mirror.players, eid) is .Some(p) && p.has_pose {
+                let p0: marrow.Vec3d = marrow.Vec3d { x: p.x, y: p.y, z: p.z }
+                if rt_posed_space_alias_player(b_sl54[0u64], player_id, eid, p.dim, p0, p.yaw, p.pitch) is .Some((ad, _, _, _)) {
+                    return ad
+                }
                 return p.dim
             }
             return 0i32
@@ -6901,7 +7025,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let i: u64 = 0u64
         while i < b_sl54[0u64].sim.players.len() {
             if b_sl54[0u64].sim.players[i].id == player_id {
-                return b_sl54[0u64].sim.players[i].dim
+                let p0: marrow.Vec3d = b_sl54[0u64].sim.players[i].pos
+                let d0: i32 = b_sl54[0u64].sim.players[i].dim
+                if rt_posed_space_alias_player(b_sl54[0u64], player_id, player_id.to_u64(), d0, p0, b_sl54[0u64].sim.players[i].yaw, b_sl54[0u64].sim.players[i].pitch) is .Some((ad, _, _, _)) {
+                    return ad
+                }
+                return d0
             }
             i += 1u64
         }
@@ -8066,6 +8195,24 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_entity_pick_radius(b_sl[0u64], entity)
+    }
+    fn posed_space_at(dim: i32, x: i32, y: i32, z: i32) -> u32 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_posed_space_at(b_sl[0u64], dim, x, y, z)
+    }
+    fn posed_space_src_to_world(space_id: u32, x: f64, y: f64, z: f64) -> Option<marrow.Vec3d> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_posed_space_src_to_world(b_sl[0u64], space_id, x, y, z)
+    }
+    fn posed_space_world_to_src(space_id: u32, x: f64, y: f64, z: f64) -> Option<marrow.Vec3d> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_posed_space_world_to_src(b_sl[0u64], space_id, x, y, z)
     }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -10567,6 +10714,128 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_player_toss(mut b_sl[0u64], player_id, stack)
+    }
+    fn posed_space_upsert(desc: marrow.PosedSpaceDesc) -> u32 {
+        if h == 0u64 { return 0u32 }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_posed_space_upsert(mut b_sl[0u64], slot, desc)
+    }
+    fn posed_space_update_pose(space_id: u32, pose: marrow.PosedSpacePose) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_posed_space_update_pose(mut b_sl[0u64], slot, space_id, pose)
+    }
+    fn posed_space_free(space_id: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_posed_space_free(mut b_sl[0u64], slot, space_id)
+    }
+    fn player_act_block_proxied(req: marrow.ProxiedBlockActReq) -> marrow.ProxiedActSubmit {
+        if h == 0u64 { return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_INVALID) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_player_act_block_proxied(mut b_sl[0u64], slot, req)
+    }
+    fn player_act_block_proxied_take(ticket: u32) -> marrow.ProxiedActResult {
+        if h == 0u64 { return marrow.proxied_act_result_empty(marrow.PROXIED_STATUS_INVALID) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_player_act_block_proxied_take(mut b_sl[0u64], slot, ticket)
+    }
+    fn player_use_block_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> marrow.ProxiedActSubmit {
+        if h == 0u64 { return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_INVALID) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_player_act_block_proxied(mut b_sl[0u64], slot, marrow.ProxiedBlockActReq {
+            space_id, player_id, x, y, z,
+            kind: marrow.PROXIED_ACT_USE_BLOCK, face, item_slot: marrow.PROXIED_SLOT_HAND, flags,
+            hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+        })
+    }
+    fn player_place_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> marrow.ProxiedActSubmit {
+        if h == 0u64 { return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_INVALID) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_player_act_block_proxied(mut b_sl[0u64], slot, marrow.ProxiedBlockActReq {
+            space_id, player_id, x, y, z,
+            kind: marrow.PROXIED_ACT_PLACE_BLOCK, face, item_slot: marrow.PROXIED_SLOT_HAND, flags,
+            hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+        })
+    }
+    fn player_break_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        flags: u32,
+    ) -> marrow.ProxiedActSubmit {
+        if h == 0u64 { return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_INVALID) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_player_act_block_proxied(mut b_sl[0u64], slot, marrow.ProxiedBlockActReq {
+            space_id, player_id, x, y, z,
+            kind: marrow.PROXIED_ACT_BREAK_BLOCK, face: prim.FACE_UP, item_slot: marrow.PROXIED_SLOT_HAND, flags,
+            hit_uv: [0.5f32, 0.5f32, 0.5f32], local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+        })
+    }
+    fn player_attack_block_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> marrow.ProxiedActSubmit {
+        if h == 0u64 { return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_INVALID) }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_player_act_block_proxied(mut b_sl[0u64], slot, marrow.ProxiedBlockActReq {
+            space_id, player_id, x, y, z,
+            kind: marrow.PROXIED_ACT_ATTACK_BLOCK, face, item_slot: marrow.PROXIED_SLOT_HAND, flags,
+            hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+        })
     }
     fn furnace_award_experience(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {
         if h == 0u64 { return false }

@@ -104,6 +104,8 @@ public final class WorldEventGate {
     public static final int EV_FLAG_QUEUED = 1 << 20;
     /** {@code EventContext.flags} bit 21: dispatched during a deferred {@code synthetic_player_act_later} action. */
     public static final int EV_FLAG_SYNTHETIC = 1 << 21;
+    /** {@code EventContext.flags} bit 22: dispatched during a deferred proxied real-player block action. */
+    public static final int EV_FLAG_PROXIED = 1 << 22;
 
     private final long[] ringTick = new long[DEDUP_SLOTS];
     private final int[] ringKind = new int[DEDUP_SLOTS];
@@ -906,9 +908,9 @@ public final class WorldEventGate {
     public static int packEventFlags(int eventKind, int handOrdinal, boolean sneaking, int extraFlags) {
         int flags = (sneaking ? EV_FLAG_SNEAKING : 0) | ((handOrdinal & 1) != 0 ? EV_FLAG_OFFHAND : 0);
         if (eventKind == EV_BLOCK_BREAK) {
-            flags |= extraFlags & (EV_FLAG_CREATIVE | EV_FLAG_COMMITTED | EV_FLAG_CAN_HARVEST | EV_FLAG_QUEUED);
+            flags |= extraFlags & (EV_FLAG_CREATIVE | EV_FLAG_COMMITTED | EV_FLAG_CAN_HARVEST | EV_FLAG_QUEUED | EV_FLAG_PROXIED);
         } else if (eventKind == EV_BLOCK_PLACE || eventKind == EV_BLOCK_INTERACT || eventKind == EV_BLOCK_ATTACK) {
-            flags |= extraFlags & EV_FLAG_CREATIVE;
+            flags |= extraFlags & (EV_FLAG_CREATIVE | EV_FLAG_PROXIED);
         }
         return flags;
     }

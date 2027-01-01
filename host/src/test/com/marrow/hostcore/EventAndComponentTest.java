@@ -1858,10 +1858,11 @@ public final class EventAndComponentTest {
         eq(WorldEventGate.EV_FLAG_OFFHAND & WorldEventGate.EV_FLAG_COMMITTED, 0, "offhand/committed disjoint");
         eq(WorldEventGate.EV_FLAG_CREATIVE & WorldEventGate.EV_FLAG_COMMITTED, 0, "creative/committed disjoint");
         int breakExtraMask = WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_COMMITTED
-                | WorldEventGate.EV_FLAG_CAN_HARVEST | WorldEventGate.EV_FLAG_QUEUED;
-        eq(breakExtraMask, 0x0010_004C, "break extra flags mask == 0x0010_004C");
+                | WorldEventGate.EV_FLAG_CAN_HARVEST | WorldEventGate.EV_FLAG_QUEUED
+                | WorldEventGate.EV_FLAG_PROXIED;
+        eq(breakExtraMask, 0x0050_004C, "break extra flags mask == 0x0050_004C");
         eq(WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | breakExtraMask,
-                0x0010_004F, "combined event flags == 0x0010_004F");
+                0x0050_004F, "combined event flags == 0x0050_004F");
 
         // Truth table for EV_BLOCK_BREAK across all (hand, sneaking, creative, committed) combinations.
         for (int hand = 0; hand <= 1; hand++) {
@@ -1892,7 +1893,7 @@ public final class EventAndComponentTest {
         }
         // Single-bit sweep confirming bits 0..1 and 4..31 never leak from extraFlags.
         for (int bit = 0; bit < 32; bit++) {
-            int expected = (bit == 2 || bit == 3 || bit == 6 || bit == 20) ? (1 << bit) : 0;
+            int expected = (bit == 2 || bit == 3 || bit == 6 || bit == 20 || bit == 22) ? (1 << bit) : 0;
             eq(WorldEventGate.packEventFlags(WorldEventGate.EV_BLOCK_BREAK, 0, false, 1 << bit),
                     expected, "packEventFlags break single bit " + bit);
         }
@@ -1918,10 +1919,12 @@ public final class EventAndComponentTest {
             eq(WorldEventGate.packEventFlags(kind, 0, false, WorldEventGate.EV_FLAG_COMMITTED),
                     0, "kind " + kind + " strips committed");
             eq(WorldEventGate.packEventFlags(kind, 0, false, breakExtraMask),
-                    WorldEventGate.EV_FLAG_CREATIVE, "kind " + kind + " keeps creative and strips committed");
+                    WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                    "kind " + kind + " keeps creative|proxied and strips committed");
             eq(WorldEventGate.packEventFlags(kind, 1, true, -1),
-                    WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE,
-                    "kind " + kind + " preserves sneak/offhand/creative and strips committed/upper bits");
+                    WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND
+                            | WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                    "kind " + kind + " preserves sneak/offhand/creative/proxied and strips committed/upper bits");
         }
 
         // Other non-break events never receive EV_FLAG_CREATIVE, EV_FLAG_COMMITTED, or stray upper bits.
@@ -1991,20 +1994,21 @@ public final class EventAndComponentTest {
         eq(sink.lastEventFlags, WorldEventGate.EV_FLAG_SNEAKING | breakExtraMask,
                 "fireWithDefId forwards creative|committed and masks stray bits");
 
-        // Same (tick, player, pos) with EV_BLOCK_PLACE and EV_BLOCK_INTERACT keeps creative and strips committed/stray bits.
+        // Same (tick, player, pos) with EV_BLOCK_PLACE and EV_BLOCK_INTERACT keeps creative|proxied and strips committed/stray bits.
         gate.fire(sink, FAKE_RESOLVER, false, false, 10L, WorldEventGate.EV_BLOCK_PLACE,
                 1L, 0, p4, 2, proxy, 1, true, tool, breakExtraMask);
         eq(sink.lastEventFlags,
-                WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE,
-                "fire PLACE keeps creative and strips committed at same pos");
+                WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND
+                        | WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                "fire PLACE keeps creative|proxied and strips committed at same pos");
         gate.fireAt(sink, FAKE_RESOLVER, false, false, 10L, WorldEventGate.EV_BLOCK_INTERACT,
                 1L, 0, 4, 64, 1, 2, proxy, 0, false, null, -1);
-        eq(sink.lastEventFlags, WorldEventGate.EV_FLAG_CREATIVE,
-                "fireAt INTERACT keeps creative and strips committed/stray bits at same pos");
+        eq(sink.lastEventFlags, WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                "fireAt INTERACT keeps creative|proxied and strips committed/stray bits at same pos");
         gate.fireWithDefId(sink, false, false, 10L, WorldEventGate.EV_BLOCK_PLACE,
                 1L, 0, p6, 3, 42, 7, 0, false, null, breakExtraMask);
-        eq(sink.lastEventFlags, WorldEventGate.EV_FLAG_CREATIVE,
-                "fireWithDefId PLACE keeps creative and strips committed");
+        eq(sink.lastEventFlags, WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                "fireWithDefId PLACE keeps creative|proxied and strips committed");
         eq(sink.legacyCount, 0, "flag-aware sink never falls back to 12-arg onEvent");
         eq(sink.flagCount, 9, "flag-aware sink saw all 9 dispatches");
 
@@ -2016,16 +2020,18 @@ public final class EventAndComponentTest {
         eq(gate.droppedDedupCount(), beforeDedup + 1L, "droppedDedupCount incremented");
         eq(sink.flagCount, 9, "dropped duplicate does not invoke sink");
 
-        // EV_BLOCK_PLACE 0 -> defId upgrade preserves EV_FLAG_CREATIVE and strips EV_FLAG_COMMITTED.
+        // EV_BLOCK_PLACE 0 -> defId upgrade preserves EV_FLAG_CREATIVE|EV_FLAG_PROXIED and strips EV_FLAG_COMMITTED.
         long pUp = WorldEventGate.packBlockPos(7, 64, 1);
         gate.fireWithDefId(sink, false, false, 10L, WorldEventGate.EV_BLOCK_PLACE,
                 1L, 0, pUp, 0, 0, 0, 1, false, null, breakExtraMask);
-        eq(sink.lastEventFlags, WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE,
-                "initial PLACE(0) keeps creative and strips committed");
+        eq(sink.lastEventFlags,
+                WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                "initial PLACE(0) keeps creative|proxied and strips committed");
         gate.fireWithDefId(sink, false, false, 10L, WorldEventGate.EV_BLOCK_PLACE,
                 1L, 0, pUp, 0, 55, 2, 1, false, null, breakExtraMask);
-        eq(sink.lastEventFlags, WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE,
-                "upgraded PLACE(55) keeps creative and strips committed");
+        eq(sink.lastEventFlags,
+                WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                "upgraded PLACE(55) keeps creative|proxied and strips committed");
         eq(sink.lastDefId, 55, "upgraded PLACE defId == 55");
 
         // destroyBlock -> playerWillDestroy -> passive affectNeighborsAfterRemoval dedups to one break.
@@ -2176,21 +2182,22 @@ public final class EventAndComponentTest {
             comGate.fire(comSink, FAKE_RESOLVER, false, true, 31L, kind,
                     0L, 0, c1, 0, proxy, 1, true, null, -1);
             eq(comSink.lastEventFlags,
-                    WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE,
-                    "passive 15-arg fire keeps creative and strips committed on kind " + kind);
+                    WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND
+                            | WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                    "passive 15-arg fire keeps creative|proxied and strips committed on kind " + kind);
             comGate.fireAt(comSink, FAKE_RESOLVER, false, true, 31L, kind,
                     0L, 0, 15, 64, 1, 0, proxy, 0, false, null, WorldEventGate.EV_FLAG_COMMITTED);
             eq(comSink.lastEventFlags, 0, "passive 17-arg fireAt strips committed on kind " + kind);
         }
-        // Passive EV_BLOCK_PLACE 0 -> defId upgrade preserves EV_FLAG_CREATIVE and strips EV_FLAG_COMMITTED.
+        // Passive EV_BLOCK_PLACE 0 -> defId upgrade preserves EV_FLAG_CREATIVE|EV_FLAG_PROXIED and strips EV_FLAG_COMMITTED.
         comGate.fireWithDefId(comSink, false, true, 31L, WorldEventGate.EV_BLOCK_PLACE,
                 0L, 0, c7, 0, 0, 0, 0, false, null, -1);
-        eq(comSink.lastEventFlags, WorldEventGate.EV_FLAG_CREATIVE,
-                "passive PLACE(0) keeps creative and strips committed");
+        eq(comSink.lastEventFlags, WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                "passive PLACE(0) keeps creative|proxied and strips committed");
         comGate.fireWithDefId(comSink, false, true, 31L, WorldEventGate.EV_BLOCK_PLACE,
                 0L, 0, c7, 0, 55, 2, 0, false, null, -1);
-        eq(comSink.lastEventFlags, WorldEventGate.EV_FLAG_CREATIVE,
-                "passive upgraded PLACE(55) keeps creative and strips committed");
+        eq(comSink.lastEventFlags, WorldEventGate.EV_FLAG_CREATIVE | WorldEventGate.EV_FLAG_PROXIED,
+                "passive upgraded PLACE(55) keeps creative|proxied and strips committed");
         eq(comSink.lastDefId, 55, "passive upgraded PLACE defId == 55");
 
         // Legacy 12-arg EventSink and lambda EventSink remain compatible via default 13-arg bridge.

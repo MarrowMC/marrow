@@ -1359,12 +1359,25 @@ public final class Mc264TimelineSidecar {
             return RewindResult.fail(RewindStatus.ITEM_ENTITY_OVERFLOW, snap.id, SIM_ERR_TOO_LARGE);
         }
 
-        // 1. Restore native WorldSaveBlobs + world_mirror.ports + clear PortBus + HOOK_WORLD_LOAD.
-        int rc = ops.setControl(CTL_RESTORE, "{\"id\":" + snap.id + "}");
+        // 1. Snapshot and clear posed spaces before native rewind + HOOK_WORLD_LOAD, rolling back
+        //    if CTL_RESTORE fails or throws so failed rewinds never lose active spaces or leak broadcasts.
+        Mc264PosedSpaceRegistry.RewindBackup posedBackup = Mc264PosedSpaceRegistry.beginTimelineRewind();
+
+        // 2. Restore native WorldSaveBlobs + world_mirror.ports + clear PortBus + HOOK_WORLD_LOAD.
+        final int rc;
+        try {
+            rc = ops.setControl(CTL_RESTORE, "{\"id\":" + snap.id + "}");
+        } catch (RuntimeException ex) {
+            Mc264PosedSpaceRegistry.rollbackTimelineRewind(posedBackup);
+            throw ex;
+        }
         if (rc < 1) {
+            Mc264PosedSpaceRegistry.rollbackTimelineRewind(posedBackup);
             ops.warn("TIMELINE_REWIND_FAILED", "marrow.ctl.sim.restore failed for #" + snap.id + " (rc=" + rc + ")");
             return RewindResult.fail(RewindStatus.NATIVE_ERROR, snap.id, rc);
         }
+        Mc264ProxiedBlockActs.clearAll();
+        Mc264PosedSpaceRegistry.commitTimelineRewind(posedBackup, Mc264Adapter.activeAdapter(), srv);
         ops.drainServerCommands();
 
         // 2. Restore online players (close open menu without dropping/refunding carried stack first).

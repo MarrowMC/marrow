@@ -9816,6 +9816,66 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if n < 5u64 || resp[0u64] != 1u8 { return .None }
         sanitize_entity_pick_radius(f32.from_bits(wire.get_u32_le(resp, 1u64)))
     }
+    fn posed_space_at(dim: i32, x: i32, y: i32, z: i32) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return 0u32 }
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_i32_le(mut req, 4u64, x)
+        wire.put_i32_le(mut req, 8u64, y)
+        wire.put_i32_le(mut req, 12u64, z)
+        let resp: [u8; 4] = [0u8; 4]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_POSED_SPACE_AT, req, mut resp) else {
+            return 0u32
+        }
+        if n < 4u64 { return 0u32 }
+        wire.get_u32_le(resp, 0u64)
+    }
+    fn posed_space_src_to_world(space_id: u32, x: f64, y: f64, z: f64) -> Option<Vec3d> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ)
+            || space_id == 0u32
+            || !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z)
+        {
+            return .None
+        }
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_u32_le(mut req, 0u64, space_id)
+        wire.put_u64_le(mut req, 4u64, x.to_bits())
+        wire.put_u64_le(mut req, 12u64, y.to_bits())
+        wire.put_u64_le(mut req, 20u64, z.to_bits())
+        let resp: [u8; 25] = [0u8; 25]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_POSED_SPACE_SRC_TO_WORLD, req, mut resp) else {
+            return .None
+        }
+        if n < 25u64 || resp[0u64] != 1u8 { return .None }
+        .Some(Vec3d {
+            x: std.f64.from_bits(wire.get_u64_le(resp, 1u64)),
+            y: std.f64.from_bits(wire.get_u64_le(resp, 9u64)),
+            z: std.f64.from_bits(wire.get_u64_le(resp, 17u64)),
+        })
+    }
+    fn posed_space_world_to_src(space_id: u32, x: f64, y: f64, z: f64) -> Option<Vec3d> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ)
+            || space_id == 0u32
+            || !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z)
+        {
+            return .None
+        }
+        let req: [u8; 28] = [0u8; 28]
+        wire.put_u32_le(mut req, 0u64, space_id)
+        wire.put_u64_le(mut req, 4u64, x.to_bits())
+        wire.put_u64_le(mut req, 12u64, y.to_bits())
+        wire.put_u64_le(mut req, 20u64, z.to_bits())
+        let resp: [u8; 25] = [0u8; 25]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_POSED_SPACE_WORLD_TO_SRC, req, mut resp) else {
+            return .None
+        }
+        if n < 25u64 || resp[0u64] != 1u8 { return .None }
+        .Some(Vec3d {
+            x: std.f64.from_bits(wire.get_u64_le(resp, 1u64)),
+            y: std.f64.from_bits(wire.get_u64_le(resp, 9u64)),
+            z: std.f64.from_bits(wire.get_u64_le(resp, 17u64)),
+        })
+    }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ)
             || item_hash == 0u64 || attr_hash == 0u64 || meta_id == META_ID_INVALID || !item_attr_slot_valid(slot)
@@ -14713,6 +14773,208 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
             return false
         }
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_TOSS, req)
+    }
+    fn posed_space_upsert(desc: PosedSpaceDesc) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !posed_space_desc_valid(desc) {
+            return 0u32
+        }
+        let req: [u8; 112] = [0u8; 112]
+        if !encode_posed_space_desc(mut req, desc) { return 0u32 }
+        let resp: [u8; 4] = [0u8; 4]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_POSED_SPACE_UPSERT, req, mut resp) else {
+            return 0u32
+        }
+        if n < 4u64 { return 0u32 }
+        wire.get_u32_le(resp, 0u64)
+    }
+    fn posed_space_update_pose(space_id: u32, pose: PosedSpacePose) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || space_id == 0u32 || !posed_space_pose_valid(pose) {
+            return false
+        }
+        let req: [u8; 52] = [0u8; 52]
+        wire.put_u32_le(mut req, 0u64, space_id)
+        if !encode_posed_space_pose(mut req[4u64..52u64], pose) { return false }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_POSED_SPACE_UPDATE_POSE, req)
+    }
+    fn posed_space_free(space_id: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || space_id == 0u32 {
+            return false
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, space_id)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_POSED_SPACE_FREE, req)
+    }
+    fn player_act_block_proxied(req: ProxiedBlockActReq) -> ProxiedActSubmit {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+        }
+        if !proxied_block_act_req_valid(req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let buf: [u8; 48] = [0u8; 48]
+        if !encode_proxied_block_act_req(mut buf, req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ACT_BLOCK_PROXIED, buf, mut resp) else {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        if n != PROXIED_ACT_SUBMIT_WIRE_BYTES {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        decode_proxied_act_submit(resp) ?? proxied_act_submit_err(PROXIED_STATUS_INVALID)
+    }
+    fn player_act_block_proxied_take(ticket: u32) -> ProxiedActResult {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return proxied_act_result_empty(PROXIED_STATUS_DENIED)
+        }
+        if ticket == 0u32 {
+            return proxied_act_result_empty(PROXIED_STATUS_INVALID)
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, ticket)
+        let resp: [u8; 20] = [0u8; 20]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ACT_BLOCK_PROXIED_TAKE, req, mut resp) else {
+            return proxied_act_result_empty(PROXIED_STATUS_INVALID)
+        }
+        if n != PROXIED_ACT_RESULT_WIRE_BYTES {
+            return proxied_act_result_empty(PROXIED_STATUS_INVALID)
+        }
+        decode_proxied_act_result(resp) ?? proxied_act_result_empty(PROXIED_STATUS_INVALID)
+    }
+    fn player_use_block_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> ProxiedActSubmit {
+        let req: ProxiedBlockActReq = ProxiedBlockActReq {
+            space_id, player_id, x, y, z,
+            kind: PROXIED_ACT_USE_BLOCK, face, item_slot: PROXIED_SLOT_HAND, flags,
+            hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+        }
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+        }
+        if !proxied_block_act_req_valid(req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let buf: [u8; 48] = [0u8; 48]
+        if !encode_proxied_block_act_req(mut buf, req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ACT_BLOCK_PROXIED, buf, mut resp) else {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        if n != PROXIED_ACT_SUBMIT_WIRE_BYTES {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        decode_proxied_act_submit(resp) ?? proxied_act_submit_err(PROXIED_STATUS_INVALID)
+    }
+    fn player_place_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> ProxiedActSubmit {
+        let req: ProxiedBlockActReq = ProxiedBlockActReq {
+            space_id, player_id, x, y, z,
+            kind: PROXIED_ACT_PLACE_BLOCK, face, item_slot: PROXIED_SLOT_HAND, flags,
+            hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+        }
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+        }
+        if !proxied_block_act_req_valid(req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let buf: [u8; 48] = [0u8; 48]
+        if !encode_proxied_block_act_req(mut buf, req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ACT_BLOCK_PROXIED, buf, mut resp) else {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        if n != PROXIED_ACT_SUBMIT_WIRE_BYTES {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        decode_proxied_act_submit(resp) ?? proxied_act_submit_err(PROXIED_STATUS_INVALID)
+    }
+    fn player_break_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        flags: u32,
+    ) -> ProxiedActSubmit {
+        let req: ProxiedBlockActReq = ProxiedBlockActReq {
+            space_id, player_id, x, y, z,
+            kind: PROXIED_ACT_BREAK_BLOCK, face: prim.FACE_UP, item_slot: PROXIED_SLOT_HAND, flags,
+            hit_uv: [0.5f32, 0.5f32, 0.5f32], local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+        }
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+        }
+        if !proxied_block_act_req_valid(req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let buf: [u8; 48] = [0u8; 48]
+        if !encode_proxied_block_act_req(mut buf, req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ACT_BLOCK_PROXIED, buf, mut resp) else {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        if n != PROXIED_ACT_SUBMIT_WIRE_BYTES {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        decode_proxied_act_submit(resp) ?? proxied_act_submit_err(PROXIED_STATUS_INVALID)
+    }
+    fn player_attack_block_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> ProxiedActSubmit {
+        let req: ProxiedBlockActReq = ProxiedBlockActReq {
+            space_id, player_id, x, y, z,
+            kind: PROXIED_ACT_ATTACK_BLOCK, face, item_slot: PROXIED_SLOT_HAND, flags,
+            hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+        }
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
+            return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+        }
+        if !proxied_block_act_req_valid(req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let buf: [u8; 48] = [0u8; 48]
+        if !encode_proxied_block_act_req(mut buf, req) {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ACT_BLOCK_PROXIED, buf, mut resp) else {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        if n != PROXIED_ACT_SUBMIT_WIRE_BYTES {
+            return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+        }
+        decode_proxied_act_submit(resp) ?? proxied_act_submit_err(PROXIED_STATUS_INVALID)
     }
     fn furnace_award_experience(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 {

@@ -889,6 +889,8 @@ pub struct SimAutomationState {
     pub furnace_xp_awards: Vec<SimFurnaceXpAward>
     /// Recorded `WorldWrite.anger_piglins` calls.
     pub anger_piglins_calls: Vec<SimAngerPiglinsCall>
+    /// Registered posed coordinate spaces and deferred proxied real-player block actions.
+    pub posed_spaces: SimPosedSpaceState
 }
 
 /// Returns an empty `SimAutomationState`.
@@ -914,6 +916,7 @@ pub fn sim_automation_state_new() -> SimAutomationState {
         furnace_xp: Vec.new<SimFurnaceXp>(),
         furnace_xp_awards: Vec.new<SimFurnaceXpAward>(),
         anger_piglins_calls: Vec.new<SimAngerPiglinsCall>(),
+        posed_spaces: sim_posed_space_state_new(),
     }
 }
 

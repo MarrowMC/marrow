@@ -13973,6 +13973,12 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_WORLD_READ && rt_is_wr_telemetry_op(op) {
         return rt_dispatch_wr_telemetry_raw(bh, op, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_WORLD_READ && rt_is_wr_posed_space_op(op) {
+        return rt_dispatch_wr_posed_space_raw(bh, op, in_ptr, in_len, out_ptr, out_cap)
+    }
+    if svc_id == abi_vtable.SVC_WORLD_WRITE && rt_is_ww_posed_space_op(op) {
+        return rt_dispatch_ww_posed_space_raw(bh, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_WRITE && rt_is_ww_automation_op(op) {
         return rt_dispatch_ww_automation_raw(bh, op, in_ptr, in_len, out_ptr, out_cap)
     }

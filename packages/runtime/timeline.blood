@@ -1204,6 +1204,10 @@ pub fn rt_timeline_restore_with(
         let b_pre_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh_pre)
         let b_pre_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_pre_bx)
         rt_open_menu_clear_all(mut b_pre_sl[0u64].open_menus)
+        rt_posed_space_clear_all(mut b_pre_sl[0u64].posed_spaces)
+        rt_posed_space_clear_all(mut b_pre_sl[0u64].client_posed_spaces)
+        marrow.sim_posed_spaces_clear_all_locked(mut b_pre_sl[0u64].sim)
+        b_pre_sl[0u64].proxied_actor_override = rt_proxied_actor_scope_empty()
         rt_box_put<HostBridge>(bh_pre, move b_pre_bx)
     }
 

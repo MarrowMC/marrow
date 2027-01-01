@@ -1,0 +1,1097 @@
+namespace runtime
+
+// Runtime bridge for generic 6-DOF posed coordinate spaces and deferred real-player
+// proxied block actions:
+//   - Dense flat `RtPosedSpaceTable` mirrored on `HostBridge` for zero-alloc `WorldRead` queries
+//   - `CFG_PROXIED_ACTOR_REGION` 32 B off-heap mailbox syncing JVM `ProxiedActorScope`
+//   - Behavior 2A scoped `player_pos` / `player_dim` / `player_pose` aliasing
+//   - `ServerPolicyCodec` (`992..996`) sync-call forwarding and raw vtable dispatchers
+
+/// Native config key carrying `"<addr>:<len>"` of the 32-byte `ProxiedActorScope` mailbox.
+pub const CFG_PROXIED_ACTOR_REGION: str = "marrow.proxied_actor_region"
+/// Exact byte size of the reusable `ProxiedActorScope` off-heap mailbox (`32` bytes).
+pub const PROXIED_ACTOR_MAILBOX_BYTES: u64 = 32u64
+/// Host-only binary control key syncing remote-client `MBS1_POSED_SPACE_*` frames into `HostBridge.client_posed_spaces`.
+pub const CTL_POSED_SPACE_CLIENT_SYNC: str = "marrow.ctl.posed_space.client_sync"
+/// `CTL_POSED_SPACE_CLIENT_SYNC` op: upsert (`1 + 4 + 112 = 117` bytes).
+pub const POSED_SPACE_CLIENT_SYNC_UPSERT: u8 = 1u8
+/// `CTL_POSED_SPACE_CLIENT_SYNC` op: update pose (`1 + 4 + 4 + 48 = 57` bytes).
+pub const POSED_SPACE_CLIENT_SYNC_POSE: u8 = 2u8
+/// `CTL_POSED_SPACE_CLIENT_SYNC` op: free (`1 + 4 + 4 = 9` bytes).
+pub const POSED_SPACE_CLIENT_SYNC_FREE: u8 = 3u8
+/// `CTL_POSED_SPACE_CLIENT_SYNC` op: clear owner slot (`1 + 4 = 5` bytes).
+pub const POSED_SPACE_CLIENT_SYNC_CLEAR_SLOT: u8 = 4u8
+/// `CTL_POSED_SPACE_CLIENT_SYNC` op: clear all client spaces (`1` byte).
+pub const POSED_SPACE_CLIENT_SYNC_CLEAR_ALL: u8 = 5u8
+
+/// Mutating server-only sync opcode (`ServerPolicyCodec.SYNC_OP_POSED_SPACE_UPSERT = 992`).
+pub const SYNC_OP_POSED_SPACE_UPSERT: u32 = 992u32
+/// Mutating server-only sync opcode (`ServerPolicyCodec.SYNC_OP_POSED_SPACE_UPDATE_POSE = 993`).
+pub const SYNC_OP_POSED_SPACE_UPDATE_POSE: u32 = 993u32
+/// Mutating server-only sync opcode (`ServerPolicyCodec.SYNC_OP_POSED_SPACE_FREE = 994`).
+pub const SYNC_OP_POSED_SPACE_FREE: u32 = 994u32
+/// Mutating server-only sync opcode (`ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED = 995`).
+pub const SYNC_OP_PLAYER_ACT_BLOCK_PROXIED: u32 = 995u32
+/// Mutating server-only sync opcode (`ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE = 996`).
+pub const SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE: u32 = 996u32
+
+/// Active `ProxiedActorScope` snapshot synced from JVM `HostCoreRuntime` or set in offline tests.
+@derive(Copy, Eq)
+pub struct RtProxiedActorScope {
+    /// `true` while a deferred proxied real-player action is executing on the server thread.
+    pub active: bool
+    /// Acting real `ServerPlayer` entity ID.
+    pub player_id: u32
+    /// Active posed space ID.
+    pub space_id: u32
+    /// Source dimension ID of the active posed space.
+    pub src_dim: i32
+    /// Resolved source-local yaw in degrees (valid when `has_local_look` is `true`).
+    pub local_yaw: f32
+    /// Resolved source-local pitch in degrees (valid when `has_local_look` is `true`).
+    pub local_pitch: f32
+    /// `true` when `local_yaw` and `local_pitch` are finite overrides.
+    pub has_local_look: bool
+}
+
+/// Returns an inactive `RtProxiedActorScope`.
+@budget(max_heap_allocs: 0)
+pub fn rt_proxied_actor_scope_empty() -> RtProxiedActorScope {
+    RtProxiedActorScope {
+        active: false,
+        player_id: 0u32,
+        space_id: 0u32,
+        src_dim: 0i32,
+        local_yaw: 0.0f32,
+        local_pitch: 0.0f32,
+        has_local_look: false,
+    }
+}
+
+/// Dense flat posed-space registry mirrored on `HostBridge` (`<= 256` per `src_dim`, `<= 1024` total).
+pub struct RtPosedSpaceTable {
+    /// Active posed spaces in dense flat storage.
+    pub spaces: Vec<marrow.PosedSpaceEntry>
+    /// Next auto-allocated non-zero `space_id` for offline/bridge-only mutations.
+    pub next_space_id: u32
+}
+
+/// Creates an empty `RtPosedSpaceTable`.
+pub fn RtPosedSpaceTable.new() -> RtPosedSpaceTable {
+    RtPosedSpaceTable {
+        spaces: Vec.new<marrow.PosedSpaceEntry>(),
+        next_space_id: 1u32,
+    }
+}
+
+priv fn rt_apply_proxied_actor_region(val: str) -> bool needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if val.len() == 0u64 || val == "0" {
+        if bh != 0u64 {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].proxied_actor_mailbox_addr = 0u64
+            b_sl[0u64].proxied_actor_override = rt_proxied_actor_scope_empty()
+        }
+        return true
+    }
+    let .Some((addr, len)) = rt_parse_ring_desc(val) else { return false }
+    if addr == 0u64 || (addr & 3u64) != 0u64 || len != PROXIED_ACTOR_MAILBOX_BYTES || bh == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    b_sl[0u64].proxied_actor_mailbox_addr = addr
+    true
+}
+
+/// Reads the active `ProxiedActorScope` from `b.proxied_actor_override` or the 32 B off-heap mailbox.
+@budget(max_heap_allocs: 0)
+pub fn rt_read_proxied_actor_scope(b: HostBridge) -> RtProxiedActorScope needs { sys.SysC } {
+    if b.proxied_actor_override.active {
+        return b.proxied_actor_override
+    }
+    let addr: u64 = b.proxied_actor_mailbox_addr
+    if addr == 0u64 {
+        return rt_proxied_actor_scope_empty()
+    }
+    let raw: [u8; 32] = [0u8; 32]
+    sys.SysC.msys_mem_copy(addr, mut raw)
+    if wire.get_u32_le(raw, 0u64) == 0u32 {
+        return rt_proxied_actor_scope_empty()
+    }
+    let lyaw: f32 = std.f32.from_bits(wire.get_u32_le(raw, 16u64))
+    let lpitch: f32 = std.f32.from_bits(wire.get_u32_le(raw, 20u64))
+    let has_look: bool = wire.get_u32_le(raw, 24u64) != 0u32
+        && std.f32.is_finite(lyaw)
+        && std.f32.is_finite(lpitch)
+    RtProxiedActorScope {
+        active: true,
+        player_id: wire.get_u32_le(raw, 4u64),
+        space_id: wire.get_u32_le(raw, 8u64),
+        src_dim: wire.get_i32_le(raw, 12u64),
+        local_yaw: lyaw,
+        local_pitch: lpitch,
+        has_local_look: has_look,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rt_ps_find_idx(t: RtPosedSpaceTable, space_id: u32) -> Option<u64> {
+    if space_id == 0u32 {
+        return .None
+    }
+    let n: u64 = t.spaces.len()
+    let i: u64 = 0u64
+    while i < n {
+        if t.spaces[i].space_id == space_id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Looks up a registered posed space by `space_id` (`O(1)` skip when empty, zero-alloc).
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_find(t: RtPosedSpaceTable, space_id: u32) -> Option<marrow.PosedSpaceEntry> {
+    if t.spaces.len() == 0u64 || space_id == 0u32 {
+        return .None
+    }
+    match rt_ps_find_idx(t, space_id) {
+        .Some(idx) => .Some(t.spaces[idx]),
+        .None => .None,
+    }
+}
+
+/// Returns the `space_id` whose inclusive `[min_pos, max_pos]` in `dim` contains `(x, y, z)`, or `0`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_at(t: RtPosedSpaceTable, dim: i32, x: i32, y: i32, z: i32) -> u32 {
+    let n: u64 = t.spaces.len()
+    if n == 0u64 {
+        return 0u32
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if marrow.posed_space_contains_block(t.spaces[i], dim, x, y, z) {
+            return t.spaces[i].space_id
+        }
+        i += 1u64
+    }
+    0u32
+}
+
+/// Inserts or updates a posed space in `t` under `owner_slot`, enforcing disjoint `[min_pos, max_pos]` per `src_dim`.
+pub fn rt_posed_space_upsert_local(
+    mut t: RtPosedSpaceTable,
+    owner_slot: u32,
+    desc: marrow.PosedSpaceDesc,
+) -> u32 {
+    if !marrow.posed_space_desc_valid(desc) {
+        return 0u32
+    }
+    let existing_idx: Option<u64> = if desc.space_id != 0u32 {
+        rt_ps_find_idx(t, desc.space_id)
+    } else {
+        .None
+    }
+    if existing_idx is .Some(ei) {
+        if t.spaces[ei].owner_slot != owner_slot {
+            return 0u32
+        }
+    }
+    let target_id: u32 = if desc.space_id != 0u32 {
+        desc.space_id
+    } else {
+        let cand: u32 = if t.next_space_id == 0u32 { 1u32 } else { t.next_space_id }
+        let tries: u32 = 0u32
+        while tries < 2048u32 && rt_ps_find_idx(t, cand).is_some() {
+            cand = if cand == 0xFFFF_FFFFu32 { 1u32 } else { cand + 1u32 }
+            tries += 1u32
+        }
+        if tries >= 2048u32 || cand == 0u32 {
+            return 0u32
+        }
+        cand
+    }
+    let n: u64 = t.spaces.len()
+    let i: u64 = 0u64
+    let dim_cnt: u32 = 0u32
+    let slot_cnt: u32 = 0u32
+    while i < n {
+        let other: marrow.PosedSpaceEntry = t.spaces[i]
+        if other.space_id != target_id {
+            if other.owner_slot == owner_slot {
+                slot_cnt += 1u32
+            }
+            if other.src_dim == desc.src_dim {
+                dim_cnt += 1u32
+                if marrow.posed_space_boxes_overlap(other.min_pos, other.max_pos, desc.min_pos, desc.max_pos) {
+                    return 0u32
+                }
+            }
+        }
+        i += 1u64
+    }
+    if slot_cnt >= marrow.POSED_SPACE_MAX_PER_SLOT || dim_cnt >= marrow.POSED_SPACE_MAX_PER_DIM {
+        return 0u32
+    }
+    if existing_idx is .Some(ei) {
+        t.spaces[ei] = marrow.posed_space_entry_build(target_id, owner_slot, desc)
+        return target_id
+    }
+    if n >= marrow.POSED_SPACE_MAX_TOTAL.to_u64() {
+        return 0u32
+    }
+    t.spaces.push(marrow.posed_space_entry_build(target_id, owner_slot, desc))
+    if desc.space_id == 0u32 {
+        t.next_space_id = if target_id == 0xFFFF_FFFFu32 { 1u32 } else { target_id + 1u32 }
+    }
+    target_id
+}
+
+/// Updates an existing posed space's 6-DOF pose in `t` when owned by `owner_slot`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_update_pose_local(
+    mut t: RtPosedSpaceTable,
+    owner_slot: u32,
+    space_id: u32,
+    pose: marrow.PosedSpacePose,
+) -> bool {
+    if space_id == 0u32 || !marrow.posed_space_pose_valid(pose) {
+        return false
+    }
+    let .Some(idx) = rt_ps_find_idx(t, space_id) else {
+        return false
+    }
+    let cur: marrow.PosedSpaceEntry = t.spaces[idx]
+    if cur.owner_slot != owner_slot {
+        return false
+    }
+    let desc: marrow.PosedSpaceDesc = marrow.PosedSpaceDesc {
+        space_id: cur.space_id,
+        flags: cur.flags,
+        src_dim: cur.src_dim,
+        world_dim: pose.world_dim,
+        min_pos: cur.min_pos,
+        max_pos: cur.max_pos,
+        src_pivot: cur.src_pivot,
+        world_origin: pose.world_origin,
+        rot: pose.rot,
+        scale: pose.scale,
+        scene_id: cur.scene_id,
+    }
+    t.spaces[idx] = marrow.posed_space_entry_build(cur.space_id, cur.owner_slot, desc)
+    true
+}
+
+/// Removes an existing posed space from `t` when owned by `owner_slot`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_free_local(mut t: RtPosedSpaceTable, owner_slot: u32, space_id: u32) -> bool {
+    if space_id == 0u32 {
+        return false
+    }
+    let .Some(idx) = rt_ps_find_idx(t, space_id) else {
+        return false
+    }
+    if t.spaces[idx].owner_slot != owner_slot {
+        return false
+    }
+    let last: u64 = t.spaces.len() - 1u64
+    if idx != last {
+        t.spaces[idx] = t.spaces[last]
+    }
+    let _ = try { let _ = t.spaces.pop()?; true } catch { std.NotFound { .. } => false }
+    true
+}
+
+/// Clears all posed spaces owned by `owner_slot` without allocating.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_clear_slot(mut t: RtPosedSpaceTable, owner_slot: u32) {
+    if owner_slot == NO_ACTIVE_MOD_SLOT || t.spaces.len() == 0u64 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < t.spaces.len() {
+        if t.spaces[i].owner_slot == owner_slot {
+            let last: u64 = t.spaces.len() - 1u64
+            if i != last {
+                t.spaces[i] = t.spaces[last]
+            }
+            let _ = try { let _ = t.spaces.pop()?; true } catch { std.NotFound { .. } => false }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Clears all posed spaces without allocating.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_clear_all(mut t: RtPosedSpaceTable) {
+    t.spaces.clear()
+    t.next_space_id = 1u32
+}
+
+/// Returns `true` when `HostBridge` reads should inspect `b.client_posed_spaces` instead of
+/// server-authoritative `b.posed_spaces` (live client hooks on singleplayer or remote MP).
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_spaces_use_client(b: HostBridge) -> bool {
+    rt_bridge_uses_live_world(b) && !b.is_server_hook
+}
+
+/// Returns the active posed-space count for the side (`client_posed_spaces` vs `posed_spaces`)
+/// currently executing on `b`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_spaces_len_for_bridge(b: HostBridge) -> u64 {
+    if rt_posed_spaces_use_client(b) {
+        b.client_posed_spaces.spaces.len()
+    } else {
+        b.posed_spaces.spaces.len()
+    }
+}
+
+/// Looks up `space_id` in the posed-space table matching `b`'s current hook side.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_find_for_bridge(b: HostBridge, space_id: u32) -> Option<marrow.PosedSpaceEntry> {
+    if rt_posed_spaces_use_client(b) {
+        rt_posed_space_find(b.client_posed_spaces, space_id)
+    } else {
+        rt_posed_space_find(b.posed_spaces, space_id)
+    }
+}
+
+/// Finds the posed space containing `(dim, x, y, z)` in the table matching `b`'s current hook side.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_at_for_bridge(b: HostBridge, dim: i32, x: i32, y: i32, z: i32) -> u32 {
+    if rt_posed_spaces_use_client(b) {
+        rt_posed_space_at(b.client_posed_spaces, dim, x, y, z)
+    } else {
+        rt_posed_space_at(b.posed_spaces, dim, x, y, z)
+    }
+}
+
+/// Applies one binary `CTL_POSED_SPACE_CLIENT_SYNC` frame to `t` (typically `HostBridge.client_posed_spaces`).
+pub fn rt_apply_posed_space_client_sync(mut t: RtPosedSpaceTable, payload: [u8]) -> i32 {
+    if payload.len() == 0u64 {
+        return CTL_ERR_INVALID
+    }
+    let op: u8 = payload[0u64]
+    if op == POSED_SPACE_CLIENT_SYNC_UPSERT {
+        if payload.len() != 117u64 {
+            return CTL_ERR_INVALID
+        }
+        let owner_slot: u32 = wire.get_u32_le(payload, 1u64)
+        if owner_slot == NO_ACTIVE_MOD_SLOT || owner_slot >= MAX_MOD_SLOTS {
+            return CTL_ERR_INVALID
+        }
+        let .Some(desc) = marrow.decode_posed_space_desc(payload[5u64..117u64]) else {
+            return CTL_ERR_INVALID
+        }
+        if desc.space_id == 0u32 || !marrow.posed_space_desc_valid(desc) {
+            return CTL_ERR_INVALID
+        }
+        let sid: u32 = rt_posed_space_upsert_local(mut t, owner_slot, desc)
+        return if sid != 0u32 { CTL_OK } else { CTL_ERR_INVALID }
+    }
+    if op == POSED_SPACE_CLIENT_SYNC_POSE {
+        if payload.len() != 57u64 {
+            return CTL_ERR_INVALID
+        }
+        let owner_slot: u32 = wire.get_u32_le(payload, 1u64)
+        let space_id: u32 = wire.get_u32_le(payload, 5u64)
+        let .Some(pose) = marrow.decode_posed_space_pose(payload[9u64..57u64]) else {
+            return CTL_ERR_INVALID
+        }
+        if space_id == 0u32 || !marrow.posed_space_pose_valid(pose) {
+            return CTL_ERR_INVALID
+        }
+        let _ = rt_posed_space_update_pose_local(mut t, owner_slot, space_id, pose)
+        return CTL_OK
+    }
+    if op == POSED_SPACE_CLIENT_SYNC_FREE {
+        if payload.len() != 9u64 {
+            return CTL_ERR_INVALID
+        }
+        let owner_slot: u32 = wire.get_u32_le(payload, 1u64)
+        let space_id: u32 = wire.get_u32_le(payload, 5u64)
+        if space_id == 0u32 {
+            return CTL_ERR_INVALID
+        }
+        let _ = rt_posed_space_free_local(mut t, owner_slot, space_id)
+        return CTL_OK
+    }
+    if op == POSED_SPACE_CLIENT_SYNC_CLEAR_SLOT {
+        if payload.len() != 5u64 {
+            return CTL_ERR_INVALID
+        }
+        let owner_slot: u32 = wire.get_u32_le(payload, 1u64)
+        rt_posed_space_clear_slot(mut t, owner_slot)
+        return CTL_OK
+    }
+    if op == POSED_SPACE_CLIENT_SYNC_CLEAR_ALL {
+        if payload.len() != 1u64 {
+            return CTL_ERR_INVALID
+        }
+        rt_posed_space_clear_all(mut t)
+        return CTL_OK
+    }
+    CTL_ERR_INVALID
+}
+
+/// Handles `CTL_POSED_SPACE_CLIENT_SYNC` by updating `HostBridge.client_posed_spaces` without
+/// touching server-authoritative `HostBridge.posed_spaces`.
+priv fn rt_ctl_posed_space_client_sync(payload: [u8]) -> i32 needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return CTL_ERR_UNSUPPORTED
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    rt_apply_posed_space_client_sync(mut b_sl[0u64].client_posed_spaces, payload)
+}
+
+// ---------------------------------------------------------------------------
+// Behavior 2A: Scoped player_pos / player_dim / player_pose aliasing
+// ---------------------------------------------------------------------------
+
+/// Pure version of `rt_posed_space_alias_player` that inspects `scope` directly (zero `SysC` cap).
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_alias_player_with_scope(
+    b: HostBridge,
+    scope: RtProxiedActorScope,
+    player_id: u32,
+    player_eid: u64,
+    real_dim: i32,
+    real_pos: marrow.Vec3d,
+    real_yaw: f32,
+    real_pitch: f32,
+) -> Option<(i32, marrow.Vec3d, f32, f32)> {
+    if rt_posed_spaces_len_for_bridge(b) == 0u64 {
+        return .None
+    }
+    let resolved_mc_id: u32 = if player_eid != 0u64 {
+        (player_eid & 0xFFFF_FFFFu64).to_u32()
+    } else {
+        player_id
+    }
+    // Case 1: active ProxiedActorScope for this player (server-only on live hosts so the
+    // integrated-server render thread never observes server-thread proxiedActorRegion state).
+    if (b.is_server_hook || !rt_bridge_uses_live_world(b))
+        && scope.active
+        && scope.player_id != 0u32
+        && scope.player_id == resolved_mc_id
+    {
+        if rt_posed_space_find_for_bridge(b, scope.space_id) is .Some(sp) {
+            if real_dim != sp.world_dim || scope.src_dim != sp.src_dim {
+                return .None
+            }
+            let local_pos: marrow.Vec3d = marrow.posed_space_apply_world_to_src(sp, real_pos.x, real_pos.y, real_pos.z)
+            if !std.f64.is_finite(local_pos.x)
+                || !std.f64.is_finite(local_pos.y)
+                || !std.f64.is_finite(local_pos.z)
+            {
+                return .None
+            }
+            let (lyaw, lpitch): (f32, f32) = if scope.has_local_look {
+                (scope.local_yaw, scope.local_pitch)
+            } else {
+                marrow.posed_space_world_look_to_src(sp, real_yaw, real_pitch)
+            }
+            return .Some((sp.src_dim, local_pos, lyaw, lpitch))
+        }
+    }
+    // Case 2: active open menu in RtOpenMenuTable inside a space with ALIAS_OPEN_MENU_REACH.
+    if b.is_server_hook || !rt_bridge_uses_live_world(b) {
+        let lookup_eid: u64 = if player_eid != 0u64 { player_eid } else { player_id.to_u64() }
+        if rt_open_menu_find_idx(b.open_menus, lookup_eid) is .Some(mi) {
+            let menu: RtPlayerOpenMenu = b.open_menus.entries[mi]
+            if rt_open_menu_owner_matches(b, menu, b.active_mod_slot) {
+                let sid: u32 = rt_posed_space_at_for_bridge(b, menu.dim, menu.x, menu.y, menu.z)
+                if sid != 0u32 {
+                    if rt_posed_space_find_for_bridge(b, sid) is .Some(sp) {
+                        if (sp.flags & marrow.POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH) != 0u32
+                            && real_dim == sp.world_dim
+                        {
+                            let alias_pos: marrow.Vec3d = marrow.posed_space_alias_menu_player_pos(
+                                sp, real_pos, menu.x, menu.y, menu.z,
+                            )
+                            let (lyaw, lpitch): (f32, f32) = marrow.posed_space_world_look_to_src(sp, real_yaw, real_pitch)
+                            return .Some((sp.src_dim, alias_pos, lyaw, lpitch))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Resolves scoped player `(dim, pos, yaw, pitch)` aliasing for Behavior 2A, reading the live
+/// off-heap `ProxiedActorScope` mailbox when present.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_alias_player(
+    b: HostBridge,
+    player_id: u32,
+    player_eid: u64,
+    real_dim: i32,
+    real_pos: marrow.Vec3d,
+    real_yaw: f32,
+    real_pitch: f32,
+) -> Option<(i32, marrow.Vec3d, f32, f32)> needs { sys.SysC } {
+    if rt_posed_spaces_len_for_bridge(b) == 0u64 {
+        return .None
+    }
+    // Live client/render hooks never alias into a server-only ProxiedActorScope or open-menu reach scope;
+    // skipping before reading proxied_actor_mailbox_addr avoids cross-thread off-heap mailbox races on SP.
+    if rt_bridge_uses_live_world(b) && !b.is_server_hook {
+        return .None
+    }
+    let scope: RtProxiedActorScope = rt_read_proxied_actor_scope(b)
+    rt_posed_space_alias_player_with_scope(b, scope, player_id, player_eid, real_dim, real_pos, real_yaw, real_pitch)
+}
+
+// ---------------------------------------------------------------------------
+// Runtime WorldRead / WorldWrite implementations
+// ---------------------------------------------------------------------------
+
+priv fn rt_ps_effective_owner_slot(b: HostBridge, mod_slot: u32) -> u32 {
+    if mod_slot != NO_ACTIVE_MOD_SLOT && mod_slot < MAX_MOD_SLOTS {
+        mod_slot
+    } else if b.active_mod_slot != NO_ACTIVE_MOD_SLOT && b.active_mod_slot < MAX_MOD_SLOTS {
+        b.active_mod_slot
+    } else if !rt_bridge_uses_live_world(b) {
+        0u32
+    } else {
+        NO_ACTIVE_MOD_SLOT
+    }
+}
+
+/// Runtime implementation of `WorldRead.posed_space_at`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_posed_space_at(b: HostBridge, dim: i32, x: i32, y: i32, z: i32) -> u32 {
+    if rt_posed_spaces_len_for_bridge(b) > 0u64 {
+        let hit: u32 = rt_posed_space_at_for_bridge(b, dim, x, y, z)
+        if hit != 0u32 {
+            return hit
+        }
+    }
+    if !rt_bridge_uses_live_world(b) {
+        return marrow.sim_posed_space_at_locked(b.sim, dim, x, y, z)
+    }
+    0u32
+}
+
+/// Runtime implementation of `WorldRead.posed_space_src_to_world`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_posed_space_src_to_world(
+    b: HostBridge,
+    space_id: u32,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> Option<marrow.Vec3d> {
+    if space_id == 0u32 || !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z) {
+        return .None
+    }
+    let out: Option<marrow.Vec3d> = if rt_posed_space_find_for_bridge(b, space_id) is .Some(sp) {
+        .Some(marrow.posed_space_apply_src_to_world(sp, x, y, z))
+    } else if !rt_bridge_uses_live_world(b) {
+        marrow.sim_posed_space_src_to_world_locked(b.sim, space_id, x, y, z)
+    } else {
+        .None
+    }
+    if out is .Some(v) {
+        if std.f64.is_finite(v.x) && std.f64.is_finite(v.y) && std.f64.is_finite(v.z) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+/// Runtime implementation of `WorldRead.posed_space_world_to_src`.
+@budget(max_heap_allocs: 0)
+pub fn rtw_posed_space_world_to_src(
+    b: HostBridge,
+    space_id: u32,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> Option<marrow.Vec3d> {
+    if space_id == 0u32 || !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z) {
+        return .None
+    }
+    let out: Option<marrow.Vec3d> = if rt_posed_space_find_for_bridge(b, space_id) is .Some(sp) {
+        .Some(marrow.posed_space_apply_world_to_src(sp, x, y, z))
+    } else if !rt_bridge_uses_live_world(b) {
+        marrow.sim_posed_space_world_to_src_locked(b.sim, space_id, x, y, z)
+    } else {
+        .None
+    }
+    if out is .Some(v) {
+        if std.f64.is_finite(v.x) && std.f64.is_finite(v.y) && std.f64.is_finite(v.z) {
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+/// Runtime implementation of `WorldWrite.posed_space_upsert`.
+pub fn rtw_posed_space_upsert(
+    mut b: HostBridge,
+    mod_slot: u32,
+    desc: marrow.PosedSpaceDesc,
+) -> u32 needs { sys.SysC } {
+    if !marrow.posed_space_desc_valid(desc) {
+        return 0u32
+    }
+    let owner: u32 = rt_ps_effective_owner_slot(b, mod_slot)
+    if owner == NO_ACTIVE_MOD_SLOT {
+        return 0u32
+    }
+    let mirror_client: bool = (b.host_flags & wire.HOST_FLAG_SERVER) == 0u32
+    if !rt_bridge_uses_live_world(b) {
+        let sid: u32 = rt_posed_space_upsert_local(mut b.posed_spaces, owner, desc)
+        if sid != 0u32 {
+            let mirror_desc: marrow.PosedSpaceDesc = marrow.PosedSpaceDesc { space_id: sid, ..desc }
+            if mirror_client {
+                let _ = rt_posed_space_upsert_local(mut b.client_posed_spaces, owner, mirror_desc)
+            }
+            let _ = marrow.sim_posed_space_upsert_locked(mut b.sim, owner, mirror_desc)
+        }
+        return sid
+    }
+    if !b.is_server_hook || b.mod_cfg.remote_session {
+        return 0u32
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return 0u32
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return 0u32
+    }
+    let req: [u8; 116] = [0u8; 116]
+    wire.put_u32_le(mut req, 0u64, owner)
+    if !marrow.encode_posed_space_desc(mut req[4u64..116u64], desc) {
+        return 0u32
+    }
+    let resp: [u8; 4] = [0u8; 4]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_POSED_SPACE_UPSERT, req, mut resp)
+    if rc != 4i32 {
+        return 0u32
+    }
+    let sid: u32 = wire.get_u32_le(resp, 0u64)
+    if sid != 0u32 {
+        let mirror_desc: marrow.PosedSpaceDesc = marrow.PosedSpaceDesc { space_id: sid, ..desc }
+        let _ = rt_posed_space_upsert_local(mut b.posed_spaces, owner, mirror_desc)
+        if mirror_client {
+            let _ = rt_posed_space_upsert_local(mut b.client_posed_spaces, owner, mirror_desc)
+        }
+    }
+    sid
+}
+
+/// Runtime implementation of `WorldWrite.posed_space_update_pose`.
+pub fn rtw_posed_space_update_pose(
+    mut b: HostBridge,
+    mod_slot: u32,
+    space_id: u32,
+    pose: marrow.PosedSpacePose,
+) -> bool needs { sys.SysC } {
+    if space_id == 0u32 || !marrow.posed_space_pose_valid(pose) {
+        return false
+    }
+    let owner: u32 = rt_ps_effective_owner_slot(b, mod_slot)
+    if owner == NO_ACTIVE_MOD_SLOT {
+        return false
+    }
+    let mirror_client: bool = (b.host_flags & wire.HOST_FLAG_SERVER) == 0u32
+    if !rt_bridge_uses_live_world(b) {
+        let ok: bool = rt_posed_space_update_pose_local(mut b.posed_spaces, owner, space_id, pose)
+        if ok {
+            if mirror_client {
+                let _ = rt_posed_space_update_pose_local(mut b.client_posed_spaces, owner, space_id, pose)
+            }
+            let _ = marrow.sim_posed_space_update_pose_locked(mut b.sim, owner, space_id, pose)
+        }
+        return ok
+    }
+    if !b.is_server_hook || b.mod_cfg.remote_session {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return false
+    }
+    let req: [u8; 56] = [0u8; 56]
+    wire.put_u32_le(mut req, 0u64, owner)
+    wire.put_u32_le(mut req, 4u64, space_id)
+    if !marrow.encode_posed_space_pose(mut req[8u64..56u64], pose) {
+        return false
+    }
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_POSED_SPACE_UPDATE_POSE, req, mut resp)
+    if rc != 1i32 || resp[0u64] == 0u8 {
+        return false
+    }
+    let _ = rt_posed_space_update_pose_local(mut b.posed_spaces, owner, space_id, pose)
+    if mirror_client {
+        let _ = rt_posed_space_update_pose_local(mut b.client_posed_spaces, owner, space_id, pose)
+    }
+    true
+}
+
+/// Runtime implementation of `WorldWrite.posed_space_free`.
+pub fn rtw_posed_space_free(
+    mut b: HostBridge,
+    mod_slot: u32,
+    space_id: u32,
+) -> bool needs { sys.SysC } {
+    if space_id == 0u32 {
+        return false
+    }
+    let owner: u32 = rt_ps_effective_owner_slot(b, mod_slot)
+    if owner == NO_ACTIVE_MOD_SLOT {
+        return false
+    }
+    let mirror_client: bool = (b.host_flags & wire.HOST_FLAG_SERVER) == 0u32
+    if !rt_bridge_uses_live_world(b) {
+        let ok: bool = rt_posed_space_free_local(mut b.posed_spaces, owner, space_id)
+        if ok {
+            if mirror_client {
+                let _ = rt_posed_space_free_local(mut b.client_posed_spaces, owner, space_id)
+            }
+            let _ = marrow.sim_posed_space_free_locked(mut b.sim, owner, space_id)
+        }
+        return ok
+    }
+    if !b.is_server_hook || b.mod_cfg.remote_session {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return false
+    }
+    let req: [u8; 8] = [0u8; 8]
+    wire.put_u32_le(mut req, 0u64, owner)
+    wire.put_u32_le(mut req, 4u64, space_id)
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_POSED_SPACE_FREE, req, mut resp)
+    if rc != 1i32 || resp[0u64] == 0u8 {
+        return false
+    }
+    let _ = rt_posed_space_free_local(mut b.posed_spaces, owner, space_id)
+    if mirror_client {
+        let _ = rt_posed_space_free_local(mut b.client_posed_spaces, owner, space_id)
+    }
+    true
+}
+
+/// Runtime implementation of `WorldWrite.player_act_block_proxied`.
+pub fn rtw_player_act_block_proxied(
+    mut b: HostBridge,
+    mod_slot: u32,
+    req: marrow.ProxiedBlockActReq,
+) -> marrow.ProxiedActSubmit needs { sys.SysC } {
+    if !marrow.proxied_block_act_req_valid(req) {
+        return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_INVALID)
+    }
+    let owner: u32 = rt_ps_effective_owner_slot(b, mod_slot)
+    if owner == NO_ACTIVE_MOD_SLOT {
+        return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_DENIED)
+    }
+    if !rt_bridge_uses_live_world(b) {
+        return marrow.sim_player_act_block_proxied_locked(mut b.sim, owner, req)
+    }
+    if !b.is_server_hook || b.mod_cfg.remote_session {
+        return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_DENIED)
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_DENIED)
+    }
+    let wire_req: [u8; 52] = [0u8; 52]
+    wire.put_u32_le(mut wire_req, 0u64, owner)
+    if !marrow.encode_proxied_block_act_req(mut wire_req[4u64..52u64], req) {
+        return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_INVALID)
+    }
+    let resp: [u8; 8] = [0u8; 8]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_PLAYER_ACT_BLOCK_PROXIED, wire_req, mut resp)
+    if rc != marrow.PROXIED_ACT_SUBMIT_WIRE_BYTES.to_i32() {
+        return marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_INVALID)
+    }
+    marrow.decode_proxied_act_submit(resp) ?? marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_INVALID)
+}
+
+/// Runtime implementation of `WorldWrite.player_act_block_proxied_take`.
+pub fn rtw_player_act_block_proxied_take(
+    mut b: HostBridge,
+    mod_slot: u32,
+    ticket: u32,
+) -> marrow.ProxiedActResult needs { sys.SysC } {
+    if ticket == 0u32 {
+        return marrow.proxied_act_result_empty(marrow.PROXIED_STATUS_INVALID)
+    }
+    let owner: u32 = rt_ps_effective_owner_slot(b, mod_slot)
+    if owner == NO_ACTIVE_MOD_SLOT {
+        return marrow.proxied_act_result_empty(marrow.PROXIED_STATUS_DENIED)
+    }
+    if !rt_bridge_uses_live_world(b) {
+        return marrow.sim_player_act_block_proxied_take_locked(mut b.sim, owner, ticket)
+    }
+    if !b.is_server_hook || b.mod_cfg.remote_session {
+        return marrow.proxied_act_result_empty(marrow.PROXIED_STATUS_DENIED)
+    }
+    if !rt_host_sync_mut_allowed(b) {
+        return marrow.proxied_act_result_empty(marrow.PROXIED_STATUS_DENIED)
+    }
+    let wire_req: [u8; 8] = [0u8; 8]
+    wire.put_u32_le(mut wire_req, 0u64, owner)
+    wire.put_u32_le(mut wire_req, 4u64, ticket)
+    let resp: [u8; 20] = [0u8; 20]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE, wire_req, mut resp)
+    if rc != marrow.PROXIED_ACT_RESULT_WIRE_BYTES.to_i32() {
+        return marrow.proxied_act_result_empty(marrow.PROXIED_STATUS_INVALID)
+    }
+    marrow.decode_proxied_act_result(resp) ?? marrow.proxied_act_result_empty(marrow.PROXIED_STATUS_INVALID)
+}
+
+// ---------------------------------------------------------------------------
+// Raw vtable dispatchers (WorldRead & WorldWrite)
+// ---------------------------------------------------------------------------
+
+/// Returns `true` when `op` is a `WorldRead` posed-space query opcode.
+@budget(max_heap_allocs: 0)
+pub fn rt_is_wr_posed_space_op(op: u32) -> bool {
+    op == marrow.OP_WR_POSED_SPACE_AT
+        || op == marrow.OP_WR_POSED_SPACE_SRC_TO_WORLD
+        || op == marrow.OP_WR_POSED_SPACE_WORLD_TO_SRC
+}
+
+/// Returns `true` when `op` is a `WorldWrite` posed-space or proxied-action opcode.
+@budget(max_heap_allocs: 0)
+pub fn rt_is_ww_posed_space_op(op: u32) -> bool {
+    op == marrow.OP_WW_POSED_SPACE_UPSERT
+        || op == marrow.OP_WW_POSED_SPACE_UPDATE_POSE
+        || op == marrow.OP_WW_POSED_SPACE_FREE
+        || op == marrow.OP_WW_PLAYER_ACT_BLOCK_PROXIED
+        || op == marrow.OP_WW_PLAYER_ACT_BLOCK_PROXIED_TAKE
+}
+
+/// Raw vtable dispatcher for `WorldRead` posed-space queries (`OP_WR_POSED_SPACE_*`).
+pub fn rt_dispatch_wr_posed_space_raw(
+    bh: u64,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if op == marrow.OP_WR_POSED_SPACE_AT {
+        if in_len.to_u64() != marrow.POSED_SPACE_AT_REQ_WIRE_BYTES || in_ptr == 0u64 || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 4u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let req: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let dim: i32 = wire.get_i32_le(req, 0u64)
+        let x: i32 = wire.get_i32_le(req, 4u64)
+        let y: i32 = wire.get_i32_le(req, 8u64)
+        let z: i32 = wire.get_i32_le(req, 12u64)
+        let sid: u32 = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rtw_posed_space_at(b_sl[0u64], dim, x, y, z)
+        }
+        return svc_reply_u32(out_ptr, out_cap, sid)
+    }
+    if op == marrow.OP_WR_POSED_SPACE_SRC_TO_WORLD || op == marrow.OP_WR_POSED_SPACE_WORLD_TO_SRC {
+        if in_len.to_u64() != marrow.POSED_SPACE_XFORM_REQ_WIRE_BYTES || in_ptr == 0u64 || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap.to_u64() < marrow.POSED_SPACE_XFORM_RESP_WIRE_BYTES {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let req: [u8; 28] = [0u8; 28]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let sid: u32 = wire.get_u32_le(req, 0u64)
+        let x: f64 = std.f64.from_bits(wire.get_u64_le(req, 4u64))
+        let y: f64 = std.f64.from_bits(wire.get_u64_le(req, 12u64))
+        let z: f64 = std.f64.from_bits(wire.get_u64_le(req, 20u64))
+        let got: Option<marrow.Vec3d> = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            if op == marrow.OP_WR_POSED_SPACE_SRC_TO_WORLD {
+                rtw_posed_space_src_to_world(b_sl[0u64], sid, x, y, z)
+            } else {
+                rtw_posed_space_world_to_src(b_sl[0u64], sid, x, y, z)
+            }
+        }
+        let resp: [u8; 25] = [0u8; 25]
+        if got is .Some(v) {
+            resp[0u64] = 1u8
+            wire.put_u64_le(mut resp, 1u64, v.x.to_bits())
+            wire.put_u64_le(mut resp, 9u64, v.y.to_bits())
+            wire.put_u64_le(mut resp, 17u64, v.z.to_bits())
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp)
+    }
+    abi_vtable.SVC_ERR_UNKNOWN_OP
+}
+
+/// Raw vtable dispatcher for `WorldWrite` posed-space and proxied-action ops (server-only on live hosts).
+pub fn rt_dispatch_ww_posed_space_raw(
+    bh: u64,
+    mod_slot: u32,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if op == marrow.OP_WW_POSED_SPACE_UPSERT {
+        if in_len.to_u64() != marrow.POSED_SPACE_DESC_WIRE_BYTES || in_ptr == 0u64 || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 4u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let raw: [u8; 112] = [0u8; 112]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let .Some(desc) = marrow.decode_posed_space_desc(raw) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let (denied, sid): (bool, u32) = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            if rt_bridge_uses_live_world(b_sl[0u64]) && (!b_sl[0u64].is_server_hook || b_sl[0u64].mod_cfg.remote_session) {
+                (true, 0u32)
+            } else {
+                (false, rtw_posed_space_upsert(mut b_sl[0u64], mod_slot, desc))
+            }
+        }
+        if denied { return abi_vtable.SVC_ERR_DENIED }
+        return svc_reply_u32(out_ptr, out_cap, sid)
+    }
+    if op == marrow.OP_WW_POSED_SPACE_UPDATE_POSE {
+        if in_len.to_u64() != marrow.POSED_SPACE_UPDATE_REQ_WIRE_BYTES || in_ptr == 0u64 || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let raw: [u8; 52] = [0u8; 52]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let space_id: u32 = wire.get_u32_le(raw, 0u64)
+        let .Some(pose) = marrow.decode_posed_space_pose(raw[4u64..52u64]) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let (denied, ok): (bool, bool) = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            if rt_bridge_uses_live_world(b_sl[0u64]) && (!b_sl[0u64].is_server_hook || b_sl[0u64].mod_cfg.remote_session) {
+                (true, false)
+            } else {
+                (false, rtw_posed_space_update_pose(mut b_sl[0u64], mod_slot, space_id, pose))
+            }
+        }
+        if denied { return abi_vtable.SVC_ERR_DENIED }
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_POSED_SPACE_FREE {
+        if in_len != 4u32 || in_ptr == 0u64 || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let raw: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let space_id: u32 = wire.get_u32_le(raw, 0u64)
+        let (denied, ok): (bool, bool) = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            if rt_bridge_uses_live_world(b_sl[0u64]) && (!b_sl[0u64].is_server_hook || b_sl[0u64].mod_cfg.remote_session) {
+                (true, false)
+            } else {
+                (false, rtw_posed_space_free(mut b_sl[0u64], mod_slot, space_id))
+            }
+        }
+        if denied { return abi_vtable.SVC_ERR_DENIED }
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_WW_PLAYER_ACT_BLOCK_PROXIED {
+        if in_len.to_u64() != marrow.PROXIED_ACT_REQ_WIRE_BYTES || in_ptr == 0u64 || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap.to_u64() < marrow.PROXIED_ACT_SUBMIT_WIRE_BYTES {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let raw: [u8; 48] = [0u8; 48]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let .Some(req) = marrow.decode_proxied_block_act_req(raw) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let (denied, sub): (bool, marrow.ProxiedActSubmit) = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            if rt_bridge_uses_live_world(b_sl[0u64]) && (!b_sl[0u64].is_server_hook || b_sl[0u64].mod_cfg.remote_session) {
+                (true, marrow.proxied_act_submit_err(marrow.PROXIED_STATUS_DENIED))
+            } else {
+                (false, rtw_player_act_block_proxied(mut b_sl[0u64], mod_slot, req))
+            }
+        }
+        if denied { return abi_vtable.SVC_ERR_DENIED }
+        let out_buf: [u8; 8] = [0u8; 8]
+        let _ = marrow.encode_proxied_act_submit(mut out_buf, sub)
+        return svc_reply_bytes(out_ptr, out_cap, out_buf)
+    }
+    if op == marrow.OP_WW_PLAYER_ACT_BLOCK_PROXIED_TAKE {
+        if in_len != 4u32 || in_ptr == 0u64 || out_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap.to_u64() < marrow.PROXIED_ACT_RESULT_WIRE_BYTES {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let raw: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let ticket: u32 = wire.get_u32_le(raw, 0u64)
+        let (denied, res): (bool, marrow.ProxiedActResult) = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            if rt_bridge_uses_live_world(b_sl[0u64]) && (!b_sl[0u64].is_server_hook || b_sl[0u64].mod_cfg.remote_session) {
+                (true, marrow.proxied_act_result_empty(marrow.PROXIED_STATUS_DENIED))
+            } else {
+                (false, rtw_player_act_block_proxied_take(mut b_sl[0u64], mod_slot, ticket))
+            }
+        }
+        if denied { return abi_vtable.SVC_ERR_DENIED }
+        let out_buf: [u8; 20] = [0u8; 20]
+        let _ = marrow.encode_proxied_act_result(mut out_buf, res)
+        return svc_reply_bytes(out_ptr, out_cap, out_buf)
+    }
+    abi_vtable.SVC_ERR_UNKNOWN_OP
+}

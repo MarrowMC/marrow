@@ -17262,6 +17262,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.playerOps.drainDeferredUseBlocks(srv, ad);
             ad.playerOps.drainDeferredBreakBlocks(srv, ad);
             Mc264FakePlayer.drainDeferredSyntheticActs(srv, ad);
+            Mc264ProxiedBlockActs.drainDeferredProxiedActs(srv, ad);
+            Mc264PosedSpaceRegistry.flushPendingPoseBroadcasts(ad, srv);
             Mc264StagedChunkGen.flushPendingBiomeResends(ad, srv);
             Mc264WorldBackup.onServerTickAfter(ad, srv);
             Mc264WorldRegions.onServerTickAfter(ad, srv);
@@ -18833,7 +18835,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (player == null || level == null || pos == null) {
             return;
         }
-        if (player.connection != null) {
+        if (player.connection != null && player.level() == level) {
             player.connection.send(new ClientboundBlockUpdatePacket(pos, level.getBlockState(pos)));
             if (face != null) {
                 BlockPos adj = pos.relative(face);
@@ -18889,6 +18891,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         boolean skipBlockUse
     ) {
         Mc264Adapter ad = active;
+        boolean inProxied = ad != null && ad.runtime.isInProxiedAction();
+        if (inProxied) {
+            LAST_USE_FIRST_CONSUMED.set(Boolean.FALSE);
+        }
         if (ad == null || player == null || !(level instanceof ServerLevel sl) || hand == null || hit == null) {
             return null;
         }
@@ -18896,6 +18902,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Direction face = hit.getDirection();
         long gameTime = sl.getGameTime();
         if (!skipBlockUse && hand == InteractionHand.OFF_HAND
+            && !ad.runtime.isInProxiedAction()
             && ad.runtime.consumeSuppressedOffhandUseOn(player.getId(), gameTime)) {
             resendInteractState(player, sl, pos, face);
             return InteractionResult.PASS;
@@ -18935,6 +18942,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad, player, sl, stack, hand, hit, state, gameTime
         );
         if (useFirst != null) {
+            if (inProxied) {
+                LAST_USE_FIRST_CONSUMED.set(Boolean.TRUE);
+            }
             return useFirst;
         }
         if ((ad.runtime.activeHooksMask() & HostAbi.HOOK_BLOCK_INTERACT) == 0L) {
@@ -19005,6 +19015,22 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      * cancelled/consumed the click (since both return {@code SUCCESS_SERVER} on cancel).
      */
     private static final ThreadLocal<int[]> BLOCK_INTERACT_SCOPE = ThreadLocal.withInitial(() -> new int[2]);
+    private static final ThreadLocal<Boolean> LAST_USE_FIRST_CONSUMED = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private static final ThreadLocal<Boolean> LAST_BLOCK_INTERACT_CANCELLED = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    /** Returns and clears whether the last {@link #onBeforeUseItemOn} returned due to a handled {@code USE_FIRST} item action. */
+    static boolean consumeLastUseFirstConsumed() {
+        boolean v = Boolean.TRUE.equals(LAST_USE_FIRST_CONSUMED.get());
+        LAST_USE_FIRST_CONSUMED.set(Boolean.FALSE);
+        return v;
+    }
+
+    /** Returns and clears whether the last {@link #onBlockStateUseItemOn} or {@link #onBlockStateUseWithoutItem} was cancelled by {@code .BlockInteract}. */
+    static boolean consumeLastBlockInteractCancelled() {
+        boolean v = Boolean.TRUE.equals(LAST_BLOCK_INTERACT_CANCELLED.get());
+        LAST_BLOCK_INTERACT_CANCELLED.set(Boolean.FALSE);
+        return v;
+    }
 
     /** Marks the innermost active server block-interaction call as cancelled by {@code .BlockInteract}. */
     static void noteBlockInteractCancelled() {
@@ -19028,11 +19054,20 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         BlockHitResult hit
     ) {
         Mc264Adapter ad = active;
+        boolean inProxied = ad != null && ad.runtime.isInProxiedAction();
+        if (inProxied) {
+            LAST_BLOCK_INTERACT_CANCELLED.set(Boolean.FALSE);
+        }
         if (ad == null || !(level instanceof ServerLevel sl) || !(player instanceof ServerPlayer sp)
-            || hand == null || hit == null || !ad.runtime.hasActiveExtHooks() || !isOnServerThread(sl)) {
+            || hand == null || hit == null || !isOnServerThread(sl)) {
             return state.useItemOn(stack, level, player, hand, hit);
         }
-        ItemStack heldSnapshot = (stack != null && !stack.isEmpty()) ? stack.copy() : ItemStack.EMPTY;
+        boolean trackCommitted = ad.runtime.hasActiveExtHooks();
+        boolean trackCancel = trackCommitted || inProxied;
+        if (!trackCancel) {
+            return state.useItemOn(stack, level, player, hand, hit);
+        }
+        ItemStack heldSnapshot = (trackCommitted && stack != null && !stack.isEmpty()) ? stack.copy() : ItemStack.EMPTY;
         boolean sneaking = sp.isCrouching() || sp.isShiftKeyDown();
         boolean creative = sp.isCreative();
         int[] scope = BLOCK_INTERACT_SCOPE.get();
@@ -19048,7 +19083,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             scope[0]--;
             scope[1] = prevCancelled;
         }
-        if (!cancelled && result != null && result.consumesAction()) {
+        if (inProxied) {
+            LAST_BLOCK_INTERACT_CANCELLED.set(cancelled);
+        }
+        if (trackCommitted && !cancelled && result != null && result.consumesAction()) {
             dispatchCommittedBlockInteract(ad, sp, sl, state, heldSnapshot, hand, hit, sneaking, creative);
         }
         return result;
@@ -19067,11 +19105,20 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ItemStack callStack
     ) {
         Mc264Adapter ad = active;
+        boolean inProxied = ad != null && ad.runtime.isInProxiedAction();
+        if (inProxied) {
+            LAST_BLOCK_INTERACT_CANCELLED.set(Boolean.FALSE);
+        }
         if (ad == null || !(level instanceof ServerLevel sl) || !(player instanceof ServerPlayer sp)
-            || hit == null || !ad.runtime.hasActiveExtHooks() || !isOnServerThread(sl)) {
+            || hit == null || !isOnServerThread(sl)) {
             return state.useWithoutItem(level, player, hit);
         }
-        ItemStack heldSnapshot = (callStack != null && !callStack.isEmpty()) ? callStack.copy() : ItemStack.EMPTY;
+        boolean trackCommitted = ad.runtime.hasActiveExtHooks();
+        boolean trackCancel = trackCommitted || inProxied;
+        if (!trackCancel) {
+            return state.useWithoutItem(level, player, hit);
+        }
+        ItemStack heldSnapshot = (trackCommitted && callStack != null && !callStack.isEmpty()) ? callStack.copy() : ItemStack.EMPTY;
         boolean sneaking = sp.isCrouching() || sp.isShiftKeyDown();
         boolean creative = sp.isCreative();
         int[] scope = BLOCK_INTERACT_SCOPE.get();
@@ -19087,7 +19134,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             scope[0]--;
             scope[1] = prevCancelled;
         }
-        if (!cancelled && result != null && result.consumesAction()) {
+        if (inProxied) {
+            LAST_BLOCK_INTERACT_CANCELLED.set(cancelled);
+        }
+        if (trackCommitted && !cancelled && result != null && result.consumesAction()) {
             dispatchCommittedBlockInteract(
                 ad, sp, sl, state, heldSnapshot, InteractionHand.MAIN_HAND, hit, sneaking, creative
             );
@@ -19314,7 +19364,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if ((rc & HostAbi.OUT_CANCEL_EVENT) != 0) {
                 BlockState current = level.getBlockState(pos);
                 level.sendBlockUpdated(pos, current, current, 3);
-                if (player.connection != null) {
+                if (player.connection != null && player.level() == level) {
                     player.connection.send(new ClientboundBlockUpdatePacket(pos, current));
                 }
                 return true;
@@ -19344,7 +19394,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             int cFlags = HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_PLAYER
                 | (creative ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CREATIVE : 0)
                 | (canHarvest ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST : 0)
-                | (Mc264PlayerOps.isInQueuedBlockBreak() ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_QUEUED : 0);
+                | (Mc264PlayerOps.isInQueuedBlockBreak() ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_QUEUED : 0)
+                | (ad.runtime.isInProxiedAction() ? HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_PROXIED : 0);
             BREAK_CAPTURES.get().addLast(new PlayerBreakCapture(
                 ad.runtime.playerDestroyScopeDepth(),
                 level,
@@ -19898,13 +19949,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.flushMirrorBeforeBlockEvent(HostAbi.EV_BLOCK_PLACE, dim, pos64);
         }
         if (placer instanceof ServerPlayer sp && sp.connection != null) {
-            for (int i = 0; i < list.size(); i++) {
-                BlockPos ep = list.get(i).pos;
-                sp.connection.send(new ClientboundBlockUpdatePacket(ep, sl.getBlockState(ep)));
-            }
-            if (ctx != null && ctx.getClickedPos() != null && !scope.entries.containsKey(ctx.getClickedPos())) {
-                BlockPos clicked = ctx.getClickedPos();
-                sp.connection.send(new ClientboundBlockUpdatePacket(clicked, sl.getBlockState(clicked)));
+            if (sp.level() == sl) {
+                for (int i = 0; i < list.size(); i++) {
+                    BlockPos ep = list.get(i).pos;
+                    sp.connection.send(new ClientboundBlockUpdatePacket(ep, sl.getBlockState(ep)));
+                }
+                if (ctx != null && ctx.getClickedPos() != null && !scope.entries.containsKey(ctx.getClickedPos())) {
+                    BlockPos clicked = ctx.getClickedPos();
+                    sp.connection.send(new ClientboundBlockUpdatePacket(clicked, sl.getBlockState(clicked)));
+                }
             }
             if (sp.inventoryMenu != null) {
                 sp.inventoryMenu.sendAllDataToRemote();

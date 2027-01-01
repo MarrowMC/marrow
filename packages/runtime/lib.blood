@@ -46,8 +46,10 @@ priv const RT_EV_FLAG_COMMITTED: u32 = marrow.EV_FLAG_COMMITTED
 priv const RT_EV_FLAG_CAN_HARVEST: u32 = marrow.EV_FLAG_CAN_HARVEST
 // EventContext.flags / HF_INTERACT_FLAGS bit 20 for queued WorldWrite.player_break_block_later EV_BLOCK_BREAK.
 priv const RT_EV_FLAG_QUEUED: u32 = marrow.EV_FLAG_QUEUED
-// EventContext.flags / HF_INTERACT_FLAGS bits forwarded strictly on EV_BLOCK_BREAK (creative | committed | can_harvest | queued).
-priv const RT_EV_FLAG_BREAK_EXTRA_MASK: u32 = RT_EV_FLAG_CREATIVE | RT_EV_FLAG_COMMITTED | RT_EV_FLAG_CAN_HARVEST | RT_EV_FLAG_QUEUED
+// EventContext.flags / HF_INTERACT_FLAGS bit 22 for deferred proxied real-player block events.
+priv const RT_EV_FLAG_PROXIED: u32 = marrow.EV_FLAG_PROXIED
+// EventContext.flags / HF_INTERACT_FLAGS bits forwarded strictly on EV_BLOCK_BREAK (creative | committed | can_harvest | queued | proxied).
+priv const RT_EV_FLAG_BREAK_EXTRA_MASK: u32 = RT_EV_FLAG_CREATIVE | RT_EV_FLAG_COMMITTED | RT_EV_FLAG_CAN_HARVEST | RT_EV_FLAG_QUEUED | RT_EV_FLAG_PROXIED
 // EventContext.flags bit 4 marking meta_id as a 32-bit item component ID from HF_COMBAT_LOOT_DROPS.
 priv const RT_EV_FLAG_ITEM_META: u32 = marrow.EV_FLAG_ITEM_META
 priv const CFG_VESSEL_MMDL2_REGION: str = "vessel.mmdl2_region"
@@ -57,6 +59,7 @@ priv const RT_EV_MOD_CREATIVE: u16 = 32u16
 priv const RT_EV_MOD_COMMITTED: u16 = 64u16
 priv const RT_EV_MOD_CAN_HARVEST: u16 = 128u16
 priv const RT_EV_MOD_QUEUED: u16 = 256u16
+priv const RT_EV_MOD_PROXIED: u16 = 512u16
 
 /// Query opcode `14`: alias of `wire.QUERY_SHADER_STATE` returning the packed 124-byte
 /// little-endian active Bloodstream G-buffer and shadow state snapshot (`enabled: u8`,
@@ -2770,6 +2773,11 @@ priv fn rt_decode_server_event(
         let committed: bool = ev.kind == wire.EV_BLOCK_BREAK && (ev.mods & RT_EV_MOD_COMMITTED) != 0u16
         let can_harvest: bool = ev.kind == wire.EV_BLOCK_BREAK && (ev.mods & RT_EV_MOD_CAN_HARVEST) != 0u16
         let queued: bool = ev.kind == wire.EV_BLOCK_BREAK && (ev.mods & RT_EV_MOD_QUEUED) != 0u16
+        let proxied: bool = (ev.kind == wire.EV_BLOCK_BREAK
+            || ev.kind == wire.EV_BLOCK_PLACE
+            || ev.kind == wire.EV_BLOCK_INTERACT
+            || ev.kind == wire.EV_BLOCK_ATTACK)
+            && (ev.mods & RT_EV_MOD_PROXIED) != 0u16
         ctx.hook_id = rt_hook_bit_to_id(hook_bit)
         ctx.face = if face_raw <= 5u8 { face_raw } else { 0u8 }
         ctx.hand = hand
@@ -2779,6 +2787,7 @@ priv fn rt_decode_server_event(
             | (if committed { RT_EV_FLAG_COMMITTED } else { 0u32 })
             | (if can_harvest { RT_EV_FLAG_CAN_HARVEST } else { 0u32 })
             | (if queued { RT_EV_FLAG_QUEUED } else { 0u32 })
+            | (if proxied { RT_EV_FLAG_PROXIED } else { 0u32 })
         ctx.x = x
         ctx.y = y
         ctx.z = z
@@ -3574,6 +3583,10 @@ priv fn rt_reset_live_world_mirror(mut core: RuntimeCore, bh: u64) needs { RtC }
         rt_inv_clear_pending(mut b_sl17[0u64])
         b_sl17[0u64].active_screen_id = 0u32
         rt_open_menu_clear_all(mut b_sl17[0u64].open_menus)
+        rt_posed_space_clear_all(mut b_sl17[0u64].posed_spaces)
+        rt_posed_space_clear_all(mut b_sl17[0u64].client_posed_spaces)
+        marrow.sim_posed_spaces_clear_all_locked(mut b_sl17[0u64].sim)
+        b_sl17[0u64].proxied_actor_override = rt_proxied_actor_scope_empty()
         marrow.sim_clear_all_open_menus_locked(mut b_sl17[0u64].sim)
         let prev_ep: u8 = b_sl17[0u64].net_ring_epoch
         b_sl17[0u64].net_ring_epoch = if prev_ep == 255u8 { 0u8 } else { prev_ep + 1u8 }
@@ -6480,6 +6493,7 @@ priv fn drain_agent_actions(
             && ck != CFG_BLOCK_EXTRA_REGION
             && ck != CFG_VANILLA_TAGS_MTAG_REGION
             && ck != CFG_EVENT_HIT_REGION
+            && ck != CFG_PROXIED_ACTOR_REGION
             && ck != CFG_LOOT_MAILBOX_REGION
             && ck != CFG_PORT_IO_REGION
             && ck != CFG_CRAFT_EVAL_REGION
@@ -7654,6 +7668,7 @@ priv fn rt_cfg_would_change(key: str, val: str) -> bool needs { RtC } {
         || key == CFG_BLOCK_EXTRA_REGION
         || key == CFG_VANILLA_TAGS_MTAG_REGION
         || key == CFG_EVENT_HIT_REGION
+        || key == CFG_PROXIED_ACTOR_REGION
         || key == CFG_LOOT_MAILBOX_REGION
         || key == CFG_PORT_IO_REGION
         || key == CFG_CRAFT_EVAL_REGION
@@ -12914,6 +12929,11 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].in_combat_damage = false
     b_sl62[0u64].current_combat_info = marrow.combat_event_info_empty()
     b_sl62[0u64].event_hit_mailbox_addr = 0u64
+    b_sl62[0u64].proxied_actor_mailbox_addr = 0u64
+    b_sl62[0u64].proxied_actor_override = rt_proxied_actor_scope_empty()
+    rt_posed_space_clear_all(mut b_sl62[0u64].posed_spaces)
+    rt_posed_space_clear_all(mut b_sl62[0u64].client_posed_spaces)
+    marrow.sim_posed_spaces_clear_all_locked(mut b_sl62[0u64].sim)
     b_sl62[0u64].current_event_hit = .None
     b_sl62[0u64].loot_mailbox_addr = 0u64
     b_sl62[0u64].in_loot_modify = false
@@ -15031,7 +15051,7 @@ priv fn rt_dispatch_boxed(
                         if want_kind == wire.EV_BLOCK_BREAK {
                             decoded.flags = decoded.flags | (wire.get_u32_le(core_sl[0u64].frame.bytes, wire.HF_INTERACT_FLAGS) & RT_EV_FLAG_BREAK_EXTRA_MASK)
                         } else if want_kind == wire.EV_BLOCK_PLACE || want_kind == wire.EV_BLOCK_INTERACT || want_kind == wire.EV_BLOCK_ATTACK {
-                            decoded.flags = decoded.flags | (wire.get_u32_le(core_sl[0u64].frame.bytes, wire.HF_INTERACT_FLAGS) & RT_EV_FLAG_CREATIVE)
+                            decoded.flags = decoded.flags | (wire.get_u32_le(core_sl[0u64].frame.bytes, wire.HF_INTERACT_FLAGS) & (RT_EV_FLAG_CREATIVE | RT_EV_FLAG_PROXIED))
                         }
                         decoded
                     },
@@ -17201,6 +17221,8 @@ priv fn apply_config_inner(
         return if rt_apply_vanilla_tags_mtag_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_EVENT_HIT_REGION {
         return if rt_apply_event_hit_region(val) { 0i32 } else { -2i32 }
+    } else if key == CFG_PROXIED_ACTOR_REGION {
+        return if rt_apply_proxied_actor_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_LOOT_MAILBOX_REGION {
         return if rt_apply_loot_mailbox_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_PORT_IO_REGION {
@@ -17968,6 +17990,7 @@ priv fn rt_set_config_apply_locked(
         && key != CFG_BLOCK_EXTRA_REGION
         && key != CFG_VANILLA_TAGS_MTAG_REGION
         && key != CFG_EVENT_HIT_REGION
+        && key != CFG_PROXIED_ACTOR_REGION
         && key != CFG_LOOT_MAILBOX_REGION
         && key != CFG_PORT_IO_REGION
         && key != CFG_CRAFT_EVAL_REGION

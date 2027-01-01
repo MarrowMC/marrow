@@ -172,7 +172,7 @@ test "block_interact_committed_mbi1_codec_and_sim_host_parity" {
     assert HOOK_ID_BLOCK_INTERACT_COMMITTED == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED.to_u16()
     assert HOOK_ID_BLOCK_INTERACT_COMMITTED == 1019u16
     assert BLOCK_INTERACT_COMMITTED_BYTES == 64u64
-    assert BLOCK_INTERACT_COMMITTED_FLAGS_MASK == (1u32 | 2u32 | EV_FLAG_CREATIVE | EV_FLAG_COMMITTED | EV_FLAG_ITEM_META | EV_STATE_META_MASK)
+    assert BLOCK_INTERACT_COMMITTED_FLAGS_MASK == (1u32 | 2u32 | EV_FLAG_CREATIVE | EV_FLAG_COMMITTED | EV_FLAG_ITEM_META | EV_STATE_META_MASK | EV_FLAG_PROXIED)
 
     // 1. Normalization strips stray flags, clamps face/hand, syncs offhand + item meta, sets EV_FLAG_COMMITTED.
     let raw_ev: EventContext = EventContext {
@@ -1177,7 +1177,7 @@ test "block_break_committed_mbb1_codec_and_sim_host_parity" {
     assert HOOK_ID_BLOCK_BREAK_COMMITTED == wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED.to_u16()
     assert HOOK_ID_BLOCK_BREAK_COMMITTED == 1028u16
     assert BLOCK_BREAK_COMMITTED_BYTES == 64u64
-    assert BLOCK_BREAK_COMMITTED_FLAGS_MASK == 15u32
+    assert BLOCK_BREAK_COMMITTED_FLAGS_MASK == 31u32
 
     let player_ev: BlockBreakCommittedEvent = BlockBreakCommittedEvent {
         dim: -1i32,

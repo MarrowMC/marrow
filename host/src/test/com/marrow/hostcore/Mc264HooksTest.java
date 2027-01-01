@@ -10521,7 +10521,13 @@ public final class Mc264HooksTest {
     }
 
     private static void checkServerTargetDeclarations(Set<String> serverTargets) {
-        check(serverTargets.size() == 213, "expected 213 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 216, "expected 216 dedicated-server target classes, got " + serverTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_USED_ON_LOCATION_TRIGGER, true), "server targets ItemUsedOnLocationTrigger");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_USED_ON_LOCATION_TRIGGER, false, false, false), "client targets ItemUsedOnLocationTrigger");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANY_BLOCK_INTERACTION_TRIGGER, true), "server targets AnyBlockInteractionTrigger");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANY_BLOCK_INTERACTION_TRIGGER, false, false, false), "client targets AnyBlockInteractionTrigger");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEFAULT_BLOCK_INTERACTION_TRIGGER, true), "server targets DefaultBlockInteractionTrigger");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEFAULT_BLOCK_INTERACTION_TRIGGER, false, false, false), "client targets DefaultBlockInteractionTrigger");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, true), "i1927: server targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, false, false, false), "i1927: client targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");
@@ -11312,13 +11318,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 346,
-            "expected 346 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 349,
+            "expected 349 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 347,
-            "expected 347 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 350,
+            "expected 350 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 348, "expected 348 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 351, "expected 351 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MERCHANT_MENU, true), "server targets MerchantMenu");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MERCHANT_MENU, true).size() == 1, "MerchantMenu has 1 common hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");

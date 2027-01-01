@@ -1,0 +1,407 @@
+namespace marrow
+
+// Unit tests for generic 6-DOF posed coordinate spaces and deferred real-player
+// proxied block actions (wire codecs, transform math, disjoint bounds, EV_FLAG_PROXIED,
+// and SimHost end-to-end coverage).
+
+priv fn ps_abs_f64(v: f64) -> f64 {
+    if v < 0.0f64 { -v } else { v }
+}
+
+priv fn ps_near(a: f64, b: f64, eps: f64) -> bool {
+    ps_abs_f64(a - b) <= eps
+}
+
+priv fn ps_sample_desc(space_id: u32, src_dim: i32, world_dim: i32, min_x: i32, max_x: i32) -> PosedSpaceDesc {
+    PosedSpaceDesc {
+        space_id,
+        flags: POSED_SPACE_FLAG_DEFAULTS,
+        src_dim,
+        world_dim,
+        min_pos: [min_x, 60i32, -8i32],
+        max_pos: [max_x, 75i32, 8i32],
+        src_pivot: [min_x.to_f64(), 64.0f64, 0.0f64],
+        world_origin: [100.0f64, 70.0f64, -50.0f64],
+        rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        scale: 1.0f32,
+        scene_id: 77u32,
+    }
+}
+
+test "posed_space_wire_codecs_and_validation" {
+    let desc: PosedSpaceDesc = ps_sample_desc(12u32, 99i32, 0i32, 0i32, 15i32)
+    assert posed_space_desc_valid(desc)
+    let buf: [u8; 112] = [0u8; 112]
+    assert encode_posed_space_desc(mut buf, desc)
+    assert decode_posed_space_desc(buf) == .Some(desc)
+
+    // Invalid scale (0.0, negative, too small, too large, NaN).
+    assert !posed_space_desc_valid(PosedSpaceDesc { scale: 0.0f32, ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { scale: -1.0f32, ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { scale: 0.01f32, ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { scale: 300.0f32, ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { scale: 0.0f32 / 0.0f32, ..desc })
+
+    // Invalid bounds, excessive span (>4096), non-unit quat, NaN origin, unknown/reserved flags.
+    assert !posed_space_desc_valid(PosedSpaceDesc { min_pos: [16i32, 60i32, -8i32], ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { min_pos: [0i32, 60i32, -8i32], max_pos: [4096i32, 75i32, 8i32], ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { rot: [0.0f32, 0.0f32, 0.0f32, 0.0f32], ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { rot: [0.0f32, 0.0f32, 0.0f32, 2.0f32], ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { world_origin: [0.0f64 / 0.0f64, 70.0f64, -50.0f64], ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { flags: 0x8000u32, ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { flags: 1u32 << 2u32, ..desc })
+
+    // Pose round-trip.
+    let pose: PosedSpacePose = PosedSpacePose {
+        world_dim: -1i32,
+        scale: 2.0f32,
+        world_origin: [10.5f64, 80.25f64, -12.75f64],
+        rot: [0.0f32, 0.70710677f32, 0.0f32, 0.70710677f32],
+    }
+    assert posed_space_pose_valid(pose)
+    let pbuf: [u8; 48] = [0u8; 48]
+    assert encode_posed_space_pose(mut pbuf, pose)
+    assert decode_posed_space_pose(pbuf) == .Some(pose)
+
+    // ProxiedBlockActReq / Submit / Result wire codecs + validation.
+    let req: ProxiedBlockActReq = ProxiedBlockActReq {
+        space_id: 12u32,
+        player_id: 42u32,
+        x: 3i32,
+        y: 65i32,
+        z: -2i32,
+        kind: PROXIED_ACT_USE_BLOCK,
+        face: prim.FACE_UP,
+        item_slot: PROXIED_SLOT_HAND,
+        flags: PROXIED_FLAG_USE_LIVE_SNEAK | PROXIED_FLAG_INSIDE,
+        hit_uv: [0.25f32, 1.0f32, 0.75f32],
+        local_yaw: 90.0f32,
+        local_pitch: -15.0f32,
+    }
+    assert proxied_block_act_req_valid(req)
+    let rbuf: [u8; 48] = [0u8; 48]
+    assert encode_proxied_block_act_req(mut rbuf, req)
+    assert decode_proxied_block_act_req(rbuf) == .Some(req)
+
+    // Both-NaN look is valid (auto-derive); half-NaN is rejected.
+    let nan32: f32 = 0.0f32 / 0.0f32
+    assert proxied_block_act_req_valid(ProxiedBlockActReq { local_yaw: nan32, local_pitch: nan32, ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { local_yaw: nan32, local_pitch: 0.0f32, ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { kind: 0u8, ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { kind: 5u8, ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { face: 6u8, ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { item_slot: 36u16, ..req })
+    assert proxied_block_act_req_valid(ProxiedBlockActReq { item_slot: 40u16, ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { flags: 0x100u32, ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { hit_uv: [nan32, 0.5f32, 0.5f32], ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { hit_uv: [-0.1f32, 0.5f32, 0.5f32], ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { hit_uv: [0.5f32, 1.1f32, 0.5f32], ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { local_yaw: 0.0f32, local_pitch: 95.0f32, ..req })
+    assert !proxied_block_act_req_valid(ProxiedBlockActReq { local_yaw: 0.0f32, local_pitch: -91.0f32, ..req })
+
+    let sub: ProxiedActSubmit = ProxiedActSubmit { ticket: 9u32, status: PROXIED_STATUS_PENDING, pad0: 0u8, pad1: 0u16 }
+    let sbuf: [u8; 8] = [0u8; 8]
+    assert encode_proxied_act_submit(mut sbuf, sub)
+    assert decode_proxied_act_submit(sbuf) == .Some(sub)
+
+    let res: ProxiedActResult = ProxiedActResult {
+        status: PROXIED_STATUS_CONSUMED,
+        consumed: true,
+        pad0: 0u16,
+        result_state_id: 512u32,
+        rx: 3i32,
+        ry: 66i32,
+        rz: -2i32,
+    }
+    let resbuf: [u8; 20] = [0u8; 20]
+    assert encode_proxied_act_result(mut resbuf, res)
+    assert decode_proxied_act_result(resbuf) == .Some(res)
+}
+
+test "posed_space_6dof_transform_aabb_and_scale_reach" {
+    // 90 deg rotation around +Y: (1, 0, 0) -> (0, 0, -1), (0, 0, 1) -> (1, 0, 0).
+    let s2: f32 = 0.70710678f32
+    let desc: PosedSpaceDesc = PosedSpaceDesc {
+        space_id: 1u32,
+        flags: POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH,
+        src_dim: 50i32,
+        world_dim: 0i32,
+        min_pos: [0i32, 0i32, 0i32],
+        max_pos: [9i32, 3i32, 3i32],
+        src_pivot: [0.0f64, 0.0f64, 0.0f64],
+        world_origin: [100.0f64, 70.0f64, 200.0f64],
+        rot: [0.0f32, s2, 0.0f32, s2],
+        scale: 2.0f32,
+        scene_id: 0u32,
+    }
+    let entry: PosedSpaceEntry = posed_space_entry_build(1u32, 0u32, desc)
+    let w: Vec3d = posed_space_apply_src_to_world(entry, 3.0f64, 1.5f64, 2.0f64)
+    // R*(3, 1.5, 2) = (2, 1.5, -3); *2 + (100, 70, 200) = (104, 73, 194).
+    assert ps_near(w.x, 104.0f64, 1.0e-5f64)
+    assert ps_near(w.y, 73.0f64, 1.0e-5f64)
+    assert ps_near(w.z, 194.0f64, 1.0e-5f64)
+    let back: Vec3d = posed_space_apply_world_to_src(entry, w.x, w.y, w.z)
+    assert ps_near(back.x, 3.0f64, 1.0e-5f64)
+    assert ps_near(back.y, 1.5f64, 1.0e-5f64)
+    assert ps_near(back.z, 2.0f64, 1.0e-5f64)
+
+    // World AABB: source box [0,10]x[0,4]x[0,4] rotated 90 deg around Y and scaled x2
+    // spans X:[100, 108], Y:[70, 78], Z:[180, 200].
+    assert ps_near(entry.world_min[0u64], 100.0f64, 1.0e-4f64)
+    assert ps_near(entry.world_max[0u64], 108.0f64, 1.0e-4f64)
+    assert ps_near(entry.world_min[1u64], 70.0f64, 1.0e-4f64)
+    assert ps_near(entry.world_max[1u64], 78.0f64, 1.0e-4f64)
+    assert ps_near(entry.world_min[2u64], 180.0f64, 1.0e-4f64)
+    assert ps_near(entry.world_max[2u64], 200.0f64, 1.0e-4f64)
+
+    // Open-menu reach aliasing under non-unit scale (scale = 2.0):
+    // Menu block at (2, 1, 1) has local center (2.5, 1.5, 1.5) -> world center (103, 73, 195).
+    // Player 7.5 world blocks away along +X -> world pos (110.5, 73, 195).
+    let aliased: Vec3d = posed_space_alias_menu_player_pos(entry, Vec3d { x: 110.5f64, y: 73.0f64, z: 195.0f64 }, 2i32, 1i32, 1i32)
+    let dx: f64 = aliased.x - 2.5f64
+    let dy: f64 = aliased.y - 1.5f64
+    let dz: f64 = aliased.z - 1.5f64
+    let dist_sq: f64 = dx * dx + dy * dy + dz * dz
+    assert ps_near(dist_sq, 7.5f64 * 7.5f64, 1.0e-4f64)
+}
+
+test "ev_flag_proxied_and_committed_event_preservation" {
+    assert EV_FLAG_PROXIED == (1u32 << 22u32)
+    assert (EV_FLAG_ITEM_SUBEVENT_MASK & EV_FLAG_PROXIED) == 0u32
+
+    let plain: EventContext = EventContext {
+        hook_id: 35u16,
+        flags: EV_FLAG_CREATIVE | EV_FLAG_PROXIED,
+        ..event_context_empty()
+    }
+    assert event_is_proxied(plain)
+    assert (plain.flags & EV_FLAG_CREATIVE) != 0u32
+    assert event_is_plain_item_use(plain)
+    assert !event_is_proxied(event_context_empty())
+
+    // BlockInteractCommitted preserves EV_FLAG_PROXIED.
+    let bic_in: EventContext = EventContext {
+        dim: 99i32,
+        x: 4i32,
+        y: 64i32,
+        z: 5i32,
+        face: prim.FACE_UP,
+        hand: 0u8,
+        flags: EV_FLAG_PROXIED | EV_FLAG_CREATIVE,
+        player_id: 7u32,
+        block_hash: 0x1234u64,
+        ..event_context_empty()
+    }
+    let bic_ev: EventContext = block_interact_committed_event_context(bic_in)
+    assert event_is_proxied(bic_ev)
+    assert (bic_ev.flags & EV_FLAG_CREATIVE) != 0u32
+
+    // BlockBreakCommitted preserves BLOCK_BREAK_COMMITTED_FLAG_PROXIED -> EV_FLAG_PROXIED.
+    let bbc: BlockBreakCommittedEvent = BlockBreakCommittedEvent {
+        dim: 99i32,
+        x: 4i32,
+        y: 64i32,
+        z: 5i32,
+        player_id: 7u32,
+        state_id: 10u32,
+        block_hash: 0x1234u64,
+        held_item_hash: 0u64,
+        held_meta_id: 0u32,
+        flags: BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_PROXIED,
+    }
+    let bbc_ev: EventContext = block_break_committed_event_context(bbc)
+    assert event_is_proxied(bbc_ev)
+}
+
+test "sim_host_posed_spaces_disjoint_ownership_and_proxied_wrappers" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let d1: PosedSpaceDesc = ps_sample_desc(0u32, 99i32, 0i32, 0i32, 15i32)
+
+    // Slot 1 registers space 1; slot 2 cannot overlap [0..15] in src_dim 99.
+    let sid1: u32 = std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| {
+        sim_posed_space_upsert_locked(mut st, 1u32, d1)
+    })
+    assert sid1 != 0u32
+    let overlap_other_slot: u32 = std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| {
+        sim_posed_space_upsert_locked(mut st, 2u32, ps_sample_desc(0u32, 99i32, 0i32, 10i32, 25i32))
+    })
+    assert overlap_other_slot == 0u32
+
+    // Same slot 1 may update its own space_id; slot 2 cannot update or free slot 1's space.
+    let upd_same: u32 = std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| {
+        sim_posed_space_upsert_locked(mut st, 1u32, ps_sample_desc(sid1, 99i32, 0i32, 0i32, 19i32))
+    })
+    assert upd_same == sid1
+    let steal_pose: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| {
+        sim_posed_space_update_pose_locked(mut st, 2u32, sid1, posed_space_pose_identity(0i32))
+    })
+    assert !steal_pose
+    let steal_free: bool = std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| {
+        sim_posed_space_free_locked(mut st, 2u32, sid1)
+    })
+    assert !steal_free
+
+    // Disjoint bounds in same src_dim for slot 2 succeed, and clear_slot(2) only clears slot 2.
+    let sid2: u32 = std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| {
+        sim_posed_space_upsert_locked(mut st, 2u32, ps_sample_desc(0u32, 99i32, 0i32, 20i32, 30i32))
+    })
+    assert sid2 != 0u32 && sid2 != sid1
+    sim_posed_spaces_clear_slot(s, 2u32)
+
+    // End-to-end SimHost WorldRead / WorldWrite + ergonomic proxied wrappers.
+    provide { SimHost(s) } {
+        assert WorldRead.posed_space_at(99i32, 5i32, 64i32, 0i32) == sid1
+        assert WorldRead.posed_space_at(99i32, 25i32, 64i32, 0i32) == 0u32
+
+        let sid3: u32 = WorldWrite.posed_space_upsert(ps_sample_desc(0u32, 99i32, 0i32, 40i32, 50i32))
+        assert sid3 != 0u32
+        assert WorldRead.posed_space_at(99i32, 45i32, 64i32, 0i32) == sid3
+
+        let p: PosedSpacePose = PosedSpacePose {
+            world_dim: 0i32,
+            scale: 1.0f32,
+            world_origin: [200.0f64, 80.0f64, 300.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        }
+        assert WorldWrite.posed_space_update_pose(sid3, p)
+        if WorldRead.posed_space_src_to_world(sid3, 41.0f64, 65.0f64, 2.0f64) is .Some(wp) {
+            assert ps_near(wp.x, 201.0f64, 1.0e-5f64)
+            assert ps_near(wp.y, 81.0f64, 1.0e-5f64)
+            assert ps_near(wp.z, 302.0f64, 1.0e-5f64)
+            if WorldRead.posed_space_world_to_src(sid3, wp.x, wp.y, wp.z) is .Some(sp) {
+                assert ps_near(sp.x, 41.0f64, 1.0e-5f64)
+                assert ps_near(sp.y, 65.0f64, 1.0e-5f64)
+                assert ps_near(sp.z, 2.0f64, 1.0e-5f64)
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+
+        let sub_use: ProxiedActSubmit = WorldWrite.player_use_block_proxied(
+            sid3, 7u32, 42i32, 64i32, 0i32, prim.FACE_UP, [0.5f32, 1.0f32, 0.5f32], 0u32
+        )
+        assert sub_use.status == PROXIED_STATUS_PENDING && sub_use.ticket != 0u32
+        let sub_place: ProxiedActSubmit = WorldWrite.player_place_proxied(
+            sid3, 7u32, 42i32, 64i32, 0i32, prim.FACE_UP, [0.5f32, 1.0f32, 0.5f32], 0u32
+        )
+        assert sub_place.status == PROXIED_STATUS_PENDING && sub_place.ticket != 0u32
+        let sub_break: ProxiedActSubmit = WorldWrite.player_break_proxied(
+            sid3, 7u32, 42i32, 64i32, 0i32, 0u32
+        )
+        assert sub_break.status == PROXIED_STATUS_PENDING && sub_break.ticket != 0u32
+        let sub_atk: ProxiedActSubmit = WorldWrite.player_attack_block_proxied(
+            sid3, 7u32, 42i32, 64i32, 0i32, prim.FACE_NORTH, [0.25f32, 0.5f32, 0.0f32], 0u32
+        )
+        assert sub_atk.status == PROXIED_STATUS_PENDING && sub_atk.ticket != 0u32
+
+        // Out-of-bounds target is denied.
+        let sub_oob: ProxiedActSubmit = WorldWrite.player_break_proxied(sid3, 7u32, 999i32, 64i32, 0i32, 0u32)
+        assert sub_oob.status == PROXIED_STATUS_DENIED && sub_oob.ticket == 0u32
+
+        // Pending ticket stays PENDING until completed, then once-only take returns result.
+        let pending_res: ProxiedActResult = WorldWrite.player_act_block_proxied_take(sub_atk.ticket)
+        assert pending_res.status == PROXIED_STATUS_PENDING && !pending_res.consumed
+
+        let done: ProxiedActResult = ProxiedActResult {
+            status: PROXIED_STATUS_CANCELLED,
+            consumed: true,
+            pad0: 0u16,
+            result_state_id: 99u32,
+            rx: 42i32,
+            ry: 64i32,
+            rz: 0i32,
+        }
+        assert sim_complete_proxied_act(s, sub_atk.ticket, done)
+        assert WorldWrite.player_act_block_proxied_take(sub_atk.ticket) == done
+        assert WorldWrite.player_act_block_proxied_take(sub_atk.ticket).status == PROXIED_STATUS_INVALID
+
+        assert WorldWrite.posed_space_free(sid3)
+        assert WorldRead.posed_space_at(99i32, 45i32, 64i32, 0i32) == 0u32
+    }
+}
+
+test "posed_space_entry_build_degenerate_and_gimbal_yaw" {
+    let bad: PosedSpaceDesc = PosedSpaceDesc {
+        space_id: 0u32,
+        flags: 0u32,
+        src_dim: 99i32,
+        world_dim: 0i32,
+        min_pos: [0i32, 60i32, 0i32],
+        max_pos: [4i32, 64i32, 4i32],
+        src_pivot: [0.0f64, 60.0f64, 0.0f64],
+        world_origin: [10.0f64, 70.0f64, 20.0f64],
+        rot: [0.0f32, 0.0f32, 0.0f32, 0.0f32],
+        scale: 0.0f32,
+        scene_id: 0u32,
+    }
+    let built: PosedSpaceEntry = posed_space_entry_build(1u32, 0u32, bad)
+    assert std.f64.is_finite(built.inv_scale) && built.inv_scale == 1.0f64
+    assert std.f64.is_finite(built.r00) && built.r00 == 1.0f64
+
+    // 90 deg around +Y, looking straight down (pitch=90, yaw=0) -> local yaw = +90.
+    let s2: f32 = std.f32.sqrt(0.5f32)
+    let rot_desc: PosedSpaceDesc = PosedSpaceDesc {
+        space_id: 0u32,
+        flags: POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH,
+        src_dim: 99i32,
+        world_dim: 0i32,
+        min_pos: [0i32, 60i32, 0i32],
+        max_pos: [10i32, 70i32, 10i32],
+        src_pivot: [0.0f64, 60.0f64, 0.0f64],
+        world_origin: [100.0f64, 70.0f64, 200.0f64],
+        rot: [0.0f32, s2, 0.0f32, s2],
+        scale: 2.0f32,
+        scene_id: 0u32,
+    }
+    let rot_entry: PosedSpaceEntry = posed_space_entry_build(2u32, 0u32, rot_desc)
+    let (gyaw, gpitch): (f32, f32) = posed_space_world_look_to_src(rot_entry, 0.0f32, 90.0f32)
+    assert ps_near(gpitch.to_f64(), 90.0f64, 1.0e-3f64)
+    assert ps_near(gyaw.to_f64(), 90.0f64, 1.0e-3f64)
+}
+
+test "sim_host_posed_space_open_menu_reach_aliasing" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let _u: u32 = std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        let p: SimPlayer = SimPlayer.new(7u32, 0i32, Vec3d { x: 105.0f64, y: 75.0f64, z: 205.0f64 }, ai.ENTITY_NULL)
+        p.open_menu = .Some(PlayerOpenMenu {
+            owner_mod_hash: 0u64,
+            screen_id: 1u16,
+            is_vanilla_container: false,
+            has_pos: true,
+            dim: 99i32,
+            x: 2i32,
+            y: 62i32,
+            z: 2i32,
+            session_gen: 1u32,
+        })
+        st.players.push(p)
+        0u32
+    })
+    provide { SimHost(s) } {
+        let desc: PosedSpaceDesc = PosedSpaceDesc {
+            space_id: 0u32,
+            flags: POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH,
+            src_dim: 99i32,
+            world_dim: 0i32,
+            min_pos: [0i32, 60i32, 0i32],
+            max_pos: [10i32, 70i32, 10i32],
+            src_pivot: [0.0f64, 60.0f64, 0.0f64],
+            world_origin: [100.0f64, 70.0f64, 200.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: 2.0f32,
+            scene_id: 0u32,
+        }
+        let sid: u32 = WorldWrite.posed_space_upsert(desc)
+        assert sid != 0u32
+        assert WorldRead.player_dim(7u32) == 99i32
+        let ap: Vec3d = WorldRead.player_pos(7u32)
+        // world (105, 75, 205) == T(2.5, 62.5, 2.5), so alias pos equals menu block center (2.5, 62.5, 2.5).
+        assert ps_near(ap.x, 2.5f64, 1.0e-5f64)
+        assert ps_near(ap.y, 62.5f64, 1.0e-5f64)
+        assert ps_near(ap.z, 2.5f64, 1.0e-5f64)
+    }
+}

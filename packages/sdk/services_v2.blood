@@ -413,6 +413,19 @@ pub fn event_is_synthetic(ev: EventContext) -> bool {
     (ev.flags & EV_FLAG_SYNTHETIC) != 0u32
 }
 
+/// `EventContext.flags` bit 22 on block and item events (`HOOK_BLOCK_INTERACT`,
+/// `.BlockInteractCommitted`, `HOOK_BLOCK_PLACE`, `HOOK_BLOCK_BREAK`, `.BlockBreakCommitted`,
+/// `HOOK_BLOCK_ATTACK`, `HOOK_ITEM_ACTION`): dispatched on behalf of a real player through a
+/// registered `PosedSpace`. Placed above `EV_STATE_META_MASK` (`8..=19`), `EV_FLAG_QUEUED` (`20`),
+/// and `EV_FLAG_SYNTHETIC` (`21`), and excluded from `EV_FLAG_ITEM_SUBEVENT_MASK`.
+pub const EV_FLAG_PROXIED: u32 = 1u32 << 22u32
+
+/// Returns `true` when `EV_FLAG_PROXIED` is set on `ev` (dispatched by a deferred proxied real-player action).
+@budget(max_heap_allocs: 0)
+pub fn event_is_proxied(ev: EventContext) -> bool {
+    (ev.flags & EV_FLAG_PROXIED) != 0u32
+}
+
 /// Returns `ev.meta_id` on a block event `EventContext` when `EV_FLAG_ITEM_META` is set and the
 /// handle is not `META_ID_INVALID`, or `META_ID_EMPTY` (`0`) otherwise.
 @budget(max_heap_allocs: 0)
@@ -755,7 +768,7 @@ pub fn block_interact_committed_event_context(ev: EventContext) -> EventContext 
     let hand: u8 = ev.hand & 1u8
     let has_meta: bool = ev.meta_id != META_ID_EMPTY && ev.meta_id != META_ID_INVALID
     let meta_id: u32 = if has_meta { ev.meta_id } else { META_ID_EMPTY }
-    let kept: u32 = ev.flags & (1u32 | EV_FLAG_CREATIVE | EV_STATE_META_MASK)
+    let kept: u32 = ev.flags & (1u32 | EV_FLAG_CREATIVE | EV_STATE_META_MASK | EV_FLAG_PROXIED)
     let flags: u32 = kept
         | (hand.to_u32() << 1u32)
         | EV_FLAG_COMMITTED
@@ -6853,6 +6866,18 @@ pub shareable service WorldRead {
     /// non-finite / negative values; `-0.0` is normalized to `+0.0`. Test offline with
     /// `sim_set_entity_pick_radius` and `sim_clear_entity_pick_radius`. Common (client and server).
     fn entity_pick_radius(entity: ai.EntityId) -> Option<f32>
+    /// Returns the registered posed coordinate space ID whose inclusive source bounds
+    /// `[min_pos, max_pos]` in `dim` contain block `(x, y, z)`, or `0` when none matches.
+    /// Zero-allocation, O(1) skip when no posed spaces are active. Common (client and server).
+    fn posed_space_at(dim: i32, x: i32, y: i32, z: i32) -> u32
+    /// Transforms source-space point `(x, y, z)` into world space via `space_id`'s 6-DOF
+    /// similarity transform `world_origin + scale * R * (p - src_pivot)`. Returns `.None` when
+    /// `space_id` is unknown or any coordinate is non-finite. Zero-allocation. Common.
+    fn posed_space_src_to_world(space_id: u32, x: f64, y: f64, z: f64) -> Option<Vec3d>
+    /// Transforms world-space point `(x, y, z)` into source space via `space_id`'s inverse
+    /// 6-DOF transform `src_pivot + (1 / scale) * R^T * (p - world_origin)`. Returns `.None`
+    /// when `space_id` is unknown or any coordinate is non-finite. Zero-allocation. Common.
+    fn posed_space_world_to_src(space_id: u32, x: f64, y: f64, z: f64) -> Option<Vec3d>
     /// Returns the effective `DataComponents.ATTRIBUTE_MODIFIERS` delta (from base `0.0`, including
     /// prototype defaults) for `(item_hash, meta_id, attr_hash, slot)` (`0..=7` or `ITEM_ATTR_SLOT_ANY`),
     /// or `.None` when no matching modifier exists. Works on both client and server hooks.
@@ -10282,6 +10307,80 @@ pub shareable service WorldWrite {
     /// (`SVC_ERR_DENIED` on client hooks and `remote_session`). Test offline with
     /// `sim_player_toss_drops` and `sim_clear_player_toss_drops`.
     fn player_toss(player_id: u32, stack: StackHandle) -> bool
+    /// Registers or updates a 6-DOF posed coordinate space mapping an inclusive block region
+    /// `[min_pos, max_pos]` in `src_dim` to a moving pose in `world_dim`.
+    ///
+    /// Pass `desc.space_id == 0` to auto-allocate a fresh non-zero `space_id`, or a non-zero
+    /// handle to update an existing space owned by the calling mod slot. Rejects non-finite
+    /// values, invalid flags, degenerate or out-of-range bounds (max `4096` blocks per axis),
+    /// zero/out-of-range scale, non-unit quaternions, capacity overflow (`128`/slot, `256`/dim,
+    /// `1024` total), and any `[min_pos, max_pos]` overlap with another space in `src_dim` (`0`
+    /// returned on failure). Freed automatically on slot clear, reload, quarantine, disconnect,
+    /// and server stop. Server-only (`SVC_ERR_DENIED` on client hooks and `remote_session`).
+    fn posed_space_upsert(desc: PosedSpaceDesc) -> u32
+    /// Updates the dynamic 6-DOF pose (`world_dim`, `world_origin`, `rot`, `scale`) of an
+    /// existing posed space owned by the calling mod slot. Returns `false` if `space_id` is
+    /// unknown, owned by another slot, or `pose` is invalid. Server-only.
+    fn posed_space_update_pose(space_id: u32, pose: PosedSpacePose) -> bool
+    /// Frees an existing posed space owned by the calling mod slot. Returns `true` when removed.
+    /// Server-only.
+    fn posed_space_free(space_id: u32) -> bool
+    /// Submits a deferred real-player proxied block action (`USE_BLOCK`, `PLACE_BLOCK`,
+    /// `BREAK_BLOCK`, or `ATTACK_BLOCK`) targeting `(req.x, req.y, req.z)` inside `req.space_id`.
+    ///
+    /// Drains strictly outside native dispatch (`nativeDispatchDepth == 0`) under a scoped
+    /// `ProxiedActorScope` so all downstream block/item hooks receive the real acting player's
+    /// entity ID, `EV_FLAG_PROXIED`, exact sub-block UV (`Core.event_hit`), and transformed
+    /// `player_pos`/`player_dim`/`player_pose`. Re-validates space ownership, bounds, player
+    /// liveness/dimension/gamemode, `mayInteract`, world border, loaded chunk, operator-only
+    /// block/item guards, and world-space reach at drain time. Server-only.
+    fn player_act_block_proxied(req: ProxiedBlockActReq) -> ProxiedActSubmit
+    /// Polls or collects the `ProxiedActResult` for a ticket returned by `player_act_block_proxied`.
+    /// Returns `PROXIED_STATUS_PENDING` while queued, or consumes and returns the final result.
+    /// Server-only.
+    fn player_act_block_proxied_take(ticket: u32) -> ProxiedActResult
+    /// Convenience wrapper over `player_act_block_proxied` for `PROXIED_ACT_USE_BLOCK`. Server-only.
+    fn player_use_block_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> ProxiedActSubmit
+    /// Convenience wrapper over `player_act_block_proxied` for `PROXIED_ACT_PLACE_BLOCK`. Server-only.
+    fn player_place_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> ProxiedActSubmit
+    /// Convenience wrapper over `player_act_block_proxied` for `PROXIED_ACT_BREAK_BLOCK`. Server-only.
+    fn player_break_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        flags: u32,
+    ) -> ProxiedActSubmit
+    /// Convenience wrapper over `player_act_block_proxied` for `PROXIED_ACT_ATTACK_BLOCK`. Server-only.
+    fn player_attack_block_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> ProxiedActSubmit
     /// Pays stored smelting experience and unlocks used recipes from a loaded furnace, blast furnace,
     /// or smoker (`AbstractFurnaceBlockEntity`) at `(dim, x, y, z)` to `player_id` via
     /// `awardUsedRecipesAndPopExperience(ServerPlayer)`, then calls `setChanged()` so the cleared
