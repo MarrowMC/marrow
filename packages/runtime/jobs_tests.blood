@@ -12,10 +12,11 @@ priv const RTJ_MOD_MANIFEST: str = r#"Package {
     caps: []
     ffi: Ffi {
         symbols: ["bmod_entry", "rtj_*"]
-        common: Link { c_sources: ["c/rtj.c"] }
-        windows: Link { c_flags: ["-std=c11", "-O2", "-DWIN32_LEAN_AND_MEAN"] }
-        macos: Link { c_flags: ["-std=c11", "-O2"] }
-        linux: Link { c_flags: ["-std=c11", "-O2", "-D_GNU_SOURCE"] }
+        links: [
+            Link { c_sources: ["c/rtj.c"], c_flags: ["-std=c11", "-O2"] },
+            Link { target: "windows", c_flags: ["-DWIN32_LEAN_AND_MEAN"] },
+            Link { target: "linux", c_flags: ["-D_GNU_SOURCE"] },
+        ]
     }
 }
 "#

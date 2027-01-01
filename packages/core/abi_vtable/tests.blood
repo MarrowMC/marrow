@@ -418,3 +418,52 @@ test "encode_per_slot_ext_hook_arg stays disjoint from BMOD_DISPATCH_SLOT_SHIFT=
     assert (masked & BMOD_DISPATCH_INDEX_TAG) == 0u64
     assert ((masked >> BMOD_DISPATCH_SLOT_SHIFT) & BMOD_DISPATCH_SLOT_MASK) == 0x3FFFu64
 }
+
+test "std.mem.offset_of verifies BmodHeader and MarrowServiceVtable @repr(C) layout" {
+    assert std.mem.size_of<BmodHeader>() == BMOD_HEADER_BYTES
+    assert std.mem.align_of<BmodHeader>() == BMOD_HEADER_ALIGN
+    assert std.mem.offset_of<BmodHeader>("magic") == BMOD_OFF_MAGIC
+    assert std.mem.offset_of<BmodHeader>("abi_version") == BMOD_OFF_ABI_VERSION
+    assert std.mem.offset_of<BmodHeader>("struct_size") == BMOD_OFF_STRUCT_SIZE
+    assert std.mem.offset_of<BmodHeader>("reserved") == BMOD_OFF_RESERVED
+    assert std.mem.offset_of<BmodHeader>("hooks_mask") == BMOD_OFF_HOOKS_MASK
+    assert std.mem.offset_of<BmodHeader>("caps_required") == BMOD_OFF_CAPS_REQUIRED
+    assert std.mem.offset_of<BmodHeader>("mod_id_hash") == BMOD_OFF_MOD_ID_HASH
+    assert std.mem.offset_of<BmodHeader>("fn_init") == BMOD_OFF_FN_INIT
+    assert std.mem.offset_of<BmodHeader>("fn_dispatch") == BMOD_OFF_FN_DISPATCH
+    assert std.mem.offset_of<BmodHeader>("fn_shutdown") == BMOD_OFF_FN_SHUTDOWN
+    assert std.mem.offset_of<BmodHeader>("fn_query") == BMOD_OFF_FN_QUERY
+    assert std.mem.offset_of<BmodHeader>("fn_save") == BMOD_OFF_FN_SAVE
+    assert std.mem.offset_of<BmodHeader>("fn_load") == BMOD_OFF_FN_LOAD
+
+    assert std.mem.size_of<MarrowServiceVtable>() == VTABLE_BYTES
+    assert std.mem.align_of<MarrowServiceVtable>() == VTABLE_ALIGN
+    assert std.mem.offset_of<MarrowServiceVtable>("magic") == VTABLE_OFF_MAGIC
+    assert std.mem.offset_of<MarrowServiceVtable>("abi_version") == VTABLE_OFF_ABI_VERSION
+    assert std.mem.offset_of<MarrowServiceVtable>("struct_size") == VTABLE_OFF_STRUCT_SIZE
+    assert std.mem.offset_of<MarrowServiceVtable>("mod_slot") == VTABLE_OFF_MOD_SLOT
+    assert std.mem.offset_of<MarrowServiceVtable>("granted_caps") == VTABLE_OFF_GRANTED_CAPS
+    assert std.mem.offset_of<MarrowServiceVtable>("host_ctx") == VTABLE_OFF_HOST_CTX
+    assert std.mem.offset_of<MarrowServiceVtable>("host_caps_mask") == VTABLE_OFF_HOST_CAPS_MASK
+    assert std.mem.offset_of<MarrowServiceVtable>("mc_code") == VTABLE_OFF_MC_CODE
+    assert std.mem.offset_of<MarrowServiceVtable>("reserved") == VTABLE_OFF_RESERVED
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_log_call") == VTABLE_OFF_FN_LOG_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_alloc_scratch") == VTABLE_OFF_FN_ALLOC_SCRATCH
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_core_call") == VTABLE_OFF_FN_CORE_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_input_call") == VTABLE_OFF_FN_INPUT_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_assets_call") == VTABLE_OFF_FN_ASSETS_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_net_call") == VTABLE_OFF_FN_NET_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_admin_call") == VTABLE_OFF_FN_ADMIN_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_ui_call") == VTABLE_OFF_FN_UI_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_gpu_call") == VTABLE_OFF_FN_GPU_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_world_read_call") == VTABLE_OFF_FN_WORLD_READ_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_world_write_call") == VTABLE_OFF_FN_WORLD_WRITE_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_save_call") == VTABLE_OFF_FN_SAVE_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_data_call") == VTABLE_OFF_FN_DATA_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_input_write_call") == VTABLE_OFF_FN_INPUT_WRITE_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_menu_write_call") == VTABLE_OFF_FN_MENU_WRITE_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_audio_call") == VTABLE_OFF_FN_AUDIO_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_mic_call") == VTABLE_OFF_FN_MIC_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_files_call") == VTABLE_OFF_FN_FILES_CALL
+    assert std.mem.offset_of<MarrowServiceVtable>("fn_cache_call") == VTABLE_OFF_FN_CACHE_CALL
+}
