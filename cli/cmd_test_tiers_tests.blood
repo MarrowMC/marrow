@@ -98,12 +98,31 @@ test "cli_test_tiers_filter_parsers_and_report_json" {
     }
     assert parse_blood_test_counts("no summary here") is .None
 
-    // Unrelated load refusal detection.
-    let other_ref: str = "refused request: [load]\n  at mods/broken/lib.blood:12:4: syntax error\n"
-    assert detect_unrelated_load_refusal(other_ref, "packages/core/pack") == .Some("mods/broken")
-    let own_ref: str = "refused request: [load]\n  at packages/core/pack/lib.blood:4:1: bad token\n"
-    assert detect_unrelated_load_refusal(own_ref, "packages/core/pack") is .None
-    assert detect_unrelated_load_refusal("normal failure", "cli") is .None
+    // Batched `blood test --json` aggregation by workspace package.
+    let batch_json: str = "{\"picked\":4,\"passed\":2,\"failed\":1,\"refused\":1,\"cached\":1,\"choices\":[{\"name\":\"prim.ok\",\"path\":\"packages/core/prim/tests.blood\",\"refusal\":\"\",\"cached\":true,\"observation\":{\"stop\":\"Complete\",\"detail\":\"\"}},{\"name\":\"pack.ok\",\"path\":\"packages\\\\core\\\\pack\\\\tests.blood\",\"refusal\":\"\",\"cached\":false,\"observation\":{\"stop\":\"Complete\",\"detail\":\"\"}},{\"name\":\"pack.bad\",\"path\":\"packages/core/pack/tests.blood\",\"refusal\":\"\",\"cached\":false,\"observation\":{\"stop\":\"Failed\",\"detail\":\"assert failed\"}},{\"name\":\"cli.ref\",\"path\":\"cli/tests.blood\",\"refusal\":\"missing cap\",\"cached\":false}],\"refusals\":[{\"name\":\"packages/core/missing\",\"why\":\"unknown test target\"}]}"
+    match parse_blood_test_json_by_pkg(batch_json, ["packages/core/prim", "packages/core/pack", "cli"]) {
+        .Some(b) => {
+            assert b.total_picked == 4u64
+            assert b.total_passed == 2u64
+            assert b.total_failed == 1u64
+            assert b.total_refused == 1u64
+            assert b.total_cached == 1u64
+            assert b.packages.len() == 3u64
+            assert b.packages[0u64].pkg_rel == "packages/core/prim"
+            assert b.packages[0u64].picked == 1u64 && b.packages[0u64].passed == 1u64 && b.packages[0u64].cached == 1u64
+            assert b.packages[1u64].pkg_rel == "packages/core/pack"
+            assert b.packages[1u64].picked == 2u64 && b.packages[1u64].passed == 1u64 && b.packages[1u64].failed == 1u64
+            assert b.packages[1u64].first_error == "pack.bad: assert failed"
+            assert b.packages[2u64].pkg_rel == "cli"
+            assert b.packages[2u64].picked == 1u64 && b.packages[2u64].refused == 1u64
+            assert b.packages[2u64].first_error == "cli.ref: missing cap"
+            assert b.unattributed_refusals.len() == 1u64
+            assert b.unattributed_refusals[0u64] == "packages/core/missing: unknown test target"
+        },
+        .None => assert false,
+    }
+    assert parse_blood_test_json_by_pkg("not json", ["cli"]) is .None
+    assert parse_blood_test_json_by_pkg("{\"unrelated\":1}", ["cli"]) is .None
 
     // Deterministic JSON report matches run.ts schema.
     let rows: Vec<McDriverRow> = [

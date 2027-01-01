@@ -6,9 +6,9 @@ namespace cli
 //   - Tier 0: `marrow check . --json --strict-wiring`, `marrow docs --verify`,
 //             `marrow prop --json`, and `marrow abi-gen --check --out-java
 //             host/src/main/java/com/marrow/hostcore/HostAbi.java`.
-//   - Tier 1: workspace `blood test` suites (with isolated dependency-closure
-//             fallback on unrelated `[load]` refusals) plus `host/src/build-core.{ps1,sh}`
-//             and `host/probe/build.{ps1,sh}`.
+//   - Tier 1: batched workspace `blood test --json` (using Blood 0.0.29+ scoped
+//             store heads and a persistent locked store for verdict caching)
+//             plus `host/src/build-core.{ps1,sh}` and `host/probe/build.{ps1,sh}`.
 //   - Tier 2: compile and run `tests/e2e/NativeE2eTest.java`, validate all
 //             scenarios via `marrow e2e --validate --dir tests/e2e/scenarios`,
 //             and run `run_snapshot` self-verification on `tests/e2e/snapshots`.
@@ -149,10 +149,48 @@ pub struct BloodTestCounts {
     pub refused: u64
 }
 
+/// Per-package test counts aggregated from a batched `blood test --json` document.
+@derive(Eq)
+pub struct BloodTestPkgResult {
+    /// Workspace-relative package path (for example `"packages/core/prim"`).
+    pub pkg_rel: str
+    /// Total picked tests attributed to this package.
+    pub picked: u64
+    /// Total passing tests attributed to this package.
+    pub passed: u64
+    /// Total failing tests attributed to this package.
+    pub failed: u64
+    /// Total skipped tests attributed to this package.
+    pub skipped: u64
+    /// Total refused tests attributed to this package.
+    pub refused: u64
+    /// Total cached test verdicts attributed to this package.
+    pub cached: u64
+    /// First failure or refusal detail recorded for this package.
+    pub first_error: str
+}
+
+/// Aggregated summary of a batched `blood test --json` invocation.
+@derive(Eq)
+pub struct BloodTestBatchSummary {
+    /// Per-package results aligned with the input package list.
+    pub packages: Vec<BloodTestPkgResult>
+    /// Top-level `picked` count from the JSON document.
+    pub total_picked: u64
+    /// Top-level `passed` count from the JSON document.
+    pub total_passed: u64
+    /// Top-level `failed` count from the JSON document.
+    pub total_failed: u64
+    /// Top-level `refused` count from the JSON document.
+    pub total_refused: u64
+    /// Top-level `cached` count from the JSON document.
+    pub total_cached: u64
+    /// Refusal messages not attributed to any selected package.
+    pub unattributed_refusals: Vec<str>
+}
+
 priv struct TtPkgMeta {
     priv rel: str
-    priv name: str
-    priv deps: Vec<str>
     priv has_tests: bool
 }
 
@@ -459,51 +497,170 @@ pub fn parse_blood_test_counts(output: str) -> Option<BloodTestCounts> {
     })
 }
 
-/// Detects when `blood test` failed due to a `[load]` refusal in an unrelated sibling
-/// package rather than inside `pkg_rel`, returning the blocking package path if so.
-pub fn detect_unrelated_load_refusal(output: str, pkg_rel: str) -> Option<str> {
-    if !output.contains("refused request: [load]") {
-        return .None
-    }
-    let first_other: str = ""
-    let found_any: bool = false
-    let pos: u64 = 0u64
-    while pos < output.len() {
-        let at: u64 = match bab_find_substr(output, "at ", pos) {
-            .Some(p) => p + 3u64,
-            .None => break,
-        }
-        let end: u64 = at
-        while end < output.len() {
-            let c: u8 = output.byte(end)
-            if c == ':' || c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-                break
-            }
-            end += 1u64
-        }
-        let cite: str = doc_normalize_path(output[at..end])
-        if cite.ends_with(".blood") {
-            found_any = true
-            if cite.starts_with("${pkg_rel}/") || cite == pkg_rel {
-                return .None
-            }
-            if first_other.len() == 0u64 {
-                first_other = move cite
-            }
-        }
-        pos = end
-    }
-    if !found_any || first_other.len() == 0u64 {
-        return .None
-    }
-    let parts: Vec<str> = bab_split_byte(first_other, '/')
-    if parts.len() >= 3u64 && parts[0u64] == "packages" && parts[1u64] != "sdk" && parts[1u64] != "runtime" {
-        .Some("${parts[0u64]}/${parts[1u64]}/${parts[2u64]}")
-    } else if parts.len() >= 2u64 {
-        .Some("${parts[0u64]}/${parts[1u64]}")
+priv fn tt_clamp_detail(raw: str) -> str {
+    let t: str = raw.trim().clone()
+    let lines: Vec<str> = doc_split_lines(t)
+    let first: str = if lines.len() > 0u64 { lines[0u64].trim().clone() } else { move t }
+    if first.len() > 180u64 {
+        first[0u64..180u64].clone()
     } else {
-        .Some(first_other)
+        first
     }
+}
+
+priv fn tt_match_pkg_rel(path: str, pkg_rels: [str]) -> Option<u64> {
+    if path.len() == 0u64 {
+        return .None
+    }
+    let norm: str = doc_normalize_path(path)
+    let best_idx: u64 = 0u64
+    let best_len: u64 = 0u64
+    let found: bool = false
+    let i: u64 = 0u64
+    while i < pkg_rels.len() {
+        let rel: str = pkg_rels[i]
+        let matches: bool = norm == rel || norm.starts_with("${rel}/")
+        if matches && rel.len() > best_len {
+            best_idx = i
+            best_len = rel.len()
+            found = true
+        }
+        i += 1u64
+    }
+    if found { .Some(best_idx) } else { .None }
+}
+
+/// Parses a `blood test --json` stdout document and attributes each choice and
+/// refusal to its matching workspace package in `pkg_rels`.
+pub fn parse_blood_test_json_by_pkg(json_text: str, pkg_rels: [str]) -> Option<BloodTestBatchSummary> {
+    let trimmed: str = json_text.trim().clone()
+    if trimmed.len() == 0u64 || trimmed.byte(0u64) != '{' {
+        return .None
+    }
+    let raw: [u8] = trimmed
+    let root: std.json.Cursor = std.json.Cursor.new(raw)
+    let is_obj: bool = try { root.kind()? == .Object } catch { std.json.Bad { .. } => false }
+    if !is_obj {
+        return .None
+    }
+    let has_choices: bool = try { root.opt_field("choices")?.is_some() } catch { std.json.Bad { .. } => false }
+    let has_picked: bool = try { root.opt_field("picked")?.is_some() } catch { std.json.Bad { .. } => false }
+    if !has_choices && !has_picked {
+        return .None
+    }
+
+    let pkgs: Vec<BloodTestPkgResult> = Vec.with_capacity<BloodTestPkgResult>(pkg_rels.len())
+    let pi: u64 = 0u64
+    while pi < pkg_rels.len() {
+        pkgs.push(BloodTestPkgResult {
+            pkg_rel: pkg_rels[pi].clone()
+            picked: 0u64
+            passed: 0u64
+            failed: 0u64
+            skipped: 0u64
+            refused: 0u64
+            cached: 0u64
+            first_error: ""
+        })
+        pi += 1u64
+    }
+
+    let ch_opt: Option<std.json.Cursor> = try { root.opt_field("choices")? } catch { std.json.Bad { .. } => .None }
+    if ch_opt is .Some(chs) {
+        let mut_chs: std.json.Cursor = chs
+        while true {
+            let el_opt: Option<std.json.Cursor> = try { mut_chs.next_elem()? } catch { std.json.Bad { .. } => .None }
+            let .Some(el) = el_opt else { break }
+            let cpath: str = try { el.str_or("path", "")? } catch { std.json.Bad { .. } => "" }
+            let .Some(idx) = tt_match_pkg_rel(cpath, pkg_rels) else { continue }
+            pkgs[idx].picked += 1u64
+            let is_cached: bool = try { el.bool_or("cached", false)? } catch { std.json.Bad { .. } => false }
+            if is_cached {
+                pkgs[idx].cached += 1u64
+            }
+            let cname: str = try { el.str_or("name", "")? } catch { std.json.Bad { .. } => "" }
+            let ref_s: str = try { el.str_or("refusal", "")? } catch { std.json.Bad { .. } => "" }
+            if ref_s.len() > 0u64 {
+                pkgs[idx].refused += 1u64
+                if pkgs[idx].first_error.len() == 0u64 {
+                    let msg: str = if cname.len() > 0u64 { "${cname}: ${ref_s}" } else { ref_s }
+                    pkgs[idx].first_error = tt_clamp_detail(msg)
+                }
+                continue
+            }
+            let obs_opt: Option<std.json.Cursor> = try { el.opt_field("observation")? } catch { std.json.Bad { .. } => .None }
+            match obs_opt {
+                .Some(obs) => {
+                    let stop: str = try { obs.str_or("stop", "")? } catch { std.json.Bad { .. } => "" }
+                    if stop == "Complete" {
+                        pkgs[idx].passed += 1u64
+                    } else if stop == "Skipped" {
+                        pkgs[idx].skipped += 1u64
+                    } else {
+                        pkgs[idx].failed += 1u64
+                        if pkgs[idx].first_error.len() == 0u64 {
+                            let det: str = try { obs.str_or("detail", "")? } catch { std.json.Bad { .. } => "" }
+                            let msg: str = if det.len() > 0u64 {
+                                if cname.len() > 0u64 { "${cname}: ${det}" } else { det }
+                            } else if cname.len() > 0u64 {
+                                "${cname}: ${stop}"
+                            } else {
+                                stop
+                            }
+                            pkgs[idx].first_error = tt_clamp_detail(msg)
+                        }
+                    }
+                },
+                .None => {
+                    pkgs[idx].failed += 1u64
+                    if pkgs[idx].first_error.len() == 0u64 {
+                        pkgs[idx].first_error = tt_clamp_detail("${cname}: missing observation")
+                    }
+                },
+            }
+        }
+    }
+
+    let unattributed: Vec<str> = Vec.new<str>()
+    let refs_opt: Option<std.json.Cursor> = try { root.opt_field("refusals")? } catch { std.json.Bad { .. } => .None }
+    if refs_opt is .Some(refs) {
+        let mut_refs: std.json.Cursor = refs
+        while true {
+            let el_opt: Option<std.json.Cursor> = try { mut_refs.next_elem()? } catch { std.json.Bad { .. } => .None }
+            let .Some(el) = el_opt else { break }
+            let rname: str = try { el.str_or("name", "")? } catch { std.json.Bad { .. } => "" }
+            let why: str = try { el.str_or("why", "")? } catch { std.json.Bad { .. } => "" }
+            match tt_match_pkg_rel(rname, pkg_rels) {
+                .Some(idx) => {
+                    pkgs[idx].refused += 1u64
+                    if pkgs[idx].first_error.len() == 0u64 {
+                        pkgs[idx].first_error = tt_clamp_detail(why)
+                    }
+                },
+                .None => {
+                    let msg: str = if rname.len() > 0u64 { "${rname}: ${why}" } else { why }
+                    if msg.len() > 0u64 {
+                        unattributed.push(tt_clamp_detail(msg))
+                    }
+                },
+            }
+        }
+    }
+
+    let total_picked: u64 = try { root.u64_or("picked", 0u64)? } catch { std.json.Bad { .. } => 0u64 }
+    let total_passed: u64 = try { root.u64_or("passed", 0u64)? } catch { std.json.Bad { .. } => 0u64 }
+    let total_failed: u64 = try { root.u64_or("failed", 0u64)? } catch { std.json.Bad { .. } => 0u64 }
+    let total_refused: u64 = try { root.u64_or("refused", 0u64)? } catch { std.json.Bad { .. } => 0u64 }
+    let total_cached: u64 = try { root.u64_or("cached", 0u64)? } catch { std.json.Bad { .. } => 0u64 }
+    .Some(BloodTestBatchSummary {
+        packages: move pkgs
+        total_picked: total_picked
+        total_passed: total_passed
+        total_failed: total_failed
+        total_refused: total_refused
+        total_cached: total_cached
+        unattributed_refusals: move unattributed
+    })
 }
 
 priv fn tt_row(version: str, scenario: str, status: str, elapsed_ms: u64, detail: str) -> McDriverRow {
@@ -586,17 +743,18 @@ priv fn tt_first_matching_line(text: str, need_err: bool) -> str {
     }
 }
 
-priv fn tt_find_std_store(repo_root: str) -> str needs { std.sys.Env } {
+priv fn tt_find_std_store(repo_root: str) -> str needs { std.sys.Env, std.sys.Fs } {
     if std.sys.Env.var("BLOOD_STD_STORE") is .Some(v) {
         if v.trim().len() > 0u64 {
             return v.trim().clone()
         }
     }
-    if is_win() {
+    let cand: str = if is_win() {
         pjoin(repo_root, ".toolchain/blood-win/share/blood/std-store")
     } else {
         pjoin(repo_root, ".toolchain/blood/share/blood/std-store")
     }
+    if fs_is_dir(cand) { cand } else { "" }
 }
 
 // ---------------------------------------------------------------------------
@@ -729,7 +887,7 @@ priv fn tt_run_tier0(
 }
 
 // ---------------------------------------------------------------------------
-// 4. Tier 1: workspace `blood test` + isolated closure + host core/probe build
+// 4. Tier 1: batched workspace `blood test --json` + cached store + host builds
 // ---------------------------------------------------------------------------
 
 priv fn tt_dir_has_tests(dir: str) -> bool needs { std.sys.Fs } {
@@ -768,13 +926,9 @@ priv fn tt_read_workspace_pkgs(repo_root: str) -> Vec<TtPkgMeta> needs { std.sys
     while i < rels.len() {
         let rel: str = rels[i].clone()
         let dir: str = pjoin(repo_root, rel)
-        if fs_read_text(pjoin(dir, "package.blood")) is .Some(psrc) {
-            let parsed: ParsedPkg = parse_package_blood(psrc)
-            let name: str = if parsed.name.len() > 0u64 { parsed.name.clone() } else { pbase(rel) }
+        if fs_exists(pjoin(dir, "package.blood")) {
             out.push(TtPkgMeta {
                 rel: move rel
-                name: move name
-                deps: move parsed.deps
                 has_tests: tt_dir_has_tests(dir)
             })
         }
@@ -789,58 +943,6 @@ priv fn tt_is_marrow_unit_member(rel: str) -> bool {
         || rel.starts_with("kits/")
         || rel.starts_with("mods/")
         || rel.starts_with("examples/")
-}
-
-priv fn tt_find_pkg_idx_by_name(pkgs: [TtPkgMeta], name: str) -> Option<u64> {
-    let i: u64 = 0u64
-    while i < pkgs.len() {
-        if pkgs[i].name == name {
-            return .Some(i)
-        }
-        i += 1u64
-    }
-    .None
-}
-
-priv fn tt_collect_closure(pkgs: [TtPkgMeta], target_idx: u64, mut seen: Vec<str>, mut out: Vec<str>) {
-    let rel: str = pkgs[target_idx].rel.clone()
-    if str_vec_contains(seen, rel) {
-        return
-    }
-    seen.push(rel.clone())
-    let di: u64 = 0u64
-    while di < pkgs[target_idx].deps.len() {
-        if tt_find_pkg_idx_by_name(pkgs, pkgs[target_idx].deps[di]) is .Some(didx) {
-            tt_collect_closure(pkgs, didx, mut seen, mut out)
-        }
-        di += 1u64
-    }
-    out.push(move rel)
-}
-
-priv fn tt_copy_pkg_dir(src: str, dst: str) needs { std.sys.Fs } {
-    let _mk: bool = fs_mkdir_all(dst)
-    let entries: Vec<std.sys.DirEntry> = fs_list_dir(src)
-    let i: u64 = 0u64
-    while i < entries.len() {
-        let nm: str = entries[i].name.clone()
-        if nm == "build" || nm == "target" || nm.starts_with(".") {
-            i += 1u64
-            continue
-        }
-        let sp: str = pjoin(src, nm)
-        let dp: str = pjoin(dst, nm)
-        if bab_fs_is_symlink(sp) {
-            i += 1u64
-            continue
-        }
-        if fs_is_dir(sp) {
-            tt_copy_pkg_dir(sp, dp)
-        } else if bab_fs_is_file(sp) {
-            let _cp: bool = bab_copy_file(sp, dp)
-        }
-        i += 1u64
-    }
 }
 
 priv fn tt_unit_label(rel: str) -> str {
@@ -898,27 +1000,24 @@ priv fn tt_run_tier1(
     opts: TestTiersOptions,
     repo_root: str,
     mut rows: Vec<McDriverRow>,
-) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
-    let blood_exe: str = find_blood_exe()
+) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+    let raw_blood: str = find_blood_exe()
+    let blood_exe: str = if fs_exists(raw_blood) { resolve_abs_exec_path(raw_blood) } else { move raw_blood }
     let std_store: str = tt_find_std_store(repo_root)
     let all_pkgs: Vec<TtPkgMeta> = tt_read_workspace_pkgs(repo_root)
-    let pid: u64 = std.sys.Process.pid().to_u64()
-    let shared_db: str = pjoin(pjoin(std.sys.temp_dir(), "opencode"), "db-e2e-unit-${pid}-${std.sys.Clock.now()}")
-    let cleanup_db: str = shared_db.clone()
-    let keep: bool = opts.keep_gamedir
-    defer {
-        if !keep {
-            fs_remove_tree_quiet(cleanup_db)
-        }
-    }
 
-    let blood_args: Vec<str> = ["--no-color", "--db", shared_db.clone(), "test", ""]
+    let total_testable: u64 = 0u64
+    let selected_rels: Vec<str> = Vec.new<str>()
+    let selected_labels: Vec<str> = Vec.new<str>()
     let pi: u64 = 0u64
     while pi < all_pkgs.len() {
         let rel: str = all_pkgs[pi].rel.clone()
         if !tt_is_marrow_unit_member(rel) {
             pi += 1u64
             continue
+        }
+        if all_pkgs[pi].has_tests {
+            total_testable += 1u64
         }
         let label: str = tt_unit_label(rel)
         if !test_tiers_matches_filter(label, opts.filter) {
@@ -935,63 +1034,85 @@ priv fn tt_run_tier1(
             pi += 1u64
             continue
         }
-        blood_args[4u64] = rel.clone()
-        let (res, elapsed) = tt_run_cmd_env(blood_exe, blood_args, repo_root, std_store)
-        let combined: str = "${res.stdout}\n${res.stderr}".trim().clone()
-        let iso_note: str = ""
-        if res.code != 0u8 {
-            if detect_unrelated_load_refusal(combined, rel) is .Some(blocker) {
-                let slug: str = bab_replace_char(rel, '/', '_')
-                let iso_dir: str = pjoin(pjoin(std.sys.temp_dir(), "opencode"), "e2e-iso-${slug}-${pid}-${std.sys.Clock.now()}")
-                let iso_cleanup: str = iso_dir.clone()
-                defer {
-                    if !keep {
-                        fs_remove_tree_quiet(iso_cleanup)
+        selected_rels.push(move rel)
+        selected_labels.push(move label)
+        pi += 1u64
+    }
+
+    if selected_rels.len() > 0u64 {
+        let store_req: BloodStoreRequest = BloodStoreRequest {
+            tag: "test-tiers"
+            mod_dir: repo_root.clone()
+            sdk_root: repo_root.clone()
+            explicit_db: ""
+            explicit_slot: false
+            clean: false
+            sandbox: false
+        }
+        match blood_store_acquire(store_req, blood_exe) {
+            .Err { error } => {
+                rows.push(tt_row("core", "unit:workspace", "fail", 0u64, "failed to acquire Blood store: ${error}"))
+            },
+            .Ok { value } => {
+                let lease: BloodStoreLease = move value
+                let db_path: str = lease.db_path.clone()
+                defer { blood_store_release(move lease) }
+
+                let blood_args: Vec<str> = Vec.new<str>()
+                blood_args.push("--no-color")
+                blood_store_push_db_args(mut blood_args, db_path)
+                blood_args.push("--json")
+                blood_args.push("test")
+                // When every testable workspace package is selected, omit explicit target
+                // paths so Blood uses the workspace root head directly; when filtered, pass
+                // only the selected packages so Blood 0.0.29+ scoped store heads stage only
+                // their dependency closure.
+                if selected_rels.len() < total_testable {
+                    let si: u64 = 0u64
+                    while si < selected_rels.len() {
+                        blood_args.push(selected_rels[si].clone())
+                        si += 1u64
                     }
                 }
-                let seen: Vec<str> = Vec.new<str>()
-                let members: Vec<str> = Vec.new<str>()
-                tt_collect_closure(all_pkgs.view_of(), pi, mut seen, mut members)
-                let mi: u64 = 0u64
-                while mi < members.len() {
-                    tt_copy_pkg_dir(pjoin(repo_root, members[mi]), pjoin(iso_dir, members[mi]))
-                    mi += 1u64
-                }
-                let _ww: bool = write_workspace_blood(iso_dir, members)
-                let (iso_res, iso_ms) = tt_run_cmd_env(blood_exe, ["--no-color", "--db", pjoin(iso_dir, "db"), "test", rel.clone()], iso_dir, std_store)
-                res = move iso_res
-                elapsed = iso_ms
-                combined = "${res.stdout}\n${res.stderr}".trim().clone()
-                iso_note = " [isolated; sibling ${blocker} refused load]"
-            }
-        }
-        match parse_blood_test_counts(combined) {
-            .Some(cnt) => {
-                if res.code == 0u8 && cnt.failed == 0u64 && cnt.refused == 0u64 {
-                    let st: str = if cnt.picked == 0u64 { "skipped" } else { "pass" }
-                    let r: McDriverRow = tt_row("core", label, st, elapsed, "${cnt.passed}/${cnt.picked} passed${iso_note}")
-                    r.traps = .Some(0u64)
-                    rows.push(move r)
-                } else if cnt.failed == 0u64 && cnt.refused > 0u64 {
-                    let first_ref: str = tt_first_matching_line(combined, false)
-                    rows.push(tt_row("core", label, "refused", elapsed, "${cnt.passed}/${cnt.picked} passed, ${cnt.refused} refused: ${first_ref}${iso_note}"))
-                } else {
-                    let first_err: str = tt_first_matching_line(combined, true)
-                    rows.push(tt_row("core", label, "fail", elapsed, "${cnt.passed}/${cnt.picked} passed, failed=${cnt.failed}, refused=${cnt.refused}: ${first_err}${iso_note}"))
-                }
-            },
-            .None => {
-                if res.code == 0u8 {
-                    let r: McDriverRow = tt_row("core", label, "pass", elapsed, "0/0 passed${iso_note}")
-                    r.traps = .Some(0u64)
-                    rows.push(move r)
-                } else {
-                    let first_err: str = tt_first_matching_line(combined, true)
-                    rows.push(tt_row("core", label, "fail", elapsed, "exit=${res.code}: ${first_err}${iso_note}"))
+                blood_args.push("--timeout")
+                blood_args.push("120")
+
+                let (res, elapsed) = tt_run_cmd_env(blood_exe, blood_args, repo_root, std_store)
+                match parse_blood_test_json_by_pkg(res.stdout, selected_rels.view_of()) {
+                    .Some(batch) => {
+                        let bi: u64 = 0u64
+                        while bi < batch.packages.len() {
+                            let pr: BloodTestPkgResult = batch.packages[bi].clone()
+                            let label: str = selected_labels[bi].clone()
+                            let row_ms: u64 = if bi == 0u64 { elapsed } else { 0u64 }
+                            let cache_note: str = if pr.cached > 0u64 { " (${pr.cached} cached)" } else { "" }
+                            if pr.failed == 0u64 && pr.refused == 0u64 {
+                                let st: str = if pr.picked == 0u64 { "skipped" } else { "pass" }
+                                let r: McDriverRow = tt_row("core", label, st, row_ms, "${pr.passed}/${pr.picked} passed${cache_note}")
+                                r.traps = .Some(0u64)
+                                rows.push(move r)
+                            } else if pr.failed == 0u64 && pr.refused > 0u64 {
+                                rows.push(tt_row("core", label, "refused", row_ms, "${pr.passed}/${pr.picked} passed, ${pr.refused} refused: ${pr.first_error}"))
+                            } else {
+                                rows.push(tt_row("core", label, "fail", row_ms, "${pr.passed}/${pr.picked} passed, failed=${pr.failed}, refused=${pr.refused}: ${pr.first_error}"))
+                            }
+                            bi += 1u64
+                        }
+                        if batch.unattributed_refusals.len() > 0u64 {
+                            rows.push(tt_row("core", "unit:workspace", "refused", 0u64, batch.unattributed_refusals[0u64].clone()))
+                        } else if res.code != 0u8 && batch.total_failed == 0u64 && batch.total_refused == 0u64 {
+                            let first_err: str = tt_first_matching_line("${res.stderr}\n${res.stdout}", true)
+                            rows.push(tt_row("core", "unit:workspace", "fail", 0u64, "exit=${res.code}: ${first_err}"))
+                        }
+                    },
+                    .None => {
+                        let combined: str = "${res.stdout}\n${res.stderr}".trim().clone()
+                        let first_err: str = tt_first_matching_line(combined, true)
+                        rows.push(tt_row("core", "unit:workspace", "fail", elapsed, "exit=${res.code}: ${first_err}"))
+                    },
                 }
             },
         }
-        pi += 1u64
     }
 
     tt_run_host_script(repo_root, TtHostScriptSpec { rel_win: "host/src/build-core.ps1", rel_posix: "host/src/build-core.sh", scenario: "tier1:host_build_core" }, opts, mut rows)
