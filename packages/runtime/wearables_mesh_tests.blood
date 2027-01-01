@@ -1,0 +1,65 @@
+namespace runtime
+
+// Runtime tests for `WearableMeshCache` and `SYNC_OP_WEARABLE_MESH_SYNC` (#4186).
+
+test "issue_4186_wearable_mesh_cache_generations_eviction_and_slot_clear" {
+    assert SYNC_OP_WEARABLE_MESH_SYNC == 322u32
+    let b: HostBridge = HostBridge.new()
+    let v3: [u8; 96] = [0u8; 96]
+    let idx: [u32; 3] = [0u32, 1u32, 2u32]
+
+    // First upload gets gen 1, unsynced.
+    assert rt_wearable_mesh_record_upload(mut b.wearable_meshes, 1u32, 3u32, 0u32, v3, idx) is .None
+    assert b.wearable_meshes.entries.len() == 1u64
+    let g1: u64 = b.wearable_meshes.entries[0u64].gen
+    assert g1 == 1u64
+    assert b.wearable_meshes.total_bytes == 108u64
+
+    // Mark synced and verify SET_TEX notification gating.
+    b.wearable_meshes.entries[0u64].synced_gen = g1
+    b.wearable_meshes.entries[0u64].synced_tex = 10u32
+    assert rt_wearable_mesh_synced_for_tex(b.wearable_meshes, 1u32, 10u32) is .None
+    assert rt_wearable_mesh_synced_for_tex(b.wearable_meshes, 1u32, 11u32) == .Some((3u32, g1))
+    rt_wearable_mesh_note_synced_tex(mut b.wearable_meshes, 1u32, g1, 11u32)
+    assert rt_wearable_mesh_synced_for_tex(b.wearable_meshes, 1u32, 11u32) is .None
+
+    // In-place replacement returns prior synced (owner, gen) and bumps gen monotonically.
+    let ev: Option<(u32, u64)> = rt_wearable_mesh_record_upload(mut b.wearable_meshes, 1u32, 3u32, 0u32, v3, idx)
+    assert ev == .Some((3u32, g1))
+    let g2: u64 = b.wearable_meshes.entries[0u64].gen
+    assert g2 > g1 && b.wearable_meshes.entries[0u64].synced_gen == 0u64
+
+    // Upsert wire frame encodes exact 36-byte header + verts + indices.
+    let pkt: Vec<u8> = wm_encode_upsert(b.wearable_meshes.entries[0u64], 7u32)
+    assert pkt.len() == WEARABLE_MESH_UPSERT_HDR_BYTES + 96u64 + 12u64
+    let pv: [u8] = pkt.view_of()
+    assert pv[0u64] == WEARABLE_MESH_SUB_UPSERT
+    assert wire.get_u32_le(pv, 4u64) == 3u32
+    assert wire.get_u32_le(pv, 8u64) == 1u32
+    assert wire.get_u64_le(pv, 12u64) == g2
+    assert wire.get_u32_le(pv, 20u64) == 7u32
+    assert wire.get_u32_le(pv, 28u64) == 3u32
+    assert wire.get_u32_le(pv, 32u64) == 3u32
+
+    // OOB index upload is not cached and evicts prior entry cleanly.
+    b.wearable_meshes.entries[0u64].synced_gen = g2
+    let ev2: Option<(u32, u64)> = rt_wearable_mesh_record_upload(mut b.wearable_meshes, 1u32, 3u32, 0u32, v3, [0u32, 1u32, 5u32])
+    assert ev2 == .Some((3u32, g2))
+    assert b.wearable_meshes.entries.is_empty() && b.wearable_meshes.total_bytes == 0u64
+
+    // Slot clear removes only the cleared slot; clear_all_client resets synced_gen without dropping live snapshots.
+    assert rt_wearable_mesh_record_upload(mut b.wearable_meshes, 2u32, 3u32, 0u32, v3, idx) is .None
+    assert rt_wearable_mesh_record_upload(mut b.wearable_meshes, 3u32, 5u32, 0u32, v3, idx) is .None
+    b.wearable_meshes.entries[1u64].synced_gen = b.wearable_meshes.entries[1u64].gen
+    rt_wearables_clear_client_slot(mut b, 3u32)
+    assert b.wearable_meshes.entries.len() == 1u64 && b.wearable_meshes.entries[0u64].owner_slot == 5u32
+    rt_wearables_clear_all_client(mut b, false)
+    assert b.wearable_meshes.entries.len() == 1u64 && b.wearable_meshes.entries[0u64].synced_gen == 0u64
+
+    // `rt_mesh_unregister` also drops cached snapshot.
+    let mid: u32 = rt_mesh_upload_v32(mut b, 0x99u64, Vec.filled<u8>(96u64, 0u8), [0u32, 1u32, 2u32], 0u32)
+    assert mid != 0u32
+    assert rt_wearable_mesh_record_upload(mut b.wearable_meshes, mid, 5u32, 0u32, v3, idx) is .None
+    assert rt_mesh_unregister(mut b, mid)
+    assert wm_find(b.wearable_meshes, mid) is .None
+}

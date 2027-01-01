@@ -951,6 +951,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS"), "attachments_update_transforms must be mutating");
         check(WearablesCodec.isClientSyncOp(WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS), "attachments_update_transforms routed to client wearables sync ops");
         check(!WearablesCodec.isAttrSyncOp(WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS), "attachments_update_transforms not attr sync op");
+        check(mutatingOps.contains("SYNC_OP_WEARABLE_MESH_SYNC"), "wearable_mesh_sync must be mutating");
+        check(WearablesCodec.isClientSyncOp(WearablesCodec.SYNC_OP_WEARABLE_MESH_SYNC), "wearable_mesh_sync routed to client wearables sync ops");
+        check(!WearablesCodec.isAttrSyncOp(WearablesCodec.SYNC_OP_WEARABLE_MESH_SYNC), "wearable_mesh_sync not attr sync op");
         check(mutatingOps.contains("SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES"), "set_entity_hidden_overrides must be mutating");
         check(ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS), "entity_age_ticks routed to common ClientVfx");
         check(!ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_ENTITY_AGE_TICKS), "entity_age_ticks not client-only");

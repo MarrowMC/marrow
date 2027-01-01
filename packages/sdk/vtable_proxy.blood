@@ -5037,6 +5037,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             while ui < st.mesh_uploads.len() {
                 if st.mesh_uploads[ui].mesh_id == mesh_id {
                     st.mesh_uploads[ui] = move rec
+                    sim_wearables_drop_mesh_locked(mut st.wearables, mesh_id)
                     return mesh_id
                 }
                 ui += 1u64
@@ -5060,6 +5061,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 let _ = st.mesh_hash_index.remove(old_hash)
             }
             let _ = st.mesh_owners.remove(mesh_id)
+            sim_wearables_drop_mesh_locked(mut st.wearables, mesh_id)
             let ui: u64 = 0u64
             while ui < st.mesh_uploads.len() {
                 if st.mesh_uploads[ui].mesh_id == mesh_id {
@@ -6319,6 +6321,24 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
             if ai.EntityId.is_null(resolved) { return false }
             let slot: u32 = st.active_mod_slot.to_u32()
+            let mi: u64 = 0u64
+            while mi < attachments.len() {
+                let a: EntityAttachment = attachments[mi]
+                if a.kind == ATTACH_KIND_MESH {
+                    if !sim_attach_mesh_owned_by(st, slot, a.meta_id) { return false }
+                    let ui: u64 = 0u64
+                    let found_ok: bool = false
+                    while ui < st.mesh_uploads.len() {
+                        if st.mesh_uploads[ui].mesh_id == a.meta_id {
+                            found_ok = attach_mesh_data_ok(st.mesh_uploads[ui].verts_32b.view_of(), st.mesh_uploads[ui].indices.view_of())
+                            break
+                        }
+                        ui += 1u64
+                    }
+                    if !found_ok { return false }
+                }
+                mi += 1u64
+            }
             sim_set_entity_attachments_locked(mut st.wearables, slot, resolved.bits, attachments)
             true
         })

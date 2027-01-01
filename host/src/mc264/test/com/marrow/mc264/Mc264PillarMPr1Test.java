@@ -94,7 +94,8 @@ public final class Mc264PillarMPr1Test {
         check(PlayerInvSync.PLAYER_FLAG_SWINGING == (1 << 18), "SWINGING bit 18");
         check(ServerEventCodec.ED_FLAG_PICKUP_DELAY == (1 << 12), "ED_FLAG_PICKUP_DELAY bit 12");
         check(WearablesCodec.ATTACH_FLAG_HURT_OVERLAY == (1 << 5), "ATTACH_FLAG_HURT_OVERLAY bit 5");
-        check(WearablesCodec.ATTACH_FLAG_MASK == 0x3F, "ATTACH_FLAG_MASK 0x3F");
+        check(WearablesCodec.ATTACH_FLAG_HIDE_OUTER_LAYER == (1 << 6), "ATTACH_FLAG_HIDE_OUTER_LAYER bit 6");
+        check(WearablesCodec.ATTACH_FLAG_MASK == 0x7F, "ATTACH_FLAG_MASK 0x7F");
         check(HostCoreRuntime.COMBAT_FLAG_PLAIN_ENTITY == (1 << 9), "COMBAT_FLAG_PLAIN_ENTITY bit 9");
         check(McntDefs.ENT_HOSTILE == (1 << 10), "ENT_HOSTILE bit 10");
         check(McntDefs.ENT_PERSISTENT == (1 << 11), "ENT_PERSISTENT bit 11");

@@ -83,14 +83,20 @@ public final class Mc264Wearables {
         float tx, float ty, float tz,
         float rx, float ry, float rz,
         float sx, float sy, float sz,
-        int tintRgba
+        int tintRgba,
+        int ownerSlot,
+        long meshGen
     ) {
         Attachment withTransform(
             float ntx, float nty, float ntz,
             float nrx, float nry, float nrz,
             float nsx, float nsy, float nsz
         ) {
-            return new Attachment(bone, kind, displayCtx, flags, itemHash, metaId, ntx, nty, ntz, nrx, nry, nrz, nsx, nsy, nsz, tintRgba);
+            return new Attachment(bone, kind, displayCtx, flags, itemHash, metaId, ntx, nty, ntz, nrx, nry, nrz, nsx, nsy, nsz, tintRgba, ownerSlot, meshGen);
+        }
+
+        Attachment withMeshIdentity(int slot, long gen) {
+            return new Attachment(bone, kind, displayCtx, flags, itemHash, metaId, tx, ty, tz, rx, ry, rz, sx, sy, sz, tintRgba, slot, gen);
         }
     }
 
@@ -101,21 +107,27 @@ public final class Mc264Wearables {
         final EquipOverride[] overrides = new EquipOverride[WearablesCodec.EQUIP_SLOT_COUNT];
         volatile Attachment[] merged = new Attachment[0];
         volatile boolean hideCape;
+        volatile boolean hasHideOuterLayer;
         volatile boolean hasOverrides;
 
         void rebuild() {
             List<Attachment> list = new ArrayList<>();
             boolean hc = false;
+            boolean hol = false;
             for (Attachment[] arr : byMod.values()) {
                 for (Attachment a : arr) {
                     list.add(a);
                     if ((a.flags & WearablesCodec.ATTACH_FLAG_HIDE_CAPE) != 0) {
                         hc = true;
                     }
+                    if ((a.flags & WearablesCodec.ATTACH_FLAG_HIDE_OUTER_LAYER) != 0) {
+                        hol = true;
+                    }
                 }
             }
             this.merged = list.toArray(new Attachment[0]);
             this.hideCape = hc;
+            this.hasHideOuterLayer = hol;
             boolean ov = false;
             for (EquipOverride eo : overrides) {
                 if (eo != null) {
@@ -156,6 +168,11 @@ public final class Mc264Wearables {
         Mc264SlotTint.reset();
         STATES.clear();
         activeEntityCount = 0;
+        synchronized (MESH_LOCK) {
+            MESHES.clear();
+            cachedMeshBytes = 0L;
+        }
+        fpOrigSleeveShown = true;
         lastParentScreen = new WeakReference<>(null);
     }
 
@@ -169,6 +186,7 @@ public final class Mc264Wearables {
         Mc264HeldItemTint.clearSlot(modSlot);
         Mc264SlotTint.clearSlot(modSlot);
         clearWearablesOnly(modSlot);
+        clearMeshesForSlot(modSlot);
     }
 
     private static void clearWearablesOnly(int modSlot) {
@@ -220,10 +238,433 @@ public final class Mc264Wearables {
             case WearablesCodec.SYNC_OP_FIRST_PERSON_ITEM_OFFSET -> Mc264HeldItemTint.handleSyncSetFirstPersonOffset(adapter, in, inLen, out, outCap);
             case WearablesCodec.SYNC_OP_FIRST_PERSON_ARM_OFFSET -> Mc264HeldItemTint.handleSyncSetFirstPersonArmOffset(adapter, in, inLen, out, outCap);
             case WearablesCodec.SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS -> opAttachmentsUpdateTransforms(in, inLen, out, outCap);
+            case WearablesCodec.SYNC_OP_WEARABLE_MESH_SYNC -> opWearableMeshSync(in, inLen, out, outCap);
             default -> -1;
         };
     }
 
+    private static final int MAX_CACHED_MESHES = 512;
+    private static final long MAX_CACHED_MESH_BYTES = 16L * 1024L * 1024L;
+
+    /** Unpacked CPU snapshot of one mod-owned {@code Vertex32} mesh keyed by {@code (ownerSlot, meshId, gen)}. */
+    static final class MeshSnapshot {
+        final int ownerSlot;
+        final int meshId;
+        final long gen;
+        final int flags;
+        final int vertCount;
+        final int byteSize;
+        /** Interleaved {@code [px, py, pz, nx, ny, nz, u, v]} (8 floats per vertex). */
+        final float[] verts;
+        final int[] indices;
+        volatile int texId;
+
+        MeshSnapshot(int ownerSlot, int meshId, long gen, int texId, int flags, int vertCount, int byteSize, float[] verts, int[] indices) {
+            this.ownerSlot = ownerSlot;
+            this.meshId = meshId;
+            this.gen = gen;
+            this.texId = texId;
+            this.flags = flags;
+            this.vertCount = vertCount;
+            this.byteSize = byteSize;
+            this.verts = verts;
+            this.indices = indices;
+        }
+    }
+
+    private static final Object MESH_LOCK = new Object();
+    private static final ConcurrentHashMap<Integer, MeshSnapshot> MESHES = new ConcurrentHashMap<>();
+    private static long cachedMeshBytes;
+    // Render-thread-only original `showSleeve` flag across `AvatarRenderer.submit{Right,Left}Hand`.
+    private static boolean fpOrigSleeveShown = true;
+
+    static int cachedMeshCountForTest() {
+        return MESHES.size();
+    }
+
+    static boolean pushFirstPersonSleeveShown(boolean shown) {
+        boolean prev = fpOrigSleeveShown;
+        fpOrigSleeveShown = shown;
+        return prev;
+    }
+
+    static void popFirstPersonSleeveShown(boolean prev) {
+        fpOrigSleeveShown = prev;
+    }
+
+    static boolean currentFirstPersonSleeveShown() {
+        return fpOrigSleeveShown;
+    }
+
+    static int rgbaToArgb(int rgba) {
+        return ((rgba & 0xFF) << 24) | (rgba >>> 8);
+    }
+
+    /** Matches {@code mesh.oct_decode_snorm16} in {@code packages/engine/mesh/vertex32.blood}. */
+    static float[] decodeOctSnorm16(short ox, short oy) {
+        float ex = Math.max(-1.0f, Math.min(1.0f, ox / 32767.0f));
+        float ey = Math.max(-1.0f, Math.min(1.0f, oy / 32767.0f));
+        float vx = ex;
+        float vy = ey;
+        float vz = 1.0f - Math.abs(ex) - Math.abs(ey);
+        if (vz < 0.0f) {
+            float fx = (1.0f - Math.abs(vy)) * (vx >= 0.0f ? 1.0f : -1.0f);
+            float fy = (1.0f - Math.abs(vx)) * (vy >= 0.0f ? 1.0f : -1.0f);
+            vx = fx;
+            vy = fy;
+        }
+        float lenSq = vx * vx + vy * vy + vz * vz;
+        if (!(lenSq > 1.0e-8f) || !Float.isFinite(lenSq)) {
+            return new float[] { 0.0f, 1.0f, 0.0f };
+        }
+        float inv = 1.0f / (float) Math.sqrt(lenSq);
+        return new float[] { vx * inv, vy * inv, vz * inv };
+    }
+
+    private static int opWearableMeshSync(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen < 4 || in.length < inLen) return -1;
+        int sub = in[0] & 0xFF;
+        if (in[1] != 0 || in[2] != 0 || in[3] != 0) {
+            return replyBool(out, outCap, false);
+        }
+        if (sub == WearablesCodec.WEARABLE_MESH_SUB_REMOVE) {
+            if (inLen != WearablesCodec.WEARABLE_MESH_REMOVE_BYTES) return replyBool(out, outCap, false);
+            int ownerSlot = WearablesCodec.le32(in, 4);
+            int meshId = WearablesCodec.le32(in, 8);
+            long gen = WearablesCodec.le64(in, 12);
+            if (meshId == 0 || gen == 0L) return replyBool(out, outCap, false);
+            synchronized (MESH_LOCK) {
+                Integer key = Integer.valueOf(meshId);
+                MeshSnapshot cur = MESHES.get(key);
+                if (cur != null && cur.ownerSlot == ownerSlot && cur.gen == gen) {
+                    MESHES.remove(key, cur);
+                    cachedMeshBytes = Math.max(0L, cachedMeshBytes - cur.byteSize);
+                }
+            }
+            return replyBool(out, outCap, true);
+        }
+        if (sub == WearablesCodec.WEARABLE_MESH_SUB_SET_TEX) {
+            if (inLen != WearablesCodec.WEARABLE_MESH_SET_TEX_BYTES) return replyBool(out, outCap, false);
+            int ownerSlot = WearablesCodec.le32(in, 4);
+            int meshId = WearablesCodec.le32(in, 8);
+            long gen = WearablesCodec.le64(in, 12);
+            int texId = WearablesCodec.le32(in, 20);
+            if (meshId == 0 || gen == 0L || texId < 0) return replyBool(out, outCap, false);
+            MeshSnapshot cur = MESHES.get(Integer.valueOf(meshId));
+            if (cur == null || cur.ownerSlot != ownerSlot || cur.gen != gen) {
+                return replyBool(out, outCap, false);
+            }
+            cur.texId = texId;
+            return replyBool(out, outCap, true);
+        }
+        if (sub != WearablesCodec.WEARABLE_MESH_SUB_UPSERT) {
+            return replyBool(out, outCap, false);
+        }
+        if (inLen < WearablesCodec.WEARABLE_MESH_UPSERT_HDR_BYTES) return replyBool(out, outCap, false);
+        int ownerSlot = WearablesCodec.le32(in, 4);
+        int meshId = WearablesCodec.le32(in, 8);
+        long gen = WearablesCodec.le64(in, 12);
+        int texId = WearablesCodec.le32(in, 20);
+        int flags = WearablesCodec.le32(in, 24);
+        int vertCount = WearablesCodec.le32(in, 28);
+        int indexCount = WearablesCodec.le32(in, 32);
+        if (ownerSlot < 0 || meshId == 0 || gen == 0L || texId < 0
+            || vertCount <= 0 || vertCount > WearablesCodec.ATTACH_MESH_MAX_VERTS
+            || indexCount < 3 || (indexCount % 3) != 0 || indexCount > WearablesCodec.ATTACH_MESH_MAX_INDICES) {
+            return replyBool(out, outCap, false);
+        }
+        int vertBytes = vertCount * 32;
+        int idxBytes = indexCount * 4;
+        int rawBytes = vertBytes + idxBytes;
+        if (inLen != WearablesCodec.WEARABLE_MESH_UPSERT_HDR_BYTES + rawBytes) {
+            return replyBool(out, outCap, false);
+        }
+        float[] verts = new float[vertCount * 8];
+        int vBase = WearablesCodec.WEARABLE_MESH_UPSERT_HDR_BYTES;
+        for (int i = 0; i < vertCount; i++) {
+            int off = vBase + i * 32;
+            float px = Float.intBitsToFloat(WearablesCodec.le32(in, off));
+            float py = Float.intBitsToFloat(WearablesCodec.le32(in, off + 4));
+            float pz = Float.intBitsToFloat(WearablesCodec.le32(in, off + 8));
+            if (!Float.isFinite(px) || !Float.isFinite(py) || !Float.isFinite(pz)) {
+                return replyBool(out, outCap, false);
+            }
+            short ox = (short) ((in[off + 12] & 0xFF) | ((in[off + 13] & 0xFF) << 8));
+            short oy = (short) ((in[off + 14] & 0xFF) | ((in[off + 15] & 0xFF) << 8));
+            float[] n = decodeOctSnorm16(ox, oy);
+            int uRaw = (in[off + 20] & 0xFF) | ((in[off + 21] & 0xFF) << 8);
+            int vRaw = (in[off + 22] & 0xFF) | ((in[off + 23] & 0xFF) << 8);
+            int dst = i * 8;
+            verts[dst] = px;
+            verts[dst + 1] = py;
+            verts[dst + 2] = pz;
+            verts[dst + 3] = n[0];
+            verts[dst + 4] = n[1];
+            verts[dst + 5] = n[2];
+            verts[dst + 6] = uRaw * (1.0f / 65535.0f);
+            verts[dst + 7] = vRaw * (1.0f / 65535.0f);
+        }
+        int[] indices = new int[indexCount];
+        int iBase = vBase + vertBytes;
+        for (int i = 0; i < indexCount; i++) {
+            int idx = WearablesCodec.le32(in, iBase + i * 4);
+            if (idx < 0 || idx >= vertCount) {
+                return replyBool(out, outCap, false);
+            }
+            indices[i] = idx;
+        }
+        MeshSnapshot snap = new MeshSnapshot(ownerSlot, meshId, gen, texId, flags, vertCount, rawBytes, verts, indices);
+        Integer key = Integer.valueOf(meshId);
+        synchronized (MESH_LOCK) {
+            MeshSnapshot prev = MESHES.get(key);
+            long nextBytes = cachedMeshBytes - (prev != null ? prev.byteSize : 0L) + rawBytes;
+            int nextCount = MESHES.size() + (prev != null ? 0 : 1);
+            if (nextCount > MAX_CACHED_MESHES || nextBytes > MAX_CACHED_MESH_BYTES) {
+                return replyBool(out, outCap, false);
+            }
+            MESHES.put(key, snap);
+            cachedMeshBytes = Math.max(0L, nextBytes);
+        }
+        return replyBool(out, outCap, true);
+    }
+
+    private static void clearMeshesForSlot(int modSlot) {
+        synchronized (MESH_LOCK) {
+            MESHES.entrySet().removeIf(e -> {
+                if (e.getValue().ownerSlot == modSlot) {
+                    cachedMeshBytes = Math.max(0L, cachedMeshBytes - e.getValue().byteSize);
+                    return true;
+                }
+                return false;
+            });
+        }
+    }
+
+    static MeshSnapshot resolveLiveMesh(Attachment a) {
+        if (a == null || a.kind != WearablesCodec.ATTACH_KIND_MESH || a.metaId == 0 || a.meshGen == 0L) {
+            return null;
+        }
+        MeshSnapshot snap = MESHES.get(Integer.valueOf(a.metaId));
+        if (snap == null || snap.ownerSlot != a.ownerSlot || snap.gen != a.meshGen) {
+            return null;
+        }
+        return snap;
+    }
+
+    static boolean hasLiveTexturedMesh(Attachment a) {
+        MeshSnapshot snap = resolveLiveMesh(a);
+        return snap != null && snap.texId > 0;
+    }
+
+    private static boolean isDrawableForHide(Mc264Adapter ad, Attachment a, boolean firstPerson) {
+        if (a.kind == WearablesCodec.ATTACH_KIND_MESH) {
+            MeshSnapshot snap = resolveLiveMesh(a);
+            return snap != null && snap.texId > 0 && Mc264HeldCanvas.bindPooledTexture(snap.texId, false) != null;
+        }
+        if (a.kind == WearablesCodec.ATTACH_KIND_WINGS) {
+            return !firstPerson;
+        }
+        return ad != null && !resolveStack(ad, a.itemHash, a.metaId).isEmpty();
+    }
+
+    /** Returns the outer-layer bitmask bit for {@code bone} ({@code 0} for {@code BONE_ROOT} or invalid). */
+    static int outerLayerBitForBone(int bone) {
+        return (bone >= WearablesCodec.BONE_HEAD && bone <= WearablesCodec.BONE_LEFT_LEG) ? (1 << bone) : 0;
+    }
+
+    static int vanillaOuterLayerMask(AvatarRenderState ars) {
+        int m = 0;
+        if (ars.showHat) m |= 1 << WearablesCodec.BONE_HEAD;
+        if (ars.showJacket) m |= 1 << WearablesCodec.BONE_BODY;
+        if (ars.showRightSleeve) m |= 1 << WearablesCodec.BONE_RIGHT_ARM;
+        if (ars.showLeftSleeve) m |= 1 << WearablesCodec.BONE_LEFT_ARM;
+        if (ars.showRightPants) m |= 1 << WearablesCodec.BONE_RIGHT_LEG;
+        if (ars.showLeftPants) m |= 1 << WearablesCodec.BONE_LEFT_LEG;
+        return m;
+    }
+
+    static boolean isVanillaOuterLayerShown(AvatarRenderState ars, int bone) {
+        return switch (bone) {
+            case WearablesCodec.BONE_HEAD -> ars.showHat;
+            case WearablesCodec.BONE_BODY -> ars.showJacket;
+            case WearablesCodec.BONE_RIGHT_ARM -> ars.showRightSleeve;
+            case WearablesCodec.BONE_LEFT_ARM -> ars.showLeftSleeve;
+            case WearablesCodec.BONE_RIGHT_LEG -> ars.showRightPants;
+            case WearablesCodec.BONE_LEFT_LEG -> ars.showLeftPants;
+            default -> true;
+        };
+    }
+
+    /**
+     * Computes which vanilla outer-layer bone bits to suppress for a single draw.
+     * Never flips a player-disabled layer on, and returns {@code 0} when invisible or spectating.
+     */
+    static int computeOuterLayerHideMask(
+        Attachment[] list,
+        boolean isSlim,
+        boolean isInvisible,
+        boolean isSpectator,
+        boolean firstPerson,
+        int vanillaShownMask,
+        java.util.function.Predicate<Attachment> drawable
+    ) {
+        if (list == null || list.length == 0 || isInvisible || isSpectator || vanillaShownMask == 0) {
+            return 0;
+        }
+        int hide = 0;
+        for (int i = 0; i < list.length; i++) {
+            Attachment a = list[i];
+            if ((a.flags & WearablesCodec.ATTACH_FLAG_HIDE_OUTER_LAYER) == 0) continue;
+            if (firstPerson && (a.flags & WearablesCodec.ATTACH_FLAG_FIRST_PERSON_ARM) == 0) continue;
+            if ((a.tintRgba & 0xFF) == 0 || !matchesSkinModel(a.flags, isSlim)) continue;
+            int bit = outerLayerBitForBone(a.bone);
+            if (bit == 0 || (vanillaShownMask & bit) == 0 || (hide & bit) != 0) continue;
+            if (drawable.test(a)) {
+                hide |= bit;
+            }
+        }
+        return hide;
+    }
+
+    /**
+     * Called from {@link Mc264EntityPose#onAfterPrepareModel} right after {@code Model.setupAnim}
+     * and before {@code Model.renderToBuffer}. Hides matching {@link PlayerModel} outer-layer parts
+     * without mutating the (possibly shared/reused) {@link AvatarRenderState}.
+     */
+    static void onAfterPrepareModel(net.minecraft.client.renderer.feature.ModelFeatureRenderer.Submit<?> submit) {
+        if (activeEntityCount == 0 || submit == null) {
+            return;
+        }
+        if (!(submit.model() instanceof PlayerModel pm)
+            || !(submit.state() instanceof AvatarRenderState ars)
+            || !(ars instanceof EntityRenderStateAccess acc)) {
+            return;
+        }
+        EntityWearableState st = STATES.get(Integer.valueOf(acc.marrow$entityId()));
+        if (st == null || !st.hasHideOuterLayer) {
+            return;
+        }
+        boolean isSlim = ars.skin != null && ars.skin.model() == PlayerModelType.SLIM;
+        Mc264Adapter ad = boundAdapter;
+        int hide = computeOuterLayerHideMask(
+            st.merged, isSlim, ars.isInvisible, ars.isSpectator, false,
+            vanillaOuterLayerMask(ars), a -> isDrawableForHide(ad, a, false));
+        if (hide == 0) {
+            return;
+        }
+        if ((hide & (1 << WearablesCodec.BONE_HEAD)) != 0 && pm.hat != null) pm.hat.visible = false;
+        if ((hide & (1 << WearablesCodec.BONE_BODY)) != 0 && pm.jacket != null) pm.jacket.visible = false;
+        if ((hide & (1 << WearablesCodec.BONE_RIGHT_ARM)) != 0 && pm.rightSleeve != null) pm.rightSleeve.visible = false;
+        if ((hide & (1 << WearablesCodec.BONE_LEFT_ARM)) != 0 && pm.leftSleeve != null) pm.leftSleeve.visible = false;
+        if ((hide & (1 << WearablesCodec.BONE_RIGHT_LEG)) != 0 && pm.rightPants != null) pm.rightPants.visible = false;
+        if ((hide & (1 << WearablesCodec.BONE_LEFT_LEG)) != 0 && pm.leftPants != null) pm.leftPants.visible = false;
+    }
+
+    /** Returns {@code true} when a drawable first-person replacement hides {@code armBone}'s vanilla sleeve. */
+    static boolean shouldHideFirstPersonSleeve(int armBone) {
+        if (activeEntityCount == 0) {
+            return false;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        Mc264Adapter ad = boundAdapter;
+        if (mc == null || mc.player == null || ad == null || mc.player.isInvisible()) {
+            return false;
+        }
+        EntityWearableState st = STATES.get(Integer.valueOf(mc.player.getId()));
+        if (st == null || !st.hasHideOuterLayer) {
+            return false;
+        }
+        int bit = outerLayerBitForBone(armBone);
+        if (bit == 0) {
+            return false;
+        }
+        boolean isSlim = mc.player.getSkin() != null && mc.player.getSkin().model() == PlayerModelType.SLIM;
+        return computeOuterLayerHideMask(
+            st.merged, isSlim, false, mc.player.isSpectator(), true, bit,
+            a -> isDrawableForHide(ad, a, true)) != 0;
+    }
+
+    private static void submitMeshAttachment(
+        Attachment a,
+        PoseStack poseStack,
+        SubmitNodeCollector collector,
+        int baseLight,
+        int overlay
+    ) {
+        MeshSnapshot snap = resolveLiveMesh(a);
+        if (snap == null || snap.texId <= 0) {
+            return;
+        }
+        Identifier tex = Mc264HeldCanvas.bindPooledTexture(snap.texId, false);
+        if (tex == null) {
+            return;
+        }
+        boolean translucent = (a.tintRgba & 0xFF) < 255;
+        boolean mirrored = (a.sx * a.sy * a.sz) < 0.0f;
+        net.minecraft.client.renderer.rendertype.RenderType rt;
+        if (translucent) {
+            rt = mirrored
+                ? net.minecraft.client.renderer.rendertype.RenderTypes.entityTranslucent(tex)
+                : net.minecraft.client.renderer.rendertype.RenderTypes.entityTranslucentCull(tex);
+        } else {
+            rt = mirrored
+                ? net.minecraft.client.renderer.rendertype.RenderTypes.entityCutout(tex)
+                : net.minecraft.client.renderer.rendertype.RenderTypes.entityCutoutCull(tex);
+        }
+        int argb = rgbaToArgb(a.tintRgba);
+        int light = (a.flags & WearablesCodec.ATTACH_FLAG_FULLBRIGHT) != 0 ? FULL_BRIGHT : baseLight;
+        collector.submitCustomGeometry(poseStack, rt, (pose, vc) -> emitMeshQuads(snap, pose, vc, argb, light, overlay));
+    }
+
+    private static void emitMeshQuads(
+        MeshSnapshot snap,
+        PoseStack.Pose pose,
+        com.mojang.blaze3d.vertex.VertexConsumer vc,
+        int argb,
+        int light,
+        int overlay
+    ) {
+        float[] v = snap.verts;
+        int[] idx = snap.indices;
+        int n = idx.length;
+        int i = 0;
+        while (i + 2 < n) {
+            int i0 = idx[i];
+            int i1 = idx[i + 1];
+            int i2 = idx[i + 2];
+            int i3;
+            if (i + 5 < n && idx[i + 3] == i0 && idx[i + 4] == i2) {
+                // Coalesce Vertex32Builder's (0, 1, 2, 0, 2, 3) triangle pair into one true quad.
+                i3 = idx[i + 5];
+                i += 6;
+            } else {
+                i3 = i2;
+                i += 3;
+            }
+            emitMeshVertex(v, i0, pose, vc, argb, light, overlay);
+            emitMeshVertex(v, i1, pose, vc, argb, light, overlay);
+            emitMeshVertex(v, i2, pose, vc, argb, light, overlay);
+            emitMeshVertex(v, i3, pose, vc, argb, light, overlay);
+        }
+    }
+
+    private static void emitMeshVertex(
+        float[] v,
+        int vi,
+        PoseStack.Pose pose,
+        com.mojang.blaze3d.vertex.VertexConsumer vc,
+        int argb,
+        int light,
+        int overlay
+    ) {
+        int o = vi * 8;
+        vc.addVertex(pose, v[o], v[o + 1], v[o + 2])
+            .setColor(argb)
+            .setUv(v[o + 6], v[o + 7])
+            .setOverlay(overlay)
+            .setLight(light)
+            .setNormal(pose, v[o + 3], v[o + 4], v[o + 5]);
+    }
     private static int replyBool(byte[] out, int outCap, boolean ok) {
         if (outCap < 1) return -1;
         out[0] = (byte) (ok ? 1 : 0);
@@ -250,13 +691,18 @@ public final class Mc264Wearables {
         if (bone > WearablesCodec.BONE_MAX
             || (kind != WearablesCodec.ATTACH_KIND_ITEM
                 && kind != WearablesCodec.ATTACH_KIND_WINGS
-                && kind != WearablesCodec.ATTACH_KIND_HEAD_BANNER)
+                && kind != WearablesCodec.ATTACH_KIND_HEAD_BANNER
+                && kind != WearablesCodec.ATTACH_KIND_MESH)
             || dctx > WearablesCodec.DISPLAY_CTX_MAX
             || (flags & ~WearablesCodec.ATTACH_FLAG_MASK) != 0) {
             return null;
         }
         int metaId = WearablesCodec.le32(in, off + 4);
         long itemHash = WearablesCodec.le64(in, off + 8);
+        if (kind == WearablesCodec.ATTACH_KIND_MESH
+            && (metaId == 0 || itemHash != 0L || dctx != WearablesCodec.DISPLAY_CTX_NONE)) {
+            return null;
+        }
         float tx = Float.intBitsToFloat(WearablesCodec.le32(in, off + 16));
         float ty = Float.intBitsToFloat(WearablesCodec.le32(in, off + 20));
         float tz = Float.intBitsToFloat(WearablesCodec.le32(in, off + 24));
@@ -270,7 +716,7 @@ public final class Mc264Wearables {
         if (!isValidTransform(tx, ty, tz, rx, ry, rz, sx, sy, sz)) {
             return null;
         }
-        return new Attachment(bone, kind, dctx, flags, itemHash, metaId, tx, ty, tz, rx, ry, rz, sx, sy, sz, tint);
+        return new Attachment(bone, kind, dctx, flags, itemHash, metaId, tx, ty, tz, rx, ry, rz, sx, sy, sz, tint, 0, 0L);
     }
 
     private static int opAttachmentsSet(byte[] in, int inLen, byte[] out, int outCap) {
@@ -292,6 +738,13 @@ public final class Mc264Wearables {
             Attachment a = decodeAttachment(in, 16 + i * WearablesCodec.ATTACHMENT_BYTES);
             if (a == null) {
                 return replyBool(out, outCap, false);
+            }
+            if (a.kind == WearablesCodec.ATTACH_KIND_MESH) {
+                MeshSnapshot snap = MESHES.get(Integer.valueOf(a.metaId));
+                if (snap == null || snap.ownerSlot != modSlot) {
+                    return replyBool(out, outCap, false);
+                }
+                a = a.withMeshIdentity(modSlot, snap.gen);
             }
             arr[i] = a;
         }
@@ -658,6 +1111,10 @@ public final class Mc264Wearables {
         for (int i = 0; i < list.length; i++) {
             Attachment a = list[i];
             if ((a.tintRgba & 0xFF) == 0 || !matchesSkinModel(a.flags, isSlim)) continue;
+            if ((a.flags & WearablesCodec.ATTACH_FLAG_HIDE_OUTER_LAYER) != 0) {
+                if (state.isInvisible) continue;
+                if (state instanceof AvatarRenderState ars && !isVanillaOuterLayerShown(ars, a.bone)) continue;
+            }
             int light = computeLight(state.lightCoords, a.flags, a.tintRgba);
             poseStack.pushPose();
             try {
@@ -694,13 +1151,28 @@ public final class Mc264Wearables {
             ? WearablesCodec.BONE_LEFT_ARM
             : WearablesCodec.BONE_RIGHT_ARM;
         ItemModelResolver resolver = cachedItemResolver != null ? cachedItemResolver : mc.getItemModelResolver();
-        if (resolver == null) return;
         boolean isSlim = mc.player.getSkin() != null && mc.player.getSkin().model() == PlayerModelType.SLIM;
+        boolean invisible = mc.player.isInvisible();
         for (int i = 0; i < list.length; i++) {
             Attachment a = list[i];
             if ((a.flags & WearablesCodec.ATTACH_FLAG_FIRST_PERSON_ARM) == 0 || a.bone != targetBone) continue;
-            if (a.kind != WearablesCodec.ATTACH_KIND_ITEM || (a.tintRgba & 0xFF) == 0) continue;
+            if ((a.kind != WearablesCodec.ATTACH_KIND_ITEM && a.kind != WearablesCodec.ATTACH_KIND_MESH)
+                || (a.tintRgba & 0xFF) == 0) continue;
             if (!matchesSkinModel(a.flags, isSlim)) continue;
+            if ((a.flags & WearablesCodec.ATTACH_FLAG_HIDE_OUTER_LAYER) != 0 && (invisible || !fpOrigSleeveShown)) continue;
+            if (a.kind == WearablesCodec.ATTACH_KIND_MESH) {
+                if (!hasLiveTexturedMesh(a)) continue;
+                poseStack.pushPose();
+                try {
+                    arm.translateAndRotate(poseStack);
+                    applyLocalTransform(poseStack, a);
+                    submitMeshAttachment(a, poseStack, collector, packedLight, OverlayTexture.NO_OVERLAY);
+                } finally {
+                    poseStack.popPose();
+                }
+                continue;
+            }
+            if (resolver == null) continue;
             ItemStack stack = resolveStack(ad, a.itemHash, a.metaId);
             if (stack.isEmpty()) continue;
             int light = computeLight(packedLight, a.flags, a.tintRgba);
@@ -728,6 +1200,13 @@ public final class Mc264Wearables {
         SubmitNodeCollector collector,
         int light
     ) {
+        if (a.kind == WearablesCodec.ATTACH_KIND_MESH) {
+            int overlay = (a.flags & WearablesCodec.ATTACH_FLAG_HURT_OVERLAY) != 0
+                ? LivingEntityRenderer.getOverlayCoords(state, 0.0f)
+                : OverlayTexture.NO_OVERLAY;
+            submitMeshAttachment(a, poseStack, collector, state.lightCoords, overlay);
+            return;
+        }
         if (a.kind == WearablesCodec.ATTACH_KIND_WINGS) {
             if (!(state instanceof HumanoidRenderState hrs)) return;
             EquipmentLayerRenderer eqr = cachedEquipRenderer;

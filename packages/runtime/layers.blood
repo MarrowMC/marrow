@@ -1299,6 +1299,7 @@ pub fn rt_mesh_unregister(mut b: HostBridge, mesh_id: u32) -> bool {
         let _ = b.sim.mesh_hash_index.remove(old_hash)
     }
     let _ = b.sim.mesh_owners.remove(mesh_id)
+    let _ = rt_wearable_mesh_record_remove(mut b.wearable_meshes, mesh_id)
     if rt_pending_mesh_upload_find(mut b, mesh_id) is .Some(ui) {
         let indexed: bool = b.pending_mesh_upload_index_len == b.pending_mesh_uploads.len() && b.pending_mesh_upload_index_len > 0u64
         let _: Option<marrow.MeshUploadV32> = try {

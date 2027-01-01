@@ -563,6 +563,7 @@ pub fn rt_gpu_stream_clear_all(mut b: HostBridge, emit_host_deletes: bool) {
         b.gpu_stream.pending_canvas_tex_destroys.clear()
         b.sim.vfx.pending_post_pipeline_deletes.clear()
         b.sim.mesh_owners.clear()
+        rt_wearable_mesh_clear_all(mut b.wearable_meshes)
         b.gpu_stream.pending_terrain_clear_all = false
     }
     marrow.SimGpuStreamState.clear(mut b.sim.gpu_stream)

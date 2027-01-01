@@ -37,6 +37,13 @@ pub const ATTACH_KIND_ITEM: u8 = 0u8
 pub const ATTACH_KIND_WINGS: u8 = 2u8
 /// `EntityAttachment.kind`: render a head-mounted banner/item using `CustomHeadLayer.translateToHead`.
 pub const ATTACH_KIND_HEAD_BANNER: u8 = 3u8
+/// `EntityAttachment.kind`: render a caller-owned `Gpu.mesh_upload_v32` mesh (`mesh_id` in `meta_id`, `item_hash == 0`, `DISPLAY_CTX_NONE`).
+pub const ATTACH_KIND_MESH: u8 = 4u8
+
+/// Maximum `Vertex32` vertex count accepted for an `ATTACH_KIND_MESH` attachment (`16,384`).
+pub const ATTACH_MESH_MAX_VERTS: u64 = 16_384u64
+/// Maximum `u32` triangle index count accepted for an `ATTACH_KIND_MESH` attachment (`65,536`).
+pub const ATTACH_MESH_MAX_INDICES: u64 = 65_536u64
 
 /// `EntityAttachment.flags` bit 0: also render on the matching first-person arm in `AvatarRenderer.submitHand`.
 pub const ATTACH_FLAG_FIRST_PERSON_ARM: u8 = 1u8 << 0u8
@@ -50,8 +57,10 @@ pub const ATTACH_FLAG_SLIM_ONLY: u8 = 1u8 << 3u8
 pub const ATTACH_FLAG_WIDE_ONLY: u8 = 1u8 << 4u8
 /// `EntityAttachment.flags` bit 5: apply `LivingEntityRenderer.getOverlayCoords` (hurt red flash) instead of `NO_OVERLAY`.
 pub const ATTACH_FLAG_HURT_OVERLAY: u8 = 1u8 << 5u8
+/// `EntityAttachment.flags` bit 6: suppress the matching vanilla `AvatarRenderState` outer skin layer (hat, jacket, sleeve, or pants) while this drawable replacement applies, honoring vanilla skin toggles and invisibility.
+pub const ATTACH_FLAG_HIDE_OUTER_LAYER: u8 = 1u8 << 6u8
 /// Bitmask of all valid `ATTACH_FLAG_*` bits.
-pub const ATTACH_FLAG_MASK: u8 = 0x3Fu8
+pub const ATTACH_FLAG_MASK: u8 = 0x7Fu8
 
 /// `ItemDisplayContext` ordinal for `NONE` (`0`).
 pub const DISPLAY_CTX_NONE: u8 = 0u8
@@ -211,15 +220,15 @@ pub fn decode_slot_tint_req(src: [u8]) -> Option<(u16, u32)> {
 pub struct EntityAttachment {
     /// Target model bone (`ATTACH_BONE_*`, `0..=6`).
     pub bone: u8
-    /// Render kind (`ATTACH_KIND_ITEM`, `ATTACH_KIND_WINGS`, or `ATTACH_KIND_HEAD_BANNER`).
+    /// Render kind (`ATTACH_KIND_ITEM`, `ATTACH_KIND_WINGS`, `ATTACH_KIND_HEAD_BANNER`, or `ATTACH_KIND_MESH`).
     pub kind: u8
     /// Vanilla `ItemDisplayContext` ordinal (`0..=DISPLAY_CTX_MAX`).
     pub display_ctx: u8
     /// Bitmask of `ATTACH_FLAG_*`.
     pub flags: u8
-    /// `xxh64("ns:path", 0)` of the item to render (`0` defaults to `minecraft:elytra` for `ATTACH_KIND_WINGS`).
+    /// `xxh64("ns:path", 0)` of the item to render (`0` defaults to `minecraft:elytra` for `ATTACH_KIND_WINGS`; must be `0` for `ATTACH_KIND_MESH`).
     pub item_hash: u64
-    /// Optional interned `MCP1` `meta_id` (`0` for default components).
+    /// Optional interned `MCP1` `meta_id` (`0` for default components), or the non-zero caller-owned `mesh_id` for `ATTACH_KIND_MESH`.
     pub meta_id: u32
     /// Local translation X in blocks relative to the bone pivot (`[-16, 16]`).
     pub tx: f32
@@ -260,15 +269,107 @@ pub fn entity_attachment_default() -> EntityAttachment {
     }
 }
 
+/// Returns an identity-transformed `ATTACH_KIND_MESH` attachment bound to `bone` and `mesh_id`.
+@budget(max_heap_allocs: 0)
+pub fn entity_attachment_mesh(bone: u8, mesh_id: u32, flags: u8) -> EntityAttachment {
+    EntityAttachment {
+        bone
+        kind: ATTACH_KIND_MESH
+        display_ctx: DISPLAY_CTX_NONE
+        flags
+        item_hash: 0u64
+        meta_id: mesh_id
+        tx: 0.0f32, ty: 0.0f32, tz: 0.0f32
+        rx: 0.0f32, ry: 0.0f32, rz: 0.0f32
+        sx: 1.0f32, sy: 1.0f32, sz: 1.0f32
+        tint_rgba: 0xFFFF_FFFFu32
+    }
+}
+
+/// Returns `true` when a `Vertex32` mesh's byte and index counts fit `ATTACH_KIND_MESH` bounds.
+@budget(max_heap_allocs: 0)
+pub fn attach_mesh_dims_ok(vert_bytes: u64, index_count: u64) -> bool {
+    vert_bytes >= 32u64
+        && (vert_bytes % 32u64) == 0u64
+        && (vert_bytes / 32u64) <= ATTACH_MESH_MAX_VERTS
+        && index_count >= 3u64
+        && (index_count % 3u64) == 0u64
+        && index_count <= ATTACH_MESH_MAX_INDICES
+}
+
+/// Returns `true` when `verts_32b` and `indices` satisfy `attach_mesh_dims_ok` and every index is in range.
+@budget(max_heap_allocs: 0)
+pub fn attach_mesh_data_ok(verts_32b: [u8], indices: [u32]) -> bool {
+    if !attach_mesh_dims_ok(verts_32b.len(), indices.len()) {
+        return false
+    }
+    let vc: u64 = verts_32b.len() / 32u64
+    let i: u64 = 0u64
+    while i < indices.len() {
+        if indices[i].to_u64() >= vc {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `mesh_id` is a live mesh handle owned by `mod_slot` in `st`.
+@budget(max_heap_allocs: 0)
+pub fn sim_attach_mesh_owned_by(st: SimState, mod_slot: u32, mesh_id: u32) -> bool {
+    sim_mesh_is_live(st, mesh_id) && st.mesh_owners.lookup(mesh_id) == .Some(mod_slot)
+}
+
+/// Drops any retained `ATTACH_KIND_MESH` entries referencing `mesh_id` (called on unregister or replacement).
+pub fn sim_wearables_drop_mesh_locked(mut w: SimWearablesState, mesh_id: u32) {
+    if mesh_id == 0u32 || w.attachments_by_slot.is_empty() {
+        return
+    }
+    let dirty_eids: Vec<u64> = Vec.new<u64>()
+    let i: u64 = 0u64
+    while i < w.attachments_by_slot.len() {
+        let changed: bool = false
+        let kept: Vec<EntityAttachment> = Vec.new<EntityAttachment>()
+        let k: u64 = 0u64
+        while k < w.attachments_by_slot[i].items.len() {
+            let a: EntityAttachment = w.attachments_by_slot[i].items[k]
+            if a.kind == ATTACH_KIND_MESH && a.meta_id == mesh_id {
+                changed = true
+            } else {
+                kept.push(a)
+            }
+            k += 1u64
+        }
+        if changed {
+            let eid: u64 = w.attachments_by_slot[i].entity_bits
+            if !dirty_eids.contains(eid) { dirty_eids.push(eid) }
+            if kept.is_empty() {
+                try { let _ = w.attachments_by_slot.swap_remove(i)? } catch { std.NotFound { .. } => {} }
+                continue
+            }
+            w.attachments_by_slot[i].items = move kept
+        }
+        i += 1u64
+    }
+    let d: u64 = 0u64
+    while d < dirty_eids.len() {
+        sim_rebuild_entity_attachments_locked(mut w, dirty_eids[d])
+        d += 1u64
+    }
+}
+
 /// Validates and encodes one 56-byte `EntityAttachment` into `dst`.
 @budget(max_heap_allocs: 0)
 pub fn encode_entity_attachment(mut dst: [u8], a: EntityAttachment) -> bool {
     if dst.len() < ENTITY_ATTACHMENT_BYTES
         || a.bone > ATTACH_BONE_MAX
-        || (a.kind != ATTACH_KIND_ITEM && a.kind != ATTACH_KIND_WINGS && a.kind != ATTACH_KIND_HEAD_BANNER)
+        || (a.kind != ATTACH_KIND_ITEM && a.kind != ATTACH_KIND_WINGS && a.kind != ATTACH_KIND_HEAD_BANNER && a.kind != ATTACH_KIND_MESH)
         || a.display_ctx > DISPLAY_CTX_MAX
         || (a.flags & (~ATTACH_FLAG_MASK)) != 0u8
     {
+        return false
+    }
+    if a.kind == ATTACH_KIND_MESH && (a.meta_id == 0u32 || a.item_hash != 0u64 || a.display_ctx != DISPLAY_CTX_NONE) {
         return false
     }
     if !entity_attachment_transform_valid(a.tx, a.ty, a.tz, a.rx, a.ry, a.rz, a.sx, a.sy, a.sz) {
