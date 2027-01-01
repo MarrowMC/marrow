@@ -15,43 +15,56 @@ pub const REGION_ANY_STATE: u32 = 0xFFFF_FFFFu32
 pub const REGION_ENTITIES: u32 = 1u32 << 0u32
 /// `WorldWrite.region_clone` / `WorldRead.region_diff` flag: leave out positions that are air in the source region.
 pub const REGION_SKIP_AIR: u32 = 1u32 << 1u32
-/// `WorldWrite.region_clone` flag: permit operator-only content (command, structure, jigsaw, and
-/// test blocks, and command block minecarts). Requires `.Host` (`Admin`).
+/// `WorldWrite.region_clone` / `WorldWrite.region_fill` flag: permit operator-only content. That is
+/// every command, structure, jigsaw, and test block, also as the block in a moving piston or a
+/// falling block, and for a copy also spawners and the minecarts with a command block or a spawner.
+/// Requires `.Host` (`Admin`): without it a call with this flag is refused.
 pub const REGION_ALLOW_OPERATOR: u32 = 1u32 << 2u32
 /// Bitmask of valid `WorldWrite.region_clone` flags.
 pub const REGION_CLONE_FLAGS_MASK: u32 = REGION_ENTITIES | REGION_SKIP_AIR | REGION_ALLOW_OPERATOR
+/// Bitmask of valid `WorldWrite.region_fill` flags.
+pub const REGION_FILL_FLAGS_MASK: u32 = REGION_ALLOW_OPERATOR
 /// Bitmask of valid `WorldRead.region_diff` flags.
 pub const REGION_DIFF_FLAGS_MASK: u32 = REGION_SKIP_AIR
+/// Most entities that one `WorldWrite.region_clone` copies (`4096`, riders included).
+pub const REGION_MAX_ENTITIES: u64 = 4096u64
+/// Most bytes of saved entity data that one `WorldWrite.region_clone` copies (`16 MiB`).
+pub const REGION_MAX_ENTITY_BYTES: u64 = 16_777_216u64
 
 /// `RegionCloneResult.status`: everything was copied.
 pub const REGION_OK: i32 = 0i32
-/// Region error: a size, position, rotation, flag, or block state is not valid, or the box leaves the build height.
-pub const REGION_ERR_BAD_ARG: i32 = -1i32
 /// Region error: the dimension or a chunk of one of the boxes is not loaded, or with
 /// `REGION_ENTITIES` its entities are not yet. Nothing was changed.
 pub const REGION_ERR_NOT_LOADED: i32 = -2i32
-/// Region error: source and destination overlap. Nothing was changed.
-pub const REGION_ERR_OVERLAP: i32 = -3i32
-/// Region error: the source holds operator-only content and `REGION_ALLOW_OPERATOR` was not
-/// given or `.Host` is missing. Nothing was changed.
-pub const REGION_ERR_OPERATOR: i32 = -4i32
-/// Region error: an entity could not be copied. No copied entity is left. `RegionCloneResult.blocks`
-/// is `0` when that was known before any block was written, else the blocks are copied.
-pub const REGION_ERR_ENTITY: i32 = -5i32
+/// Region error: a size, position, rotation, flag, or block state is not valid, or the box leaves the build height.
+pub const REGION_ERR_BAD_ARG: i32 = -3i32
 /// Region error: there is no server, it is stopping, the call is not on the server thread, a
 /// capability is missing, or the game failed while copying.
-pub const REGION_ERR_UNAVAILABLE: i32 = -6i32
+pub const REGION_ERR_UNAVAILABLE: i32 = -4i32
+/// Region error: source and destination overlap. Nothing was changed.
+pub const REGION_ERR_OVERLAP: i32 = -5i32
+/// Region error: the call would copy, place, or replace operator-only content without
+/// `REGION_ALLOW_OPERATOR`, or has that flag without `.Host`. Nothing was changed.
+pub const REGION_ERR_OPERATOR: i32 = -6i32
+/// Region error: an entity could not be copied. No copied entity is left. `RegionCloneResult.blocks`
+/// is `0` when that was known before any block was written, else the blocks are copied.
+pub const REGION_ERR_ENTITY: i32 = -7i32
+/// Region error: the source holds more than `REGION_MAX_ENTITIES` entities or
+/// `REGION_MAX_ENTITY_BYTES` of their data. Nothing was changed.
+pub const REGION_ERR_ENTITY_LIMIT: i32 = -8i32
 
 /// `WorldRead.region_diff` / `WorldRead.region_first_block` result: no difference, or no block found.
+/// The other negative results have the numbers of the `REGION_ERR_*` codes.
 pub const REGION_NONE: i64 = -1i64
-/// `WorldRead.region_diff` / `WorldRead.region_first_block` result: a chunk or the dimension is not loaded.
+/// `WorldRead.region_diff` / `WorldRead.region_first_block` result: a chunk or the dimension is not loaded (`REGION_ERR_NOT_LOADED`).
 pub const REGION_UNLOADED: i64 = -2i64
-/// `WorldRead.region_diff` / `WorldRead.region_first_block` result: an argument is not valid.
+/// `WorldRead.region_diff` / `WorldRead.region_first_block` result: an argument is not valid (`REGION_ERR_BAD_ARG`).
 pub const REGION_BAD_ARG: i64 = -3i64
-/// `WorldRead.region_diff` / `WorldRead.region_first_block` result: not available here (see `REGION_ERR_UNAVAILABLE`).
+/// `WorldRead.region_diff` / `WorldRead.region_first_block` result: not available here (`REGION_ERR_UNAVAILABLE`).
 pub const REGION_UNAVAILABLE: i64 = -4i64
 
-/// Maximum `ticks` for one `WorldWrite.tick_hold` lease (`1200`, one minute).
+/// Maximum `ticks` for one `WorldWrite.tick_hold` lease (`1200`, one minute). Each lease also ends
+/// after one minute by the clock, and for as long an overruled mod is refused.
 pub const TICK_HOLD_MAX_TICKS: u32 = 1200u32
 /// Most saves that `WorldWrite.world_save` starts in any `WORLD_SAVE_WINDOW_TICKS`, for all mods together.
 pub const WORLD_SAVE_MAX_PER_WINDOW: u64 = 4u64
@@ -64,8 +77,8 @@ pub const BLOCK_REGION_WIRE_BYTES: u64 = 28u64
 pub const REGION_CLONE_REQ_BYTES: u64 = 52u64
 /// Response size of `OP_WW_REGION_CLONE` (`12` bytes: `status: i32, blocks: u32, entities: u32`).
 pub const REGION_CLONE_RESP_BYTES: u64 = 12u64
-/// Request size of `OP_WW_REGION_FILL` (`36` bytes: region, `state_id: u32@28`, `only_state: u32@32`).
-pub const REGION_FILL_REQ_BYTES: u64 = 36u64
+/// Request size of `OP_WW_REGION_FILL` (`40` bytes: region, `state_id: u32@28`, `only_state: u32@32`, `flags: u32@36`).
+pub const REGION_FILL_REQ_BYTES: u64 = 40u64
 /// Request size of `OP_WR_REGION_DIFF` (`56` bytes: region, `b_dim, bx, by, bz: i32@28`, `rotation: u8@44`, `flags: u32@48`, `ignore_state: u32@52`).
 pub const REGION_DIFF_REQ_BYTES: u64 = 56u64
 /// Request size of `OP_WR_REGION_FIRST_BLOCK` (`32` bytes: region, `ignore_state: u32@28`).
@@ -304,25 +317,32 @@ pub fn encode_region_clone_resp(mut dst: [u8], r: RegionCloneResult) -> bool {
 pub fn decode_region_clone_resp(src: [u8]) -> Option<RegionCloneResult> {
     if src.len() != REGION_CLONE_RESP_BYTES { return .None }
     let status: i32 = wire.get_i32_le(src, 0u64)
-    if status > REGION_OK || status < REGION_ERR_UNAVAILABLE { return .None }
+    if status != REGION_OK && (status > REGION_ERR_NOT_LOADED || status < REGION_ERR_ENTITY_LIMIT) { return .None }
     .Some(RegionCloneResult { status, blocks: wire.get_u32_le(src, 4u64), entities: wire.get_u32_le(src, 8u64) })
 }
 
-/// Encodes an `OP_WW_REGION_FILL` request into `dst` (`36` bytes).
+/// Returns `true` for valid `WorldWrite.region_fill` arguments.
 @budget(max_heap_allocs: 0)
-pub fn encode_region_fill_req(mut dst: [u8], area: BlockRegion, state_id: u32, only_state: u32) -> bool {
+pub fn region_fill_args_ok(area: BlockRegion, state_id: u32, flags: u32) -> bool {
+    block_region_valid(area) && state_id != REGION_ANY_STATE && (flags & (~REGION_FILL_FLAGS_MASK)) == 0u32
+}
+
+/// Encodes an `OP_WW_REGION_FILL` request into `dst` (`40` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_region_fill_req(mut dst: [u8], area: BlockRegion, state_id: u32, only_state: u32, flags: u32) -> bool {
     if dst.len() < REGION_FILL_REQ_BYTES || !encode_block_region(mut dst, area) { return false }
     wire.put_u32_le(mut dst, 28u64, state_id)
     wire.put_u32_le(mut dst, 32u64, only_state)
+    wire.put_u32_le(mut dst, 36u64, flags)
     true
 }
 
-/// Decodes an `OP_WW_REGION_FILL` request into `(region, state_id, only_state)`.
+/// Decodes an `OP_WW_REGION_FILL` request into `(region, state_id, only_state, flags)`.
 @budget(max_heap_allocs: 0)
-pub fn decode_region_fill_req(src: [u8]) -> Option<(BlockRegion, u32, u32)> {
+pub fn decode_region_fill_req(src: [u8]) -> Option<(BlockRegion, u32, u32, u32)> {
     if src.len() != REGION_FILL_REQ_BYTES { return .None }
     let .Some(r) = decode_block_region(src) else { return .None }
-    .Some((r, wire.get_u32_le(src, 28u64), wire.get_u32_le(src, 32u64)))
+    .Some((r, wire.get_u32_le(src, 28u64), wire.get_u32_le(src, 32u64), wire.get_u32_le(src, 36u64)))
 }
 
 /// Encodes an `OP_WR_REGION_DIFF` request into `dst` (`56` bytes).
@@ -401,6 +421,8 @@ pub struct SimRegionState {
     pub ticks: u64
     priv hold_until: u64
     priv hold_prior: Option<ServerTickState>
+    priv hold_refused_until: u64
+    priv save_off: bool
     priv save_next: u64
     priv save_pending: u64
     // The ticks of the last `WORLD_SAVE_MAX_PER_WINDOW` saves, overwritten in turn.
@@ -416,6 +438,8 @@ pub fn sim_region_state_new() -> SimRegionState {
         ticks: 0u64
         hold_until: 0u64
         hold_prior: .None
+        hold_refused_until: 0u64
+        save_off: false
         save_next: 0u64
         save_pending: 0u64
         save_ticks: [0u64; 4]
@@ -448,11 +472,6 @@ priv fn sim_region_ready_locked(st: SimState, r: BlockRegion) -> i32 {
 }
 
 @budget(max_heap_allocs: 0)
-priv fn sim_region_read_code(status: i32) -> i64 {
-    if status == REGION_ERR_BAD_ARG { REGION_BAD_ARG } else { REGION_UNLOADED }
-}
-
-@budget(max_heap_allocs: 0)
 priv fn sim_region_contains(r: BlockRegion, dim: i32, x: i32, y: i32, z: i32) -> bool {
     dim == r.dim && x >= r.x && y >= r.y && z >= r.z
         && x.to_i64() < r.x.to_i64() + r.size_x.to_i64()
@@ -480,7 +499,8 @@ priv fn region_map_pos(src: BlockRegion, dst: BlockRegion, rotation: u8, x: i32,
 
 /// Locked `SimHost` implementation of `WorldWrite.region_clone`. Copies block states (turned with
 /// `sim_set_block_state_transform`), block-entity NBT, scheduled block ticks, and simulated entities
-/// with their riders. Block-entity entries marked operator-only count as operator-only content.
+/// with their riders. Operator-only content is known by the names given to the states
+/// (`minecraft:command_block[...]`), and by block-entity entries marked operator-only.
 pub fn sim_region_clone_locked(
     mut st: SimState,
     src: BlockRegion,
@@ -499,6 +519,14 @@ pub fn sim_region_clone_locked(
     if rs != REGION_OK { return region_clone_failed(rs) }
     let rd: i32 = sim_region_ready_locked(st, dst)
     if rd != REGION_OK { return region_clone_failed(rd) }
+    let operator: bool = (flags & REGION_ALLOW_OPERATOR) != 0u32
+    if operator && !allow_op { return region_clone_failed(REGION_ERR_OPERATOR) }
+    let skip_air: bool = (flags & REGION_SKIP_AIR) != 0u32
+    if !operator && sim_region_clone_meets_operator_locked(st, src, dst, rotation, skip_air) {
+        return region_clone_failed(REGION_ERR_OPERATOR)
+    }
+    let riding: Vec<ai.EntityId> = if (flags & REGION_ENTITIES) != 0u32 { sim_region_entities_locked(st, src) } else { Vec.new<ai.EntityId>() }
+    if riding.len() > REGION_MAX_ENTITIES { return region_clone_failed(REGION_ERR_ENTITY_LIMIT) }
 
     let moved: Vec<SimBeNbtEntry> = Vec.new<SimBeNbtEntry>()
     let i: u64 = 0u64
@@ -506,9 +534,7 @@ pub fn sim_region_clone_locked(
         let (bx, by, bz): (i32, i32, i32) = rwe_unpack_pos(st.builder_ops.be_nbt[i].pos64)
         if sim_region_contains(src, st.builder_ops.be_nbt[i].dim, bx, by, bz) {
             let op_only: bool = st.builder_ops.be_nbt[i].op_only
-            if op_only && (!allow_op || (flags & REGION_ALLOW_OPERATOR) == 0u32) {
-                return region_clone_failed(REGION_ERR_OPERATOR)
-            }
+            if op_only && !operator { return region_clone_failed(REGION_ERR_OPERATOR) }
             let (tx, ty, tz): (i32, i32, i32) = region_map_pos(src, dst, rotation, bx, by, bz)
             moved.push(SimBeNbtEntry {
                 dim: dst.dim, pos64: rwe_pack_pos(tx, ty, tz), op_only
@@ -518,7 +544,6 @@ pub fn sim_region_clone_locked(
         i += 1u64
     }
 
-    let skip_air: bool = (flags & REGION_SKIP_AIR) != 0u32
     let written: Map<u64, bool> = Map.new<u64, bool>()
     let blocks: u32 = 0u32
     let n: i64 = block_region_volume(src).to_i64()
@@ -569,7 +594,7 @@ pub fn sim_region_clone_locked(
         i += 1u64
     }
 
-    let entities: u32 = if (flags & REGION_ENTITIES) != 0u32 { sim_region_clone_entities_locked(mut st, src, dst, rotation) } else { 0u32 }
+    let entities: u32 = sim_region_clone_entities_locked(mut st, riding, src, dst, rotation)
     RegionCloneResult { status: REGION_OK, blocks, entities }
 }
 
@@ -596,8 +621,8 @@ priv fn sim_region_rider_of(st: SimState, rider: ai.EntityId) -> Option<(ai.Enti
     .None
 }
 
-priv fn sim_region_clone_entities_locked(mut st: SimState, src: BlockRegion, dst: BlockRegion, rotation: u8) -> u32 {
-    // The originals first, so that copies in the same dimension are not copied again.
+// Returns the entities that `region_clone` copies from `src`.
+priv fn sim_region_entities_locked(st: SimState, src: BlockRegion) -> Vec<ai.EntityId> {
     let from: Vec<ai.EntityId> = Vec.new<ai.EntityId>()
     let n: u64 = st.entities.gen.len()
     let i: u64 = 0u64
@@ -622,8 +647,12 @@ priv fn sim_region_clone_entities_locked(mut st: SimState, src: BlockRegion, dst
         }
         i += 1u64
     }
+    from
+}
+
+priv fn sim_region_clone_entities_locked(mut st: SimState, from: Vec<ai.EntityId>, src: BlockRegion, dst: BlockRegion, rotation: u8) -> u32 {
     let made: Vec<ai.EntityId> = Vec.with_capacity<ai.EntityId>(from.len())
-    i = 0u64
+    let i: u64 = 0u64
     while i < from.len() {
         let e: u64 = ai.EntityId.index(from[i]).to_u64()
         let (px, pz, turn): (f64, f64, f32) = region_turn_point(src, rotation, st.entities.px[e] - src.x.to_f64(), st.entities.pz[e] - src.z.to_f64())
@@ -687,13 +716,62 @@ priv fn sim_region_same_block_locked(st: SimState, a: u32, b: u32) -> bool {
     true
 }
 
-/// Locked `SimHost` implementation of `WorldWrite.region_fill`.
-pub fn sim_region_fill_locked(mut st: SimState, area: BlockRegion, state_id: u32, only_state: u32) -> i64 {
-    if !block_region_valid(area) || state_id == REGION_ANY_STATE {
-        return REGION_ERR_BAD_ARG.to_i64()
+// Returns whether the block name in `name` (up to its `[` or its end) is `want`.
+@budget(max_heap_allocs: 0)
+priv fn region_name_is(name: [u8], want: str) -> bool {
+    let w: [u8] = want
+    if name.len() <= w.len() { return false }
+    let i: u64 = 0u64
+    while i < w.len() {
+        if name[i] != w[i] { return false }
+        i += 1u64
     }
+    name[i] == 0u8 || name[i] == 0x5Bu8
+}
+
+// Returns whether only an operator may place or change the block, going by the name given to the state.
+@budget(max_heap_allocs: 0)
+priv fn sim_region_operator_block_locked(st: SimState, state_id: u32) -> bool {
+    if state_id == 0u32 { return false }
+    let name: [u8; 256] = [0u8; 256]
+    if sim_block_state_name_locked(st, state_id, mut name) <= 0i64 { return false }
+    region_name_is(name, "minecraft:command_block")
+        || region_name_is(name, "minecraft:chain_command_block")
+        || region_name_is(name, "minecraft:repeating_command_block")
+        || region_name_is(name, "minecraft:structure_block")
+        || region_name_is(name, "minecraft:jigsaw")
+        || region_name_is(name, "minecraft:test_block")
+        || region_name_is(name, "minecraft:test_instance_block")
+}
+
+// Returns whether a copy would take an operator-only block or write over one.
+priv fn sim_region_clone_meets_operator_locked(st: SimState, src: BlockRegion, dst: BlockRegion, rotation: u8, skip_air: bool) -> bool {
+    let n: i64 = block_region_volume(src).to_i64()
+    let k: i64 = 0i64
+    while k < n {
+        if block_region_pos(src, k) is .Some((x, y, z)) {
+            let sid: u32 = get_block_locked(st, src.dim, x, y, z)
+            if sim_region_operator_block_locked(st, sid) { return true }
+            if sid != 0u32 || !skip_air {
+                let (tx, ty, tz): (i32, i32, i32) = region_map_pos(src, dst, rotation, x, y, z)
+                if sim_region_operator_block_locked(st, get_block_locked(st, dst.dim, tx, ty, tz)) { return true }
+            }
+        }
+        k += 1i64
+    }
+    false
+}
+
+/// Locked `SimHost` implementation of `WorldWrite.region_fill`.
+pub fn sim_region_fill_locked(mut st: SimState, area: BlockRegion, state_id: u32, only_state: u32, flags: u32, allow_op: bool) -> i64 {
+    if !region_fill_args_ok(area, state_id, flags) { return REGION_ERR_BAD_ARG.to_i64() }
     let ready: i32 = sim_region_ready_locked(st, area)
     if ready != REGION_OK { return ready.to_i64() }
+    if (flags & REGION_ALLOW_OPERATOR) != 0u32 {
+        if !allow_op { return REGION_ERR_OPERATOR.to_i64() }
+    } else if sim_region_operator_block_locked(st, state_id) || sim_region_fill_meets_operator_locked(st, area, state_id, only_state) {
+        return REGION_ERR_OPERATOR.to_i64()
+    }
     let changed: i64 = 0i64
     let n: i64 = block_region_volume(area).to_i64()
     let k: i64 = 0i64
@@ -711,6 +789,20 @@ pub fn sim_region_fill_locked(mut st: SimState, area: BlockRegion, state_id: u32
     changed
 }
 
+// Returns whether a fill would write over an operator-only block.
+priv fn sim_region_fill_meets_operator_locked(st: SimState, area: BlockRegion, state_id: u32, only_state: u32) -> bool {
+    let n: i64 = block_region_volume(area).to_i64()
+    let k: i64 = 0i64
+    while k < n {
+        if block_region_pos(area, k) is .Some((x, y, z)) {
+            let cur: u32 = get_block_locked(st, area.dim, x, y, z)
+            if cur != state_id && (only_state == REGION_ANY_STATE || cur == only_state) && sim_region_operator_block_locked(st, cur) { return true }
+        }
+        k += 1i64
+    }
+    false
+}
+
 /// Locked `SimHost` implementation of `WorldRead.region_diff`.
 pub fn sim_region_diff_locked(
     st: SimState,
@@ -726,9 +818,9 @@ pub fn sim_region_diff_locked(
     if !region_diff_args_ok(a, b_dim, bx, by, bz, rotation, flags) { return REGION_BAD_ARG }
     let .Some(b) = block_region_rotated(a, rotation, b_dim, bx, by, bz) else { return REGION_BAD_ARG }
     let ra: i32 = sim_region_ready_locked(st, a)
-    if ra != REGION_OK { return sim_region_read_code(ra) }
+    if ra != REGION_OK { return ra.to_i64() }
     let rb: i32 = sim_region_ready_locked(st, b)
-    if rb != REGION_OK { return sim_region_read_code(rb) }
+    if rb != REGION_OK { return rb.to_i64() }
     let skip_air: bool = (flags & REGION_SKIP_AIR) != 0u32
     let n: i64 = block_region_volume(a).to_i64()
     let k: i64 = 0i64
@@ -770,7 +862,7 @@ priv fn sim_region_same_be(st: SimState, ad: i32, ax: i32, ay: i32, az: i32, bd:
 pub fn sim_region_first_block_locked(st: SimState, area: BlockRegion, ignore_state: u32) -> i64 {
     if !block_region_valid(area) { return REGION_BAD_ARG }
     let ready: i32 = sim_region_ready_locked(st, area)
-    if ready != REGION_OK { return sim_region_read_code(ready) }
+    if ready != REGION_OK { return ready.to_i64() }
     let n: i64 = block_region_volume(area).to_i64()
     let k: i64 = 0i64
     while k < n {
@@ -788,28 +880,36 @@ pub fn sim_region_loaded_locked(st: SimState, area: BlockRegion) -> bool {
     block_region_valid(area) && sim_region_ready_locked(st, area) == REGION_OK
 }
 
-/// Locked `SimHost` implementation of `WorldWrite.tick_hold`. Shows up in `WorldRead.server_tick_state`.
+/// Locked `SimHost` implementation of `WorldWrite.tick_hold`. Shows up in `WorldRead.server_tick_state`,
+/// and a test plays the operator with `sim_set_server_tick_state`.
 pub fn sim_tick_hold_locked(mut st: SimState, ticks: u32) -> bool {
     if ticks > TICK_HOLD_MAX_TICKS { return false }
+    sim_tick_hold_give_way_locked(mut st)
     if ticks == 0u32 {
+        st.world_ctl.hold_refused_until = 0u64
         sim_tick_hold_release_locked(mut st)
         return true
     }
     let .Some(cur) = sim_server_tick_state_locked(st.block_policy) else { return false }
+    if st.world_ctl.ticks < st.world_ctl.hold_refused_until || cur.sprinting || cur.stepping { return false }
     if st.world_ctl.hold_until == 0u64 { st.world_ctl.hold_prior = .Some(cur) }
     st.world_ctl.hold_until = std.u64.saturating_add(st.world_ctl.ticks, ticks.to_u64())
-    sim_tick_hold_assert_locked(mut st)
+    let held: ServerTickState = cur
+    held.frozen = true
+    held.runs_normally = false
+    sim_set_server_tick_state_locked(mut st.block_policy, .Some(held))
     true
 }
 
-priv fn sim_tick_hold_assert_locked(mut st: SimState) {
+// An operator who lets time go on during a hold ends it, and the mod is refused for a while.
+priv fn sim_tick_hold_give_way_locked(mut st: SimState) {
+    if st.world_ctl.hold_until == 0u64 { return }
     if sim_server_tick_state_locked(st.block_policy) is .Some(cur) {
-        let held: ServerTickState = cur
-        held.frozen = true
-        held.runs_normally = false
-        held.stepping = false
-        held.sprinting = false
-        sim_set_server_tick_state_locked(mut st.block_policy, .Some(held))
+        if !cur.frozen {
+            st.world_ctl.hold_until = 0u64
+            st.world_ctl.hold_prior = .None
+            st.world_ctl.hold_refused_until = std.u64.saturating_add(st.world_ctl.ticks, TICK_HOLD_MAX_TICKS.to_u64())
+        }
     }
 }
 
@@ -823,6 +923,7 @@ priv fn sim_tick_hold_release_locked(mut st: SimState) {
 
 /// Locked `SimHost` implementation of `WorldWrite.world_save`.
 pub fn sim_world_save_locked(mut st: SimState) -> u64 {
+    if st.world_ctl.save_off { return 0u64 }
     if st.world_ctl.save_pending == 0u64 {
         st.world_ctl.save_next += 1u64
         st.world_ctl.save_pending = st.world_ctl.save_next
@@ -833,26 +934,26 @@ pub fn sim_world_save_locked(mut st: SimState) -> u64 {
 // Runs at the start of every simulated server tick, for what the host does at the end of the last one.
 priv fn sim_region_tick_locked(mut st: SimState) {
     st.world_ctl.ticks += 1u64
-    if st.world_ctl.hold_until != 0u64 {
-        if st.world_ctl.ticks >= st.world_ctl.hold_until {
-            sim_tick_hold_release_locked(mut st)
-        } else {
-            sim_tick_hold_assert_locked(mut st)
-        }
-    }
+    sim_tick_hold_give_way_locked(mut st)
+    if st.world_ctl.hold_until != 0u64 && st.world_ctl.ticks >= st.world_ctl.hold_until { sim_tick_hold_release_locked(mut st) }
     if st.world_ctl.save_manual || st.world_ctl.save_pending == 0u64 || st.world_ctl.save.writing != 0u64 { return }
     let oldest: u64 = st.world_ctl.save_count % WORLD_SAVE_MAX_PER_WINDOW
     if st.world_ctl.save_count >= WORLD_SAVE_MAX_PER_WINDOW
         && st.world_ctl.ticks - st.world_ctl.save_ticks[oldest] < WORLD_SAVE_WINDOW_TICKS { return }
     st.world_ctl.save_ticks[oldest] = st.world_ctl.ticks
     st.world_ctl.save_count += 1u64
-    st.world_ctl.save = WorldSaveState { writing: 0u64, done: st.world_ctl.save_pending, ok: true }
+    st.world_ctl.save = WorldSaveState { writing: 0u64, done: st.world_ctl.save_pending, ok: !st.world_ctl.save_off }
     st.world_ctl.save_pending = 0u64
 }
 
 /// Locked `SimHost` implementation of `WorldRead.world_save_state`.
 @budget(max_heap_allocs: 0)
 pub fn sim_world_save_state_locked(st: SimState) -> WorldSaveState { st.world_ctl.save }
+
+/// Turns saving off or on in `SimHost`, as an operator does with `/save-off` and `/save-on`.
+pub fn sim_set_world_save_off(s: std.sync.Shared<std.sync.Mutex<SimState>>, off: bool) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| { st.world_ctl.save_off = off })
+}
 
 /// Chooses how `SimHost` ends the saves of `WorldWrite.world_save`. By default they succeed at a
 /// following `sim_advance_tick`; after `manual = true` only `sim_world_save_begin` and

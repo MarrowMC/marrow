@@ -9365,13 +9365,14 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        rtw_region_clone(mut b_sl[0u64], true, src, dst_dim, dx, dy, dz, rotation, flags)
+        // No caller of this layer has shown that it holds `.Host`.
+        rtw_region_clone(mut b_sl[0u64], false, src, dst_dim, dx, dy, dz, rotation, flags)
     }
-    fn region_fill(area: marrow.BlockRegion, state_id: u32, only_state: u32) -> i64 {
+    fn region_fill(area: marrow.BlockRegion, state_id: u32, only_state: u32, flags: u32) -> i64 {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        rtw_region_fill(mut b_sl[0u64], area, state_id, only_state)
+        rtw_region_fill(mut b_sl[0u64], false, area, state_id, only_state, flags)
     }
     fn tick_hold(ticks: u32) -> bool {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

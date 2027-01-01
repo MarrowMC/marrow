@@ -10168,7 +10168,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_region_clone_locked(mut st, src, dst_dim, dx, dy, dz, rotation, flags, allow_op)
         })
     }
-    fn region_fill(area: BlockRegion, state_id: u32, only_state: u32) -> i64 {
+    fn region_fill(area: BlockRegion, state_id: u32, only_state: u32, flags: u32) -> i64 {
         std.sync.Shared.with_mutex<SimState, i64>(s, |mut st: SimState| -> i64 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
                 || st.active_state_domain == STATE_DOMAIN_CLIENT
@@ -10176,7 +10176,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             {
                 return REGION_ERR_UNAVAILABLE.to_i64()
             }
-            sim_region_fill_locked(mut st, area, state_id, only_state)
+            let allow_op: bool = (st.host_caps_mask & abi_vtable.SVC_BIT_ADMIN) != 0u64
+            sim_region_fill_locked(mut st, area, state_id, only_state, flags, allow_op)
         })
     }
     fn tick_hold(ticks: u32) -> bool {

@@ -3,11 +3,17 @@ package com.marrow.mc264;
 import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.ServerPolicyCodec;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -33,12 +39,17 @@ import net.minecraft.world.entity.decoration.BlockAttachedEntity;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock;
+import net.minecraft.world.entity.vehicle.minecart.MinecartSpawner;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.GameMasterBlock;
 import net.minecraft.world.level.block.Rotation;
+import net.minecraft.world.level.block.SpawnerBlock;
+import net.minecraft.world.level.block.TrialSpawnerBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.LecternBlockEntity;
+import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.piston.MovingPistonBlock;
 import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -221,7 +232,7 @@ public final class Mc264WorldRegions {
         int ready = ready(from, p.src(), entities);
         if (ready == 0) ready = ready(to, p.dst(), entities);
         if (ready != 0) return replyClone(out, ready, 0, 0);
-        return clone(from, to, p, flags, out);
+        return clone(ad, from, to, p, flags, out);
     }
 
     /** Handles {@link ServerPolicyCodec#SYNC_OP_REGION_FILL}. */
@@ -231,7 +242,10 @@ public final class Mc264WorldRegions {
         Box b = Box.read(in);
         int stateId = HostCallCodec.getLe32(in, 28);
         int onlyId = HostCallCodec.getLe32(in, 32);
-        if (!b.valid()) return replyI64(out, ServerPolicyCodec.REGION_ERR_BAD_ARG);
+        int flags = HostCallCodec.getLe32(in, 36);
+        if (!b.valid() || (flags & ~ServerPolicyCodec.REGION_FILL_FLAGS_MASK) != 0) {
+            return replyI64(out, ServerPolicyCodec.REGION_ERR_BAD_ARG);
+        }
         if (serverNow(ad) == null) return replyI64(out, ServerPolicyCodec.REGION_ERR_UNAVAILABLE);
         ServerLevel lvl = ad.levelForDim(b.dim());
         int ready = ready(lvl, b, false);
@@ -241,9 +255,16 @@ public final class Mc264WorldRegions {
         if (state == null || (only == null && onlyId != ServerPolicyCodec.REGION_ANY_STATE)) {
             return replyI64(out, ServerPolicyCodec.REGION_ERR_BAD_ARG);
         }
+        boolean operator = (flags & ServerPolicyCodec.REGION_ALLOW_OPERATOR) != 0;
+        if (!operator && state.getBlock() instanceof GameMasterBlock) {
+            return replyI64(out, ServerPolicyCodec.REGION_ERR_OPERATOR);
+        }
         long changed = 0L;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         try {
+            if (!operator && (only == null || mayBeOperatorBlock(only)) && holdsOperatorBlock(lvl, b, state, only)) {
+                return replyI64(out, ServerPolicyCodec.REGION_ERR_OPERATOR);
+            }
             for (int y = b.y(); y <= b.maxY(); y++) {
                 for (int z = b.z(); z <= b.maxZ(); z++) {
                     for (int x = b.x(); x <= b.maxX(); x++) {
@@ -254,10 +275,24 @@ public final class Mc264WorldRegions {
                 }
             }
         } catch (RuntimeException e) {
-            warn("region_fill", e);
+            warn(ad, "REGION_FILL_FAIL", "region_fill", e);
             return replyI64(out, ServerPolicyCodec.REGION_ERR_UNAVAILABLE);
         }
         return replyI64(out, changed);
+    }
+
+    /** Returns whether a fill would replace a block that only operators may change. */
+    private static boolean holdsOperatorBlock(ServerLevel lvl, Box b, BlockState state, BlockState only) {
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = b.y(); y <= b.maxY(); y++) {
+            for (int z = b.z(); z <= b.maxZ(); z++) {
+                for (int x = b.x(); x <= b.maxX(); x++) {
+                    BlockState cur = lvl.getBlockState(pos.set(x, y, z));
+                    if (cur != state && (only == null || cur == only) && isOperatorBlock(lvl, pos, cur)) return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Handles {@link ServerPolicyCodec#SYNC_OP_REGION_DIFF}. */
@@ -273,14 +308,14 @@ public final class Mc264WorldRegions {
         ServerLevel lb = ad.levelForDim(p.dst().dim());
         int ready = ready(la, p.src(), false);
         if (ready == 0) ready = ready(lb, p.dst(), false);
-        if (ready != 0) return replyI64(out, readCode(ready));
+        if (ready != 0) return replyI64(out, ready);
         boolean any = ignoreId == ServerPolicyCodec.REGION_ANY_STATE;
         BlockState ignore = any ? null : ad.resolveBlockState(ignoreId, "region_diff");
         if (ignore == null && !any) return replyI64(out, ServerPolicyCodec.REGION_BAD_ARG);
         try {
             return replyI64(out, diff(la, lb, p, (flags & ServerPolicyCodec.REGION_SKIP_AIR) != 0, ignore));
         } catch (RuntimeException e) {
-            warn("region_diff", e);
+            warn(ad, "REGION_DIFF_FAIL", "region_diff", e);
             return replyI64(out, ServerPolicyCodec.REGION_UNAVAILABLE);
         }
     }
@@ -295,7 +330,7 @@ public final class Mc264WorldRegions {
         if (serverNow(ad) == null) return replyI64(out, ServerPolicyCodec.REGION_UNAVAILABLE);
         ServerLevel lvl = ad.levelForDim(b.dim());
         int ready = ready(lvl, b, false);
-        if (ready != 0) return replyI64(out, readCode(ready));
+        if (ready != 0) return replyI64(out, ready);
         boolean any = ignoreId == ServerPolicyCodec.REGION_ANY_STATE;
         BlockState ignore = any ? null : ad.resolveBlockState(ignoreId, "region_first_block");
         if (ignore == null && !any) return replyI64(out, ServerPolicyCodec.REGION_BAD_ARG);
@@ -335,11 +370,9 @@ public final class Mc264WorldRegions {
         out[0] = 0;
         if (slot < 0 || slot >= HostCallCodec.CHUNK_TICKET_MAX_SLOTS) return 1;
         if (ticks < 0 || ticks > ServerPolicyCodec.TICK_HOLD_MAX_TICKS) return 1;
-        if (ad == null || ad.isServerStoppingOrStopped()) return 1;
-        MinecraftServer srv = ad.server();
-        if (srv == null || !srv.isSameThread() || srv.tickRateManager() == null) return 1;
-        HOLD.set(slot, ticks, srv.getTickCount(), new ServerTime(srv.tickRateManager()));
-        out[0] = 1;
+        MinecraftServer srv = serverNow(ad);
+        if (srv == null || srv.tickRateManager() == null) return 1;
+        if (HOLD.set(slot, ticks, srv.getTickCount(), System.nanoTime(), new ServerTime(srv.tickRateManager()))) out[0] = 1;
         return 1;
     }
 
@@ -347,8 +380,9 @@ public final class Mc264WorldRegions {
     static int hcWorldSave(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
         int bad = checkArgs(in, inLen, 0, out, outCap, 8);
         if (bad != 0) return bad;
-        MinecraftServer srv = ad == null || ad.isServerStoppingOrStopped() ? null : ad.server();
-        boolean ok = srv != null && srv.isSameThread() && srv.isRunning() && !srv.isStopped();
+        MinecraftServer srv = serverNow(ad);
+        // A backup turns saving off for a while and puts it back, so a request waits for its end.
+        boolean ok = srv != null && srv.isRunning() && !srv.isStopped() && (Mc264WorldBackup.isSavePaused() || !savingOff(srv));
         return replyI64(out, ok ? SAVES.request() : 0L);
     }
 
@@ -378,12 +412,9 @@ public final class Mc264WorldRegions {
         return 8;
     }
 
-    private static long readCode(int status) {
-        return status == ServerPolicyCodec.REGION_ERR_BAD_ARG ? ServerPolicyCodec.REGION_BAD_ARG : ServerPolicyCodec.REGION_UNLOADED;
-    }
-
-    private static void warn(String what, Throwable e) {
-        System.err.println("[marrow] " + what + " failed: " + e);
+    private static void warn(Mc264Adapter ad, String code, String what, Throwable e) {
+        HostCoreRuntime rt = ad.runtime();
+        if (rt != null) rt.diagnostics().warn(code, what + " failed: " + e);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -408,6 +439,29 @@ public final class Mc264WorldRegions {
         return 0;
     }
 
+    /** Returns whether only an operator may place or change the block. A moving piston counts as the block that it carries. */
+    private static boolean isOperatorBlock(ServerLevel lvl, BlockPos pos, BlockState s) {
+        if (s.getBlock() instanceof GameMasterBlock) return true;
+        return s.getBlock() instanceof MovingPistonBlock && lvl.getBlockEntity(pos) instanceof PistonMovingBlockEntity m
+            && m.getMovedState().getBlock() instanceof GameMasterBlock;
+    }
+
+    private static boolean mayBeOperatorBlock(BlockState s) {
+        return s.getBlock() instanceof GameMasterBlock || s.getBlock() instanceof MovingPistonBlock;
+    }
+
+    /**
+     * Returns whether only an operator may copy the block with its data: an operator block, or a block
+     * entity whose data the game takes from operators only, such as a spawner. Signs and lecterns are
+     * on that list for the commands in their text, and players copy those with {@code region_clone}.
+     */
+    private static boolean isOperatorCopy(ServerLevel lvl, BlockPos pos, BlockState s) {
+        if (isOperatorBlock(lvl, pos, s)) return true;
+        if (!s.hasBlockEntity()) return false;
+        BlockEntity be = lvl.getBlockEntity(pos);
+        return be != null && be.getType().onlyOpCanSetNbt() && !(be instanceof SignBlockEntity) && !(be instanceof LecternBlockEntity);
+    }
+
     private static Rotation rotation(int r) {
         return switch (r) {
             case 1 -> Rotation.CLOCKWISE_90;
@@ -417,7 +471,7 @@ public final class Mc264WorldRegions {
         };
     }
 
-    private static int clone(ServerLevel from, ServerLevel to, Placement p, int flags, byte[] out) {
+    private static int clone(Mc264Adapter ad, ServerLevel from, ServerLevel to, Placement p, int flags, byte[] out) {
         boolean skipAir = (flags & ServerPolicyCodec.REGION_SKIP_AIR) != 0;
         boolean operator = (flags & ServerPolicyCodec.REGION_ALLOW_OPERATOR) != 0;
         Box s = p.src();
@@ -434,22 +488,37 @@ public final class Mc264WorldRegions {
                 for (int z = s.z(); z <= s.maxZ(); z++) {
                     for (int x = s.x(); x <= s.maxX(); x++) {
                         BlockState st = from.getBlockState(pos.set(x, y, z));
-                        if (!operator && st.getBlock() instanceof GameMasterBlock) {
-                            return replyClone(out, ServerPolicyCodec.REGION_ERR_OPERATOR, 0, 0);
-                        }
                         states[i++] = st;
+                        if (operator) continue;
+                        boolean refused = isOperatorCopy(from, pos, st);
+                        if (!refused && !(skipAir && st.isAir())) {
+                            pos.set(p.blockX(x, z), p.blockY(y), p.blockZ(x, z));
+                            refused = isOperatorBlock(to, pos, to.getBlockState(pos));
+                        }
+                        if (refused) return replyClone(out, ServerPolicyCodec.REGION_ERR_OPERATOR, 0, 0);
                     }
                 }
             }
             if ((flags & ServerPolicyCodec.REGION_ENTITIES) != 0) {
                 List<Entity> roots = entitiesIn(from, s);
+                long count = roots.stream().flatMap(Entity::getSelfAndPassengers).filter(e -> !(e instanceof Player)).count();
+                if (count > ServerPolicyCodec.REGION_MAX_ENTITIES) {
+                    return replyClone(out, ServerPolicyCodec.REGION_ERR_ENTITY_LIMIT, 0, 0);
+                }
                 if (!operator && roots.stream().flatMap(Entity::getSelfAndPassengers).anyMatch(Mc264WorldRegions::isOperatorOnly)) {
                     return replyClone(out, ServerPolicyCodec.REGION_ERR_OPERATOR, 0, 0);
                 }
+                ByteCount bytes = new ByteCount();
+                DataOutputStream sink = new DataOutputStream(bytes);
                 for (Entity e : roots) {
                     TagValueOutput tag = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, from.registryAccess());
                     if (!e.saveAsPassenger(tag)) return replyClone(out, ServerPolicyCodec.REGION_ERR_ENTITY, 0, 0);
-                    copies.add(tag.buildResult());
+                    CompoundTag copy = tag.buildResult();
+                    copy.write(sink);
+                    if (bytes.total > ServerPolicyCodec.REGION_MAX_ENTITY_BYTES) {
+                        return replyClone(out, ServerPolicyCodec.REGION_ERR_ENTITY_LIMIT, 0, 0);
+                    }
+                    copies.add(copy);
                 }
                 moveEntityData(copies, p);
             }
@@ -488,8 +557,12 @@ public final class Mc264WorldRegions {
                 entities += want;
             }
             return replyClone(out, ServerPolicyCodec.REGION_OK, blocks, entities);
+        } catch (IOException e) {
+            // Only reading the entities can end here, before the first change.
+            warn(ad, "REGION_CLONE_FAIL", "region_clone", e);
+            return replyClone(out, ServerPolicyCodec.REGION_ERR_ENTITY, 0, 0);
         } catch (RuntimeException e) {
-            warn("region_clone", e);
+            warn(ad, "REGION_CLONE_FAIL", "region_clone", e);
             discard(made);
             return replyClone(out, ServerPolicyCodec.REGION_ERR_UNAVAILABLE, blocks, 0);
         }
@@ -625,10 +698,34 @@ public final class Mc264WorldRegions {
         });
     }
 
+    /** Returns whether only an operator may copy the entity, as in {@code WorldWrite.entity_nbt_merge}. */
     private static boolean isOperatorOnly(Entity e) {
-        return e instanceof MinecartCommandBlock
-            || (e instanceof FallingBlockEntity f && f.getBlockState().getBlock() instanceof GameMasterBlock);
+        if (e instanceof FallingBlockEntity f) {
+            Block b = f.getBlockState().getBlock();
+            return b instanceof GameMasterBlock || b instanceof SpawnerBlock || b instanceof TrialSpawnerBlock;
+        }
+        return e instanceof MinecartCommandBlock || e instanceof MinecartSpawner;
     }
+
+    /** Counts what is written to it. */
+    private static final class ByteCount extends OutputStream {
+        private long total;
+
+        @Override
+        public void write(int b) {
+            total++;
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) {
+            total += len;
+        }
+    }
+
+    /** The block positions that the game's entities keep in their own data, without the leash. */
+    private static final Set<String> POSITION_KEYS = Set.of(
+        "anchor_pos", "beam_target", "block_pos", "bound_pos", "flower_pos", "hive_pos", "home_pos", "patrol_target",
+        "sleeping_pos", "wander_target");
 
     /**
      * Gives the saved entities new UUIDs and the place they have in the copy. Block positions that an
@@ -651,10 +748,9 @@ public final class Mc264WorldRegions {
     private static void moveEntityData(CompoundTag tag, Placement p, Map<UUID, UUID> ids) {
         tag.read("Pos", Vec3.CODEC).ifPresent(at -> tag.store("Pos", Vec3.CODEC,
             new Vec3(p.pointX(at.x, at.z), at.y - p.src().y() + p.dst().y(), p.pointZ(at.x, at.z))));
-        for (String key : List.copyOf(tag.keySet())) {
+        for (String key : POSITION_KEYS) {
             if (!(tag.get(key) instanceof IntArrayTag array) || array.size() != 3) continue;
-            int[] at = array.getAsIntArray();
-            int[] moved = movedPos(at, p);
+            int[] moved = movedPos(array.getAsIntArray(), p);
             if (moved != null) {
                 tag.putIntArray(key, moved);
             } else if (key.equals("sleeping_pos")) {
@@ -675,8 +771,9 @@ public final class Mc264WorldRegions {
             if (holder != null) held.store("UUID", UUIDUtil.CODEC, holder);
             else tag.remove("leash");
         } else if (leash instanceof IntArrayTag knot && knot.size() == 3) {
-            int[] at = knot.getAsIntArray();
-            if (!p.dst().contains(at[0], at[1], at[2])) tag.remove("leash");
+            int[] moved = movedPos(knot.getAsIntArray(), p);
+            if (moved != null) tag.putIntArray("leash", moved);
+            else tag.remove("leash");
         }
         for (CompoundTag rider : riders(tag)) moveEntityData(rider, p, ids);
     }
@@ -737,11 +834,29 @@ public final class Mc264WorldRegions {
 
         void setFrozen(boolean frozen);
 
-        /** Ends a running sprint and step. A sprint then goes back to the frozen state from before it. */
-        void endRuns();
+        /** Returns whether an operator's {@code /tick sprint} runs. Time is not frozen meanwhile. */
+        boolean sprinting();
+
+        /** Returns whether an operator's {@code /tick step} runs in a frozen world. */
+        boolean stepping();
+
+        /** Chooses whether time is frozen once the running sprint has ended. */
+        void freezeAfterSprint(boolean frozen);
     }
 
     private record ServerTime(ServerTickRateManager trm) implements GameTime {
+        /** What the game goes back to after a sprint. It has no setter. */
+        private static final VarHandle BEFORE_SPRINT = beforeSprint();
+
+        private static VarHandle beforeSprint() {
+            try {
+                return MethodHandles.privateLookupIn(ServerTickRateManager.class, MethodHandles.lookup())
+                    .findVarHandle(ServerTickRateManager.class, "previousIsFrozen", boolean.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
         @Override
         public boolean frozen() {
             return trm.isFrozen();
@@ -753,42 +868,85 @@ public final class Mc264WorldRegions {
         }
 
         @Override
-        public void endRuns() {
-            trm.stopSprinting(null);
-            trm.stopStepping();
+        public boolean sprinting() {
+            return trm.isSprinting();
+        }
+
+        @Override
+        public boolean stepping() {
+            return trm.isSteppingForward();
+        }
+
+        @Override
+        public void freezeAfterSprint(boolean frozen) {
+            BEFORE_SPRINT.set(trm, frozen);
         }
     }
 
-    /** Leases of {@code WorldWrite.tick_hold}, one for each mod slot. Time stands still while one is left. */
+    /**
+     * Leases of {@code WorldWrite.tick_hold}, one for each mod slot. Time stands still while one is
+     * left. A lease ends after its ticks, or after a minute by the clock on a server that hardly ticks.
+     *
+     * <p>Operators have the last word. When one lets time go on during a hold, every lease ends, and
+     * the mods that had one are refused until they let go themselves or a minute has passed.
+     */
     static final class TickHold {
-        private final Map<Integer, Long> until = new HashMap<>();
+        static final long MAX_NANOS = ServerPolicyCodec.TICK_HOLD_MAX_TICKS * 50_000_000L;
+
+        private record Lease(long endTick, long endNanos) {
+            boolean over(long now, long nanos) {
+                return now >= endTick || nanos - endNanos >= 0L;
+            }
+        }
+
+        private final Map<Integer, Lease> leases = new HashMap<>();
+        /** The slots that an operator overruled, and until when they are refused. */
+        private final Map<Integer, Long> overruled = new HashMap<>();
         private boolean held;
         private boolean frozenBefore;
 
-        synchronized void set(int slot, int ticks, long now, GameTime time) {
-            if (ticks == 0) until.remove(slot);
-            else until.put(slot, now + ticks);
+        /** Renews or ends the lease of a slot. Returns {@code false} when an operator stands against it. */
+        synchronized boolean set(int slot, int ticks, long now, long nanos, GameTime time) {
+            giveWay(nanos, time);
+            if (ticks == 0) {
+                leases.remove(slot);
+                overruled.remove(slot);
+                apply(time);
+                return true;
+            }
+            Long refusedUntil = overruled.get(slot);
+            if (refusedUntil != null && nanos - refusedUntil < 0L) return false;
+            if (time.sprinting() || time.stepping()) return false;
+            overruled.remove(slot);
+            leases.put(slot, new Lease(now + ticks, nanos + MAX_NANOS));
             apply(time);
+            return true;
         }
 
         /** Drops the lease of a mod. Without {@code time}, the next {@link #tick} lets go of the freeze. */
-        synchronized void clearSlot(int slot, GameTime time) {
-            if (until.remove(slot) != null && time != null) apply(time);
+        synchronized void clearSlot(int slot, long nanos, GameTime time) {
+            if (time != null) giveWay(nanos, time);
+            overruled.remove(slot);
+            if (leases.remove(slot) != null && time != null) apply(time);
         }
 
         /** Runs at the end of every server tick, after the mods had the chance to renew their leases. */
-        synchronized void tick(long now, GameTime time) {
-            until.values().removeIf(end -> now >= end);
+        synchronized void tick(long now, long nanos, GameTime time) {
+            giveWay(nanos, time);
+            leases.values().removeIf(l -> l.over(now, nanos));
             apply(time);
         }
 
-        synchronized void releaseAll(GameTime time) {
-            until.clear();
+        synchronized void releaseAll(long nanos, GameTime time) {
+            giveWay(nanos, time);
+            leases.clear();
+            overruled.clear();
             apply(time);
         }
 
         synchronized void forget() {
-            until.clear();
+            leases.clear();
+            overruled.clear();
             held = false;
         }
 
@@ -796,21 +954,27 @@ public final class Mc264WorldRegions {
             return held;
         }
 
+        /** Gives way when an operator has let time go on since the last look. */
+        private void giveWay(long nanos, GameTime time) {
+            if (!held || time.frozen()) return;
+            for (int slot : leases.keySet()) overruled.put(slot, nanos + MAX_NANOS);
+            leases.clear();
+            held = false;
+            // The sprint found the world frozen by the hold, and would leave it frozen.
+            if (time.sprinting()) time.freezeAfterSprint(frozenBefore);
+        }
+
         private void apply(GameTime time) {
-            if (until.isEmpty()) {
+            if (leases.isEmpty()) {
                 if (held) {
                     held = false;
                     if (time.frozen() != frozenBefore) time.setFrozen(frozenBefore);
                 }
                 return;
             }
-            time.endRuns();
             if (!held) {
                 held = true;
                 frozenBefore = time.frozen();
-            } else if (!time.frozen()) {
-                // An operator let time go on, so it goes on when the hold ends.
-                frozenBefore = false;
             }
             if (!time.frozen()) time.setFrozen(true);
         }
@@ -876,7 +1040,7 @@ public final class Mc264WorldRegions {
     static void onServerTickAfter(Mc264Adapter ad, MinecraftServer srv) {
         if (ad == null || srv == null || !srv.isSameThread() || ad.isServerStoppingOrStopped()) return;
         long now = srv.getTickCount();
-        if (srv.tickRateManager() != null) HOLD.tick(now, new ServerTime(srv.tickRateManager()));
+        if (srv.tickRateManager() != null) HOLD.tick(now, System.nanoTime(), new ServerTime(srv.tickRateManager()));
         SAVES.tick(now, () -> canSave(ad, srv), () -> save(ad, srv));
     }
 
@@ -885,6 +1049,14 @@ public final class Mc264WorldRegions {
         if (ad.timelineSidecar.isJobActive() || ad.timelineSidecar.isFlushPending()) return false;
         HostCoreRuntime rt = ad.runtime();
         return rt != null && !rt.isInNativeDispatch() && !rt.isInHostCall();
+    }
+
+    /** Returns whether an operator's {@code /save-off} or a backup stops the saving of a dimension. */
+    private static boolean savingOff(MinecraftServer srv) {
+        for (ServerLevel lvl : srv.getAllLevels()) {
+            if (lvl != null && lvl.noSave()) return true;
+        }
+        return false;
     }
 
     /** Counts the chunks that the game could not write. */
@@ -896,15 +1068,17 @@ public final class Mc264WorldRegions {
     }
 
     private static boolean save(Mc264Adapter ad, MinecraftServer srv) {
+        // An operator may have turned saving off since the request.
+        if (savingOff(srv)) return false;
         long failures = CHUNK_SAVE_FAILURES.get();
         try {
             // The game says true as soon as it has tried, and throws only for some failed chunks.
-            if (!srv.saveEverything(true, true, true) || CHUNK_SAVE_FAILURES.get() != failures) return false;
+            if (!srv.saveEverything(true, true, false) || CHUNK_SAVE_FAILURES.get() != failures) return false;
             // The save hook has written the data of the mods. What it could not write is still waiting.
             HostCoreRuntime rt = ad.runtime();
             return rt != null && rt.flushDirtySaveBlobs();
         } catch (RuntimeException e) {
-            warn("world_save", e);
+            warn(ad, "WORLD_SAVE_FAIL", "world_save", e);
             return false;
         }
     }
@@ -913,13 +1087,13 @@ public final class Mc264WorldRegions {
     static void clearSlot(Mc264Adapter ad, int slot) {
         MinecraftServer srv = ad != null && !ad.isServerStoppingOrStopped() ? ad.server() : null;
         boolean now = srv != null && srv.isSameThread() && srv.tickRateManager() != null;
-        HOLD.clearSlot(slot, now ? new ServerTime(srv.tickRateManager()) : null);
+        HOLD.clearSlot(slot, System.nanoTime(), now ? new ServerTime(srv.tickRateManager()) : null);
     }
 
     /** Lets time go on before the server stops and drops requests that the stop itself fulfils. */
     static void onBeforeServerStop(MinecraftServer srv) {
         if (srv != null && srv.isSameThread() && srv.tickRateManager() != null) {
-            HOLD.releaseAll(new ServerTime(srv.tickRateManager()));
+            HOLD.releaseAll(System.nanoTime(), new ServerTime(srv.tickRateManager()));
         }
         reset();
     }

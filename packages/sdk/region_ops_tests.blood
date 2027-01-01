@@ -31,8 +31,8 @@ priv layer RegionEchoInvoker(sim: std.sync.Shared<std.sync.Mutex<SimState>>, cut
             return if encode_region_clone_resp(mut out, v) { 12i32 } else { abi_vtable.SVC_ERR_TOO_SMALL }
         }
         if svc_id == abi_vtable.SVC_WORLD_WRITE && op == OP_WW_REGION_FILL {
-            let .Some((r, sid, only)) = decode_region_fill_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
-            let v: i64 = std.sync.Shared.with_mutex<SimState, i64>(sim, |mut st: SimState| -> i64 { sim_region_fill_locked(mut st, r, sid, only) })
+            let .Some((r, sid, only, fl)) = decode_region_fill_req(in_bytes) else { return abi_vtable.SVC_ERR_BAD_ARG }
+            let v: i64 = std.sync.Shared.with_mutex<SimState, i64>(sim, |mut st: SimState| -> i64 { sim_region_fill_locked(mut st, r, sid, only, fl, admin) })
             return if encode_i64_resp(mut out, v) { 8i32 } else { abi_vtable.SVC_ERR_TOO_SMALL }
         }
         if svc_id == abi_vtable.SVC_WORLD_READ && op == OP_WR_REGION_DIFF {
@@ -134,10 +134,11 @@ test "region codecs keep every field and refuse other lengths" {
     assert decode_region_clone_req(clone[0u64..51u64]) is .None
     clone[45u64] = 1u8
     assert decode_region_clone_req(clone) is .None
-    let fill: [u8; 36] = [0u8; 36]
-    assert encode_region_fill_req(mut fill, r, 77u32, REGION_ANY_STATE)
-    assert decode_region_fill_req(fill) == .Some((r, 77u32, REGION_ANY_STATE))
-    assert decode_region_fill_req(fill[0u64..35u64]) is .None
+    let fill: [u8; 40] = [0u8; 40]
+    assert encode_region_fill_req(mut fill, r, 77u32, REGION_ANY_STATE, REGION_ALLOW_OPERATOR)
+    assert decode_region_fill_req(fill) == .Some((r, 77u32, REGION_ANY_STATE, REGION_ALLOW_OPERATOR))
+    assert decode_region_fill_req(fill[0u64..36u64]) is .None
+    assert !encode_region_fill_req(mut fill[0u64..36u64], r, 77u32, REGION_ANY_STATE, 0u32)
     let diff: [u8; 56] = [0u8; 56]
     assert encode_region_diff_req(mut diff, r, 0i32, 1i32, 2i32, 3i32, BLOCK_ROT_CW_180, REGION_SKIP_AIR, 9u32)
     let .Some((dr, dd, dx, dy, dz, drot, dfl, dig)) = decode_region_diff_req(diff) else { assert false; return }
@@ -154,10 +155,16 @@ test "region codecs keep every field and refuse other lengths" {
     let resp: [u8; 12] = [0u8; 12]
     assert encode_region_clone_resp(mut resp, RegionCloneResult { status: REGION_ERR_ENTITY, blocks: 9u32, entities: 2u32 })
     assert decode_region_clone_resp(resp) == .Some(RegionCloneResult { status: REGION_ERR_ENTITY, blocks: 9u32, entities: 2u32 })
-    wire.put_i32_le(mut resp, 0u64, 1i32)
-    assert decode_region_clone_resp(resp) is .None
-    wire.put_i32_le(mut resp, 0u64, REGION_ERR_UNAVAILABLE - 1i32)
-    assert decode_region_clone_resp(resp) is .None
+    // `REGION_NONE` is an answer of the reads only, and both kinds share the numbers of their errors.
+    let bad: [i32; 3] = [1i32, -1i32, REGION_ERR_ENTITY_LIMIT - 1i32]
+    for b in 0u64..3u64 {
+        wire.put_i32_le(mut resp, 0u64, bad[b])
+        assert decode_region_clone_resp(resp) is .None
+    }
+    wire.put_i32_le(mut resp, 0u64, REGION_ERR_ENTITY_LIMIT)
+    assert decode_region_clone_resp(resp) is .Some(_)
+    assert REGION_UNLOADED == REGION_ERR_NOT_LOADED.to_i64() && REGION_BAD_ARG == REGION_ERR_BAD_ARG.to_i64()
+    assert REGION_UNAVAILABLE == REGION_ERR_UNAVAILABLE.to_i64()
     let save: [u8; 24] = [0u8; 24]
     assert encode_world_save_state_resp(mut save, WorldSaveState { writing: 8u64, done: 7u64, ok: true })
     assert decode_world_save_state_resp(save) == .Some(WorldSaveState { writing: 8u64, done: 7u64, ok: true })
@@ -217,7 +224,7 @@ test "region_diff names the first block that differs" {
     rt_load(sim, 0i32, 63i32)
     provide { SimHost(sim) } {
         let a: BlockRegion = rt_region(0i32, 64i32, 0i32, 4u32, 3u32, 2u32)
-        assert WorldWrite.region_fill(a, RT_STONE, REGION_ANY_STATE) == 24i64
+        assert WorldWrite.region_fill(a, RT_STONE, REGION_ANY_STATE, 0u32) == 24i64
         assert WorldWrite.region_clone(a, 0i32, 32i32, 64i32, 0i32, BLOCK_ROT_NONE, 0u32).status == REGION_OK
         assert WorldRead.region_diff(a, 0i32, 32i32, 64i32, 0i32, BLOCK_ROT_NONE, 0u32, REGION_ANY_STATE) == REGION_NONE
         WorldWrite.set_block(0i32, 34i32, 65i32, 1i32, 5u32)
@@ -254,19 +261,19 @@ test "region_fill and region_first_block honour the chosen state" {
         WorldWrite.set_block(0i32, 3i32, 66i32, 2i32, RT_STONE)
         sim_set_block_entity_nbt(sim, 0i32, 3i32, 66i32, 2i32, false, [1u8])
         // Only the air becomes barriers, and only barriers become air again.
-        assert WorldWrite.region_fill(a, 7u32, 0u32) == 124i64
+        assert WorldWrite.region_fill(a, 7u32, 0u32, 0u32) == 124i64
         assert WorldRead.region_first_block(a, REGION_ANY_STATE) == 0i64
         assert WorldRead.region_first_block(a, 7u32) == 3i64 + 2i64 * 5i64 + 2i64 * 25i64
-        assert WorldWrite.region_fill(a, 0u32, 7u32) == 124i64
+        assert WorldWrite.region_fill(a, 0u32, 7u32, 0u32) == 124i64
         assert WorldRead.get_block(0i32, 3i32, 66i32, 2i32) == RT_STONE
-        assert WorldWrite.region_fill(a, 0u32, REGION_ANY_STATE) == 1i64
-        assert WorldWrite.region_fill(a, 0u32, REGION_ANY_STATE) == 0i64
+        assert WorldWrite.region_fill(a, 0u32, REGION_ANY_STATE, 0u32) == 1i64
+        assert WorldWrite.region_fill(a, 0u32, REGION_ANY_STATE, 0u32) == 0i64
         let none: [u8; 8] = [0u8; 8]
         assert WorldRead.block_entity_nbt(0i32, 3i32, 66i32, 2i32, 0u32, mut none) == BE_NBT_ERR_UNAVAILABLE
-        assert WorldWrite.region_fill(a, REGION_ANY_STATE, REGION_ANY_STATE) == REGION_ERR_BAD_ARG.to_i64()
-        assert WorldWrite.region_fill(rt_region(0i32, 64i32, 0i32, 0u32, 1u32, 1u32), 1u32, REGION_ANY_STATE) == REGION_ERR_BAD_ARG.to_i64()
+        assert WorldWrite.region_fill(a, REGION_ANY_STATE, REGION_ANY_STATE, 0u32) == REGION_ERR_BAD_ARG.to_i64()
+        assert WorldWrite.region_fill(rt_region(0i32, 64i32, 0i32, 0u32, 1u32, 1u32), 1u32, REGION_ANY_STATE, 0u32) == REGION_ERR_BAD_ARG.to_i64()
         // Any chunk of the box that is not loaded stops the whole call.
-        assert WorldWrite.region_fill(rt_region(20i32, 64i32, 0i32, 20u32, 1u32, 1u32), 1u32, REGION_ANY_STATE) == REGION_ERR_NOT_LOADED.to_i64()
+        assert WorldWrite.region_fill(rt_region(20i32, 64i32, 0i32, 20u32, 1u32, 1u32), 1u32, REGION_ANY_STATE, 0u32) == REGION_ERR_NOT_LOADED.to_i64()
         assert WorldRead.get_block(0i32, 20i32, 64i32, 0i32) == 0u32
         assert WorldRead.region_first_block(rt_region(20i32, 64i32, 0i32, 20u32, 1u32, 1u32), REGION_ANY_STATE) == REGION_UNLOADED
         assert !WorldRead.region_loaded(rt_region(20i32, 64i32, 0i32, 20u32, 1u32, 1u32), false)
@@ -286,10 +293,10 @@ test "region_fill keeps block data when only the state changes" {
         WorldWrite.set_block(0i32, 4i32, 64i32, 4i32, 300u32)
         sim_set_block_entity_nbt(sim, 0i32, 4i32, 64i32, 4i32, false, [1u8, 2u8])
         let data: [u8; 8] = [0u8; 8]
-        assert WorldWrite.region_fill(a, 301u32, REGION_ANY_STATE) == 1i64
+        assert WorldWrite.region_fill(a, 301u32, REGION_ANY_STATE, 0u32) == 1i64
         assert WorldRead.block_entity_nbt(0i32, 4i32, 64i32, 4i32, 0u32, mut data) == 2i64
         // Another block whose name only starts the same way.
-        assert WorldWrite.region_fill(a, 302u32, REGION_ANY_STATE) == 1i64
+        assert WorldWrite.region_fill(a, 302u32, REGION_ANY_STATE, 0u32) == 1i64
         assert WorldRead.block_entity_nbt(0i32, 4i32, 64i32, 4i32, 0u32, mut data) == BE_NBT_ERR_UNAVAILABLE
     }
 }
@@ -342,7 +349,66 @@ test "region_clone refuses before it changes anything" {
     }
 }
 
-test "tick_hold stops time, renews, runs out and keeps an operator's freeze" {
+test "operator blocks are neither placed, replaced nor copied without the flag and .Host" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    rt_load(sim, 0i32, 63i32)
+    sim_register_block_state(sim, 400u32, "minecraft:command_block[conditional=false,facing=north]", true, 0u32, 1.0f32, [])
+    sim_register_block_state(sim, 401u32, "minecraft:jigsaw", true, 0u32, 1.0f32, [])
+    sim_register_block_state(sim, 402u32, "minecraft:jigsaw_puzzle", true, 0u32, 1.0f32, [])
+    provide { SimHost(sim) } {
+        let a: BlockRegion = rt_region(0i32, 64i32, 0i32, 3u32, 1u32, 3u32)
+        let refused: i64 = REGION_ERR_OPERATOR.to_i64()
+        assert WorldWrite.region_fill(a, 400u32, REGION_ANY_STATE, 0u32) == refused
+        assert WorldRead.region_first_block(a, REGION_ANY_STATE) == REGION_NONE
+        // A block whose name only starts the same way is like any other.
+        assert WorldWrite.region_fill(a, 402u32, REGION_ANY_STATE, 0u32) == 9i64
+        assert WorldWrite.region_fill(a, 1u32, REGION_ANY_STATE, REGION_ENTITIES) == REGION_ERR_BAD_ARG.to_i64()
+        // One in the box stops a fill that would replace it, and no other.
+        WorldWrite.set_block(0i32, 2i32, 64i32, 2i32, 401u32)
+        assert WorldWrite.region_fill(a, RT_STONE, REGION_ANY_STATE, 0u32) == refused
+        assert WorldRead.get_block(0i32, 0i32, 64i32, 0i32) == 402u32
+        assert WorldWrite.region_fill(a, RT_STONE, 401u32, 0u32) == refused
+        assert WorldWrite.region_fill(a, RT_STONE, 402u32, 0u32) == 8i64
+        // A copy is refused for one in the source, and for one that it would write over.
+        assert WorldWrite.region_clone(a, 0i32, 20i32, 64i32, 0i32, 0u8, 0u32).status == REGION_ERR_OPERATOR
+        let plain: BlockRegion = rt_region(0i32, 64i32, 0i32, 2u32, 1u32, 2u32)
+        WorldWrite.set_block(0i32, 21i32, 64i32, 1i32, 400u32)
+        assert WorldWrite.region_clone(plain, 0i32, 20i32, 64i32, 0i32, 0u8, 0u32) == region_clone_failed(REGION_ERR_OPERATOR)
+        assert WorldRead.get_block(0i32, 20i32, 64i32, 0i32) == 0u32
+        WorldWrite.set_block(0i32, 1i32, 64i32, 1i32, 0u32)
+        assert WorldWrite.region_clone(plain, 0i32, 20i32, 64i32, 0i32, 0u8, REGION_SKIP_AIR).blocks == 3u32
+        assert WorldRead.get_block(0i32, 21i32, 64i32, 1i32) == 400u32
+        // The flag alone is refused, also where nothing would need it.
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.host_caps_mask = abi_vtable.SVC_ALL_MASK & (~abi_vtable.SVC_BIT_ADMIN) })
+        let empty: BlockRegion = rt_region(40i32, 64i32, 0i32, 2u32, 1u32, 2u32)
+        assert WorldWrite.region_fill(empty, RT_STONE, REGION_ANY_STATE, REGION_ALLOW_OPERATOR) == refused
+        assert WorldWrite.region_clone(empty, 0i32, 50i32, 64i32, 0i32, 0u8, REGION_ALLOW_OPERATOR) == region_clone_failed(REGION_ERR_OPERATOR)
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.host_caps_mask = abi_vtable.SVC_ALL_MASK })
+        assert WorldWrite.region_clone(a, 0i32, 20i32, 64i32, 0i32, 0u8, REGION_ALLOW_OPERATOR).status == REGION_OK
+        assert WorldWrite.region_fill(a, 400u32, REGION_ANY_STATE, REGION_ALLOW_OPERATOR) == 9i64
+    }
+}
+
+test "region_clone takes up to REGION_MAX_ENTITIES entities" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    rt_load(sim, 0i32, 63i32)
+    provide { SimHost(sim) } {
+        let a: BlockRegion = rt_region(0i32, 64i32, 0i32, 1u32, 1u32, 1u32)
+        let i: u64 = 0u64
+        while i <= REGION_MAX_ENTITIES {
+            let _: ai.EntityId = WorldWrite.spawn_entity(3u32, 0i32, Vec3d { x: 0.5f64, y: 64.0f64, z: 0.5f64 }, 0.5f32, 0.7f32, 6.0f32)
+            i += 1u64
+        }
+        WorldWrite.set_block(0i32, 0i32, 64i32, 0i32, RT_STONE)
+        assert WorldWrite.region_clone(a, 0i32, 20i32, 64i32, 0i32, 0u8, REGION_ENTITIES) == region_clone_failed(REGION_ERR_ENTITY_LIMIT)
+        assert WorldRead.get_block(0i32, 20i32, 64i32, 0i32) == 0u32
+        assert WorldWrite.region_clone(a, 0i32, 20i32, 64i32, 0i32, 0u8, 0u32).status == REGION_OK
+    }
+}
+
+test "tick_hold stops time, renews and runs out" {
     let sim = sim_new()
     defer sim_close(move sim)
     provide { SimHost(sim) } {
@@ -353,8 +419,6 @@ test "tick_hold stops time, renews, runs out and keeps an operator's freeze" {
         let .Some(held) = WorldRead.server_tick_state() else { assert false; return }
         assert held.frozen && !held.runs_normally && held.tick_rate == 20.0f32
         sim_advance_tick(sim)
-        // An operator's `/tick unfreeze` lasts until the next tick.
-        sim_set_server_tick_state(sim, .Some(server_tick_state_default()))
         sim_advance_tick(sim)
         assert WorldRead.server_tick_state() == .Some(held)
         assert WorldWrite.tick_hold(2u32)
@@ -369,6 +433,57 @@ test "tick_hold stops time, renews, runs out and keeps an operator's freeze" {
         assert WorldRead.server_tick_state() == .Some(held)
         sim_set_server_tick_state(sim, .None)
         assert !WorldWrite.tick_hold(5u32)
+    }
+}
+
+test "an operator overrules tick_hold" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        let normal: ServerTickState = server_tick_state_default()
+        assert WorldWrite.tick_hold(50u32)
+        let .Some(held) = WorldRead.server_tick_state() else { assert false; return }
+        // `/tick unfreeze` ends the hold, and the mod cannot renew it until it has let go.
+        sim_set_server_tick_state(sim, .Some(normal))
+        assert !WorldWrite.tick_hold(50u32)
+        sim_advance_tick(sim)
+        assert WorldRead.server_tick_state() == .Some(normal) && !WorldWrite.tick_hold(50u32)
+        assert WorldWrite.tick_hold(0u32) && WorldWrite.tick_hold(50u32)
+        // Or until a minute has passed.
+        sim_set_server_tick_state(sim, .Some(normal))
+        sim_advance_tick(sim)
+        let i: u32 = 1u32
+        while i < TICK_HOLD_MAX_TICKS {
+            sim_advance_tick(sim)
+            assert !WorldWrite.tick_hold(1u32)
+            i += 1u32
+        }
+        sim_advance_tick(sim)
+        assert WorldWrite.tick_hold(50u32) && WorldWrite.tick_hold(0u32)
+        // `/tick sprint` and `/tick step` go on, and no hold begins meanwhile.
+        let runs: ServerTickState = normal
+        runs.sprinting = true
+        sim_set_server_tick_state(sim, .Some(runs))
+        assert !WorldWrite.tick_hold(5u32) && WorldRead.server_tick_state() == .Some(runs)
+        runs = held
+        runs.stepping = true
+        sim_set_server_tick_state(sim, .Some(runs))
+        assert !WorldWrite.tick_hold(5u32) && WorldRead.server_tick_state() == .Some(runs)
+    }
+}
+
+test "world_save respects /save-off" {
+    let sim = sim_new()
+    defer sim_close(move sim)
+    provide { SimHost(sim) } {
+        sim_set_world_save_off(sim, true)
+        assert WorldWrite.world_save() == 0u64
+        sim_set_world_save_off(sim, false)
+        assert WorldWrite.world_save() == 1u64
+        // Turned off after the request: the save ends without having been written.
+        sim_set_world_save_off(sim, true)
+        sim_advance_tick(sim)
+        assert WorldRead.world_save_state() == WorldSaveState { writing: 0u64, done: 1u64, ok: false }
     }
 }
 
@@ -425,7 +540,7 @@ test "region calls of a compiled mod: codecs, capabilities and refusals" {
     let a: BlockRegion = rt_region(0i32, 64i32, 0i32, 4u32, 2u32, 3u32)
     provide { marrow.VtableInvoker = RegionEchoInvoker(sim, false) } {
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx), marrow.WorldRead = BmodWorldReadLayer(ctx) } {
-            assert WorldWrite.region_fill(a, RT_STONE, REGION_ANY_STATE) == 24i64
+            assert WorldWrite.region_fill(a, RT_STONE, REGION_ANY_STATE, 0u32) == 24i64
             assert WorldWrite.region_clone(a, 0i32, 32i32, 70i32, 0i32, BLOCK_ROT_CCW_90, REGION_ENTITIES) == RegionCloneResult { status: REGION_OK, blocks: 24u32, entities: 0u32 }
             assert WorldRead.region_diff(a, 0i32, 32i32, 70i32, 0i32, BLOCK_ROT_CCW_90, 0u32, REGION_ANY_STATE) == REGION_NONE
             assert WorldRead.region_first_block(a, REGION_ANY_STATE) == 0i64
@@ -433,7 +548,7 @@ test "region calls of a compiled mod: codecs, capabilities and refusals" {
             assert WorldRead.region_loaded(a, true) && !WorldRead.region_loaded(rt_region(0i32, 64i32, 0i32, 0u32, 1u32, 1u32), true)
             assert WorldWrite.region_clone(a, 0i32, 1i32, 64i32, 0i32, 0u8, 0u32).status == REGION_ERR_OVERLAP
             assert WorldWrite.region_clone(a, 0i32, 90i32, 64i32, 0i32, 0u8, 0u32).status == REGION_ERR_NOT_LOADED
-            assert WorldWrite.region_fill(a, REGION_ANY_STATE, 0u32) == REGION_ERR_BAD_ARG.to_i64()
+            assert WorldWrite.region_fill(a, REGION_ANY_STATE, 0u32, 0u32) == REGION_ERR_BAD_ARG.to_i64()
             assert WorldRead.region_diff(a, 0i32, 0i32, 0i32, 0i32, 9u8, 0u32, 0u32) == REGION_BAD_ARG
             assert WorldWrite.tick_hold(5u32) && !WorldWrite.tick_hold(TICK_HOLD_MAX_TICKS + 1u32)
             assert WorldWrite.world_save() == 1u64
@@ -442,7 +557,7 @@ test "region calls of a compiled mod: codecs, capabilities and refusals" {
         }
         provide { marrow.WorldWrite = BmodWorldWriteLayer(none), marrow.WorldRead = BmodWorldReadLayer(none) } {
             assert WorldWrite.region_clone(a, 0i32, 32i32, 70i32, 0i32, 0u8, 0u32) == region_clone_failed(REGION_ERR_UNAVAILABLE)
-            assert WorldWrite.region_fill(a, 1u32, REGION_ANY_STATE) == REGION_ERR_UNAVAILABLE.to_i64()
+            assert WorldWrite.region_fill(a, 1u32, REGION_ANY_STATE, 0u32) == REGION_ERR_UNAVAILABLE.to_i64()
             assert WorldRead.region_diff(a, 0i32, 32i32, 70i32, 0i32, 0u8, 0u32, 0u32) == REGION_UNAVAILABLE
             assert WorldRead.region_first_block(a, 0u32) == REGION_UNAVAILABLE
             assert !WorldRead.region_loaded(a, false)
@@ -454,7 +569,7 @@ test "region calls of a compiled mod: codecs, capabilities and refusals" {
     provide { marrow.VtableInvoker = RegionEchoInvoker(sim, true) } {
         provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx), marrow.WorldRead = BmodWorldReadLayer(ctx) } {
             assert WorldWrite.region_clone(a, 0i32, 32i32, 70i32, 0i32, 0u8, 0u32).status == REGION_ERR_UNAVAILABLE
-            assert WorldWrite.region_fill(a, 1u32, REGION_ANY_STATE) == REGION_ERR_UNAVAILABLE.to_i64()
+            assert WorldWrite.region_fill(a, 1u32, REGION_ANY_STATE, 0u32) == REGION_ERR_UNAVAILABLE.to_i64()
             assert WorldRead.region_diff(a, 0i32, 32i32, 70i32, 0i32, 0u8, 0u32, 0u32) == REGION_UNAVAILABLE
             assert !WorldWrite.tick_hold(1u32) && WorldWrite.world_save() == 0u64
         }
@@ -462,7 +577,7 @@ test "region calls of a compiled mod: codecs, capabilities and refusals" {
     // Client hooks of the simulated host.
     std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_state_domain = STATE_DOMAIN_CLIENT })
     provide { SimHost(sim) } {
-        assert WorldWrite.region_fill(a, 1u32, REGION_ANY_STATE) == REGION_ERR_UNAVAILABLE.to_i64()
+        assert WorldWrite.region_fill(a, 1u32, REGION_ANY_STATE, 0u32) == REGION_ERR_UNAVAILABLE.to_i64()
         assert WorldRead.region_first_block(a, 0u32) == REGION_UNAVAILABLE
         assert !WorldRead.region_loaded(a, false) && !WorldWrite.tick_hold(1u32)
     }

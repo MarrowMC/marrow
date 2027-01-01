@@ -12085,11 +12085,11 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_REGION_CLONE, req, mut resp) else { return region_clone_failed(REGION_ERR_UNAVAILABLE) }
         decode_region_clone_resp(resp[0u64..n]) ?? region_clone_failed(REGION_ERR_UNAVAILABLE)
     }
-    fn region_fill(area: BlockRegion, state_id: u32, only_state: u32) -> i64 {
+    fn region_fill(area: BlockRegion, state_id: u32, only_state: u32, flags: u32) -> i64 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return REGION_ERR_UNAVAILABLE.to_i64() }
-        if !block_region_valid(area) || state_id == REGION_ANY_STATE { return REGION_ERR_BAD_ARG.to_i64() }
-        let req: [u8; 36] = [0u8; 36]
-        if !encode_region_fill_req(mut req, area, state_id, only_state) { return REGION_ERR_BAD_ARG.to_i64() }
+        if !region_fill_args_ok(area, state_id, flags) { return REGION_ERR_BAD_ARG.to_i64() }
+        let req: [u8; 40] = [0u8; 40]
+        if !encode_region_fill_req(mut req, area, state_id, only_state, flags) { return REGION_ERR_BAD_ARG.to_i64() }
         let resp: [u8; 8] = [0u8; 8]
         let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_REGION_FILL, req, mut resp) else { return REGION_ERR_UNAVAILABLE.to_i64() }
         decode_i64_resp(resp[0u64..n]) ?? REGION_ERR_UNAVAILABLE.to_i64()

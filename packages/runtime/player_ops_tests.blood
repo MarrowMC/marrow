@@ -1958,6 +1958,29 @@ test "issue_1258_ctl_save_flush_commits_dirty_blobs_immediately" {
         assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_OK
         assert !save.DirtySaveTracker.any_dirty(core.dirty_saves)
 
+        // What is hidden or can never be written is not reported as saved either, although no other
+        // try is due.
+        core.world_borrow_mask = 1u8
+        assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_ERR_DENIED
+        core.world_borrow_mask = 0u8
+        core.save_blobs.access_blocked = true
+        assert !rt_has_pending_dirty_saves(core) && rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_ERR_DENIED
+        core.save_blobs.access_blocked = false
+        assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_OK
+        rt_timeline_reset()
+        defer rt_timeline_reset()
+        assert rt_timeline_start_ff(mut core, 20u64, 1000u64, 5u64, false, "ff") == 0i32
+        assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_ERR_DENIED
+        assert rt_timeline_cancel_ff(mut core) >= 0i32
+        assert rt_dispatch_ctl(mut core, CTL_SAVE_FLUSH, empty) == CTL_OK
+        let homeless: RuntimeCore = RuntimeCore.new()
+        homeless.initialized = true
+        homeless.frame_addr = f_addr
+        homeless.mod_count = 1u32
+        assert rt_save_blob_put(mut homeless, 0u32, "gravemod", 0x42u64, "grave-items-v3")
+        assert !rt_has_pending_dirty_saves(homeless)
+        assert rt_dispatch_ctl(mut homeless, CTL_SAVE_FLUSH, empty) == CTL_ERR_DENIED
+
         // Uninitialized core returns CTL_OK without touching disk.
         let uninit: RuntimeCore = RuntimeCore.new()
         assert rt_dispatch_ctl(mut uninit, CTL_SAVE_FLUSH, empty) == CTL_OK

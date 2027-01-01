@@ -54,7 +54,8 @@ priv fn rg_host_write_ready(mut b: HostBridge) -> bool needs { sys.SysC } {
     true
 }
 
-/// Runtime implementation of `WorldWrite.region_clone`. `allow_op` is whether the mod holds `.Host`.
+/// Runtime implementation of `WorldWrite.region_clone`. `allow_op` is whether the mod holds `.Host`:
+/// without it, `REGION_ALLOW_OPERATOR` refuses the call.
 pub fn rtw_region_clone(
     mut b: HostBridge,
     allow_op: bool,
@@ -68,14 +69,14 @@ pub fn rtw_region_clone(
 ) -> marrow.RegionCloneResult needs { sys.SysC } {
     let args: i32 = marrow.region_clone_args_status(src, dst_dim, dx, dy, dz, rotation, flags)
     if args != marrow.REGION_OK { return marrow.region_clone_failed(args) }
-    let fl: u32 = if allow_op { flags } else { flags & (~marrow.REGION_ALLOW_OPERATOR) }
+    if (flags & marrow.REGION_ALLOW_OPERATOR) != 0u32 && !allow_op { return marrow.region_clone_failed(marrow.REGION_ERR_OPERATOR) }
     if !rg_has_host(b) {
         if b.mod_cfg.remote_session { return marrow.region_clone_failed(marrow.REGION_ERR_UNAVAILABLE) }
-        return marrow.sim_region_clone_locked(mut b.sim, src, dst_dim, dx, dy, dz, rotation, fl, allow_op)
+        return marrow.sim_region_clone_locked(mut b.sim, src, dst_dim, dx, dy, dz, rotation, flags, allow_op)
     }
     if !rg_host_write_ready(mut b) { return marrow.region_clone_failed(marrow.REGION_ERR_UNAVAILABLE) }
     let req: [u8; 52] = [0u8; 52]
-    if !marrow.encode_region_clone_req(mut req, src, dst_dim, dx, dy, dz, rotation, fl) {
+    if !marrow.encode_region_clone_req(mut req, src, dst_dim, dx, dy, dz, rotation, flags) {
         return marrow.region_clone_failed(marrow.REGION_ERR_BAD_ARG)
     }
     let out: [u8; 12] = [0u8; 12]
@@ -85,16 +86,24 @@ pub fn rtw_region_clone(
     marrow.decode_region_clone_resp(out) ?? marrow.region_clone_failed(marrow.REGION_ERR_UNAVAILABLE)
 }
 
-/// Runtime implementation of `WorldWrite.region_fill`.
-pub fn rtw_region_fill(mut b: HostBridge, area: marrow.BlockRegion, state_id: u32, only_state: u32) -> i64 needs { sys.SysC } {
-    if !marrow.block_region_valid(area) || state_id == marrow.REGION_ANY_STATE { return marrow.REGION_ERR_BAD_ARG.to_i64() }
+/// Runtime implementation of `WorldWrite.region_fill`, with `allow_op` as in `rtw_region_clone`.
+pub fn rtw_region_fill(
+    mut b: HostBridge,
+    allow_op: bool,
+    area: marrow.BlockRegion,
+    state_id: u32,
+    only_state: u32,
+    flags: u32,
+) -> i64 needs { sys.SysC } {
+    if !marrow.region_fill_args_ok(area, state_id, flags) { return marrow.REGION_ERR_BAD_ARG.to_i64() }
+    if (flags & marrow.REGION_ALLOW_OPERATOR) != 0u32 && !allow_op { return marrow.REGION_ERR_OPERATOR.to_i64() }
     if !rg_has_host(b) {
         if b.mod_cfg.remote_session { return marrow.REGION_ERR_UNAVAILABLE.to_i64() }
-        return marrow.sim_region_fill_locked(mut b.sim, area, state_id, only_state)
+        return marrow.sim_region_fill_locked(mut b.sim, area, state_id, only_state, flags, allow_op)
     }
     if !rg_host_write_ready(mut b) { return marrow.REGION_ERR_UNAVAILABLE.to_i64() }
-    let req: [u8; 36] = [0u8; 36]
-    if !marrow.encode_region_fill_req(mut req, area, state_id, only_state) { return marrow.REGION_ERR_BAD_ARG.to_i64() }
+    let req: [u8; 40] = [0u8; 40]
+    if !marrow.encode_region_fill_req(mut req, area, state_id, only_state, flags) { return marrow.REGION_ERR_BAD_ARG.to_i64() }
     let out: [u8; 8] = [0u8; 8]
     if rt_host_sync_call_mut(b, SYNC_OP_REGION_FILL, req, mut out) != 8i32 { return marrow.REGION_ERR_UNAVAILABLE.to_i64() }
     wire.get_i64_le(out, 0u64)
@@ -228,13 +237,13 @@ pub fn rt_dispatch_region_raw(
     let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
     if rg_denied(b_sl[0u64]) { return abi_vtable.SVC_ERR_DENIED }
 
+    let allow_op: bool = (granted_caps & abi_vtable.SVC_BIT_ADMIN) != 0u64
     if op == marrow.OP_WW_REGION_CLONE {
         let .Some((r, d, x, y, z, rot, fl)) = marrow.decode_region_clone_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
-        let allow_op: bool = (granted_caps & abi_vtable.SVC_BIT_ADMIN) != 0u64
         let _e: bool = marrow.encode_region_clone_resp(mut out, rtw_region_clone(mut b_sl[0u64], allow_op, r, d, x, y, z, rot, fl))
     } else if op == marrow.OP_WW_REGION_FILL {
-        let .Some((r, sid, only)) = marrow.decode_region_fill_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
-        wire.put_i64_le(mut out, 0u64, rtw_region_fill(mut b_sl[0u64], r, sid, only))
+        let .Some((r, sid, only, fl)) = marrow.decode_region_fill_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
+        wire.put_i64_le(mut out, 0u64, rtw_region_fill(mut b_sl[0u64], allow_op, r, sid, only, fl))
     } else if op == marrow.OP_WR_REGION_DIFF {
         let .Some((r, d, x, y, z, rot, fl, ig)) = marrow.decode_region_diff_req(req) else { return abi_vtable.SVC_ERR_BAD_ARG }
         wire.put_i64_le(mut out, 0u64, rtw_region_diff(b_sl[0u64], r, d, x, y, z, rot, fl, ig))

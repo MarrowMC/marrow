@@ -98,7 +98,8 @@ public final class Mc264WorldRegionsTest {
         }
         a.put(MarrowEntity.KEY_SAVED_SEATS, seats);
         a.putIntArray("home_pos", new int[] {7, 64, 0});
-        a.putIntArray("far_pos", new int[] {50, 64, 50});
+        a.putIntArray("hive_pos", new int[] {50, 64, 50});
+        a.putIntArray("some_color", new int[] {1, 65, 1});
         CompoundTag b = entity(llama, 3.0, 64.0, 3.0);
         CompoundTag lead = new CompoundTag();
         lead.store("UUID", UUIDUtil.CODEC, horse);
@@ -112,13 +113,18 @@ public final class Mc264WorldRegionsTest {
         CompoundTag e = entity(UUID.randomUUID(), 4.0, 64.0, 4.0);
         e.putIntArray("leash", new int[] {-1, 65, 1});
 
-        Mc264WorldRegions.moveEntityData(List.of(a, b, c, d, e), p);
+        // Where the copy goes, something else holds the lead.
+        CompoundTag f = entity(UUID.randomUUID(), 4.0, 64.0, 4.0);
+        f.putIntArray("leash", new int[] {101, 81, 201});
+
+        Mc264WorldRegions.moveEntityData(List.of(a, b, c, d, e, f), p);
 
         UUID newHorse = a.read("UUID", UUIDUtil.CODEC).orElseThrow();
         check(!newHorse.equals(horse), "fresh UUID");
         check(a.read("Pos", Vec3.CODEC).orElseThrow().equals(new Vec3(100 + 8 - 2.25, 81.0, 201.5)), "turned position");
         check(List.of(107, 80, 207).equals(ints(a, "home_pos")), "home inside the region moves");
-        check(List.of(50, 64, 50).equals(ints(a, "far_pos")), "positions outside stay");
+        check(List.of(50, 64, 50).equals(ints(a, "hive_pos")), "positions outside stay");
+        check(List.of(1, 65, 1).equals(ints(a, "some_color")), "three numbers under another name are no position");
         CompoundTag moved = (CompoundTag) a.getListOrEmpty("Passengers").get(0);
         check(!moved.read("UUID", UUIDUtil.CODEC).orElseThrow().equals(rider), "riders get fresh UUIDs too");
         UUID newRider = moved.read("UUID", UUIDUtil.CODEC).orElseThrow();
@@ -132,6 +138,7 @@ public final class Mc264WorldRegionsTest {
         check(!c.contains("leash"), "a leash to an entity that stays is dropped");
         check(List.of(106, 81, 202).equals(ints(d, "leash")), "a leash knot inside moves");
         check(!e.contains("leash"), "a leash knot outside is dropped");
+        check(!f.contains("leash"), "also when it is inside the destination");
     }
 
     private static List<String> names(List<SavedTick<String>> ticks) {
@@ -187,12 +194,18 @@ public final class Mc264WorldRegionsTest {
         }
 
         @Override
-        public void endRuns() {
-            if (sprinting) {
-                sprinting = false;
-                frozen = frozenBeforeSprint;
-            }
-            steps = 0;
+        public boolean sprinting() {
+            return sprinting;
+        }
+
+        @Override
+        public boolean stepping() {
+            return steps > 0;
+        }
+
+        @Override
+        public void freezeAfterSprint(boolean f) {
+            frozenBeforeSprint = f;
         }
 
         void sprint() {
@@ -200,56 +213,114 @@ public final class Mc264WorldRegionsTest {
             frozenBeforeSprint = frozen;
             frozen = false;
         }
+
+        void endSprint() {
+            sprinting = false;
+            frozen = frozenBeforeSprint;
+        }
     }
 
     private static void testTickHold() {
         Mc264WorldRegions.TickHold h = new Mc264WorldRegions.TickHold();
         FakeTime t = new FakeTime();
-        h.set(3, 2, 100L, t);
+        check(h.set(3, 2, 100L, 0L, t), "accepted");
         check(t.frozen && h.isHeld(), "stops at once");
-        h.tick(100L, t);
-        h.tick(101L, t);
+        h.tick(100L, 0L, t);
+        h.tick(101L, 0L, t);
         check(t.frozen && t.packets == 1, "holds for two ticks without more packets");
-        h.tick(102L, t);
+        h.tick(102L, 0L, t);
         check(!t.frozen && !h.isHeld(), "ends by itself");
 
         // Time stays stopped until every mod has let go.
-        h.set(1, 10, 200L, t);
-        h.set(2, 50, 200L, t);
-        h.set(1, 0, 201L, t);
+        h.set(1, 10, 200L, 0L, t);
+        h.set(2, 50, 200L, 0L, t);
+        h.set(1, 0, 201L, 0L, t);
         check(t.frozen, "the other mod still holds");
-        h.clearSlot(2, null);
+        h.clearSlot(2, 0L, null);
         check(t.frozen, "cleared from another thread: the next tick lets go");
-        h.tick(202L, t);
+        h.tick(202L, 0L, t);
         check(!t.frozen, "let go");
 
         // A world that was frozen before stays frozen.
         t.frozen = true;
-        h.set(1, 5, 300L, t);
-        h.set(1, 0, 301L, t);
+        h.set(1, 5, 300L, 0L, t);
+        h.set(1, 0, 301L, 0L, t);
         check(t.frozen, "an operator's freeze is kept");
-
-        // An operator's unfreeze during the hold counts when the hold ends.
-        h.set(1, 5, 400L, t);
         t.frozen = false;
-        h.tick(401L, t);
-        check(t.frozen, "the hold wins while it lasts");
-        h.set(1, 0, 402L, t);
-        check(!t.frozen, "then time goes on");
 
-        // A sprint ends, and the state from before the sprint comes back afterwards.
-        t.sprint();
-        t.steps = 4;
-        h.set(1, 5, 500L, t);
-        check(t.frozen && !t.sprinting && t.steps == 0, "sprint and step end");
-        t.sprint();
-        h.tick(501L, t);
-        check(t.frozen && !t.sprinting, "a new sprint ends too");
-        h.clearSlot(1, t);
-        check(!t.frozen, "back to running");
-        h.set(1, 5, 600L, t);
-        h.releaseAll(t);
+        // On a server that hardly ticks, the clock ends the hold. It may wrap around.
+        long start = Long.MAX_VALUE - 5L;
+        long max = Mc264WorldRegions.TickHold.MAX_NANOS;
+        check(max == 60_000_000_000L, "a minute");
+        h.set(1, 1200, 400L, start, t);
+        h.tick(401L, start + max - 1L, t);
+        check(t.frozen, "not yet");
+        h.tick(402L, start + max, t);
+        check(!t.frozen && !h.isHeld(), "a minute has passed after two ticks");
+
+        h.set(1, 5, 600L, 0L, t);
+        h.releaseAll(0L, t);
         check(!t.frozen && !h.isHeld(), "a stopping server runs again");
+    }
+
+    private static void testOperatorsOverruleAHold() {
+        Mc264WorldRegions.TickHold h = new Mc264WorldRegions.TickHold();
+        FakeTime t = new FakeTime();
+        long minute = Mc264WorldRegions.TickHold.MAX_NANOS;
+        h.set(1, 100, 10L, 0L, t);
+        h.set(2, 100, 10L, 0L, t);
+        int packets = t.packets;
+        t.frozen = false;
+        h.tick(11L, 0L, t);
+        check(!t.frozen && !h.isHeld() && t.packets == packets, "/tick unfreeze ends the holds of all mods");
+        check(!h.set(1, 100, 12L, 1L, t) && !h.set(2, 100, 12L, 1L, t) && !t.frozen, "they cannot renew them");
+        check(h.set(3, 1, 12L, 1L, t) && t.frozen, "another mod may still ask");
+        h.tick(13L, 1L, t);
+        check(!t.frozen, "and its hold ends");
+        check(h.set(1, 0, 13L, 1L, t) && h.set(1, 5, 13L, 1L, t) && t.frozen, "a mod that lets go may ask again");
+        h.set(1, 0, 14L, 1L, t);
+        check(!h.set(2, 5, 14L, minute - 1L, t) && h.set(2, 5, 14L, minute, t), "or after a minute");
+        h.set(2, 0, 14L, minute, t);
+
+        // Seen by a renewal before the end of the tick. The world was frozen before, and the operator ends that too.
+        t.frozen = true;
+        h.set(1, 5, 20L, 0L, t);
+        t.frozen = false;
+        check(!h.set(1, 5, 21L, 0L, t) && !t.frozen && !h.isHeld(), "overruled by the time it renews");
+        h.clearSlot(1, 0L, t);
+        check(!t.frozen && h.set(1, 5, 22L, 0L, t), "a reloaded mod starts over");
+        h.set(1, 0, 22L, 0L, t);
+
+        // A sprint is not stopped, neither before nor during a hold, and never leaves the world frozen.
+        t.sprint();
+        check(!h.set(1, 5, 30L, 0L, t) && t.sprinting && !h.isHeld(), "refused during a sprint");
+        t.endSprint();
+        check(!t.frozen && h.set(1, 5, 31L, 0L, t), "then accepted");
+        t.sprint();
+        h.tick(32L, 0L, t);
+        check(t.sprinting && !t.frozen && !h.isHeld(), "a sprint during a hold ends the hold");
+        t.endSprint();
+        check(!t.frozen, "and time goes on after it");
+        h.set(1, 0, 33L, 0L, t);
+        t.frozen = true;
+        h.set(1, 5, 33L, 0L, t);
+        t.sprint();
+        h.tick(34L, 0L, t);
+        t.endSprint();
+        check(t.frozen, "a world that was frozen before is frozen again after the sprint");
+        h.set(1, 0, 35L, 0L, t);
+
+        // Steps run to their end.
+        t.steps = 4;
+        check(!h.set(1, 5, 40L, 0L, t) && t.steps == 4 && t.frozen, "refused during a step");
+        t.steps = 0;
+        t.frozen = false;
+        h.set(1, 50, 41L, 0L, t);
+        t.steps = 4;
+        h.tick(42L, 0L, t);
+        check(t.steps == 4 && t.frozen && h.isHeld(), "a step during a hold goes on, and so does the hold");
+        check(!h.set(1, 50, 43L, 0L, t) && h.isHeld(), "only the renewal waits");
+        check(h.set(1, 0, 43L, 0L, t) && !t.frozen, "letting go always works");
     }
 
     private static long[] state(Mc264WorldRegions.SaveQueue q) {
@@ -339,8 +410,13 @@ public final class Mc264WorldRegionsTest {
         out[0] = 1;
         check(Mc264WorldRegions.hcRegionLoaded(null, in, 32, out, 1) == 1 && out[0] == 0, "nothing is loaded without server");
         check(Mc264WorldRegions.hcRegionLoaded(null, in, 31, out, 1) == HostCallCodec.HC_ERR_BAD_ARG, "loaded size");
-        check(Mc264WorldRegions.hcRegionFill(null, in, 36, out, 8) == 8
+        HostCallCodec.putLe32(in, 36, ServerPolicyCodec.REGION_ALLOW_OPERATOR);
+        check(Mc264WorldRegions.hcRegionFill(null, in, 40, out, 8) == 8
             && HostCallCodec.getLe64(out, 0) == ServerPolicyCodec.REGION_ERR_UNAVAILABLE, "fill without server");
+        HostCallCodec.putLe32(in, 36, ServerPolicyCodec.REGION_ENTITIES);
+        check(Mc264WorldRegions.hcRegionFill(null, in, 40, out, 8) == 8
+            && HostCallCodec.getLe64(out, 0) == ServerPolicyCodec.REGION_ERR_BAD_ARG, "fill flag");
+        check(Mc264WorldRegions.hcRegionFill(null, in, 36, out, 8) == HostCallCodec.HC_ERR_BAD_ARG, "fill size");
         check(Mc264WorldRegions.hcTickHold(null, in, 8, out, 1) == 1 && out[0] == 0, "hold without server");
         check(Mc264WorldRegions.hcWorldSave(null, in, 0, out, 8) == 8 && HostCallCodec.getLe64(out, 0) == 0L, "save without server");
         check(Mc264WorldRegions.hcWorldSaveState(null, null, 0, out, 24) == 24, "save state");
@@ -365,6 +441,7 @@ public final class Mc264WorldRegionsTest {
         boolean codecs = hasRuntimeCodecs();
         if (codecs) testEntityDataMoves();
         testTickHold();
+        testOperatorsOverruleAHold();
         try {
             testPlannedTicks();
         } catch (NoClassDefFoundError e) {

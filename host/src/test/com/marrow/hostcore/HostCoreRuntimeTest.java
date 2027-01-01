@@ -23939,7 +23939,7 @@ public final class HostCoreRuntimeTest {
         checkEq(991, ServerPolicyCodec.SYNC_OP_REGION_LOADED, "regions: SYNC_OP_REGION_LOADED == 991");
         checkEq(52, ServerPolicyCodec.REGION_CLONE_REQ_BYTES, "regions: REGION_CLONE_REQ_BYTES");
         checkEq(12, ServerPolicyCodec.REGION_CLONE_RESP_BYTES, "regions: REGION_CLONE_RESP_BYTES");
-        checkEq(36, ServerPolicyCodec.REGION_FILL_REQ_BYTES, "regions: REGION_FILL_REQ_BYTES");
+        checkEq(40, ServerPolicyCodec.REGION_FILL_REQ_BYTES, "regions: REGION_FILL_REQ_BYTES");
         checkEq(56, ServerPolicyCodec.REGION_DIFF_REQ_BYTES, "regions: REGION_DIFF_REQ_BYTES");
         checkEq(32, ServerPolicyCodec.REGION_FIRST_BLOCK_REQ_BYTES, "regions: REGION_FIRST_BLOCK_REQ_BYTES");
         checkEq(32, ServerPolicyCodec.REGION_LOADED_REQ_BYTES, "regions: REGION_LOADED_REQ_BYTES");
