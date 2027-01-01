@@ -510,6 +510,7 @@ void main() {
     float metal = clamp(g2.b, 0.0, 1.0);
     float emissive = clamp(g2.a, 0.0, 1.0);
     uint matId = uint(clamp(floor(g3.r * 255.0 + 0.5), 0.0, 255.0));
+    bool isLeaves = (matId == MAT_LEAVES);
     float sss = clamp(g3.g, 0.0, 1.0);
     float porosity = clamp(g3.b, 0.0, 1.0);
     vec3 geoN = decodeFlatFace(g3.a, N);
@@ -623,7 +624,7 @@ void main() {
             }
             if (shadowVis > 0.02) {
                 float cs = bsEvalContactShadow(u6, worldRel + geoN * 0.02, lightDir, linZ, jitter);
-                shadowVis *= isFoliage ? mix(1.0, cs, 0.45) : cs;
+                shadowVis *= isLeaves ? mix(1.0, cs, 0.28) : (isFoliage ? mix(1.0, cs, 0.45) : cs);
             }
             vec3 cTint = (shadowVis > 0.01) ? bsSampleColorShadow(u8, worldRel, geoN) : vec3(1.0);
             shadowRgb = cTint * shadowVis;
@@ -673,7 +674,14 @@ void main() {
         directSpec = F * lightIrr * sChroma * (specBand * 0.85);
     } else {
         float fd = burleyDiffuse(nDotV, nDotL, lDotH, rough);
-        directDiff = kD * albedoLin * (fd * nDotL) * lightIrr * shadowRgb;
+        // Soft skyLight-gated canopy transmission keeps inner cutout leaves from snapping to zero
+        // direct diffuse 1 block behind the outer shell while staying 0 in caves/underground.
+        vec3 diffShadow = shadowRgb;
+        if (isLeaves && dim == 0) {
+            float canopyTrans = 0.20 * skyLight * skyLight * smoothstep(0.15, 0.65, skyLight) * (1.0 - rain * 0.55);
+            diffShadow = max(shadowRgb, vec3(canopyTrans));
+        }
+        directDiff = kD * albedoLin * (fd * nDotL) * lightIrr * diffShadow;
 
         if (shadowVis > 0.001 && nDotL > 0.001) {
             float D = distGgx(nDotH, a2);
@@ -681,6 +689,7 @@ void main() {
             vec3 specBrdf = min(D * Vis * F, vec3(16.0));
             float pbrSpecScale = bsHasFlag(BSV2_FLAG_FX_PBR) ? mix(0.32, 1.0, clamp(spPbrStrength(), 0.0, 1.5)) : 0.22;
             if (styleMode == STYLE_DIORAMA) pbrSpecScale *= (isFoliage ? 0.28 : 0.62);
+            else if (isLeaves) pbrSpecScale *= mix(0.45, 1.0, clamp(wetness * smoothstep(0.50, 0.90, skyLight), 0.0, 1.0));
             if (puddle > 0.01 || metal > 0.2) pbrSpecScale = max(pbrSpecScale, 1.0);
             directSpec = specBrdf * (nDotL * pbrSpecScale) * lightIrr * shadowRgb;
         }
@@ -707,7 +716,9 @@ void main() {
         vec3 sssTint = isFoliage ? (albedoLin * vec3(1.16, 1.28, 0.62))
                      : ((matId == MAT_SNOW || matId == MAT_ICE) ? vec3(0.55, 0.82, 1.0) * albedoLin
                      : albedoLin * vec3(1.16, 0.92, 0.78));
-        float sssVis = isFoliage ? mix(0.24 * skyLight * skyLight, 1.0, shadowVis) : shadowVis;
+        float sssVis = isLeaves
+            ? mix(0.48 * skyLight * smoothstep(0.12, 0.60, skyLight), 1.0, shadowVis)
+            : (isFoliage ? mix(0.24 * skyLight * skyLight, 1.0, shadowVis) : shadowVis);
         sssCol = sssTint * lightIrr * ((wrap * 0.14 + back * 0.36) * sss * sssStr * sssVis);
     }
 
