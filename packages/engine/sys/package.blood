@@ -4,28 +4,30 @@ Package {
     test_caps: [.Env, .Fs, .Process]
     ffi: Ffi {
         symbols: ["msys_*"]
-        common: Link {
-            c_sources: [
-                "c/dynload.c",
-                "c/mmap_file.c",
-                "c/files_ro.c",
-                "c/cache_io.c",
-                "c/ipc_win_posix.c",
-                "c/worker_pool.c",
-                "c/job_pool.c",
-                "c/rt_host.c",
-            ]
-        }
-        windows: Link {
-            c_flags: ["-std=c11", "-O2", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX"]
-            libs: ["kernel32", "ws2_32"]
-        }
-        macos: Link {
-            c_flags: ["-std=c11", "-O2"]
-        }
-        linux: Link {
-            c_flags: ["-std=c11", "-O2", "-D_GNU_SOURCE"]
-            libs: ["dl", "pthread", "m"]
-        }
+        links: [
+            Link {
+                c_sources: [
+                    "c/dynload.c",
+                    "c/mmap_file.c",
+                    "c/files_ro.c",
+                    "c/cache_io.c",
+                    "c/ipc_win_posix.c",
+                    "c/worker_pool.c",
+                    "c/job_pool.c",
+                    "c/rt_host.c",
+                ]
+                c_flags: ["-std=c11", "-O2"]
+            },
+            Link {
+                target: "windows"
+                c_flags: ["-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX"]
+                libs: ["kernel32", "ws2_32"]
+            },
+            Link {
+                target: "linux"
+                c_flags: ["-D_GNU_SOURCE"]
+                libs: ["dl", "pthread", "m"]
+            },
+        ]
     }
 }

@@ -316,3 +316,22 @@ test "checks additive CMD_*, OUT_CANCEL_INTERACT, and Vessel HOOK_* constants an
     assert (HOOK_BLOCK_ATTACK & (core_mask | vessel_mask | HOOK_CLIENT_COMMAND | HOOK_SCREEN_MOUSE | HOOK_HUD_PHASE | HOOK_XP_ORB)) == 0u64
     assert (core_mask | vessel_mask | HOOK_CLIENT_COMMAND | HOOK_SCREEN_MOUSE | HOOK_HUD_PHASE | HOOK_XP_ORB | HOOK_BLOCK_ATTACK | HOOK_ITEM_TOOLTIP | HOOK_LIVING_DEATH | HOOK_ENTITY_INTERACT | HOOK_DEBUG_KEY | HOOK_ENTITY_SPAWN | HOOK_SCREEN_LIFECYCLE | HOOK_CHUNK_NOISE_BIOMES) == ((1u64 << HOOK_ACTIVE_COUNT) - 1u64)
 }
+
+test "std.mem.offset_of verifies EventRecord, CmdHeader, and HostFrame @repr(C) layout" {
+    assert std.mem.size_of<HostFrame>() == HOST_FRAME_BYTES
+    assert std.mem.offset_of<HostFrame>("bytes") == 0u64
+
+    assert std.mem.size_of<EventRecord>() == 16u64
+    assert std.mem.align_of<EventRecord>() == 4u64
+    assert std.mem.offset_of<EventRecord>("kind") == 0u64
+    assert std.mem.offset_of<EventRecord>("mods") == 2u64
+    assert std.mem.offset_of<EventRecord>("a") == 4u64
+    assert std.mem.offset_of<EventRecord>("b") == 8u64
+    assert std.mem.offset_of<EventRecord>("c") == 12u64
+
+    assert std.mem.size_of<CmdHeader>() == 8u64
+    assert std.mem.align_of<CmdHeader>() == 4u64
+    assert std.mem.offset_of<CmdHeader>("opcode") == 0u64
+    assert std.mem.offset_of<CmdHeader>("flags") == 2u64
+    assert std.mem.offset_of<CmdHeader>("payload_len") == 4u64
+}

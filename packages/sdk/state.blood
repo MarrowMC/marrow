@@ -513,6 +513,7 @@ pub fn state_drop_server<T: std.Storable>() needs { Core } {
 /// Always return the lease with `job_state_release(move lease)` before `on_job` returns
 /// so the runtime commits the handle and unlocks the slot for the next job.
 /// Pair with `JOB_FLAG_SERIAL` on `Core.job_submit` to queue stateful jobs without `.Busy`.
+@sealed
 pub struct JobStateLease<T> {
     /// Opaque `std.hot` shared-box handle (`0` when unanchored).
     pub handle: u64

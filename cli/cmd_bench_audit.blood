@@ -692,7 +692,7 @@ priv fn bench_build_noop_bmod(
         return .Err("failed to encode benchmod BmodHeader")
     }
     let sdk_hash_63: u64 = wire.sdk_schema_hash(wire.canonical_sdk_schema()) & 0x7FFF_FFFF_FFFF_FFFFu64
-    let pkg_src: str = "Package {\n    name: \"benchmod\"\n    caps: []\n    ffi: Ffi {\n        symbols: [\"bmod_entry\", \"mb_write_hdr\"]\n        common: Link { c_sources: [\"c/hdr.c\"] }\n        windows: Link { c_flags: [\"-std=c11\", \"-O2\"] }\n        macos: Link { c_flags: [\"-std=c11\", \"-O2\"] }\n        linux: Link { c_flags: [\"-std=c11\", \"-O2\"] }\n    }\n}\n"
+    let pkg_src: str = "Package {\n    name: \"benchmod\"\n    caps: []\n    ffi: Ffi {\n        symbols: [\"bmod_entry\", \"mb_write_hdr\"]\n        links: [Link { c_sources: [\"c/hdr.c\"], c_flags: [\"-std=c11\", \"-O2\"] }]\n    }\n}\n"
     let c_src: str = "#include <stddef.h>\n#include <stdint.h>\n#include <string.h>\nint64_t mb_write_hdr(uint64_t dst, uint64_t cap, const uint8_t *src, size_t len) {\n    if (dst == 0u || src == NULL || cap < (uint64_t)len) return -1;\n    memcpy((void *)(uintptr_t)dst, src, len);\n    return (int64_t)len;\n}\n"
     let lb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1024u64)
     lb.push_str("namespace benchmod\n\npriv shareable extern service BenchHdrC {\n    fn mb_write_hdr(dst: u64, cap: u64, src: [u8]) -> i64 = \"mb_write_hdr\"\n}\n\n@export(\"bmod_entry\")\npub fn bmod_entry(op: u64, a0: u64, a1: u64) -> i64 {\n    if op == 3u64 {\n        return 0i64\n    }\n    if op == 0u64 {\n        if a0 == 0u64 { return ")
