@@ -6900,6 +6900,54 @@ public final class HostCoreRuntimeTest {
                 crf.putIntLE(HostCallCodec.CRAFT_OUT_RESULT_OFF + 8L, 1);
                 crf.putIntLE(HostCallCodec.CRAFT_OUT_RESULT_OFF + 12L, ComponentInternBridge.META_ID_INVALID);
                 check(!HostCallCodec.readCraftEvalResult(crf, 1).matched(), "i4088: CRF1 remainder rejects invalid meta_id");
+
+                // i4177: CRF1 trailing nsHash at offset 336 (8-byte aligned), cleared to 0 by legacy overloads.
+                long wantNs = Xxh64.hash("regions_unexplored");
+                HostCallCodec.writeCraftEvalRequest(crf, 0x4177L, 1, 1, new HostCallCodec.CraftStack[] {
+                    new HostCallCodec.CraftStack(0x11L, 1, 0),
+                }, HostCallCodec.CRAFT_KIND_CRAFTING, 0, wantNs);
+                check(crf.getIntLE(HostCallCodec.CRAFT_PLAYER_ID_OFF + 4L) == 0
+                    && crf.getLongLE(HostCallCodec.CRAFT_NS_HASH_OFF) == wantNs, "i4177: CRF1 nsHash written at 336");
+                HostCallCodec.writeCraftEvalRequest(crf, 0x4177L, 1, 1, new HostCallCodec.CraftStack[] {
+                    new HostCallCodec.CraftStack(0x11L, 1, 0),
+                }, HostCallCodec.CRAFT_KIND_CRAFTING, 0);
+                check(crf.getLongLE(HostCallCodec.CRAFT_NS_HASH_OFF) == 0L, "i4177: CRF1 legacy overload clears nsHash");
+            }
+            {
+                // i4177: invokeCraftEval fast-paths when EXT_HOOK_ID_CRAFT_EVAL is not subscribed.
+                MockBackend be4177 = new MockBackend();
+                HostCoreRuntime rt4177 = new HostCoreRuntime(
+                    be4177, Files.createDirectories(tmp.resolve("i4177-ce")), HostAbi.MC_26_4_1, true, false, true);
+                try {
+                    check(rt4177.init(0L), "i4177: init");
+                    HostCallCodec.CraftStack[] one = new HostCallCodec.CraftStack[] {
+                        new HostCallCodec.CraftStack(0x11L, 1, 0),
+                    };
+                    // Unrelated ext hook active -> invokeCraftEval must not dispatch.
+                    be4177.hooksMask = HostCoreRuntime.EXT_HOOK_ACTIVE_BIT;
+                    rt4177.hostFrame().putLong(HostAbi.HF_ACTIVE_HOOKS_MASK, be4177.hooksMask);
+                    rt4177.extHooksMaskRegion().storeLongRelease(0L, 1L);
+                    rt4177.syncHooksMask();
+                    check(rt4177.hasActiveExtHooks() && !rt4177.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CRAFT_EVAL),
+                        "i4177: unrelated ext hook only");
+                    int before = be4177.dispatchedHooks.size();
+                    check(!rt4177.invokeCraftEval(0x4177L, 1, 1, one, HostCallCodec.CRAFT_KIND_CRAFTING, 0, Xxh64.hash("ember")).matched(),
+                        "i4177: unsub NO_MATCH");
+                    checkEq(before, be4177.dispatchedHooks.size(), "i4177: skips dispatch on unrelated ext hook");
+                    check(!rt4177.hasPendingServerCommands(), "i4177: no pending server commands");
+
+                    // Subscribe to EXT_HOOK_ID_CRAFT_EVAL -> dispatches once.
+                    rt4177.extHooksMaskRegion().storeLongRelease(0L, HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CRAFT_EVAL));
+                    rt4177.syncHooksMask();
+                    check(rt4177.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CRAFT_EVAL), "i4177: craft_eval subscribed");
+                    rt4177.publishDataRevision(7L);
+                    checkEq(7L, rt4177.lastDataRevision(), "i4177: lastDataRevision exposed");
+                    check(!rt4177.invokeCraftEval(0x4177L, 1, 1, one, HostCallCodec.CRAFT_KIND_CRAFTING, 0, Xxh64.hash("ember")).matched(),
+                        "i4177: sub NO_MATCH");
+                    checkEq(before + 1, be4177.dispatchedHooks.size(), "i4177: dispatches when subscribed");
+                } finally {
+                    rt4177.shutdown();
+                }
             }
             {
                 OffHeapRegion bev = new HeapRegion(0x2000L, HostCallCodec.BLOCK_EVENT_MAILBOX_BYTES);

@@ -78,6 +78,7 @@ public final class MarrowCustomSmithingRecipe extends SimpleSmithingRecipe {
 
     private final Identifier recipeId;
     private final long recipeHash;
+    private final long namespaceHash;
     private final Optional<Ingredient> template;
     private final Ingredient base;
     private final Optional<Ingredient> addition;
@@ -94,6 +95,7 @@ public final class MarrowCustomSmithingRecipe extends SimpleSmithingRecipe {
         super(commonInfo);
         this.recipeId = recipeId;
         this.recipeHash = Xxh64.hash(recipeId.toString());
+        this.namespaceHash = Xxh64.hash(recipeId.getNamespace());
         this.template = template != null ? template : Optional.empty();
         this.base = base;
         this.addition = addition != null ? addition : Optional.empty();
@@ -186,7 +188,8 @@ public final class MarrowCustomSmithingRecipe extends SimpleSmithingRecipe {
         MinecraftServer srv = ad.server();
         if (srv == null || !srv.isSameThread()) return ItemStack.EMPTY;
         HostCoreRuntime rt = ad.runtime();
-        if (rt == null || !rt.hasActiveExtHooks() || rt.isInNativeDispatch() || rt.isInHostCall()) {
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CRAFT_EVAL)
+            || rt.isInNativeDispatch() || rt.isInHostCall()) {
             return ItemStack.EMPTY;
         }
         HostCallCodec.CraftStack ts = packSlot(ad, input.template());
@@ -205,7 +208,7 @@ public final class MarrowCustomSmithingRecipe extends SimpleSmithingRecipe {
         }
         HostCallCodec.CraftStack[] slots = new HostCallCodec.CraftStack[] { ts, bs, as };
         HostCallCodec.CraftEvalResult res = rt.invokeCraftEval(
-            recipeHash, 3, 1, slots, HostCallCodec.CRAFT_KIND_SMITHING, 0);
+            recipeHash, 3, 1, slots, HostCallCodec.CRAFT_KIND_SMITHING, 0, namespaceHash);
         ItemStack built = (res.matched() && !res.result().isEmpty())
             ? MarrowCustomRecipe.buildCraftStack(ad, res.result(), "SMITH_EVAL_OUT_META")
             : ItemStack.EMPTY;

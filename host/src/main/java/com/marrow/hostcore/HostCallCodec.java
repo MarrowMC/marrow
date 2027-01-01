@@ -1521,6 +1521,8 @@ public final class HostCallCodec {
     public static final int CRAFT_OUT_REM_OFF = 184;
     /** Trailing {@code CRF1} offset (past 184 + 9*16 = 328) storing acting {@code player_id} for {@link #CRAFT_KIND_BREW_TAKE}. */
     public static final int CRAFT_PLAYER_ID_OFF = 328;
+    /** 8-byte-aligned trailing {@code CRF1} offset storing {@code xxh64(recipe_namespace, 0)} ({@code 0} = broadcast). */
+    public static final int CRAFT_NS_HASH_OFF = 336;
     public static final int CRAFT_KIND_CRAFTING = 0;
     public static final int CRAFT_KIND_BREWING = 1;
     public static final int CRAFT_KIND_BREW_TAKE = 2;
@@ -2219,6 +2221,16 @@ public final class HostCallCodec {
     public static void writeCraftEvalRequest(
         OffHeapRegion reg, long recipeHash, int width, int height, CraftStack[] slots, int kind, int playerId
     ) {
+        writeCraftEvalRequest(reg, recipeHash, width, height, slots, kind, playerId, 0L);
+    }
+
+    /**
+     * Writes a {@code CRF1} v1 request with an explicit {@code CRAFT_KIND_*}, optional {@code playerId},
+     * and optional {@code nsHash} ({@code xxh64(namespace, 0)}; {@code 0L} broadcasts to all subscribers).
+     */
+    public static void writeCraftEvalRequest(
+        OffHeapRegion reg, long recipeHash, int width, int height, CraftStack[] slots, int kind, int playerId, long nsHash
+    ) {
         reg.putIntLE(0L, CRAFT_EVAL_MAILBOX_MAGIC);
         reg.putIntLE(4L, CRAFT_EVAL_MAILBOX_VERSION);
         reg.putByte(8L, (byte) width);
@@ -2228,6 +2240,8 @@ public final class HostCallCodec {
         reg.putIntLE(12L, kind);
         reg.putLongLE(16L, recipeHash);
         reg.putIntLE(CRAFT_PLAYER_ID_OFF, playerId);
+        reg.putIntLE(CRAFT_PLAYER_ID_OFF + 4L, 0);
+        reg.putLongLE(CRAFT_NS_HASH_OFF, nsHash);
         int n = Math.min(CRAFT_GRID_MAX_SLOTS, Math.max(0, width * height));
         for (int i = 0; i < CRAFT_GRID_MAX_SLOTS; i++) {
             long off = CRAFT_IN_SLOTS_OFF + (long) i * CRAFT_STACK_BYTES;

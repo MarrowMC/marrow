@@ -15286,6 +15286,11 @@ public final class HostCoreRuntime {
         }
     }
 
+    /** Returns the most recently published server data revision (bumped on world load and {@code /reload}). */
+    public long lastDataRevision() {
+        return this.lastDataRevision;
+    }
+
     /** Publishes the monotonic server datapack revision ({@code Data.data_revision()}) to the native runtime. */
     public void publishDataRevision(long revision) {
         this.lastDataRevision = revision;
@@ -24716,7 +24721,18 @@ public final class HostCoreRuntime {
     public HostCallCodec.CraftEvalResult invokeCraftEval(
         long recipeHash, int width, int height, HostCallCodec.CraftStack[] slots, int kind, int playerId
     ) {
-        if (shutdownDone || !initialized || !hasActiveExtHooks() || isInHostCall() || isInNativeDispatch()
+        return invokeCraftEval(recipeHash, width, height, slots, kind, playerId, 0L);
+    }
+
+    /**
+     * Synchronously evaluates a {@code .CraftEval} ({@code CRF1}) request with explicit {@code CRAFT_KIND_*},
+     * {@code playerId}, and optional recipe-namespace routing hint {@code nsHash} ({@code 0L} broadcasts).
+     */
+    public HostCallCodec.CraftEvalResult invokeCraftEval(
+        long recipeHash, int width, int height, HostCallCodec.CraftStack[] slots, int kind, int playerId, long nsHash
+    ) {
+        if (shutdownDone || !initialized || !hasActiveExtHook(EXT_HOOK_ID_CRAFT_EVAL)
+            || isInHostCall() || isInNativeDispatch()
             || width <= 0 || height <= 0 || width > 3 || height > 3) {
             return HostCallCodec.CraftEvalResult.NO_MATCH;
         }
@@ -24727,7 +24743,7 @@ public final class HostCoreRuntime {
             if (reg == null) {
                 return HostCallCodec.CraftEvalResult.NO_MATCH;
             }
-            HostCallCodec.writeCraftEvalRequest(reg, recipeHash, width, height, slots, kind, playerId);
+            HostCallCodec.writeCraftEvalRequest(reg, recipeHash, width, height, slots, kind, playerId, nsHash);
             try {
                 dispatchCoreWithFrame(EXT_HOOK_DISPATCH_TAG | Integer.toUnsignedLong(EXT_HOOK_ID_CRAFT_EVAL), frame);
                 res = HostCallCodec.readCraftEvalResult(reg, width * height);
@@ -24735,11 +24751,14 @@ public final class HostCoreRuntime {
                 reg.putIntLE(0L, 0);
             }
         }
-        // Drain any CMD_COMPONENT_INTERN (or brew-take commands) queued during on_craft_eval.
-        if (playerId != 0) {
-            drainServerCommandsForActor((1L << 32) | Integer.toUnsignedLong(playerId));
-        } else {
-            drainServerCommands();
+        // Drain any CMD_COMPONENT_INTERN (or brew-take commands) queued during on_craft_eval;
+        // skip the drain path when no server commands or deferred actions are pending.
+        if (hasPendingServerCommands()) {
+            if (playerId != 0) {
+                drainServerCommandsForActor((1L << 32) | Integer.toUnsignedLong(playerId));
+            } else {
+                drainServerCommands();
+            }
         }
         return res;
     }

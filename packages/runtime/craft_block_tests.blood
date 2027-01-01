@@ -734,3 +734,70 @@ test "issue_4088 rtw_set_craft_output allows explicit empty only for CRAFT_KIND_
     assert rtw_set_craft_output(mut b, tool, [])
     assert b.craft_block.craft_result == tool
 }
+
+test "issue_4177 CraftEval owning-namespace routing, fallback broadcast, and short-circuit" {
+    let b: HostBridge = HostBridge.new()
+    rt_slot_mod_id_set(mut b, 1u32, "bloodyconstruct")
+    rt_slot_mod_id_set(mut b, 2u32, "regionsunexplored")
+    rt_slot_mod_id_set(mut b, 3u32, "integrateddynamics")
+    rt_slot_mod_id_set(mut b, 4u32, "addon_bc")
+
+    let r_bc: manifest.CatalogRecord = manifest.catalog_record_minimal("bloodyconstruct", "Bloody Construct", "0.0.1")
+    r_bc.namespaces.push("bconstruct")
+    r_bc.namespaces.push("shared_ns")
+    r_bc.namespaces.push("minecraft")
+    b.screen_meta.mcat.records.push(move r_bc)
+
+    let r_ru: manifest.CatalogRecord = manifest.catalog_record_minimal("regionsunexplored", "Regions Unexplored", "0.0.1")
+    r_ru.namespaces.push("regions_unexplored")
+    b.screen_meta.mcat.records.push(move r_ru)
+
+    let r_ad: manifest.CatalogRecord = manifest.catalog_record_minimal("addon_bc", "Addon", "0.0.1")
+    r_ad.namespaces.push("shared_ns")
+    b.screen_meta.mcat.records.push(move r_ad)
+
+    let slot_ids: [u32; 4] = [1u32, 2u32, 3u32, 4u32]
+    let labels: [str; 4] = ["bloodyconstruct", "regionsunexplored", "integrateddynamics", "addon_bc"]
+
+    // 1. Custom MCAT namespace (bconstruct -> bloodyconstruct, index 0).
+    let ord: [u16; 1024] = [0u16; 1024]
+    ord[0u64] = 0u16; ord[1u64] = 1u16; ord[2u64] = 2u16; ord[3u64] = 3u16
+    let n_bc: u64 = rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("bconstruct", 0u64), marrow.CRAFT_KIND_CRAFTING, mut ord, 4u64)
+    assert n_bc == 1u64 && ord[0u64] == 0u16
+
+    // 2. Custom MCAT namespace (regions_unexplored -> regionsunexplored, index 1).
+    ord[0u64] = 0u16; ord[1u64] = 1u16; ord[2u64] = 2u16; ord[3u64] = 3u16
+    let n_ru: u64 = rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("regions_unexplored", 0u64), marrow.CRAFT_KIND_CRAFTING, mut ord, 4u64)
+    assert n_ru == 1u64 && ord[0u64] == 1u16
+
+    // 3. Direct mod_id match (integrateddynamics, index 2).
+    ord[0u64] = 0u16; ord[1u64] = 1u16; ord[2u64] = 2u16; ord[3u64] = 3u16
+    let n_id: u64 = rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("integrateddynamics", 0u64), marrow.CRAFT_KIND_SMITHING, mut ord, 4u64)
+    assert n_id == 1u64 && ord[0u64] == 2u16
+
+    // 4. Custom namespace claimed by two mods keeps both in topo order.
+    ord[0u64] = 0u16; ord[1u64] = 1u16; ord[2u64] = 2u16; ord[3u64] = 3u16
+    let n_sh: u64 = rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("shared_ns", 0u64), marrow.CRAFT_KIND_CRAFTING, mut ord, 4u64)
+    assert n_sh == 2u64 && ord[0u64] == 0u16 && ord[1u64] == 3u16
+
+    // 5. Unknown/datapack, zero, minecraft, marrow, c, and non-recipe kinds fall back to full broadcast.
+    ord[0u64] = 0u16; ord[1u64] = 1u16; ord[2u64] = 2u16; ord[3u64] = 3u16
+    assert rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("mypack_override", 0u64), marrow.CRAFT_KIND_CRAFTING, mut ord, 4u64) == 4u64
+    assert rt_craft_eval_select_owners(b, slot_ids, labels, 0u64, marrow.CRAFT_KIND_CRAFTING, mut ord, 4u64) == 4u64
+    assert rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("minecraft", 0u64), marrow.CRAFT_KIND_CRAFTING, mut ord, 4u64) == 4u64
+    assert rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("marrow", 0u64), marrow.CRAFT_KIND_CRAFTING, mut ord, 4u64) == 4u64
+    assert rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("c", 0u64), marrow.CRAFT_KIND_CRAFTING, mut ord, 4u64) == 4u64
+    assert rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("bconstruct", 0u64), marrow.CRAFT_KIND_BREW_TAKE, mut ord, 4u64) == 4u64
+    assert rt_craft_eval_select_owners(b, slot_ids, labels, std.hash.xxh64("bconstruct", 0u64), marrow.CRAFT_KIND_REMAINDER, mut ord, 4u64) == 4u64
+
+    // 6. Short-circuit helper: false when unmatched, true when matched, resets to false on trap.
+    b.craft_block.craft_matched = false
+    assert !rt_craft_eval_finish_slot_locked(mut b, false)
+    b.craft_block.craft_matched = true
+    b.craft_block.craft_has_rem = true
+    b.craft_block.craft_result = marrow.StackHandle { key: resource.key_from_bits(99u64), amount: 1i64, aux_val: 0u64 }
+    assert !rt_craft_eval_finish_slot_locked(mut b, true)
+    assert !b.craft_block.craft_matched && !b.craft_block.craft_has_rem && b.craft_block.craft_result.key.bits == 0u64
+    b.craft_block.craft_matched = true
+    assert rt_craft_eval_finish_slot_locked(mut b, false)
+}

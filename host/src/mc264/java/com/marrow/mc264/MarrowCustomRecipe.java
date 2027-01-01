@@ -18,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.NonNullList;
@@ -64,8 +65,12 @@ import net.minecraft.world.level.Level;
  * empty or missing {@code #ns:path} item tag decodes cleanly as an inactive special recipe (no recipe-book
  * entry and no parse error) until a pack populates that tag.
  *
- * <p>Uses a single-entry same-tick cache so {@code matches -> assemble -> getRemainingItems} dispatches
- * into Blood once. Fails closed to {@code false} / {@link ItemStack#EMPTY} /
+ * <p>Uses a bounded per-thread, same-tick LRU cache ({@link #MAX_EVAL_CACHE_ENTRIES}) cleared on tick
+ * advance, data reload, pack swap, component-bridge reset, or {@link #invalidateEvalCache()} so
+ * {@code RecipeManager.getRecipeFor} scans and shift-click crafting loops do not thrash a single slot.
+ * Note: {@code shapedDisplay} is intentionally not used to pre-filter {@code matches} because mods may
+ * supply a sample display ingredient while accepting a broader set of items in {@code on_craft_eval}.
+ * Fails closed to {@code false} / {@link ItemStack#EMPTY} /
  * {@link CraftingRecipe#defaultCraftingReminder} on unmatched, invalid, client-side, or re-entrant calls.
  */
 public final class MarrowCustomRecipe extends CustomRecipe {
@@ -452,27 +457,247 @@ public final class MarrowCustomRecipe extends CustomRecipe {
     public static final RecipeSerializer<MarrowCustomRecipe> SERIALIZER =
         new RecipeSerializer<>(MAP_CODEC, STREAM_CODEC);
 
-    private record CachedEval(
-        long recipeHash,
-        int tick,
-        int width,
-        int height,
-        HostCallCodec.CraftStack[] inputs,
+    /** Maximum entries retained per thread in each of the same-tick hit and miss LRU caches. */
+    static final int MAX_EVAL_CACHE_ENTRIES = 1024;
+    private static final ItemStack[] NO_REMAINDERS = new ItemStack[0];
+
+    record CachedEval(
         ItemStack result,
         boolean hasRemainders,
         ItemStack[] remainders
     ) {
-        boolean matchesKey(long rh, int t, int w, int h, HostCallCodec.CraftStack[] in) {
-            return this.recipeHash == rh && this.tick == t && this.width == w && this.height == h
-                && Arrays.equals(this.inputs, in);
+        static CachedEval miss() {
+            return new CachedEval(ItemStack.EMPTY, false, NO_REMAINDERS);
         }
     }
 
-    private static final ThreadLocal<CachedEval> LAST_EVAL = new ThreadLocal<>();
+    /** Exact-count cache key for positive {@code .CraftEval} matches (preserves {@code count} for stateful handlers). */
+    static final class EvalKey {
+        private final long recipeHash;
+        private final int width;
+        private final int height;
+        private final HostCallCodec.CraftStack[] inputs;
+        private final int hash;
+
+        EvalKey(long recipeHash, int width, int height, HostCallCodec.CraftStack[] inputs) {
+            this.recipeHash = recipeHash;
+            this.width = width;
+            this.height = height;
+            this.inputs = inputs;
+            int h = Long.hashCode(recipeHash);
+            h = 31 * h + width;
+            h = 31 * h + height;
+            h = 31 * h + Arrays.hashCode(inputs);
+            this.hash = h;
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof EvalKey other)) return false;
+            return this.recipeHash == other.recipeHash
+                && this.width == other.width
+                && this.height == other.height
+                && Arrays.equals(this.inputs, other.inputs);
+        }
+    }
+
+    /**
+     * Item-and-component key for negative {@code NO_MATCH} verdicts. Paired with the slot counts
+     * seen on the miss so shift-click decrements ({@code 64 -> 63 -> ... -> 1}) reuse the miss while
+     * increasing a slot's count in the same tick re-evaluates.
+     */
+    static final class MissKey {
+        private final long recipeHash;
+        private final int width;
+        private final int height;
+        private final long[] itemHashes;
+        private final int[] metaIds;
+        private final int hash;
+
+        MissKey(long recipeHash, int width, int height, HostCallCodec.CraftStack[] inputs) {
+            this.recipeHash = recipeHash;
+            this.width = width;
+            this.height = height;
+            int n = inputs.length;
+            this.itemHashes = new long[n];
+            this.metaIds = new int[n];
+            int h = Long.hashCode(recipeHash);
+            h = 31 * h + width;
+            h = 31 * h + height;
+            for (int i = 0; i < n; i++) {
+                HostCallCodec.CraftStack cs = inputs[i];
+                if (cs != null && !cs.isEmpty()) {
+                    this.itemHashes[i] = cs.itemHash();
+                    this.metaIds[i] = cs.metaId();
+                    h = 31 * h + Long.hashCode(cs.itemHash());
+                    h = 31 * h + cs.metaId();
+                } else {
+                    h = 31 * h;
+                }
+            }
+            this.hash = h;
+        }
+
+        @Override
+        public int hashCode() {
+            return hash;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof MissKey other)) return false;
+            return this.recipeHash == other.recipeHash
+                && this.width == other.width
+                && this.height == other.height
+                && Arrays.equals(this.itemHashes, other.itemHashes)
+                && Arrays.equals(this.metaIds, other.metaIds);
+        }
+    }
+
+    private static final class BoundedLru<K, V> extends LinkedHashMap<K, V> {
+        private static final long serialVersionUID = 1L;
+        private final int maxEntries;
+
+        BoundedLru(int maxEntries) {
+            super(64, 0.75f, true);
+            this.maxEntries = maxEntries;
+        }
+
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+            return size() > maxEntries;
+        }
+    }
+
+    /**
+     * Per-thread, same-tick bounded LRU cache for {@link MarrowCustomRecipe} evaluations.
+     * Holds the epoch and {@link ThreadLocal} directly so callers such as {@link Mc264Adapter}
+     * can invalidate without triggering {@code MarrowCustomRecipe} / {@code Recipe.<clinit>}.
+     */
+    static final class EvalCache {
+        private static final AtomicLong EPOCH = new AtomicLong(0L);
+        private static final ThreadLocal<EvalCache> LOCAL = ThreadLocal.withInitial(EvalCache::new);
+
+        static EvalCache local() {
+            return LOCAL.get();
+        }
+
+        static long currentEpoch() {
+            return EPOCH.get();
+        }
+
+        static void invalidate() {
+            EPOCH.incrementAndGet();
+            LOCAL.remove();
+        }
+
+        private final BoundedLru<EvalKey, CachedEval> hits;
+        private final BoundedLru<MissKey, int[]> misses;
+        private boolean initialized;
+        private int tick;
+        private int serverId;
+        private long cacheEpoch;
+        private long packEpoch;
+        private long dataRevision;
+        private long componentEpoch;
+
+        EvalCache() {
+            this(MAX_EVAL_CACHE_ENTRIES);
+        }
+
+        EvalCache(int maxEntries) {
+            this.hits = new BoundedLru<>(maxEntries);
+            this.misses = new BoundedLru<>(maxEntries);
+        }
+
+        void syncEpoch(int tick, int serverId, long cacheEpoch, long packEpoch, long dataRevision, long componentEpoch) {
+            if (!this.initialized
+                || this.tick != tick
+                || this.serverId != serverId
+                || this.cacheEpoch != cacheEpoch
+                || this.packEpoch != packEpoch
+                || this.dataRevision != dataRevision
+                || this.componentEpoch != componentEpoch) {
+                this.hits.clear();
+                this.misses.clear();
+                this.initialized = true;
+                this.tick = tick;
+                this.serverId = serverId;
+                this.cacheEpoch = cacheEpoch;
+                this.packEpoch = packEpoch;
+                this.dataRevision = dataRevision;
+                this.componentEpoch = componentEpoch;
+            }
+        }
+
+        CachedEval getHit(EvalKey key) {
+            return hits.get(key);
+        }
+
+        void putHit(EvalKey key, CachedEval val) {
+            hits.put(key, val);
+        }
+
+        boolean isCachedMiss(MissKey key, HostCallCodec.CraftStack[] inputs) {
+            int[] seen = misses.get(key);
+            if (seen == null || seen.length != inputs.length) {
+                return false;
+            }
+            for (int i = 0; i < inputs.length; i++) {
+                HostCallCodec.CraftStack cs = inputs[i];
+                int c = (cs != null && !cs.isEmpty()) ? cs.count() : 0;
+                if (c > seen[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        void putMiss(MissKey key, HostCallCodec.CraftStack[] inputs) {
+            int[] counts = new int[inputs.length];
+            for (int i = 0; i < inputs.length; i++) {
+                HostCallCodec.CraftStack cs = inputs[i];
+                counts[i] = (cs != null && !cs.isEmpty()) ? cs.count() : 0;
+            }
+            misses.put(key, counts);
+        }
+
+        void clear() {
+            hits.clear();
+            misses.clear();
+            initialized = false;
+        }
+
+        int hitCount() {
+            return hits.size();
+        }
+
+        int missCount() {
+            return misses.size();
+        }
+    }
+
     private static final HolderSet<?>[] NO_TAG_SETS = new HolderSet<?>[0];
+
+    /**
+     * Invalidates all per-thread {@link MarrowCustomRecipe} evaluation caches (called on datapack
+     * {@code /reload}, registry/pack swap, and server stop/reset) and clears the calling thread's
+     * cached {@link ItemStack} references immediately.
+     */
+    public static void invalidateEvalCache() {
+        EvalCache.invalidate();
+    }
 
     private final Identifier recipeId;
     private final long recipeHash;
+    private final long namespaceHash;
     private final ShapedDisplay shapedDisplay;
     private final boolean disabled;
     private final HolderSet<?>[] patternTagSets;
@@ -495,6 +720,7 @@ public final class MarrowCustomRecipe extends CustomRecipe {
         super();
         this.recipeId = recipeId;
         this.recipeHash = Xxh64.hash(recipeId.toString());
+        this.namespaceHash = Xxh64.hash(recipeId.getNamespace());
         this.shapedDisplay = shapedDisplay;
         this.disabled = disabled;
         this.patternTagSets = collectPatternTagSets(shapedDisplay);
@@ -765,7 +991,8 @@ public final class MarrowCustomRecipe extends CustomRecipe {
             return null;
         }
         HostCoreRuntime rt = ad.runtime();
-        if (rt == null || !rt.hasActiveExtHooks() || rt.isInNativeDispatch() || rt.isInHostCall()) {
+        if (rt == null || !rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_CRAFT_EVAL)
+            || rt.isInNativeDispatch() || rt.isInHostCall()) {
             return null;
         }
         int n = w * h;
@@ -785,22 +1012,35 @@ public final class MarrowCustomRecipe extends CustomRecipe {
                 slots[i] = new HostCallCodec.CraftStack(ih, st.getCount(), meta);
             }
         }
-        int tick = srv.getTickCount();
-        CachedEval prev = LAST_EVAL.get();
-        if (prev != null && prev.matchesKey(recipeHash, tick, w, h, slots)) {
+        EvalCache cache = EvalCache.local();
+        cache.syncEpoch(
+            srv.getTickCount(),
+            System.identityHashCode(srv),
+            EvalCache.currentEpoch(),
+            rt.packEpoch(),
+            rt.lastDataRevision(),
+            rt.componentBridgeEpoch()
+        );
+        EvalKey hitKey = new EvalKey(recipeHash, w, h, slots);
+        CachedEval prev = cache.getHit(hitKey);
+        if (prev != null) {
             return prev;
         }
-        HostCallCodec.CraftEvalResult res = rt.invokeCraftEval(recipeHash, w, h, slots);
+        MissKey missKey = new MissKey(recipeHash, w, h, slots);
+        if (cache.isCachedMiss(missKey, slots)) {
+            return CachedEval.miss();
+        }
+        HostCallCodec.CraftEvalResult res = rt.invokeCraftEval(
+            recipeHash, w, h, slots, HostCallCodec.CRAFT_KIND_CRAFTING, 0, namespaceHash);
         if (!res.matched() || res.result().isEmpty()) {
-            CachedEval miss = new CachedEval(recipeHash, tick, w, h, slots, ItemStack.EMPTY, false, new ItemStack[0]);
-            LAST_EVAL.set(miss);
-            return miss;
+            cache.putMiss(missKey, slots);
+            return CachedEval.miss();
         }
         ItemStack outStack = buildCraftStack(ad, res.result(), "CRAFT_EVAL_OUT_META");
         if (outStack.isEmpty()) {
             return null;
         }
-        ItemStack[] rems = new ItemStack[0];
+        ItemStack[] rems = NO_REMAINDERS;
         boolean hasRem = res.hasRemainders() && res.remainders().length == n;
         if (hasRem) {
             rems = new ItemStack[n];
@@ -817,8 +1057,8 @@ public final class MarrowCustomRecipe extends CustomRecipe {
                 }
             }
         }
-        CachedEval hit = new CachedEval(recipeHash, tick, w, h, slots, outStack, hasRem, rems);
-        LAST_EVAL.set(hit);
+        CachedEval hit = new CachedEval(outStack, hasRem, rems);
+        cache.putHit(hitKey, hit);
         return hit;
     }
 

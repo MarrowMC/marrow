@@ -40,6 +40,7 @@ priv const CRF1_STATUS_MATCHED: u8 = 1u8
 priv const CRF1_IN_SLOTS_OFF: u64 = 24u64
 priv const CRF1_OUT_RESULT_OFF: u64 = 168u64
 priv const CRF1_OUT_REM_OFF: u64 = 184u64
+priv const CRF1_NS_HASH_OFF: u64 = 336u64
 
 priv const BEV1_MAGIC: u32 = 0x3156_4542u32
 priv const BEV1_VERSION: u32 = 1u32
@@ -72,6 +73,8 @@ pub struct CraftBlockRuntimeState {
     pub craft_kind: u32
     /// Active `CraftInput` recipe hash.
     pub craft_recipe_hash: u64
+    /// Optional `xxh64(recipe_namespace, 0)` routing hint (`0` = broadcast to all `.CraftEval` mods).
+    pub craft_ns_hash: u64
     /// Active `CraftInput` width (`1..=3`).
     pub craft_width: u8
     /// Active `CraftInput` height (`1..=3`).
@@ -106,6 +109,7 @@ pub fn CraftBlockRuntimeState.new() -> CraftBlockRuntimeState {
         craft_active: false,
         craft_kind: 0u32,
         craft_recipe_hash: 0u64,
+        craft_ns_hash: 0u64,
         craft_width: 0u8,
         craft_height: 0u8,
         craft_in_slots: [marrow.stack_handle_empty(); 9],
@@ -192,6 +196,137 @@ priv fn rt_sync_craft_eval_targets(core: RuntimeCore, mut b: HostBridge) {
     }
 }
 
+priv fn rt_craft_eval_ns_is_shared(ns_hash: u64) -> bool {
+    ns_hash == 0u64
+        || ns_hash == std.hash.xxh64("minecraft", 0u64)
+        || ns_hash == std.hash.xxh64("marrow", 0u64)
+        || ns_hash == std.hash.xxh64("c", 0u64)
+}
+
+priv fn rt_craft_eval_slot_owns_ns(b: HostBridge, mod_slot: u32, mod_label: str, ns_hash: u64) -> bool {
+    if mod_label.len() > 0u64 && std.hash.xxh64(mod_label, 0u64) == ns_hash {
+        return true
+    }
+    let mod_id: str = rt_slot_mod_id_get(b, mod_slot)
+    if mod_id.len() > 0u64 && mod_id != mod_label && std.hash.xxh64(mod_id, 0u64) == ns_hash {
+        return true
+    }
+    let key_id: str = if mod_id.len() > 0u64 { mod_id } else { mod_label }
+    if key_id.len() == 0u64 {
+        return false
+    }
+    let ri: u64 = 0u64
+    while ri < b.screen_meta.mcat.records.len() {
+        let rec: view manifest.CatalogRecord = b.screen_meta.mcat.records[ri]
+        if rec.id == key_id {
+            let ni: u64 = 0u64
+            while ni < rec.namespaces.len() {
+                let ns: str = rec.namespaces[ni]
+                if ns.len() > 0u64 && ns != "minecraft" && ns != "marrow" && ns != "c"
+                    && std.hash.xxh64(ns, 0u64) == ns_hash
+                {
+                    return true
+                }
+                ni += 1u64
+            }
+        }
+        ri += 1u64
+    }
+    false
+}
+
+/// Narrows `ext_order[0..ext_n]` (indices into `slot_ids` / `labels`) to `.CraftEval` slots that
+/// own `ns_hash` (via `mod_id` or `MCAT` `namespaces`). Falls back to the full broadcast order when
+/// `ns_hash` is zero/shared (`minecraft`, `marrow`, `c`), `ckind` is not recipe-scoped, or no
+/// active `.CraftEval` slot claims `ns_hash` (for example a datapack override).
+priv fn rt_craft_eval_select_owners(
+    b: HostBridge,
+    slot_ids: [u32],
+    labels: [str],
+    ns_hash: u64,
+    ckind: u32,
+    mut ext_order: [u16; 1024],
+    ext_n: u64,
+) -> u64 {
+    if ext_n <= 1u64 || rt_craft_eval_ns_is_shared(ns_hash) {
+        return ext_n
+    }
+    if ckind != marrow.CRAFT_KIND_CRAFTING
+        && ckind != marrow.CRAFT_KIND_SMITHING
+        && ckind != marrow.CRAFT_KIND_BREWING
+    {
+        return ext_n
+    }
+    let owned: [u16; 1024] = [0u16; 1024]
+    let owned_n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < ext_n && i < 1024u64 {
+        let ai: u64 = ext_order[i].to_u64()
+        if ai < slot_ids.len() && ai < labels.len() {
+            if rt_craft_eval_slot_owns_ns(b, slot_ids[ai], labels[ai], ns_hash) {
+                owned[owned_n] = ext_order[i]
+                owned_n += 1u64
+            }
+        }
+        i += 1u64
+    }
+    if owned_n == 0u64 {
+        return ext_n
+    }
+    let j: u64 = 0u64
+    while j < owned_n {
+        ext_order[j] = owned[j]
+        j += 1u64
+    }
+    owned_n
+}
+
+priv fn rt_craft_eval_filter_slots(
+    core: RuntimeCore,
+    mut ext_order: [u16; 1024],
+    ext_n: u64,
+) -> u64 needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 || ext_n <= 1u64 {
+        return ext_n
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let ns_hash: u64 = b_sl[0u64].craft_block.craft_ns_hash
+    let ckind: u32 = b_sl[0u64].craft_block.craft_kind
+    rt_craft_eval_select_owners(
+        b_sl[0u64],
+        core.active_dyn_slots.view_of(),
+        core.active_dyn_labels.view_of(),
+        ns_hash,
+        ckind,
+        mut ext_order,
+        ext_n,
+    )
+}
+
+priv fn rt_craft_eval_finish_slot_locked(mut b: HostBridge, trapped: bool) -> bool {
+    if trapped {
+        b.craft_block.craft_matched = false
+        b.craft_block.craft_has_rem = false
+        b.craft_block.craft_result = marrow.stack_handle_empty()
+        return false
+    }
+    b.craft_block.craft_matched
+}
+
+priv fn rt_craft_eval_finish_slot(trapped: bool) -> bool needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    rt_craft_eval_finish_slot_locked(mut b_sl[0u64], trapped)
+}
+
 priv fn rt_handle_host_craft_eval(
     mut core: RuntimeCore,
     frame_addr: u64,
@@ -219,6 +354,9 @@ priv fn rt_handle_host_craft_eval(
     let pid_b: [u8; 4] = [0u8; 4]
     sys.SysC.msys_mem_copy(mbox_addr + 328u64, mut pid_b)
     let cpid: u32 = wire.get_u32_le(pid_b, 0u64)
+    let ns_b: [u8; 8] = [0u8; 8]
+    sys.SysC.msys_mem_copy(mbox_addr + CRF1_NS_HASH_OFF, mut ns_b)
+    let cns_hash: u64 = wire.get_u64_le(ns_b, 0u64)
     let rhash: u64 = wire.get_u64_le(raw, 16u64)
     let slots: [marrow.StackHandle; 9] = [marrow.stack_handle_empty(); 9]
     let n: u64 = w.to_u64() * h.to_u64()
@@ -236,6 +374,7 @@ priv fn rt_handle_host_craft_eval(
         b_sl[0u64].craft_block.craft_active = true
         b_sl[0u64].craft_block.craft_kind = ckind
         b_sl[0u64].craft_block.craft_recipe_hash = rhash
+        b_sl[0u64].craft_block.craft_ns_hash = cns_hash
         b_sl[0u64].craft_block.craft_width = w
         b_sl[0u64].craft_block.craft_height = h
         b_sl[0u64].craft_block.craft_in_slots = slots
@@ -263,6 +402,7 @@ priv fn rt_handle_host_craft_eval(
         let rm: [marrow.StackHandle; 9] = b_sl[0u64].craft_block.craft_rem
         b_sl[0u64].craft_block.craft_active = false
         b_sl[0u64].craft_block.craft_kind = 0u32
+        b_sl[0u64].craft_block.craft_ns_hash = 0u64
         b_sl[0u64].craft_block.craft_matched = false
         b_sl[0u64].craft_block.craft_has_rem = false
         (m, hr, r0, rm)
