@@ -641,7 +641,7 @@ priv fn dev_watch_linux_add_tree(
     start_in_res: bool,
     start_depth: u32,
     is_root: bool,
-) -> Result<(), str> needs { std.sys.Fs } {
+) -> Result<(), str> needs { std.sys.Fs, std.os.Libc } {
     let stack: Vec<DevLinuxDir> = Vec.new<DevLinuxDir>()
     let init_vec: Vec<u8> = Vec.with_capacity<u8>(start_path.len())
     let si: u64 = 0u64
@@ -718,7 +718,7 @@ priv fn dev_watch_linux_add_tree(
     .Ok(())
 }
 
-priv fn dev_watch_linux_prune_subtree(mut lin: DevWatchLinux, prefix: [u8]) needs { std.sys.Fs } {
+priv fn dev_watch_linux_prune_subtree(mut lin: DevWatchLinux, prefix: [u8]) needs { std.sys.Fs, std.os.Libc } {
     let to_drop: Vec<i32> = Vec.new<i32>()
     let keys: [i32] = lin.wd_to_dir.keys_view()
     let i: u64 = 0u64
@@ -747,7 +747,7 @@ priv fn dev_watch_linux_prune_subtree(mut lin: DevWatchLinux, prefix: [u8]) need
     }
 }
 
-priv fn dev_watch_linux_open(root: str) -> Result<DevWatchLinux, str> needs { std.sys.Fs } {
+priv fn dev_watch_linux_open(root: str) -> Result<DevWatchLinux, str> needs { std.sys.Fs, std.os.Libc } {
     let handles: std.sys.LinuxWatchHandles = try {
         std.sys.pal_watch_linux_open()?
     } catch {
@@ -778,7 +778,7 @@ priv fn dev_watch_linux_wait(
     mut lin: DevWatchLinux,
     timeout_ms: u32,
     mut err_out: str,
-) -> DevWatchEvent needs { std.sys.Fs, std.sys.Clock } {
+) -> DevWatchEvent needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     let clamped: u32 = dev_watch_clamp_timeout(timeout_ms)
     let deadline_ns: u64 = dev_watch_deadline_ns(std.sys.Clock.now(), clamped)
     let wait_ms: u32 = clamped
@@ -934,7 +934,7 @@ priv fn dev_watch_linux_wait(
     }
 }
 
-priv fn dev_watch_linux_close(move lin: DevWatchLinux) needs { std.sys.Fs } {
+priv fn dev_watch_linux_close(move lin: DevWatchLinux) needs { std.sys.Fs, std.os.Libc } {
     std.sys.pal_watch_linux_close(lin.ifd, lin.ep)
 }
 
@@ -1046,7 +1046,7 @@ pub fn dev_watch_closed() -> DevWatcher {
 /// Rejects empty paths, embedded NUL bytes, missing paths, regular files, and
 /// symlink/junction roots, and returns `.Err` when the active `std.sys.Fs` layer
 /// or OS does not support native file watching.
-pub fn dev_watch_open(root: str) -> Result<DevWatcher, str> needs { std.sys.Fs } {
+pub fn dev_watch_open(root: str) -> Result<DevWatcher, str> needs { std.sys.Fs, std.os.Libc } {
     if root.len() == 0u64 || dev_watch_has_nul(root) {
         return .Err("invalid watch directory path")
     }
@@ -1106,7 +1106,7 @@ pub fn dev_watch_last_error(w: DevWatcher) -> str {
 /// Waits up to `timeout_ms` for a non-ignored filesystem change under the watched root.
 /// Ignored noise (dot-prefixed entries such as `.git`, `.marrow`, `.blood`, plus `build`
 /// and `target` outside `assets/` and `data/`) is skipped without resetting the deadline.
-pub fn dev_watch_wait(mut w: DevWatcher, timeout_ms: u32) -> DevWatchEvent needs { std.sys.Fs, std.sys.Clock } {
+pub fn dev_watch_wait(mut w: DevWatcher, timeout_ms: u32) -> DevWatchEvent needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     let backend: DevWatchBackend = std.mem.replace(mut w.backend, DevWatchBackend.Closed)
     let err_msg: str = ""
     let ev: DevWatchEvent = match move backend {
@@ -1148,7 +1148,7 @@ pub fn dev_watch_wait_debounced(
     idle_timeout_ms: u32,
     debounce_ms: u32,
     max_debounce_ms: u32,
-) -> DevWatchEvent needs { std.sys.Fs, std.sys.Clock } {
+) -> DevWatchEvent needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     let first: DevWatchEvent = dev_watch_wait(mut w, idle_timeout_ms)
     if first == .Timeout || first == .Error || debounce_ms == 0u32 {
         return first
@@ -1173,7 +1173,7 @@ pub fn dev_watch_wait_debounced(
 }
 
 /// Closes `w` and releases all OS watcher handles. Fast and idempotent.
-pub fn dev_watch_close(mut w: DevWatcher) needs { std.sys.Fs } {
+pub fn dev_watch_close(mut w: DevWatcher) needs { std.sys.Fs, std.os.Libc } {
     let backend: DevWatchBackend = std.mem.replace(mut w.backend, DevWatchBackend.Closed)
     match move backend {
         .Closed => (),

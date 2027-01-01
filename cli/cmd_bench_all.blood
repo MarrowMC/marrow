@@ -1276,7 +1276,7 @@ priv fn ba_run_gen(args: Vec<str>, quiet: bool) -> u8 needs {
 }
 
 priv fn ba_run_bench(args: Vec<str>, quiet: bool) -> u8 needs {
-    std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC
+    std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC, std.os.Libc
 } {
     if quiet {
         provide { BenchAllNullStdio } {
@@ -1288,7 +1288,7 @@ priv fn ba_run_bench(args: Vec<str>, quiet: bool) -> u8 needs {
 }
 
 priv fn ba_run_bench_exe(explicit_exe: str, cwd: str, args: Vec<str>, quiet: bool) -> CmdResult needs {
-    std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC
+    std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC, std.os.Libc
 } {
     if explicit_exe.len() > 0u64 {
         return run_cmd_capture(explicit_exe, args, cwd)
@@ -1322,6 +1322,7 @@ pub fn cmd_bench_all(args: [str]) -> i32 needs {
     std.sys.Env,
     std.sys.Clock,
     std.sys.Process,
+    std.os.Libc,
     sys.SysC,
 } {
     let want_json: bool = false

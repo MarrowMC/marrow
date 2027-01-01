@@ -64,7 +64,7 @@ priv fn dwt_write_in_place(path: str, text: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-priv fn dwt_drain(mut w: DevWatcher, quiet_ms: u32) needs { std.sys.Fs, std.sys.Clock } {
+priv fn dwt_drain(mut w: DevWatcher, quiet_ms: u32) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     let i: u32 = 0u32
     while i < 16u32 {
         let ev: DevWatchEvent = dev_watch_wait(mut w, quiet_ms)
@@ -75,7 +75,7 @@ priv fn dwt_drain(mut w: DevWatcher, quiet_ms: u32) needs { std.sys.Fs, std.sys.
     }
 }
 
-priv fn dwt_expect_change(mut w: DevWatcher, timeout_ms: u32) -> bool needs { std.sys.Fs, std.sys.Clock } {
+priv fn dwt_expect_change(mut w: DevWatcher, timeout_ms: u32) -> bool needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     let ev: DevWatchEvent = dev_watch_wait(mut w, timeout_ms)
     ev == .Changed || ev == .Overflow
 }
@@ -237,7 +237,7 @@ test "issue_412_dev_watch_filters_and_wire_parsers" {
 }
 
 test "issue_412_dev_watch_live_os_events_and_close" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, std.os.Libc } {
         let (pid, nonce) = std.sys.Fs.temp_seed("dev-watch-412")
         let base: str = pjoin(std.sys.temp_dir(), "marrow-dev-watch-412-${pid}-${nonce}")
         let root: str = pjoin(base, "mod")
@@ -487,7 +487,7 @@ test "issue_412_dev_args_json_and_fallback_warning" {
     assert pp == "dev: watching mods/ember (.blood, assets/, data/) every 200 ms (Ctrl+C to stop)"
 
     // Non-native Fs layer (MemFs) refuses native watch cleanly instead of silently pretending.
-    provide { std.sys.MemFs() } {
+    provide { std.sys.MemFs(), std.os.Libc } {
         std.sys.Fs.make_dir_all("/mod")?
         match dev_watch_open("/mod") {
             .Ok { value } => {
@@ -511,6 +511,7 @@ test "issue_412_dev_args_json_and_fallback_warning" {
         std.sys.SystemFs,
         std.sys.SystemEnv,
         std.sys.Clock.Live,
+        std.os.Libc,
         InstallCaptureStdio(out_cap, err_cap),
     } {
         let (pid, nonce) = std.sys.Fs.temp_seed("dev-cycle-412")
@@ -590,6 +591,7 @@ test "issue_412_bench_watch_args_and_json_smoke" {
         std.sys.Clock.Live,
         std.sys.SystemProcess,
         sys.SysC,
+        std.os.Libc,
         InstallCaptureStdio(out_cap, err_cap),
     } {
         let rc: u8 = cmd_bench(["bench", "--watch", "--watch-iters", "2", "--json"])

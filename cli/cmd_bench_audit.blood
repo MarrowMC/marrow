@@ -1288,7 +1288,7 @@ priv fn bench_watch_write_atomic(path: str, seq: u64) -> bool needs { std.sys.Fs
     }
 }
 
-priv fn bench_watch_drain_quiet(mut watcher: DevWatcher, quiet_ms: u32) needs { std.sys.Fs, std.sys.Clock } {
+priv fn bench_watch_drain_quiet(mut watcher: DevWatcher, quiet_ms: u32) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } {
     let round: u32 = 0u32
     while round < 16u32 {
         let ev: DevWatchEvent = dev_watch_wait(mut watcher, quiet_ms)
@@ -1299,7 +1299,7 @@ priv fn bench_watch_drain_quiet(mut watcher: DevWatcher, quiet_ms: u32) needs { 
     }
 }
 
-priv fn bench_run_watch(iters: u32, out_path: str, as_json: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn bench_run_watch(iters: u32, out_path: str, as_json: bool) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc } {
     let (pid, nonce) = std.sys.Fs.temp_seed("bench-watch")
     let root: str = pjoin(std.sys.temp_dir(), "marrow-bench-watch-${pid}-${nonce}")
     defer { fs_remove_tree_quiet(root) }
@@ -2071,7 +2071,7 @@ priv fn bench_print_usage() needs { std.sys.Stdio } {
     out_line("  -h, --help            show this help message")
 }
 
-priv fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+priv fn cmd_bench(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC, std.os.Libc } {
     let opts: BenchOptions = match parse_bench_args(args) {
         .Ok { value } => move value,
         .Err { error } => {
@@ -2959,7 +2959,7 @@ test "cmd_bench_and_audit_arg_hardening" {
 }
 
 test "cli_bench_missing_pack_dir_fails_without_fallback" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC, std.os.Libc } {
         let cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
         defer { std.sync.Shared.release_mutex(move cap) }
         let missing: str = pjoin(std.sys.temp_dir(), "marrow-bench-missing-${std.sys.Clock.now()}")

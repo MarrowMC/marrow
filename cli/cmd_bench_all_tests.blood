@@ -206,7 +206,7 @@ test "cli_bench_all_receipt_validation_and_honesty" {
 }
 
 test "cli_bench_all_help_dry_run_and_exit_codes" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess, sys.SysC, std.os.Libc } {
         let cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
         defer { std.sync.Shared.release_mutex(move cap) }
         provide { BaCaptureStdio(cap) } {
@@ -498,7 +498,7 @@ test "cli_bench_all_isolated_temp_dir_and_no_clean_flag" {
 }
 
 test "cli_bench_all_explicit_marrow_bin_executes_and_propagates_errors" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, sys.SysC, std.os.Libc } {
         let (pid, seed) = std.sys.Fs.temp_seed("ba-marrow-bin")
         let base: str = pjoin(std.sys.temp_dir(), "marrow-ba-bin-${pid}-${seed}")
         fs_remove_tree_quiet(base)

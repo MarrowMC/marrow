@@ -2735,7 +2735,7 @@ priv fn dev_wait_next_cycle(
     idle_wake_ms: u32,
     debounce_ms: u32,
     max_debounce_ms: u32,
-) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+) -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc } {
     if use_poll {
         std.sys.Clock.sleep(std.time.millis(poll_ms))
         return true
@@ -2756,7 +2756,7 @@ priv fn dev_wait_next_cycle(
     }
 }
 
-priv fn cmd_dev(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+priv fn cmd_dev(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC, std.os.Libc } {
     if has_flag(args, "--workbench") {
         return cmd_dev_workbench(args)
     }
@@ -9667,6 +9667,7 @@ test "cli_issue_65_drive_mcp_and_dev_ergonomics" {
         std.sys.Clock.Live,
         std.sys.SystemProcess,
         sys.SysC,
+        std.os.Libc,
         InstallCaptureStdio(out_cap, err_cap),
     } {
         assert cmd_mcp(["mcp", "--help"]) == 0u8
