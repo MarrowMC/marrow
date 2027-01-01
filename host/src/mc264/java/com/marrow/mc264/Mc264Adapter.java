@@ -1704,6 +1704,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         runtime.setServerCommandListener(null);
         Mc264BlockOps.setClientLookup(null);
         Mc264BlockOps.clearCaches();
+        MarrowCustomRecipe.EvalCache.invalidate();
         Mc264BlockOps.clearClientRenderStacks();
         if (itemComponents != null) itemComponents.clearPreviews();
         if (!runtime.isDedicatedServer()) {
@@ -8509,6 +8510,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     /** Clears all registry-derived lookup and published-region caches while keeping live-world state intact. */
     synchronized void invalidateRegistryCachesForAppend() {
+        MarrowCustomRecipe.EvalCache.invalidate();
         entityTypeHashes.clear();
         mobEffectHashes.clear();
         itemHashes.clear();
@@ -17108,6 +17110,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264CollisionPolicy.onTagsUpdated();
             lastToolsServer = null;
             resetRecipesPublishState();
+            MarrowCustomRecipe.EvalCache.invalidate();
             // Keep the existing tab snapshot so Server thread does not regress VCAT
             // tabs to empty while prompting Render thread to refresh once post-reload.
             clientVcatPublished = false;
@@ -17370,6 +17373,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      */
     public static void onServerStop(MinecraftServer srv) {
         FeatureAccelRuntime.clearCaches();
+        MarrowCustomRecipe.EvalCache.invalidate();
         Mc264Adapter ad = active;
         if (ad == null || (srv != null && ad.server != null && ad.server != srv)) {
             return;

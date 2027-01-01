@@ -8897,6 +8897,10 @@ priv fn dispatch_dynamic_ext_mods_with(
         }
         ti += 1u64
     }
+    let is_craft_eval: bool = ext_id == wire.EXT_HOOK_ID_CRAFT_EVAL
+    if is_craft_eval && ext_n > 1u64 {
+        ext_n = rt_craft_eval_filter_slots(core, mut ext_order, ext_n)
+    }
     let oi: u64 = 0u64
     let has_t_prev: bool = false
     let t_prev: u64 = 0u64
@@ -9012,6 +9016,9 @@ priv fn dispatch_dynamic_ext_mods_with(
                     slot_flags
                 }
                 out_flags = out_flags | eff_flags
+            }
+            if is_craft_eval && rt_craft_eval_finish_slot(trapped) {
+                break
             }
         }
         oi += 1u64
