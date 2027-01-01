@@ -28,8 +28,10 @@ pub const STYLE_COMIC_POP: u32 = 9u32
 pub const STYLE_PRISM: u32 = 10u32
 /// Style mode: scorched desert cinema with heat haze (Mirage).
 pub const STYLE_MIRAGE: u32 = 11u32
-/// Total number of `STYLE_*` modes (`0..11`).
-pub const STYLE_COUNT: u32 = 12u32
+/// Style mode: bright storybook winter with periwinkle shade and blue haze (Storybook).
+pub const STYLE_STORYBOOK: u32 = 12u32
+/// Total number of `STYLE_*` modes (`0..12`).
+pub const STYLE_COUNT: u32 = 13u32
 
 /// Cloud mode: clouds disabled.
 pub const CLOUD_OFF: u32 = 0u32
@@ -41,8 +43,10 @@ pub const CLOUD_NUBIS: u32 = 2u32
 pub const CLOUD_PAINTERLY: u32 = 3u32
 /// Cloud mode: storm, stratified, or stylized wisps.
 pub const CLOUD_STORM: u32 = 4u32
-/// Total number of `CLOUD_*` modes (`0..4`).
-pub const CLOUD_COUNT: u32 = 5u32
+/// Cloud mode: tall stepped voxel cumulus.
+pub const CLOUD_VOXEL: u32 = 5u32
+/// Total number of `CLOUD_*` modes (`0..5`).
+pub const CLOUD_COUNT: u32 = 6u32
 
 /// Sky mode: physical Rayleigh and Mie atmosphere.
 pub const SKY_PHYSICAL: u32 = 0u32
@@ -365,9 +369,9 @@ pub fn profile_spec(p: u8) -> QualityProfileSpec {
 /// packed directly into `BSV2` bytes `176..431` and copied into `BsFrameUbo.sp[0..15]`.
 @derive(Copy)
 pub struct StyleParams {
-    /// `sp0.x`: active `STYLE_*` mode (`0..11`).
+    /// `sp0.x`: active `STYLE_*` mode (`0..12`).
     pub style_mode: u32
-    /// `sp0.y`: active `CLOUD_*` mode (`0..4`).
+    /// `sp0.y`: active `CLOUD_*` mode (`0..5`).
     pub cloud_mode: u32
     /// `sp0.z`: active `SKY_*` mode (`0..7`).
     pub sky_mode: u32
@@ -1135,6 +1139,43 @@ priv fn signature_style(idx: u32) -> StyleParams {
         s.fog_mie_g = 0.55f32
         s.ambient_boost = 1.25f32
         s.gi_strength = 0.50f32
+    } else if idx == 45u32 {
+        // Storybook: sunny voxel winter, warm light over periwinkle shade
+        s.style_mode = STYLE_STORYBOOK
+        s.cloud_mode = CLOUD_VOXEL
+        s.sky_mode = SKY_VIVID
+        s.water_mode = WATER_STYLIZED
+        s.shadow_softness = 1.15f32
+        s.sss_strength = 0.90f32
+        s.pbr_strength = 0.60f32
+        s.emissive_boost = 1.55f32
+        s.colored_light_strength = 1.50f32
+        s.aurora_strength = 0.20f32
+        s.star_strength = 1.10f32
+        s.sharpen = 0.30f32
+        s.dof_focus_dist = 14.0f32
+        s.dof_aperture = 0.60f32
+        s.water_wave_amp = 0.35f32
+        s.water_clarity = 0.80f32
+        s.water_foam = 0.30f32
+        s.water_caustics = 0.45f32
+        s.height_fog_density = 0.05f32
+        s.wind_strength = 0.60f32
+        s.sun_size = 1.25f32
+        s.moon_size = 1.15f32
+        s.shadow_tint_strength = 1.25f32
+        s.split_shadow_r = 0.90f32
+        s.split_shadow_g = 0.94f32
+        s.split_shadow_b = 1.16f32
+        s.split_balance = 0.05f32
+        s.split_high_r = 1.05f32
+        s.split_high_g = 1.0f32
+        s.split_high_b = 0.92f32
+        s.cloud_coverage = 0.50f32
+        s.cloud_height_scale = 1.0f32
+        s.fog_mie_g = 0.72f32
+        s.ambient_boost = 1.15f32
+        s.gi_strength = 1.15f32
     }
     s
 }
@@ -1436,7 +1477,7 @@ priv fn legacy_style(idx: u32) -> StyleParams {
     s
 }
 
-/// Returns the curated `StyleParams` for built-in catalog entry `idx` (`0..44`)
+/// Returns the curated `StyleParams` for built-in catalog entry `idx` (`0..45`)
 /// with zero heap allocations. Preset `0` (`Off`) and out-of-range indices return neutral values.
 pub fn pack_style(idx: u32) -> StyleParams {
     if idx == 0u32 || idx >= PACK_COUNT {

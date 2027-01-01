@@ -114,6 +114,11 @@ test "shader_looks_extended_v2_fields_and_backcompat" {
     let .Ok { value: lu } = parse_shader_look_json(u2_j) else { assert false; return }
     assert lu.params.tonemap_mode == TONEMAP_UNCHARTED2
 
+    let sb_j: str = "{\"schema\":1,\"id\":\"s\",\"kind\":\"look\",\"versions\":[{\"version\":\"0.0.1\",\"params\":{\"base_pack\":\"storybook\",\"style\":\"storybook\",\"cloud_mode\":\"voxel\"}}]}"
+    let .Ok { value: ls } = parse_shader_look_json(sb_j) else { assert false; return }
+    assert ls.style.style_mode == STYLE_STORYBOOK && ls.style.cloud_mode == CLOUD_VOXEL
+    assert ls.params.sky_r == pack_params(45u32).sky_r
+
     // Switching from Look 500 (active_pack=1) to built-in 1 bumps pack_change_seq.
     let st: ShaderHostState = ShaderHostState.new()
     st.custom_looks.push(move l1)

@@ -258,6 +258,11 @@ vec3 bsApplyAerialPerspective(
         hazeCol = mix(skyFogCol, vec3(0.76, 0.62, 1.05) * max(skyLum, 0.12), 0.32);
         hazeStart = 28.0;
         baseCoeff *= 0.48;
+    } else if (styleMode == STYLE_STORYBOOK) {
+        // Blue-lavender distance over a crisp foreground.
+        hazeCol = mix(skyFogCol, vec3(0.50, 0.66, 1.34) * max(skyLum, 0.10), 0.62);
+        hazeStart = 30.0;
+        baseCoeff *= 1.35;
     } else if (styleMode == STYLE_CATHODE_98) {
         hazeCol = mix(skyFogCol, vec3(0.16, 0.20, 0.34) * max(skyLum * 1.6, 0.35), 0.38);
         hazeStart = 12.0;

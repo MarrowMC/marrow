@@ -8,14 +8,14 @@ namespace gpu
 /// Number of legacy built-in catalog entries (`0 = Off` plus `1..30` classic presets).
 pub const LEGACY_PACK_COUNT: u32 = 31u32
 
-/// First catalog index belonging to the original Bloodstream v2 Signature Shaders (`31..44`).
+/// First catalog index belonging to the original Bloodstream v2 Signature Shaders (`31..45`).
 pub const SIGNATURE_PACK_START: u32 = 31u32
 
-/// Number of original Bloodstream v2 Signature Shaders (`31..44`).
-pub const SIGNATURE_PACK_COUNT: u32 = 14u32
+/// Number of original Bloodstream v2 Signature Shaders (`31..45`).
+pub const SIGNATURE_PACK_COUNT: u32 = 15u32
 
-/// Total number of built-in catalog entries (`0 = Off`, `1..30` classic presets, `31..44` Signature Shaders).
-pub const PACK_COUNT: u32 = 45u32
+/// Total number of built-in catalog entries (`0 = Off`, `1..30` classic presets, `31..45` Signature Shaders).
+pub const PACK_COUNT: u32 = 46u32
 
 /// Tone-mapping operator: fitted ACES filmic curve.
 pub const TONEMAP_ACES: u32 = 0u32
@@ -177,7 +177,7 @@ pub fn pack_count() -> u32 {
     PACK_COUNT
 }
 
-/// Returns `true` when `idx` identifies one of the 14 original Signature Shaders (`31..44`).
+/// Returns `true` when `idx` identifies one of the 15 original Signature Shaders (`31..45`).
 pub fn is_signature_pack(idx: u32) -> bool {
     idx >= SIGNATURE_PACK_START && idx < PACK_COUNT
 }
@@ -230,6 +230,7 @@ pub fn pack_name(idx: u32) -> str {
         42u32 => "Prism",
         43u32 => "Mirage",
         44u32 => "Flashline",
+        45u32 => "Storybook",
         _ => "Off",
     }
 }
@@ -282,11 +283,12 @@ pub fn pack_id(idx: u32) -> str {
         42u32 => "prism",
         43u32 => "mirage",
         44u32 => "flashline",
+        45u32 => "storybook",
         _ => "off",
     }
 }
 
-/// Resolves a built-in preset slug (`0..44`) using ASCII case-insensitive matching.
+/// Resolves a built-in preset slug (`0..45`) using ASCII case-insensitive matching.
 /// Returns `.None` when `slug` is empty or does not match any built-in catalog entry.
 pub fn pack_index_by_id(slug: str) -> Option<u32> {
     if slug.is_empty() || slug.len() > 64u64 {
@@ -350,6 +352,7 @@ pub fn pack_group(idx: u32) -> str {
         42u32 => "signature",
         43u32 => "signature",
         44u32 => "signature",
+        45u32 => "signature",
         _ => "vanilla",
     }
 }
@@ -402,6 +405,7 @@ pub fn pack_tagline(idx: u32) -> str {
         42u32 => "Iridescent Pastel",
         43u32 => "Scorched Desert",
         44u32 => "Ultra-Fast Crisp",
+        45u32 => "Sunny Voxel Winter",
         _ => "Vanilla",
     }
 }
@@ -500,6 +504,7 @@ pub fn pack_params(idx: u32) -> PackParams {
         43u32 => make_params(1.04f32, 0.34f32, 0.86f32, 1.08f32, 1.16f32, 0.40f32, 1.0f32, 0.88f32, 0.66f32, 0.60f32, 0.48f32, 0.34f32, 0.90f32, 0.72f32, 0.46f32, 0.32f32, 0.92f32, 0.86f32, 0.84f32, 0.42f32, 0.12f32, 0.42f32, 0.48f32, 0.18f32, 4u32, -0.008f32, 0.98f32, 1.04f32),
         // 44: Flashline (signature: competitive ultra-fast, PBR Neutral)
         44u32 => make_params(1.06f32, 0.10f32, 1.18f32, 1.12f32, 1.05f32, 0.02f32, 1.0f32, 0.98f32, 0.94f32, 0.24f32, 0.56f32, 0.98f32, 0.84f32, 0.91f32, 0.99f32, 0.06f32, 0.46f32, 0.40f32, 0.14f32, 0.65f32, 0.22f32, 0.68f32, 0.90f32, 0.0f32, 5u32, 0.010f32, 1.01f32, 1.02f32),
+        45u32 => make_params(0.76f32, 0.34f32, 0.95f32, 1.14f32, 1.08f32, 0.08f32, 1.0f32, 0.86f32, 0.62f32, 0.10f32, 0.42f32, 0.96f32, 0.62f32, 0.72f32, 1.0f32, 0.22f32, 0.72f32, 0.80f32, 0.30f32, 0.85f32, 0.14f32, 0.42f32, 0.92f32, 0.09f32, 5u32, 0.020f32, 1.0f32, 1.0f32),
         _ => make_params(1.0f32, 0.0f32, 1.5f32, 1.0f32, 1.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 0.47f32, 0.655f32, 1.0f32, 0.75f32, 0.84f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.25f32, 0.46f32, 0.89f32, 0.0f32, 1u32, 0.0f32, 1.0f32, 1.0f32),
     }
 }

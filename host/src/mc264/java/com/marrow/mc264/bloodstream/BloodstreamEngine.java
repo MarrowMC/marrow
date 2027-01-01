@@ -33,6 +33,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.function.Predicate;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
@@ -43,6 +44,7 @@ import net.minecraft.client.renderer.BindGroupLayouts;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.LevelTargetBundle;
 import net.minecraft.client.renderer.ProjectionMatrixBuffer;
+import net.minecraft.client.renderer.WeatherEffectRenderer;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
 import net.minecraft.client.renderer.chunk.CompiledSectionMesh;
@@ -103,6 +105,7 @@ public final class BloodstreamEngine implements AutoCloseable {
     public static final String CFG_ZIP_ERROR = "bloodstream.zip_error";
 
     private static final int FRAME_UBO_BYTES = 1792;
+    private static final int MAX_SNOW_COLUMNS = 1024;
     /** Host-only {@code BsFrame.ctrl.x} bit: {@code voxelLight} is valid and has at least one emitter. */
     private static final int HOST_FLAG_HAS_EMITTERS = 1 << 28;
     /** Host-only {@code BsFrame.ctrl.x} bit: {@code giDepthView[curr]} holds valid half-res linear depth. */
@@ -249,6 +252,7 @@ public final class BloodstreamEngine implements AutoCloseable {
     private long lastPrevFinalNs;
     private double accumTimeSec;
     private float wetnessSmooth;
+    private float sunnySnowSmooth;
     private float eyeSkySmooth = 1.0f;
     private volatile float lightningFlash;
     private volatile boolean unsupportedDepthFormat;
@@ -975,6 +979,19 @@ public final class BloodstreamEngine implements AutoCloseable {
         }
         float shadowFade = dimension == 1 ? 0.0f : (dimension == 2 ? 0.65f : smoothstep(-0.02f, 0.08f, slY));
 
+        int camBx = (int) Math.floor(camX);
+        int camBy = (int) Math.floor(camY);
+        int camBz = (int) Math.floor(camZ);
+        eyePosScratch.set(camBx, camBy, camBz);
+        Holder<Biome> biomeHolder = level.getBiome(camBx, camBy, camBz);
+        Biome biome = biomeHolder != null ? biomeHolder.value() : null;
+        float biomeTemp = biome != null ? biome.getBaseTemperature() : 0.8f;
+        float isSnowy = (biome != null && biome.coldEnoughToSnow(eyePosScratch, level.getSeaLevel())) ? 1.0f : 0.0f;
+        float sunnySnowTarget = st.sunnySnowfall(isSnowy > 0.0f) ? 1.0f : 0.0f;
+        sunnySnowSmooth = !historyReady || worldChanged
+            ? sunnySnowTarget
+            : sunnySnowSmooth + (sunnySnowTarget - sunnySnowSmooth) * (1.0f - (float) Math.exp(-0.8f * dtSec));
+
         // Weather & environment.
         float pt = lrs.worldPartialTicks;
         float rain = st.weatherOverride() >= 0.0f
@@ -983,6 +1000,8 @@ public final class BloodstreamEngine implements AutoCloseable {
         float thunder = st.weatherOverride() >= 0.0f
             ? clamp01((st.weatherOverride() - 0.65f) / 0.35f)
             : clamp01(Mc264WeatherControl.onRenderThunderLevel(level, pt));
+        rain *= 1.0f - sunnySnowSmooth;
+        thunder *= 1.0f - sunnySnowSmooth;
         float wetTarget = st.wetnessOverride() >= 0.0f ? clamp01(st.wetnessOverride()) : rain;
         if (st.wetnessOverride() >= 0.0f || st.weatherOverride() >= 0.0f || !historyReady || worldChanged) {
             wetnessSmooth = wetTarget;
@@ -991,10 +1010,6 @@ public final class BloodstreamEngine implements AutoCloseable {
             wetnessSmooth += (wetTarget - wetnessSmooth) * (1.0f - (float) Math.exp(-rate * dtSec));
         }
 
-        int camBx = (int) Math.floor(camX);
-        int camBy = (int) Math.floor(camY);
-        int camBz = (int) Math.floor(camZ);
-        eyePosScratch.set(camBx, camBy, camBz);
         float eyeBlockLight = clamp01(level.getBrightness(LightLayer.BLOCK, eyePosScratch) / 15.0f);
         float eyeSkyLight = clamp01(level.getBrightness(LightLayer.SKY, eyePosScratch) / 15.0f);
         if (!historyReady || worldChanged || teleported) {
@@ -1016,10 +1031,6 @@ public final class BloodstreamEngine implements AutoCloseable {
         }
         int fluidInCam = mapFogType(cam.fogType);
 
-        Holder<Biome> biomeHolder = level.getBiome(camBx, camBy, camBz);
-        Biome biome = biomeHolder != null ? biomeHolder.value() : null;
-        float biomeTemp = biome != null ? biome.getBaseTemperature() : 0.8f;
-        float isSnowy = (biome != null && biome.coldEnoughToSnow(eyePosScratch, level.getSeaLevel())) ? 1.0f : 0.0f;
         int waterRgb = biome != null ? biome.getWaterColor() : 0x3F76E4;
         float renderDistBlocks = opts.renderDistance * 16.0f;
 
@@ -1201,6 +1212,22 @@ public final class BloodstreamEngine implements AutoCloseable {
             ByteBuffer bb = mv.data().order(ByteOrder.LITTLE_ENDIAN);
             voxelLight.writeLightsUbo(bb, camX, camY, camZ, modLightCount, modScratch, st.fxColoredLight());
             lightsUbo = mv.slice();
+        }
+
+        List<WeatherEffectRenderer.ColumnInstance> snowColumns = lrs.weatherRenderState.snowColumns;
+        int flakeColumns = sunnySnowTarget > 0.0f && lrs.weatherRenderState.intensity > 0.0f
+            ? Math.min(snowColumns.size(), MAX_SNOW_COLUMNS) : 0;
+        GpuBufferSlice snowUbo = null;
+        if (flakeColumns > 0) {
+            try (GpuBufferSlice.MappedView mv = tm.allocateGpuMapped(
+                     MAX_SNOW_COLUMNS * 16, uboAlign, GpuBuffer.USAGE_UNIFORM)) {
+                ByteBuffer bb = mv.data().order(ByteOrder.LITTLE_ENDIAN);
+                for (int i = 0; i < flakeColumns; i++) {
+                    WeatherEffectRenderer.ColumnInstance c = snowColumns.get(i);
+                    putVec4(bb, i * 16, c.x() - camBx, c.bottomY() - camBy, c.z() - camBz, c.topY() - camBy);
+                }
+                snowUbo = mv.slice();
+            }
         }
 
         // Resolve water mask view (vanilla R32_FLOAT boat mask or 1x1 -1.0 dummy).
@@ -1479,7 +1506,14 @@ public final class BloodstreamEngine implements AutoCloseable {
                 preparedFrame.executeTranslucent(pass);
                 preparedFrame.executeTranslucentAfterTerrain(pass);
             }
-            levelRenderer.weatherEffectRenderer().render(lrs.weatherRenderState, pass, null);
+            if (snowUbo != null) {
+                pass.setPipeline(pipelines.snowflake);
+                pass.setUniform("u0", frameUbo);
+                pass.setUniform("u1", snowUbo);
+                pass.draw(flakeColumns * 2 * 6, 1, 0, 0);
+            } else {
+                levelRenderer.weatherEffectRenderer().render(lrs.weatherRenderState, pass, null);
+            }
             levelRenderer.worldBorderRenderer().render(
                 lrs.worldBorderRenderState, pass, camPos, renderDistBlocks, null);
         }

@@ -73,6 +73,8 @@ public final class BloodstreamStatePacket {
     public static final int PROFILE_CRIMSON = 3;
     public static final int PROFILE_OVERDRIVE = 4;
 
+    private static final int STYLE_STORYBOOK = 12;
+
     // Key float indices inside params (0..91, where 0..27 = pp[0..6], 28..91 = sp[0..15]).
     private static final int IDX_PP0_BLOOM_STRENGTH = 1;
     private static final int IDX_PP0_BLOOM_THRESHOLD = 2;
@@ -339,6 +341,11 @@ public final class BloodstreamStatePacket {
             || (fxDof() && dofAperture() > 0.005f)
             || heatHaze() > 0.01f
             || fxMotionBlur();
+    }
+
+    /** Returns {@code true} when snowfall keeps its clear sky instead of the overcast rain look. */
+    public boolean sunnySnowfall(boolean snowyBiome) {
+        return snowyBiome && weatherOverride < 0.0f && styleMode() == STYLE_STORYBOOK;
     }
 
     private static int getIntLe(ByteBuffer buf, int off) {

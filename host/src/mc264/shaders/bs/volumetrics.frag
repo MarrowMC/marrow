@@ -42,11 +42,17 @@ float stretchPerlin(float r) {
 // ============================================================================
 // Mode 1: 3D Blocky Voxel Clouds (Amanatides-Woo DDA, wide stepped clusters!)
 // ============================================================================
-float sampleBlockyCell(vec2 cell) {
+float sampleBlockyCell(vec2 cell, bool voxel) {
+    if (voxel) return voxelCloudDensity(u4, cell);
     // Slightly anisotropic UV creates longer, wider, iconic floating Minecraft cloud slabs!
     float n0 = textureLod(u4, (cell + 0.5) * vec2(0.0115, 0.0205), 0.0).r;
     float n1 = textureLod(u4, (cell + 0.5) * vec2(0.024, 0.032) + vec2(0.41, 0.73), 0.0).r;
     return clamp(n0 * 0.68 + n1 * 0.32, 0.0, 1.0);
+}
+
+// Stepped cumulus column height in [0, 1] of the cloud slab thickness.
+float voxelCloudTop(float val, float thresh) {
+    return ceil(clamp((val - thresh) / max((1.0 - thresh) * 0.62, 0.10), 0.0, 1.0) * 7.0) / 7.0;
 }
 
 vec4 renderBlockyClouds(
@@ -60,13 +66,14 @@ vec4 renderBlockyClouds(
     float density,
     float heightScale,
     float lowSun,
-    float timeSec
+    float timeSec,
+    bool voxel
 ) {
     float baseH = 225.0 * mix(0.88, 1.18, clamp(heightScale - 0.5, 0.0, 1.0));
-    float thick = 24.0 * clamp(heightScale, 0.65, 1.45);
+    float thick = (voxel ? 132.0 : 24.0) * clamp(heightScale, 0.65, 1.45);
     float vBot = baseH;
     float vTop = baseH + thick;
-    const float CELL_XZ = 32.0;
+    float cellXz = voxel ? VOXEL_CLOUD_CELL : 32.0;
 
     float camY = clamp(origin.y, -64.0, 600.0);
     float tEnter = 0.0;
@@ -97,8 +104,8 @@ vec4 renderBlockyClouds(
     // Calibrated for full [0,1] noiseTex.r: Aetherblock (cov~0.60) -> ~44%, Flashline (cov~0.40) -> ~24%!
     float thresh = clamp(0.84 - coverage * 0.54, 0.30, 0.74);
     vec2 wind = vec2(timeSec * 2.7, timeSec * 0.95);
-    vec2 gStart = (origin.xz + dir.xz * tEnter + wind) / CELL_XZ;
-    vec2 gVel = dir.xz / CELL_XZ;
+    vec2 gStart = (origin.xz + dir.xz * tEnter + wind) / cellXz;
+    vec2 gVel = dir.xz / cellXz;
 
     ivec2 cell = ivec2(floor(gStart));
     int stepX = (gVel.x >= 0.0) ? 1 : -1;
@@ -121,19 +128,23 @@ vec4 renderBlockyClouds(
     float tCur = tEnter;
     float trans = 1.0;
     vec3 accum = vec3(0.0);
-    int maxDda = clamp(int(floor(bs.quality1.x * 1.6 + 10.0)), 16, 32);
+    int maxDda = clamp(int(floor(bs.quality1.x * 1.6 + 10.0)), 16, 32) * (voxel ? 2 : 1);
 
     for (int i = 0; i < maxDda; i++) {
         if (tCur >= tExit || trans < 0.018) break;
         float tNext = min(min(tMaxX, tMaxZ), tExit);
         vec2 c2 = vec2(cell);
-        float val = sampleBlockyCell(c2);
+        float val = sampleBlockyCell(c2, voxel);
 
         if (val > thresh) {
             // 2-tier stepped blocky formations: thicker puffy core cells!
             float fill = clamp((val - thresh) / max(1.0 - thresh, 0.16), 0.0, 1.0);
             float cBot = vBot + (fill > 0.36 ? 0.0 : thick * 0.22);
             float cTop = vBot + (fill > 0.44 ? thick : thick * 0.66);
+            if (voxel) {
+                cBot = vBot;
+                cTop = vBot + thick * voxelCloudTop(val, thresh);
+            }
 
             float s0 = tCur;
             float s1 = tNext;
@@ -156,12 +167,19 @@ vec4 renderBlockyClouds(
             float segLen = s1 - s0;
             if (segLen > 0.05) {
                 float hFrac = clamp(((camY + dir.y * 0.5 * (s0 + s1)) - vBot) / thick, 0.0, 1.0);
-                vec2 localXz = fract((origin.xz + dir.xz * s0 + wind) / CELL_XZ);
+                vec2 localXz = fract((origin.xz + dir.xz * s0 + wind) / cellXz);
                 float edgeDist = min(min(localXz.x, 1.0 - localXz.x), min(localXz.y, 1.0 - localXz.y));
                 float bevel = smoothstep(0.0, 0.10, edgeDist);
 
-                float occ1 = step(thresh, sampleBlockyCell(floor(c2 + sunStep * 1.1 + 0.5)));
-                float occ2 = step(thresh, sampleBlockyCell(floor(c2 + sunStep * 2.2 + 0.5)));
+                float val1 = sampleBlockyCell(floor(c2 + sunStep * 1.1 + 0.5), voxel);
+                float val2 = sampleBlockyCell(floor(c2 + sunStep * 2.2 + 0.5), voxel);
+                float occ1 = step(thresh, val1);
+                float occ2 = step(thresh, val2);
+                if (voxel) {
+                    float hitH = (camY + dir.y * s0 - vBot) / thick;
+                    occ1 *= step(hitH + 0.02, voxelCloudTop(val1, thresh));
+                    occ2 *= step(hitH + 0.14, voxelCloudTop(val2, thresh));
+                }
                 float sunOcc = occ1 * 0.58 + occ2 * 0.28;
 
                 float isSide = 1.0 - step(0.5, abs(hitN.y));
@@ -175,6 +193,13 @@ vec4 renderBlockyClouds(
                 vec3 amb = mix(coolBelly, brightTop, smoothstep(0.0, 0.85, hFrac));
                 amb *= (1.0 - 0.18 * fill * (1.0 - hFrac));
                 vec3 rim = warmSun * (silver * exp(-segLen * 0.10) * (1.0 - 0.42 * sunOcc) * 0.24);
+
+                if (voxel) {
+                    // Sky-blue bases and cores under sunlit crowns and edges.
+                    float crown = smoothstep(0.05, 0.70, hFrac + 0.30 * (1.0 - fill));
+                    amb *= mix(vec3(0.20, 0.40, 0.90), vec3(0.66, 0.76, 0.96), crown);
+                    direct *= mix(0.15, 0.95, crown);
+                }
 
                 vec3 rad = amb * 0.88 + warmSun * (direct * 0.34) + rim;
                 float ext = 0.22 * clamp(density, 0.45, 1.6);
@@ -518,17 +543,18 @@ void main() {
     if (isSky && dim == 0 && fluid == 0 && bsHasFlag(BSV2_FLAG_FX_CLOUDS) && cloudMode != CLOUD_OFF && cloudDens > 0.01) {
         float cov = clamp(spCloudCoverage() * (0.72 + 0.36 * clamp(cloudDens, 0.0, 1.5)) + rain * 0.32 + thunder * 0.14, 0.08, 0.95);
         float hScale = spCloudHeightScale();
+        bool cellClouds = cloudMode == CLOUD_BLOCKY || cloudMode == CLOUD_VOXEL;
         vec3 cloudLight = lightIrr + vec3(1.8, 2.0, 2.8) * bsSaturate(bs.env0.w);
 
-        if (cloudMode == CLOUD_BLOCKY) {
-            cloudOut = renderBlockyClouds(bs.camPosMod.xyz, rayDir, lightDir, cloudLight, skyZen, skyHor, cov, cloudDens, hScale, lowSun, timeSec);
+        if (cellClouds) {
+            cloudOut = renderBlockyClouds(bs.camPosMod.xyz, rayDir, lightDir, cloudLight, skyZen, skyHor, cov, cloudDens, hScale, lowSun, timeSec, cloudMode == CLOUD_VOXEL);
         } else {
             cloudOut = renderVolumetricClouds(bs.camPosMod.xyz, rayDir, lightDir, cloudLight, skyZen, skyHor, cov, cloudDens, hScale, lowSun, cloudMode, styleMode, jitter, timeSec);
         }
         cloudOut.rgb = sanitizeHdr(cloudOut.rgb, 24.0);
         cloudOut.a = clamp(cloudOut.a, 0.0, 1.0);
 
-        if (histValid && cloudMode != CLOUD_BLOCKY) {
+        if (histValid && !cellClouds) {
             vec3 rp = reprojectSkyUv(rayDir);
             if (rp.z > 0.5) {
                 bool prevWasSky = !hasGiDepth || (textureLod(u8, rp.xy, 0.0).r >= BS_HALF_DEPTH_SKY_THRESH);
