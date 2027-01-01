@@ -11,12 +11,14 @@ import java.io.InputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,6 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -40,6 +43,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.packs.AbstractPackMetadataResources;
+import net.minecraft.server.packs.FilePackResources;
 import net.minecraft.server.packs.PackLocationInfo;
 import net.minecraft.server.packs.PackMetadataResources;
 import net.minecraft.server.packs.PackResources;
@@ -63,6 +67,12 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
     public static final String PACK_ID = "marrow:virtual";
     /** Filename under {@code <gameDir>/.marrow/} tracking already-seen {@code default_enabled} built-in packs. */
     public static final String SEEN_RESOURCE_PACKS_FILE = "seen-resourcepacks.txt";
+    /** Subdirectory under {@code <gameDir>} scanned for instance-level data pack {@code .zip} archives. */
+    public static final String INSTANCE_DATAPACKS_DIR = "datapacks";
+    /** Pack ID prefix for instance-level data packs, distinct from vanilla {@code file/} and {@code marrow:virtual}. */
+    public static final String INSTANCE_DATAPACK_ID_PREFIX = "marrow-datapack/";
+    /** Maximum number of instance-level data pack archives registered per repository reload. */
+    static final int MAX_INSTANCE_DATAPACKS = 256;
     private static final long MAX_SEEN_FILE_BYTES = 1_048_576L;
     private static final String VANILLA_PACK_ID = "vanilla";
     static final String BUILTIN_SHADER_NS = "marrow";
@@ -204,6 +214,7 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
     private static final class BuiltinSources {
         static final PackSource OPTIONAL = PackSource.create(PackSource.BUILT_IN::decorate, false);
         static final PackSource AUTO = PackSource.create(PackSource.BUILT_IN::decorate, true);
+        static final PackSource INSTANCE_DATAPACK = PackSource.create(PackSource.NO_DECORATION, true);
     }
     private static final String WG_FEATURE_DIR = "worldgen/feature";
     private static final String WG_FEATURE_PFX = "worldgen/feature/";
@@ -445,6 +456,11 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
 
     /** Creates a required, top-positioned {@link RepositorySource} for {@code type}. */
     public static RepositorySource repositorySource(VirtualPackV2 vpack, PackType type) {
+        return repositorySource(vpack, type, MarrowPackResources::activeGameDir);
+    }
+
+    /** Creates a {@link RepositorySource} for {@code type}, reading instance data packs from {@code gameDirSupplier}. */
+    static RepositorySource repositorySource(VirtualPackV2 vpack, PackType type, Supplier<Path> gameDirSupplier) {
         Objects.requireNonNull(vpack, "vpack");
         Objects.requireNonNull(type, "type");
         return consumer -> {
@@ -555,8 +571,92 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
                         consumer.accept(dpPack);
                     }
                 }
+                loadInstanceDataPacks(gameDirSupplier != null ? gameDirSupplier.get() : null, type, consumer);
             }
         };
+    }
+
+    private static Path activeGameDir() {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        return (ad != null && ad.runtime() != null) ? ad.runtime().gameDir() : null;
+    }
+
+    /**
+     * Returns direct, regular, non-symlink {@code *.zip} children of {@code <gameDir>/datapacks/},
+     * sorted deterministically by file name and capped at {@link #MAX_INSTANCE_DATAPACKS}.
+     * Returns an empty list with no logging when the directory is missing, empty, or a symlink.
+     */
+    static List<Path> discoverInstanceDataPackZips(Path gameDir) {
+        if (gameDir == null) {
+            return List.of();
+        }
+        Path dir = gameDir.resolve(INSTANCE_DATAPACKS_DIR);
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+            return List.of();
+        }
+        List<Path> found = new ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir)) {
+            for (Path entry : stream) {
+                Path fn = entry.getFileName();
+                if (fn == null) {
+                    continue;
+                }
+                String name = fn.toString();
+                if (name.length() <= 4 || name.startsWith(".")
+                    || !name.regionMatches(true, name.length() - 4, ".zip", 0, 4)) {
+                    continue;
+                }
+                if (!Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                found.add(entry);
+            }
+        } catch (IOException | SecurityException ex) {
+            return List.of();
+        }
+        if (found.isEmpty()) {
+            return List.of();
+        }
+        found.sort(Comparator.comparing(p -> p.getFileName().toString()));
+        if (found.size() > MAX_INSTANCE_DATAPACKS) {
+            return List.copyOf(found.subList(0, MAX_INSTANCE_DATAPACKS));
+        }
+        return List.copyOf(found);
+    }
+
+    /**
+     * Registers valid instance-level {@code <gameDir>/datapacks/*.zip} archives for
+     * {@link PackType#SERVER_DATA}. Packs are auto-added on new worlds via
+     * {@link PackSource#shouldAddAutomatically()} and remain optional so players can disable them.
+     */
+    static void loadInstanceDataPacks(Path gameDir, PackType type, Consumer<Pack> consumer) {
+        if (type != PackType.SERVER_DATA || gameDir == null) {
+            return;
+        }
+        List<Path> zips = discoverInstanceDataPackZips(gameDir);
+        if (zips.isEmpty()) {
+            return;
+        }
+        PackSelectionConfig cfg = new PackSelectionConfig(false, Pack.Position.TOP, false);
+        for (Path zip : zips) {
+            String name = zip.getFileName().toString();
+            PackLocationInfo loc = new PackLocationInfo(
+                INSTANCE_DATAPACK_ID_PREFIX + name,
+                Component.literal(name),
+                BuiltinSources.INSTANCE_DATAPACK,
+                Optional.empty()
+            );
+            Pack.ResourcesSupplier supplier = new FilePackResources.FileResourcesSupplier(zip);
+            Pack pack;
+            try {
+                pack = Pack.readMetaAndCreate(loc, supplier, PackType.SERVER_DATA, cfg);
+            } catch (RuntimeException ex) {
+                continue;
+            }
+            if (pack != null) {
+                consumer.accept(pack);
+            }
+        }
     }
 
     /**
@@ -1037,6 +1137,15 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
 
     /** Appends Marrow's {@link RepositorySource} to a {@code PackRepository} constructor array. */
     public static Object[] wrapSources(Object[] sources, VirtualPackV2 vpack) {
+        return wrapSources(sources, vpack, MarrowPackResources::activeGameDir);
+    }
+
+    /** Appends Marrow's {@link RepositorySource} to a {@code PackRepository} constructor array for {@code gameDir}. */
+    public static Object[] wrapSources(Object[] sources, VirtualPackV2 vpack, Path gameDir) {
+        return wrapSources(sources, vpack, () -> gameDir);
+    }
+
+    private static Object[] wrapSources(Object[] sources, VirtualPackV2 vpack, Supplier<Path> gameDirSupplier) {
         if (!(sources instanceof RepositorySource[] typed)) {
             return sources;
         }
@@ -1048,7 +1157,8 @@ public final class MarrowPackResources extends AbstractPackMetadataResources imp
             }
         }
         RepositorySource[] out = Arrays.copyOf(typed, typed.length + 1);
-        out[typed.length] = repositorySource(vpack, isServer ? PackType.SERVER_DATA : PackType.CLIENT_RESOURCES);
+        out[typed.length] = repositorySource(
+            vpack, isServer ? PackType.SERVER_DATA : PackType.CLIENT_RESOURCES, gameDirSupplier);
         return out;
     }
 }

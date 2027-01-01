@@ -1468,7 +1468,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         runtime.setPackSourceWrapper(sources -> {
             runtime.ensureContentLoaded();
-            return MarrowPackResources.wrapSources(sources, runtime.getVirtualPack());
+            return MarrowPackResources.wrapSources(sources, runtime.getVirtualPack(), runtime.gameDir());
         });
         runtime.setRedstoneWireResetHook(Mc264RedstoneWire::reset);
         runtime.installIntoBridge();
