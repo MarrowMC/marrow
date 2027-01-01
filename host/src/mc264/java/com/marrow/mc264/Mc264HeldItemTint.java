@@ -462,17 +462,23 @@ public final class Mc264HeldItemTint {
         boolean showSleeve,
         PlayerRenderState prs
     ) {
-        FirstPersonOffset off = hasAnyFpArmOffset ? resolveArmOffset(HumanoidArm.RIGHT, prs) : null;
-        if (off == null || poseStack == null) {
-            renderer.submitRightHand(poseStack, collector, lightCoords, skinTexture, showSleeve);
-            return;
-        }
-        poseStack.pushPose();
+        boolean prevSleeve = Mc264Wearables.pushFirstPersonSleeveShown(showSleeve);
+        boolean effSleeve = showSleeve && !Mc264Wearables.shouldHideFirstPersonSleeve(WearablesCodec.BONE_RIGHT_ARM);
         try {
-            applyFirstPersonOffset(poseStack, off);
-            renderer.submitRightHand(poseStack, collector, lightCoords, skinTexture, showSleeve);
+            FirstPersonOffset off = hasAnyFpArmOffset ? resolveArmOffset(HumanoidArm.RIGHT, prs) : null;
+            if (off == null || poseStack == null) {
+                renderer.submitRightHand(poseStack, collector, lightCoords, skinTexture, effSleeve);
+                return;
+            }
+            poseStack.pushPose();
+            try {
+                applyFirstPersonOffset(poseStack, off);
+                renderer.submitRightHand(poseStack, collector, lightCoords, skinTexture, effSleeve);
+            } finally {
+                poseStack.popPose();
+            }
         } finally {
-            poseStack.popPose();
+            Mc264Wearables.popFirstPersonSleeveShown(prevSleeve);
         }
     }
 
@@ -490,17 +496,23 @@ public final class Mc264HeldItemTint {
         boolean showSleeve,
         PlayerRenderState prs
     ) {
-        FirstPersonOffset off = hasAnyFpArmOffset ? resolveArmOffset(HumanoidArm.LEFT, prs) : null;
-        if (off == null || poseStack == null) {
-            renderer.submitLeftHand(poseStack, collector, lightCoords, skinTexture, showSleeve);
-            return;
-        }
-        poseStack.pushPose();
+        boolean prevSleeve = Mc264Wearables.pushFirstPersonSleeveShown(showSleeve);
+        boolean effSleeve = showSleeve && !Mc264Wearables.shouldHideFirstPersonSleeve(WearablesCodec.BONE_LEFT_ARM);
         try {
-            applyFirstPersonOffset(poseStack, off);
-            renderer.submitLeftHand(poseStack, collector, lightCoords, skinTexture, showSleeve);
+            FirstPersonOffset off = hasAnyFpArmOffset ? resolveArmOffset(HumanoidArm.LEFT, prs) : null;
+            if (off == null || poseStack == null) {
+                renderer.submitLeftHand(poseStack, collector, lightCoords, skinTexture, effSleeve);
+                return;
+            }
+            poseStack.pushPose();
+            try {
+                applyFirstPersonOffset(poseStack, off);
+                renderer.submitLeftHand(poseStack, collector, lightCoords, skinTexture, effSleeve);
+            } finally {
+                poseStack.popPose();
+            }
         } finally {
-            poseStack.popPose();
+            Mc264Wearables.popFirstPersonSleeveShown(prevSleeve);
         }
     }
     /** Returns {@code true} when at least one held-item texture override is currently active. */

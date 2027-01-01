@@ -57,6 +57,17 @@ public final class WearablesCodec {
     public static final int SYNC_OP_FIRST_PERSON_ARM_OFFSET = 320;
     /** Atomically update transforms on selected entries of a mod slot's retained entity attachment list ({@code Gpu.entity_attachments_update_transforms}). */
     public static final int SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS = 321;
+    /** Client-only: lazily upsert, remove, or rebind the texture of a {@code Vertex32} snapshot for {@link #ATTACH_KIND_MESH}. */
+    public static final int SYNC_OP_WEARABLE_MESH_SYNC = 322;
+
+    public static final int WEARABLE_MESH_SUB_UPSERT = 0;
+    public static final int WEARABLE_MESH_SUB_REMOVE = 1;
+    public static final int WEARABLE_MESH_SUB_SET_TEX = 2;
+    public static final int WEARABLE_MESH_UPSERT_HDR_BYTES = 36;
+    public static final int WEARABLE_MESH_REMOVE_BYTES = 20;
+    public static final int WEARABLE_MESH_SET_TEX_BYTES = 24;
+    public static final int ATTACH_MESH_MAX_VERTS = 16_384;
+    public static final int ATTACH_MESH_MAX_INDICES = 65_536;
 
     /** Reserved S2C-only host channel replicating merged entity traits and movement/use scalars to remote clients. */
     public static final String CHANNEL_TRAITS = "marrow:traits";
@@ -84,7 +95,8 @@ public final class WearablesCodec {
             || op == SYNC_OP_HELD_ITEM_TEXTURE_SET
             || op == SYNC_OP_FIRST_PERSON_ITEM_OFFSET
             || op == SYNC_OP_FIRST_PERSON_ARM_OFFSET
-            || op == SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS;
+            || op == SYNC_OP_ATTACHMENTS_UPDATE_TRANSFORMS
+            || op == SYNC_OP_WEARABLE_MESH_SYNC;
     }
 
     public static boolean isAttrSyncOp(int op) {
@@ -111,6 +123,7 @@ public final class WearablesCodec {
     public static final int ATTACH_KIND_ITEM = 0;
     public static final int ATTACH_KIND_WINGS = 2;
     public static final int ATTACH_KIND_HEAD_BANNER = 3;
+    public static final int ATTACH_KIND_MESH = 4;
 
     public static final int ATTACH_FLAG_FIRST_PERSON_ARM = 1 << 0;
     public static final int ATTACH_FLAG_HIDE_CAPE = 1 << 1;
@@ -118,8 +131,10 @@ public final class WearablesCodec {
     public static final int ATTACH_FLAG_SLIM_ONLY = 1 << 3;
     public static final int ATTACH_FLAG_WIDE_ONLY = 1 << 4;
     public static final int ATTACH_FLAG_HURT_OVERLAY = 1 << 5;
-    public static final int ATTACH_FLAG_MASK = 0x3F;
+    public static final int ATTACH_FLAG_HIDE_OUTER_LAYER = 1 << 6;
+    public static final int ATTACH_FLAG_MASK = 0x7F;
 
+    public static final int DISPLAY_CTX_NONE = 0;
     public static final int DISPLAY_CTX_MAX = 9;
 
     // --- Cosmetic equipment override modes (slots match ENTITY_ARMOR_FEET..ENTITY_SADDLE = 2..7) ---

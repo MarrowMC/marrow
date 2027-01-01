@@ -1,0 +1,103 @@
+namespace marrow
+
+// Tests for `ATTACH_KIND_MESH` and `ATTACH_FLAG_HIDE_OUTER_LAYER` (#4186).
+
+test "issue_4186_attach_kind_mesh_encode_and_bounds" {
+    assert ATTACH_KIND_MESH == 4u8
+    assert ATTACH_FLAG_HIDE_OUTER_LAYER == (1u8 << 6u8)
+    assert ATTACH_FLAG_MASK == 0x7Fu8
+
+    let a: EntityAttachment = entity_attachment_mesh(
+        ATTACH_BONE_RIGHT_ARM,
+        42u32,
+        ATTACH_FLAG_FIRST_PERSON_ARM | ATTACH_FLAG_SLIM_ONLY | ATTACH_FLAG_HURT_OVERLAY | ATTACH_FLAG_HIDE_OUTER_LAYER,
+    )
+    let buf: [u8; 56] = [0u8; 56]
+    assert encode_entity_attachment(mut buf, a)
+    assert buf[0u64] == ATTACH_BONE_RIGHT_ARM
+    assert buf[1u64] == ATTACH_KIND_MESH
+    assert buf[2u64] == DISPLAY_CTX_NONE
+    assert buf[3u64] == (ATTACH_FLAG_FIRST_PERSON_ARM | ATTACH_FLAG_SLIM_ONLY | ATTACH_FLAG_HURT_OVERLAY | ATTACH_FLAG_HIDE_OUTER_LAYER)
+    assert wire.get_u32_le(buf, 4u64) == 42u32
+    assert wire.get_u64_le(buf, 8u64) == 0u64
+
+    // Reject zero mesh_id, non-zero item_hash, non-NONE display_ctx, and unknown flag bit 7.
+    let bad: EntityAttachment = a
+    bad.meta_id = 0u32
+    assert !encode_entity_attachment(mut buf, bad)
+    bad = a
+    bad.item_hash = 1u64
+    assert !encode_entity_attachment(mut buf, bad)
+    bad = a
+    bad.display_ctx = DISPLAY_CTX_FIXED
+    assert !encode_entity_attachment(mut buf, bad)
+    bad = a
+    bad.flags = 0x80u8
+    assert !encode_entity_attachment(mut buf, bad)
+
+    // Mesh dimension and index bounds.
+    let v3: [u8; 96] = [0u8; 96]
+    assert attach_mesh_data_ok(v3, [0u32, 1u32, 2u32])
+    assert !attach_mesh_data_ok(v3, [0u32, 1u32])
+    assert !attach_mesh_data_ok(v3, [0u32, 1u32, 3u32])
+    assert !attach_mesh_dims_ok(0u64, 3u64)
+    assert !attach_mesh_dims_ok(33u64, 3u64)
+    assert attach_mesh_dims_ok(ATTACH_MESH_MAX_VERTS * 32u64, 65_535u64)
+    assert !attach_mesh_dims_ok((ATTACH_MESH_MAX_VERTS + 1u64) * 32u64, 3u64)
+    assert !attach_mesh_dims_ok(96u64, ATTACH_MESH_MAX_INDICES + 2u64)
+}
+
+test "issue_4186_simhost_attach_mesh_ownership_atomicity_and_lifetime" {
+    let sim: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move sim)
+    let eid: ai.EntityId = sim_add_player(sim, 1u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let v3: [u8; 96] = [0u8; 96]
+    let idx: [u32; 3] = [0u32, 1u32, 2u32]
+
+    provide { SimHost(sim) } {
+        // Slot 1 uploads a mesh and attaches it.
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 1u16 })
+        let m1: u32 = Gpu.mesh_upload_v32(0x4186_0001u64, v3, idx, 0u32)
+        assert m1 != 0u32
+        let a1: EntityAttachment = entity_attachment_mesh(ATTACH_BONE_LEFT_ARM, m1, ATTACH_FLAG_HIDE_OUTER_LAYER | ATTACH_FLAG_FIRST_PERSON_ARM)
+        assert Gpu.entity_attachments_set(eid, [a1])
+
+        // Atomic rejection of zero, stale, and invalid-field batches keeps `a1` intact.
+        let bad_zero: EntityAttachment = entity_attachment_mesh(ATTACH_BONE_HEAD, 0u32, 0u8)
+        let bad_stale: EntityAttachment = entity_attachment_mesh(ATTACH_BONE_HEAD, 999u32, 0u8)
+        assert !Gpu.entity_attachments_set(eid, [a1, bad_zero])
+        assert !Gpu.entity_attachments_set(eid, [a1, bad_stale])
+        let m_oob: u32 = Gpu.mesh_upload_v32(0x4186_0002u64, v3, [0u32, 1u32, 9u32], 0u32)
+        assert m_oob != 0u32
+        assert !Gpu.entity_attachments_set(eid, [entity_attachment_mesh(ATTACH_BONE_HEAD, m_oob, 0u8)])
+
+        // Slot 2 cannot attach slot 1's mesh (foreign handle rejected atomically).
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 2u16 })
+        let m2: u32 = Gpu.mesh_upload_v32(0x4186_0003u64, v3, idx, 0u32)
+        assert m2 != 0u32
+        assert !Gpu.entity_attachments_set(eid, [entity_attachment_mesh(ATTACH_BONE_HEAD, m2, 0u8), a1])
+        assert Gpu.entity_attachments_set(eid, [entity_attachment_mesh(ATTACH_BONE_HEAD, m2, 0u8)])
+
+        let count_both: u64 = std.sync.Shared.with_mutex<SimState, u64>(sim, |mut st: SimState| -> u64 {
+            match st.wearables.attachments.get_view(eid.bits) { .Some(v) => v.len(), .None => 0u64 }
+        })
+        assert count_both == 2u64
+
+        // Replacing m1 in place drops the stale attachment referencing the old generation.
+        std.sync.Shared.with_mutex<SimState, ()>(sim, |mut st: SimState| { st.active_mod_slot = 1u16 })
+        assert Gpu.mesh_upload_v32(0x4186_0001u64, v3, idx, 0u32) == m1
+        let after_rep: u64 = std.sync.Shared.with_mutex<SimState, u64>(sim, |mut st: SimState| -> u64 {
+            match st.wearables.attachments.get_view(eid.bits) { .Some(v) => v.len(), .None => 0u64 }
+        })
+        assert after_rep == 1u64
+
+        // Re-attach m1, then unregister it: dropped and rejected on subsequent set.
+        assert Gpu.entity_attachments_set(eid, [a1])
+        assert Gpu.mesh_unregister(m1)
+        assert !Gpu.entity_attachments_set(eid, [a1])
+        let after_free: u64 = std.sync.Shared.with_mutex<SimState, u64>(sim, |mut st: SimState| -> u64 {
+            match st.wearables.attachments.get_view(eid.bits) { .Some(v) => v.len(), .None => 0u64 }
+        })
+        assert after_free == 1u64
+    }
+}

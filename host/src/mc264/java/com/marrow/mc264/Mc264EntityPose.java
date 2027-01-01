@@ -102,10 +102,13 @@ public final class Mc264EntityPose {
      * the submitted entity model and matching armor/outer-layer models render with the posed limbs.
      */
     public static void onAfterPrepareModel(ModelFeatureRenderer.Submit<?> submit) {
-        if (activeCount == 0 || submit == null) {
+        if (submit == null) {
             return;
         }
-        applyToModel(submit.model(), submit.state());
+        if (activeCount != 0) {
+            applyToModel(submit.model(), submit.state());
+        }
+        Mc264Wearables.onAfterPrepareModel(submit);
     }
 
     /**

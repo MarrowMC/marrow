@@ -4467,7 +4467,9 @@ pub shareable service Gpu {
     fn world_text_draw_outlined(cmds: [WorldTextCmd], utf8_pool: [u8], outlines_rgba: [u32]) -> u32
     /// Replaces this mod's retained 3D bone-attached accessory list (up to `MAX_ENTITY_ATTACHMENTS = 32`)
     /// rendered on `entity` in-world, in `Ui.entity` previews, and (when `ATTACH_FLAG_FIRST_PERSON_ARM`
-    /// is set) on first-person arms. Automatically cleared on disconnect, level change, or quarantine.
+    /// is set) on first-person arms. Supports `ATTACH_KIND_MESH` (caller-owned `mesh_id` in `meta_id`,
+    /// `item_hash == 0`, `DISPLAY_CTX_NONE`; rejects zero, stale, oversized, or foreign handles atomically)
+    /// and `ATTACH_FLAG_HIDE_OUTER_LAYER`. Automatically cleared on disconnect, level change, or quarantine.
     fn entity_attachments_set(entity: ai.EntityId, attachments: [EntityAttachment]) -> bool
     /// Atomically updates only the local translation, rotation, and scale of selected entries in
     /// this mod slot's last successful `entity_attachments_set` list for `entity`, indexed by
