@@ -862,12 +862,17 @@ void main() {
     }
     vec3 blockDiff = albedoLin * (1.0 - metal) * blChroma * blIntensity * mix(vec3(1.0), aoRgb, 0.55);
 
-    if (bs.heldLight.w > 0.005 && dist < 16.0) {
-        float rNorm = dist * (1.0 / 16.0);
-        float rn2 = rNorm * rNorm;
-        float win = max(1.0 - rn2 * rn2, 0.0);
-        float atten = (win * win) / (1.0 + dist * dist * 0.14);
-        blockDiff += albedoLin * (1.0 - metal) * max(bs.heldLight.rgb, vec3(0.0)) * (bs.heldLight.w * 2.4 * atten * (0.25 + 0.75 * nDotV));
+    if (bs.heldLight.w > 0.005) {
+        vec3 heldOrigin = bsLights.heldLightPos.w > 0.5 ? bsLights.heldLightPos.xyz : vec3(0.0, -0.15, 0.0);
+        vec3 toHeld = heldOrigin - worldRel;
+        float hDist2 = dot(toHeld, toHeld);
+        if (!isnan(hDist2) && !isinf(hDist2) && hDist2 < 256.0) {
+            float rn2 = hDist2 * (1.0 / 256.0);
+            float win = max(1.0 - rn2 * rn2, 0.0);
+            float atten = (win * win) / (1.0 + hDist2 * 0.14);
+            float hNdL = hDist2 > 1e-4 ? max(dot(N, toHeld * inversesqrt(hDist2)), 0.0) : 1.0;
+            blockDiff += albedoLin * (1.0 - metal) * max(bs.heldLight.rgb, vec3(0.0)) * (bs.heldLight.w * 2.4 * atten * (0.25 + 0.75 * hNdL));
+        }
     }
 
     vec3 pointSpec = vec3(0.0);

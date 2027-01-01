@@ -806,22 +806,37 @@ public final class Mc264DetachedCamera {
     /** {@code HEAD} on {@code FirstPersonHandsAndItemsRenderer.submitHandsWithItems}. */
     public static void onSubmitHandsHead(PlayerRenderState prs) {
         handLightSaved = false;
+        if (prs == null || prs.avatarRenderState == null) {
+            return;
+        }
         int fl = detachFlags;
-        if ((fl & LodBridgeCodec.CAM_DETACH_ACTIVE) == 0
-            || (fl & LodBridgeCodec.CAM_DETACH_HAND_FOLLOW_CAMERA) == 0
-            || prs == null || prs.avatarRenderState == null) {
+        boolean followCam = (fl & LodBridgeCodec.CAM_DETACH_ACTIVE) != 0
+            && (fl & LodBridgeCodec.CAM_DETACH_HAND_FOLLOW_CAMERA) != 0;
+        boolean bsNative = Mc264Adapter.isBloodstreamNativeActive();
+        if (!followCam && !bsNative) {
             return;
         }
         Minecraft mc = Minecraft.getInstance();
-        if (mc == null || mc.level == null) {
+        if (mc == null) {
             return;
         }
-        BlockPos bp = BlockPos.containing(lastInterpX, lastInterpY, lastInterpZ);
-        int blockLight = mc.level.getBrightness(LightLayer.BLOCK, bp);
-        int skyLight = mc.level.getBrightness(LightLayer.SKY, bp);
-        savedHandLightCoords = prs.avatarRenderState.lightCoords;
-        handLightSaved = true;
-        prs.avatarRenderState.lightCoords = LightCoordsUtil.pack(blockLight, skyLight);
+        int orig = prs.avatarRenderState.lightCoords;
+        int next = orig;
+        if (followCam && mc.level != null) {
+            BlockPos bp = BlockPos.containing(lastInterpX, lastInterpY, lastInterpZ);
+            int blockLight = mc.level.getBrightness(LightLayer.BLOCK, bp);
+            int skyLight = mc.level.getBrightness(LightLayer.SKY, bp);
+            next = LightCoordsUtil.pack(blockLight, skyLight);
+        }
+        if (bsNative && mc.player != null) {
+            int held = com.marrow.mc264.bloodstream.BloodstreamEngine.heldBlockLightLevel(mc.player);
+            next = com.marrow.mc264.bloodstream.BloodstreamEngine.boostLightCoords(next, held);
+        }
+        if (next != orig) {
+            savedHandLightCoords = orig;
+            handLightSaved = true;
+            prs.avatarRenderState.lightCoords = next;
+        }
     }
 
     /** {@code EXIT} on {@code FirstPersonHandsAndItemsRenderer.submitHandsWithItems}. */

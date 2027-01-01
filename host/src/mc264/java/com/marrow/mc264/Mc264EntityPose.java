@@ -75,6 +75,15 @@ public final class Mc264EntityPose {
         if (state instanceof EntityRenderStateAccess acc) {
             acc.marrow$setEntityId(entity != null ? entity.getId() : 0);
         }
+        if (entity != null && state != null
+            && Mc264Adapter.isBloodstreamNativeActive()
+            && entity instanceof net.minecraft.client.player.LocalPlayer lp) {
+            int held = com.marrow.mc264.bloodstream.BloodstreamEngine.heldBlockLightLevel(lp);
+            if (held > 0) {
+                state.lightCoords = com.marrow.mc264.bloodstream.BloodstreamEngine.boostLightCoords(
+                    state.lightCoords, held);
+            }
+        }
     }
 
     /**
