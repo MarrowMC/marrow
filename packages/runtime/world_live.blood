@@ -1615,6 +1615,18 @@ pub fn rt_save_world_blobs(
     saved
 }
 
+/// Returns `true` when every mod `Save` blob is known to be on disk. Unlike
+/// `!rt_has_pending_dirty_saves`, which only tells whether another try makes sense, this is `false`
+/// for blobs that cannot be written at all (no world folder, blocked files), and while a borrowed
+/// world, a timeline job, or an unfinished async save hides what is still to be written.
+pub fn rt_saves_confirmed(core: RuntimeCore) -> bool needs { RtC } {
+    !save.DirtySaveTracker.any_dirty(core.dirty_saves)
+        && !core.save_blobs.access_blocked
+        && core.world_borrow_mask == 0u8
+        && !rt_timeline_has_active_job()
+        && !wsave_async_has_pending()
+}
+
 /// Immediately flushes pending dirty world save blobs without waiting for `WORLD_SAVE_AUTOSAVE_NS`
 /// and without dispatching `HOOK_WORLD_SAVE`, returning the number of mod save files committed.
 ///

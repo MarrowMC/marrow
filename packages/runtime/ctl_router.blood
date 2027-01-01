@@ -422,7 +422,8 @@ priv fn rt_dispatch_ctl_abi(
     rt_dispatch_ctl(mut core_sl[0u64], key, val_vec.view_of())
 }
 
-/// Handles `marrow.ctl.save.flush`: immediately commits pending dirty mod `Save` blobs.
+/// Handles `marrow.ctl.save.flush`: immediately commits pending dirty mod `Save` blobs, and returns
+/// `CTL_ERR_DENIED` unless all of them are known to be on disk (see `rt_saves_confirmed`).
 priv fn ctl_handle_save_flush(
     mut core: RuntimeCore,
     payload: [u8],
@@ -434,7 +435,7 @@ priv fn ctl_handle_save_flush(
         return CTL_OK
     }
     let _saved: u32 = rt_flush_dirty_world_blobs_now(mut core, std.sys.Clock.now())
-    CTL_OK
+    if rt_saves_confirmed(core) { CTL_OK } else { CTL_ERR_DENIED }
 }
 
 /// Handles `marrow.ctl.save.pause`: pauses (`"1"`, draining in-flight async saves) or resumes (`"0"`).

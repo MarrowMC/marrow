@@ -1407,6 +1407,10 @@ priv fn rt_host_sync_op_is_read_only(op: u32) -> bool {
         || op == SYNC_OP_SHOULD_TICK_BLOCKS_AT
         || op == SYNC_OP_DIMENSION_SUN_ANGLE
         || op == SYNC_OP_BLOCK_PICK_ITEM
+        || op == SYNC_OP_REGION_DIFF
+        || op == SYNC_OP_REGION_FIRST_BLOCK
+        || op == SYNC_OP_WORLD_SAVE_STATE
+        || op == SYNC_OP_REGION_LOADED
         || op == SYNC_OP_PLAYER_HAS_ADVANCEMENT
         || op == SYNC_OP_DRAGON_KILLED_BEFORE
         || op == SYNC_OP_WEATHER_TIMERS
@@ -1824,6 +1828,10 @@ priv fn rt_host_sync_op_is_mutating(op: u32) -> bool {
         || op == SYNC_OP_PLAYER_SLEEP_AT
         || op == SYNC_OP_WEAPON_AMMO_RULE
         || op == SYNC_OP_WORLD_BACKUP_START
+        || op == SYNC_OP_REGION_CLONE
+        || op == SYNC_OP_REGION_FILL
+        || op == SYNC_OP_TICK_HOLD
+        || op == SYNC_OP_WORLD_SAVE
         || op == SYNC_OP_ENCHANTMENT_DENY_PAIR
         || op == SYNC_OP_ENCHANTMENT_DENY
         || op == SYNC_OP_RECIPE_FILTER

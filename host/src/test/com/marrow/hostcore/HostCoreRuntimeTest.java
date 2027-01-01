@@ -23929,6 +23929,25 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-1058.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9B81E7C2A305F701L, 0L, 5141, "0.3.29"),
             HostAbi.MC_26_4_1, true).ok(), "i4133: prior 1058-op v0.3.29 SDK_SCHEMA_HASH stays compatible");
+        checkEq(984, ServerPolicyCodec.SYNC_OP_REGION_CLONE, "regions: SYNC_OP_REGION_CLONE == 984");
+        checkEq(985, ServerPolicyCodec.SYNC_OP_REGION_FILL, "regions: SYNC_OP_REGION_FILL == 985");
+        checkEq(986, ServerPolicyCodec.SYNC_OP_REGION_DIFF, "regions: SYNC_OP_REGION_DIFF == 986");
+        checkEq(987, ServerPolicyCodec.SYNC_OP_REGION_FIRST_BLOCK, "regions: SYNC_OP_REGION_FIRST_BLOCK == 987");
+        checkEq(988, ServerPolicyCodec.SYNC_OP_TICK_HOLD, "regions: SYNC_OP_TICK_HOLD == 988");
+        checkEq(989, ServerPolicyCodec.SYNC_OP_WORLD_SAVE, "regions: SYNC_OP_WORLD_SAVE == 989");
+        checkEq(990, ServerPolicyCodec.SYNC_OP_WORLD_SAVE_STATE, "regions: SYNC_OP_WORLD_SAVE_STATE == 990");
+        checkEq(991, ServerPolicyCodec.SYNC_OP_REGION_LOADED, "regions: SYNC_OP_REGION_LOADED == 991");
+        checkEq(52, ServerPolicyCodec.REGION_CLONE_REQ_BYTES, "regions: REGION_CLONE_REQ_BYTES");
+        checkEq(12, ServerPolicyCodec.REGION_CLONE_RESP_BYTES, "regions: REGION_CLONE_RESP_BYTES");
+        checkEq(40, ServerPolicyCodec.REGION_FILL_REQ_BYTES, "regions: REGION_FILL_REQ_BYTES");
+        checkEq(56, ServerPolicyCodec.REGION_DIFF_REQ_BYTES, "regions: REGION_DIFF_REQ_BYTES");
+        checkEq(32, ServerPolicyCodec.REGION_FIRST_BLOCK_REQ_BYTES, "regions: REGION_FIRST_BLOCK_REQ_BYTES");
+        checkEq(32, ServerPolicyCodec.REGION_LOADED_REQ_BYTES, "regions: REGION_LOADED_REQ_BYTES");
+        checkEq(8, ServerPolicyCodec.TICK_HOLD_REQ_BYTES, "regions: TICK_HOLD_REQ_BYTES");
+        checkEq(24, ServerPolicyCodec.WORLD_SAVE_STATE_RESP_BYTES, "regions: WORLD_SAVE_STATE_RESP_BYTES");
+        check(VersionPolicy.checkClotCompat("prev-1059.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xD00194369BC0651AL, 0L, 5141, "0.3.30"),
+            HostAbi.MC_26_4_1, true).ok(), "regions: prior 1059-op v0.3.30 SDK_SCHEMA_HASH stays compatible");
         checkEq(461, ClientVfxCodec.SYNC_OP_RETARGET_BREAKING_OVERLAY, "i4055: SYNC_OP_RETARGET_BREAKING_OVERLAY == 461");
         check(ClientVfxCodec.isClientSyncOp(461) && !ClientVfxCodec.isCommonSyncOp(461), "i4055: client-only 461");
         checkEq(64, HostQueryCodec.OP_COMPONENT_PREVIEW_CLIENT, "i4063: OP_COMPONENT_PREVIEW_CLIENT == 64");

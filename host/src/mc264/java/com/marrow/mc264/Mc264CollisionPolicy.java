@@ -278,6 +278,7 @@ public final class Mc264CollisionPolicy {
         Mc264DynamicShapes.reset();
         Mc264EntityCarrier.reset();
         Mc264ChunkTickets.reset();
+        Mc264WorldRegions.reset();
         Mc264EnchantRules.reset();
         Mc264WeaponAmmoRules.reset();
         Mc264ServerPolicy.reset();
@@ -818,6 +819,7 @@ public final class Mc264CollisionPolicy {
         }
         Mc264VirtualRedstone.clearSlot(ad, slot);
         Mc264ChunkTickets.clearSlot(ad, slot);
+        Mc264WorldRegions.clearSlot(ad, slot);
         Mc264EnchantRules.clearSlot(slot);
         Mc264WeaponAmmoRules.clearSlot(slot);
         if (Mc264ServerPolicy.clearBlockPickItemsForSlot(slot)) {

@@ -14727,6 +14727,10 @@ public final class Mc264HooksTest {
             Set<String> srvInitInv = methodInvokes(patched, "<init>", "(Ljava/lang/Thread;Lnet/minecraft/world/level/storage/LevelStorageSource$LevelStorageAccess;Lnet/minecraft/server/packs/repository/PackRepository;Lnet/minecraft/server/WorldStem;Ljava/util/Optional;Ljava/net/Proxy;Lcom/mojang/datafixers/DataFixer;Lnet/minecraft/server/Services;Lnet/minecraft/server/level/progress/LevelLoadListener;ZLnet/minecraft/server/notifications/NotificationManager;J)V");
             check(srvInitInv.contains(Mc264Hooks.GAME_RULES + ".computeSavedDataWithDefaults"),
                 "patched 26.4.1 MinecraftServer.<init> calls computeSavedDataWithDefaults");
+            check(methodInvokes(patched, "reportChunkSaveFailure",
+                    "(Ljava/lang/Throwable;Lnet/minecraft/world/level/chunk/storage/RegionStorageInfo;Lnet/minecraft/world/level/ChunkPos;)V")
+                    .contains(Mc264Hooks.ADAPTER + ".onChunkSaveFailure"),
+                "patched 26.4.1 MinecraftServer.reportChunkSaveFailure calls onChunkSaveFailure");
             ClassModel sm = ClassFile.of().parse(patched);
             int iBefore = -1, iSave = -1, iStop = -1, stopCalls = 0;
             boolean sawTypedBeforeCatchAll = false;

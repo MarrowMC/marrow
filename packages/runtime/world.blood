@@ -7760,6 +7760,34 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_block_pick_item(b_sl[0u64], dim, x, y, z)
     }
+    fn region_diff(a: marrow.BlockRegion, b_dim: i32, bx: i32, by: i32, bz: i32, rotation: u8, flags: u32, ignore_state: u32) -> i64 {
+        if h == 0u64 { return marrow.REGION_UNAVAILABLE }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_region_diff(b_sl[0u64], a, b_dim, bx, by, bz, rotation, flags, ignore_state)
+    }
+    fn region_first_block(area: marrow.BlockRegion, ignore_state: u32) -> i64 {
+        if h == 0u64 { return marrow.REGION_UNAVAILABLE }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_region_first_block(b_sl[0u64], area, ignore_state)
+    }
+    fn region_loaded(area: marrow.BlockRegion, entities: bool) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_region_loaded(b_sl[0u64], area, entities)
+    }
+    fn world_save_state() -> marrow.WorldSaveState {
+        if h == 0u64 { return marrow.world_save_state_empty() }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_world_save_state(b_sl[0u64])
+    }
     fn breaking_overlays(mut out: [marrow.BreakOverlay]) -> Option<marrow.BreakOverlayCount> {
         if h == 0u64 { return .None }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -9332,6 +9360,32 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         defer rt_box_put<HostBridge>(h, move b_bx67)
         let b_sl67: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx67)
         rtw_open_screen(mut b_sl67[0u64], player_id, screen_id, dim, x, y, z)
+    }
+    fn region_clone(src: marrow.BlockRegion, dst_dim: i32, dx: i32, dy: i32, dz: i32, rotation: u8, flags: u32) -> marrow.RegionCloneResult {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        // No caller of this layer has shown that it holds `.Host`.
+        rtw_region_clone(mut b_sl[0u64], false, src, dst_dim, dx, dy, dz, rotation, flags)
+    }
+    fn region_fill(area: marrow.BlockRegion, state_id: u32, only_state: u32, flags: u32) -> i64 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_region_fill(mut b_sl[0u64], false, area, state_id, only_state, flags)
+    }
+    fn tick_hold(ticks: u32) -> bool {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_tick_hold(mut b_sl[0u64], slot, ticks)
+    }
+    fn world_save() -> u64 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_world_save(mut b_sl[0u64])
     }
     fn open_screen_ex(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
         let b_bx67x: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

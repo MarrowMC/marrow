@@ -8286,6 +8286,38 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_server_tick_state_locked(st.block_policy)
         })
     }
+    fn region_diff(a: BlockRegion, b_dim: i32, bx: i32, by: i32, bz: i32, rotation: u8, flags: u32, ignore_state: u32) -> i64 {
+        std.sync.Shared.with_mutex<SimState, i64>(s, |mut st: SimState| -> i64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 || st.active_state_domain == STATE_DOMAIN_CLIENT {
+                return REGION_UNAVAILABLE
+            }
+            sim_region_diff_locked(st, a, b_dim, bx, by, bz, rotation, flags, ignore_state)
+        })
+    }
+    fn region_first_block(area: BlockRegion, ignore_state: u32) -> i64 {
+        std.sync.Shared.with_mutex<SimState, i64>(s, |mut st: SimState| -> i64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 || st.active_state_domain == STATE_DOMAIN_CLIENT {
+                return REGION_UNAVAILABLE
+            }
+            sim_region_first_block_locked(st, area, ignore_state)
+        })
+    }
+    fn region_loaded(area: BlockRegion, _entities: bool) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 || st.active_state_domain == STATE_DOMAIN_CLIENT {
+                return false
+            }
+            sim_region_loaded_locked(st, area)
+        })
+    }
+    fn world_save_state() -> WorldSaveState {
+        std.sync.Shared.with_mutex<SimState, WorldSaveState>(s, |mut st: SimState| -> WorldSaveState {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 || st.active_state_domain == STATE_DOMAIN_CLIENT {
+                return world_save_state_empty()
+            }
+            sim_world_save_state_locked(st)
+        })
+    }
     fn block_change_status() -> BlockChangeStatus {
         std.sync.Shared.with_mutex<SimState, BlockChangeStatus>(s, |mut st: SimState| -> BlockChangeStatus {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 { return block_change_status_empty() }
@@ -10122,6 +10154,52 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.gui_screen_id = screen_id.to_u32()
             st.cursor_grabbed = false
             true
+        })
+    }
+    fn region_clone(src: BlockRegion, dst_dim: i32, dx: i32, dy: i32, dz: i32, rotation: u8, flags: u32) -> RegionCloneResult {
+        std.sync.Shared.with_mutex<SimState, RegionCloneResult>(s, |mut st: SimState| -> RegionCloneResult {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+                || st.worldgen.gen_stage.active
+            {
+                return region_clone_failed(REGION_ERR_UNAVAILABLE)
+            }
+            let allow_op: bool = (st.host_caps_mask & abi_vtable.SVC_BIT_ADMIN) != 0u64
+            sim_region_clone_locked(mut st, src, dst_dim, dx, dy, dz, rotation, flags, allow_op)
+        })
+    }
+    fn region_fill(area: BlockRegion, state_id: u32, only_state: u32, flags: u32) -> i64 {
+        std.sync.Shared.with_mutex<SimState, i64>(s, |mut st: SimState| -> i64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+                || st.worldgen.gen_stage.active
+            {
+                return REGION_ERR_UNAVAILABLE.to_i64()
+            }
+            let allow_op: bool = (st.host_caps_mask & abi_vtable.SVC_BIT_ADMIN) != 0u64
+            sim_region_fill_locked(mut st, area, state_id, only_state, flags, allow_op)
+        })
+    }
+    fn tick_hold(ticks: u32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+                || st.worldgen.gen_stage.active
+            {
+                return false
+            }
+            sim_tick_hold_locked(mut st, ticks)
+        })
+    }
+    fn world_save() -> u64 {
+        std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64
+                || st.active_state_domain == STATE_DOMAIN_CLIENT
+                || st.worldgen.gen_stage.active
+            {
+                return 0u64
+            }
+            sim_world_save_locked(mut st)
         })
     }
     fn open_screen_ex(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {

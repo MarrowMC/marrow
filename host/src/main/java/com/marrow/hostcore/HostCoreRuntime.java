@@ -8805,7 +8805,7 @@ public final class HostCoreRuntime {
     /**
      * Immediately flushes pending dirty mod {@code Save} blobs via {@value #CTL_SAVE_FLUSH}
      * without waiting for the 2-second autosave debounce or dispatching {@code HOOK_WORLD_SAVE}.
-     * Refuses re-entrant calls from inside native dispatch or a synchronous host upcall.
+     * Returns {@code false} when some could not be written. Refuses re-entrant calls from inside native dispatch or a synchronous host upcall.
      */
     public boolean flushDirtySaveBlobs() {
         if (shutdownDone || !initialized || !backend.isBound() || isInNativeDispatch() || isInHostCall()) {

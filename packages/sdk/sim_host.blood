@@ -2580,6 +2580,8 @@ pub struct SimState {
     pub port_be: SimPortBeState
     /// Simulated `.CraftEval`, `match_crafting`, `.BlockEvent`, `apply_bonemeal`, and mining-override state.
     pub craft_block: SimCraftBlockState
+    /// Simulated `WorldWrite.tick_hold` and `WorldWrite.world_save` state.
+    pub world_ctl: SimRegionState
     /// Active deterministic fault-injection schedule for `SimHost` write operations.
     pub faults: SimFaultConfig
     /// Remaining `Save.load_blob` calls to let succeed before injecting `-2`.
@@ -3448,6 +3450,7 @@ pub fn SimState.new() -> SimState {
         block_ops: SimBlockOpsState.new()
         port_be: SimPortBeState.new()
         craft_block: SimCraftBlockState.new()
+        world_ctl: sim_region_state_new()
         faults: SimFaultConfig.none()
         save_read_fail_skip: 0u16
         save_read_fail_count: 0u16
@@ -8282,6 +8285,7 @@ pub fn sim_advance_tick(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         sim_prune_player_inv_sessions_locked(mut st)
         sim_tick_item_cooldowns_locked(mut st)
         sim_step_all_weather_locked(mut st, 1u32)
+        sim_region_tick_locked(mut st)
         if st.split_ticket_clock {
             st.ticket_tick = std.u64.saturating_add(st.ticket_tick, 1u64)
             let tnow: u64 = st.ticket_tick
