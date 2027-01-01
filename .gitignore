@@ -11,6 +11,7 @@ bench/*
 !bench/BENCHMARK_REPORT.md
 !bench/combined-30.json
 !bench/iris-top30.txt
+!bench/memory/
 tools/gl_validate
 tools/metal_bench
 tools/pixel_diff

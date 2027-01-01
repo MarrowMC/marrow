@@ -12364,6 +12364,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad != null) {
             ad.syncPerfAccelHooks();
             ad.syncViewport(ad.client);
+            Mc264MemoryNotice.onFrame(ad.client);
             if (ad.styledText != null) {
                 ad.styledText.beginFrame();
             }

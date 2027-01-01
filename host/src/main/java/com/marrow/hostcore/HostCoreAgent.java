@@ -1252,6 +1252,8 @@ public final class HostCoreAgent {
         public static final String PATCH_SET_ENTITY_PHYSICS_ACCEL = "Mc264EntityPhysicsAccelHooks";
         /** Patch-set name for optional {@link Mc264EntityAiAccelHooks}. */
         public static final String PATCH_SET_ENTITY_AI_ACCEL = "Mc264EntityAiAccelHooks";
+        /** Patch-set name for optional {@link Mc264LazyDataFixerHooks}. */
+        public static final String PATCH_SET_LAZY_DATA_FIXERS = "Mc264LazyDataFixerHooks";
         /** Patch-set name for opt-in {@link Mc264RenderDistanceHooks} (empty when default 32). */
         public static final String PATCH_SET_RENDER_DISTANCE = "Mc264RenderDistanceHooks";
 
@@ -1464,6 +1466,12 @@ public final class HostCoreAgent {
                     false,
                     Mc264EntityAiAccelHooks.targetClasses(dedicatedServer),
                     (cls, bytes, r) -> Mc264EntityAiAccelHooks.patchClass(cls, bytes, dedicatedServer, r)
+                ),
+                new PatchSet(
+                    PATCH_SET_LAZY_DATA_FIXERS,
+                    false,
+                    Mc264LazyDataFixerHooks.targetClasses(dedicatedServer),
+                    (cls, bytes, r) -> Mc264LazyDataFixerHooks.patchClass(cls, bytes, dedicatedServer, r)
                 ),
                 renderDistancePatchSet(dedicatedServer)
             );

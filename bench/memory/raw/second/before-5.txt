@@ -1,0 +1,14 @@
+title_ms 12892
+title_cpu_ms 49359
+title_heap_kb 286720
+title_nonheap_kb 206749
+title_live_kb 248799
+title_rss_kb 2126216
+title_private_kb 1420660
+join_ms 3407
+world_heap_kb 808960
+world_nonheap_kb 272797
+world_live_kb 583125
+world_rss_kb 5641432
+world_private_kb 1989592
+start_load_pct 59
