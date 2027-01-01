@@ -1004,25 +1004,41 @@ pub fn rt_sync_live_world_from_cached_frame(
         rt_return_live_world(mut core, mut b)
     }
 
+    // While an integrated-server hook is in flight on MRT_DOMAIN_SERVER, a concurrent client
+    // dispatch must not drain entity-mirror batches, overwrite the shared player inventory
+    // mirror, or drain MID1 ahead of a deferred HF_PLAYER_INV_GEN snapshot (#4163).
+    let defer_srv_mirror: bool = !b.is_server_hook && (core.domain_in_flight_mask & 2u8) != 0u8
     let inv_updated: bool = if b.world_borrowed {
         let _ok: bool = world_mirror.sync_frame_scalars(mut b.world_mirror, core.frame.bytes)
-        let _em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
-        let _pm: u32 = rt_sync_port_mirror_from_bridge(mut b)
-        // Sync inventory before draining MID1 so set_player_slot clears stale MID1 entries
-        // and new MID1 records pair with the updated slot item_hash instead of the old one.
-        let updated: bool = rt_inv_sync_into_bridge(core.frame.bytes, mut b.inv, mut b.world_mirror.players)
-        if updated {
-            rt_record_known_max_stacks_from_inv(mut b)
+        if !defer_srv_mirror {
+            let _em: u32 = rt_sync_entity_mirror_from_bridge(mut b)
         }
-        let _pid: u32 = rt_sync_player_item_details_from_bridge(mut b)
-        updated
+        let _pm: u32 = rt_sync_port_mirror_from_bridge(mut b)
+        if defer_srv_mirror {
+            false
+        } else {
+            // Sync inventory before draining MID1 so set_player_slot clears stale MID1 entries
+            // and new MID1 records pair with the updated slot item_hash instead of the old one.
+            let preserve: u64 = rt_inv_active_pending_mask(mut b, eid)
+            let updated: bool = rt_inv_sync_into_bridge_masked(core.frame.bytes, mut b.inv, mut b.world_mirror.players, preserve)
+            if updated {
+                rt_record_known_max_stacks_from_inv(mut b)
+            }
+            let _pid: u32 = rt_sync_player_item_details_from_bridge(mut b)
+            updated
+        }
     } else {
         let _ok: bool = world_mirror.sync_frame_scalars(mut core.world_mirror, core.frame.bytes)
-        let updated: bool = rt_inv_sync_into_bridge(core.frame.bytes, mut b.inv, mut core.world_mirror.players)
-        if updated {
-            rt_record_known_max_stacks_from_inv(mut b)
+        if defer_srv_mirror {
+            false
+        } else {
+            let preserve: u64 = rt_inv_active_pending_mask(mut b, eid)
+            let updated: bool = rt_inv_sync_into_bridge_masked(core.frame.bytes, mut b.inv, mut core.world_mirror.players, preserve)
+            if updated {
+                rt_record_known_max_stacks_from_inv(mut b)
+            }
+            updated
         }
-        updated
     }
     if inv_updated {
         core.inv = rt_inv_state_clone(b.inv)

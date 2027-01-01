@@ -1505,6 +1505,12 @@ public final class HostCoreRuntime {
         default void onInventoryCommandRejected(int opcode, long playerEntityId) {}
 
         /**
+         * Called after a root {@link #drainServerCommands()} call drains the server command queue
+         * to empty, without adding to its returned processed count.
+         */
+        default void onServerCommandsDrained() {}
+
+        /**
          * Called for other server-domain commands not handled internally by {@link HostCoreRuntime}.
          * Return {@code true} if handled.
          */
@@ -15602,6 +15608,12 @@ public final class HostCoreRuntime {
                 }
             }
         }
+        if (rootDrain && drainedToEmpty && !shutdownDone) {
+            ServerCommandListener listener = this.serverCommandListener;
+            if (listener != null) {
+                listener.onServerCommandsDrained();
+            }
+        }
         return processed;
     }
 
@@ -20499,6 +20511,85 @@ public final class HostCoreRuntime {
         return rings != null && rings.serverCmd != null && !rings.serverCmd.isEmpty();
     }
 
+    /**
+     * Scans unread server-command records (deferred queue followed by {@code rings.serverCmd})
+     * without popping or draining, returning {@code true} when an undrained
+     * {@link HostAbi#CMD_SET_PLAYER_SLOT} or {@link HostAbi#CMD_SET_CARRIED} targets
+     * {@code playerEntityId}, or when any {@link HostAbi#CMD_CONSUME_HELD} is queued
+     * (server thread only).
+     */
+    public boolean hasPendingPlayerInventoryWrite(long playerEntityId) {
+        if (shutdownDone || playerEntityId == 0L || rings == null || rings.serverCmd == null) {
+            return false;
+        }
+        DualSpscRing cmdRing = rings.serverCmd;
+        if (!this.pendingClearServerCmdAux && !deferredServerCmds.isEmpty()) {
+            for (DeferredServerCmd def : deferredServerCmds) {
+                if (def.ring == cmdRing && matchPendingPlayerInvWriteBytes(def.data, def.len, playerEntityId)) {
+                    return true;
+                }
+            }
+        }
+        if (cmdRing.isEmpty()) {
+            return false;
+        }
+        final int hdrBytes = (int) HostAbi.CMD_HEADER_BYTES;
+        final boolean[] found = { false };
+        cmdRing.forEachUnread((ring, recPos, len) -> {
+            if (found[0] || len < hdrBytes) {
+                return;
+            }
+            int opcode = ring.readU16LEAt(recPos);
+            if (opcode != HostAbi.CMD_SET_PLAYER_SLOT
+                && opcode != HostAbi.CMD_SET_CARRIED
+                && opcode != HostAbi.CMD_CONSUME_HELD) {
+                return;
+            }
+            long payloadLenLong = Integer.toUnsignedLong(ring.readIntLEAt(recPos + 4L));
+            if (payloadLenLong > len - hdrBytes) {
+                return;
+            }
+            int payloadLen = (int) payloadLenLong;
+            if (opcode == HostAbi.CMD_CONSUME_HELD) {
+                if (payloadLen >= HostAbi.cmdMinPayloadBytes(opcode)) {
+                    found[0] = true;
+                }
+                return;
+            }
+            int expected = opcode == HostAbi.CMD_SET_PLAYER_SLOT
+                ? PlayerInvSync.CMD_SET_PLAYER_SLOT_BYTES
+                : PlayerInvSync.CMD_SET_CARRIED_BYTES;
+            if (payloadLen == expected && ring.readLongLEAt(recPos + hdrBytes + 16L) == playerEntityId) {
+                found[0] = true;
+            }
+        });
+        return found[0];
+    }
+
+    private static boolean matchPendingPlayerInvWriteBytes(byte[] buf, int len, long playerEntityId) {
+        final int hdrBytes = (int) HostAbi.CMD_HEADER_BYTES;
+        if (buf == null || len < hdrBytes || len > buf.length) {
+            return false;
+        }
+        int opcode = readU16Le(buf, 0);
+        if (opcode != HostAbi.CMD_SET_PLAYER_SLOT
+            && opcode != HostAbi.CMD_SET_CARRIED
+            && opcode != HostAbi.CMD_CONSUME_HELD) {
+            return false;
+        }
+        long payloadLenLong = Integer.toUnsignedLong(Xxh64.le32(buf, 4));
+        if (payloadLenLong > len - hdrBytes) {
+            return false;
+        }
+        int payloadLen = (int) payloadLenLong;
+        if (opcode == HostAbi.CMD_CONSUME_HELD) {
+            return payloadLen >= HostAbi.cmdMinPayloadBytes(opcode);
+        }
+        int expected = opcode == HostAbi.CMD_SET_PLAYER_SLOT
+            ? PlayerInvSync.CMD_SET_PLAYER_SLOT_BYTES
+            : PlayerInvSync.CMD_SET_CARRIED_BYTES;
+        return payloadLen == expected && Xxh64.le64(buf, hdrBytes + 16) == playerEntityId;
+    }
     /**
      * Scans unread server-command records in FIFO order (deferred queue followed by
      * {@code rings.serverCmd}) without popping or draining, returning the unsigned 32-bit wire

@@ -1027,3 +1027,159 @@ test "inv_bridge leaves the carried stack to a vanilla screen and draws it other
         assert (ui.layer_inst_count(ctx, ui.LAYER_TOOLTIP) > 0u32) == drawn[i]
     }
 }
+
+test "inv_bridge_issue_4163_preserves_server_slot_writes_across_client_sync" {
+    provide { sys.SysC, RtC } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let inv_addr: u64 = RtC.mrt_alloc_zero(RT_INV_MIRROR_BYTES)
+        let cc: u64 = lt_alloc_ring(4096u64)
+        let sc: u64 = lt_alloc_ring(4096u64)
+        let mid_cap: u64 = 4096u64
+        let mid_ring: u64 = lt_alloc_ring(mid_cap)
+        defer RtC.mrt_free(f_addr)
+        defer RtC.mrt_free(inv_addr)
+        defer RtC.mrt_free(cc)
+        defer RtC.mrt_free(sc)
+        defer RtC.mrt_free(mid_ring)
+
+        let eid: u64 = (1u64 << 32u64) | 42u64
+        let wand_h: u64 = std.hash.xxh64("constructionwand:diamond_wand", 0u64)
+        let brick_h: u64 = std.hash.xxh64("minecraft:stone_bricks", 0u64)
+        let pearl_h: u64 = std.hash.xxh64("minecraft:ender_pearl", 0u64)
+
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        raw_write_u64(f_addr + wire.HF_CLIENT_CMD_RING_ADDR, cc)
+        raw_write_u64(f_addr + wire.HF_SERVER_CMD_RING_ADDR, sc)
+        raw_write_u64(f_addr + wire.HF_LOCAL_PLAYER_ENTITY, eid)
+        raw_write_u64(f_addr + wire.HF_PLAYER_INV_ADDR, inv_addr)
+
+        let core: RuntimeCore = RuntimeCore.new()
+        let b: HostBridge = HostBridge.new()
+        b.config.insert(CFG_PLAYER_ITEM_DETAILS_RING.clone(), "${mid_ring}:${dual_ring_total_bytes(mid_cap)}")
+
+        // Initial gen 1: slot 0 = wand (meta 1), slot 1 = 15 stone bricks, carried (41) = 3 pearls.
+        let snap: [u8; 1008] = [0u8; 1008]
+        assert rt_inv_encode_slot(mut snap, 0u64, RtInvSlot { item_key: wand_h, amount: 1i32, max_stack: 1i32, meta_hash: 1u64 })
+        assert rt_inv_encode_slot(mut snap, 24u64, RtInvSlot { item_key: brick_h, amount: 15i32, max_stack: 64i32, meta_hash: 0u64 })
+        assert rt_inv_encode_slot(mut snap, 41u64 * 24u64, RtInvSlot { item_key: pearl_h, amount: 3i32, max_stack: 16i32, meta_hash: 0u64 })
+        sys.SysC.msys_mem_write(inv_addr, snap)
+        raw_write_u32(f_addr + wire.HF_PLAYER_INV_GEN, 1u32)
+        assert rt_sync_live_world_from_frame(mut core, mut b, f_addr)
+        assert b.inv.last_gen == 1u32
+
+        let no_ench: [world_mirror.MirroredItemEnchantment; 0] = []
+        let no_str: [str; 0] = []
+        let .Some(m_wand) = world_mirror.encode_mid1_set(eid, 0u32, 1u32, 15u32, 1561u32, 0u32, 0u64, no_ench, "", "", "", "", no_str, no_str) else { assert false; return }
+
+        // (a) Window A: server hook decrements slot 1 from 15 -> 0 while a concurrent client
+        //     dispatch sees a bumped HF_PLAYER_INV_GEN carrying the stale slot 1 = 15 snapshot.
+        core.domain_in_flight_mask = 2u8
+        let step: u32 = 0u32
+        while step < 15u32 {
+            b.is_server_hook = true
+            let .Some(cur) = world_mirror.get_player_slot(b.world_mirror.players, eid, 1u8) else { assert false; return }
+            let expected_before: i32 = 15i32 - step.to_i32()
+            assert cur.count == expected_before
+            let next_cnt: i32 = cur.count - 1i32
+            let next_sh: marrow.StackHandle = if next_cnt <= 0i32 {
+                marrow.stack_handle_empty()
+            } else {
+                marrow.StackHandle { key: resource.key_from_bits(brick_h), amount: next_cnt.to_i64(), aux_val: 0u64 }
+            }
+            assert rtw_set_player_slot(mut b, 0u32, 1u16, next_sh)
+
+            // Simulate a mid-hook sync upcall bumping HF_PLAYER_INV_GEN with updated wand meta
+            // and stale slot 1 = 15, followed by a concurrent client dispatch.
+            let next_gen: u32 = 2u32 + step
+            assert rt_inv_encode_slot(mut snap, 0u64, RtInvSlot { item_key: wand_h, amount: 1i32, max_stack: 1i32, meta_hash: next_gen.to_u64() })
+            sys.SysC.msys_mem_write(inv_addr, snap)
+            raw_write_u32(f_addr + wire.HF_PLAYER_INV_GEN, next_gen)
+            if step == 0u32 {
+                // Published after HF_PLAYER_INV_GEN bumps, matching forceRepublishServerPlayerInventory.
+                assert dual_ring_push(mid_ring, m_wand.view_of())
+            }
+            b.is_server_hook = false
+            sys.SysC.msys_mem_copy(f_addr, mut core.frame.bytes)
+            assert !rt_sync_live_world_from_cached_frame(mut core, mut b, f_addr)
+            assert b.inv.last_gen == 1u32
+            assert world_mirror.get_player_item_details(b.world_mirror.players, eid, 0u16).is_none()
+            step += 1u32
+        }
+        // Also queue an optimistic carried-slot change before the server hook exits.
+        b.is_server_hook = true
+        assert rtw_set_carried(mut b, 0u32, marrow.StackHandle { key: resource.key_from_bits(pearl_h), amount: 1i64, aux_val: 0u64 })
+        let .Some(after_loop) = world_mirror.get_player_slot(b.world_mirror.players, eid, 1u8) else { assert false; return }
+        assert world_mirror.mirror_stack_is_empty(after_loop)
+
+        // (b) Window B1: server hook ends, server_cmd is STILL undrained. A client dispatch runs
+        //     with gen 16 (slot 0 meta 16, stale slot 1 = 15, stale carried = 3). Non-pending
+        //     slot 0 and MID1 sync, while pending slot 1 and carried keep their optimistic values.
+        core.domain_in_flight_mask = 0u8
+        b.is_server_hook = false
+        sys.SysC.msys_mem_copy(f_addr, mut core.frame.bytes)
+        assert rt_sync_live_world_from_cached_frame(mut core, mut b, f_addr)
+        assert b.inv.last_gen == 16u32
+        let .Some(s0_b1) = world_mirror.get_player_slot(b.world_mirror.players, eid, 0u8) else { assert false; return }
+        assert s0_b1.meta_id == 16u32
+        let .Some(s1_b1) = world_mirror.get_player_slot(b.world_mirror.players, eid, 1u8) else { assert false; return }
+        assert world_mirror.mirror_stack_is_empty(s1_b1) && b.inv.slots[1u64].amount == 0i32
+        let .Some(car_b1) = world_mirror.get_player_carried(b.world_mirror.players, eid) else { assert false; return }
+        assert car_b1.count == 1i32 && b.inv.carried.amount == 1i32
+        assert world_mirror.get_player_item_details(b.world_mirror.players, eid, 0u16).is_some()
+
+        // Next server hook before drain also preserves slot 1 = 0 and carried = 1 on gen 17.
+        raw_write_u32(f_addr + wire.HF_PLAYER_INV_GEN, 17u32)
+        b.is_server_hook = true
+        sys.SysC.msys_mem_copy(f_addr, mut core.frame.bytes)
+        assert rt_sync_live_world_from_cached_frame(mut core, mut b, f_addr)
+        let .Some(s1_srv2) = world_mirror.get_player_slot(b.world_mirror.players, eid, 1u8) else { assert false; return }
+        assert world_mirror.mirror_stack_is_empty(s1_srv2)
+
+        // Drain all 15 CMD_SET_PLAYER_SLOT records (14..0) and 1 CMD_SET_CARRIED record (1).
+        let pop_buf: [u8; 64] = [0u8; 64]
+        let di: u32 = 0u32
+        while di < 15u32 {
+            let .Some((op, _fl, n)) = dual_ring_cmd_pop(sc, mut pop_buf) else { assert false; return }
+            assert op == wire.CMD_SET_PLAYER_SLOT && n == 28u64
+            assert wire.get_i32_le(pop_buf, 0u64) == 1i32
+            assert wire.get_i32_le(pop_buf, 4u64) == 14i32 - di.to_i32()
+            di += 1u32
+        }
+        let .Some((cop, _cfl, cn)) = dual_ring_cmd_pop(sc, mut pop_buf) else { assert false; return }
+        assert cop == wire.CMD_SET_CARRIED && cn == 24u64
+        assert wire.get_i32_le(pop_buf, 0u64) == 1i32
+        assert dual_ring_head(sc) == dual_ring_tail(sc)
+
+        // (c) Once drained, a fresh host publish (gen 18, e.g. post-drain or rejection snap-back)
+        //     updates slot 1 and carried normally.
+        assert rt_inv_encode_slot(mut snap, 24u64, RtInvSlot { item_key: brick_h, amount: 7i32, max_stack: 64i32, meta_hash: 0u64 })
+        assert rt_inv_encode_slot(mut snap, 41u64 * 24u64, RtInvSlot { item_key: pearl_h, amount: 2i32, max_stack: 16i32, meta_hash: 0u64 })
+        sys.SysC.msys_mem_write(inv_addr, snap)
+        raw_write_u32(f_addr + wire.HF_PLAYER_INV_GEN, 18u32)
+        b.is_server_hook = false
+        assert rt_sync_live_world_from_frame(mut core, mut b, f_addr)
+        assert b.inv.last_gen == 18u32
+        let .Some(s1_done) = world_mirror.get_player_slot(b.world_mirror.players, eid, 1u8) else { assert false; return }
+        assert s1_done.count == 7i32 && b.inv.slots[1u64].amount == 7i32
+        let .Some(car_done) = world_mirror.get_player_carried(b.world_mirror.players, eid) else { assert false; return }
+        assert car_done.count == 2i32 && b.inv.carried.amount == 2i32
+
+        // Remote multiplayer client sync (no server in flight, no pending write) updates freely.
+        b.mod_cfg.remote_session = true
+        assert rt_inv_encode_slot(mut snap, 24u64, RtInvSlot { item_key: brick_h, amount: 11i32, max_stack: 64i32, meta_hash: 0u64 })
+        sys.SysC.msys_mem_write(inv_addr, snap)
+        raw_write_u32(f_addr + wire.HF_PLAYER_INV_GEN, 19u32)
+        assert rt_sync_live_world_from_frame(mut core, mut b, f_addr)
+        let .Some(s1_rem) = world_mirror.get_player_slot(b.world_mirror.players, eid, 1u8) else { assert false; return }
+        assert s1_rem.count == 11i32 && b.inv.slots[1u64].amount == 11i32
+
+        // Entity-ID change clears any stale pending-slot mask.
+        b.mod_cfg.remote_session = false
+        assert rtw_set_player_slot(mut b, 0u32, 1u16, marrow.StackHandle { key: resource.key_from_bits(brick_h), amount: 4i64, aux_val: 0u64 })
+        assert rt_inv_active_pending_mask(mut b, eid) == (1u64 << 1u64)
+        assert rt_inv_active_pending_mask(mut b, eid + 1u64) == 0u64
+        assert b.pending_inv_mask == 0u64
+
+        rt_commit_live_world_to_core(mut core, mut b)
+    }
+}
