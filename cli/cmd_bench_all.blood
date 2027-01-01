@@ -26,9 +26,8 @@ namespace cli
 // BLK-006 gap audit (`tests/e2e/run.ts` + `tests/e2e/mc_driver.ts` + `cmd_record`
 // vs `cli/cmd_e2e.blood`) before deleting the final 6 legacy harness scripts:
 //   1. Multi-tier orchestration (`run.ts --tier fast|full|unit|props|host|native|mc`):
-//      `cmd_e2e` runs JSON scenarios only; it does not iterate workspace
-//      `blood test` suites (with isolated closure fallback on unrelated load
-//      refusals), `marrow check . --json`, `marrow prop --json`, `marrow snapshot`,
+//      `cmd_e2e` runs JSON scenarios only; it does not run workspace
+//      `blood test` suites, `marrow check . --json`, `marrow prop --json`, `marrow snapshot`,
 //      `HostSelfTest` (unit + `-javaagent` smoke), or `javac`/run `NativeE2eTest.java`.
 //   2. Minecraft lifecycle & driver (`mc_driver.ts`): `cmd_e2e` connects to an
 //      already-running `control.json` instead of resolving PrismLauncher meta/LWJGL
