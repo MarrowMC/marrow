@@ -2327,7 +2327,7 @@ priv fn am_write_out_safe(out_path: str, json_text: str) -> Result<(), str> need
         .None => (),
     }
     let parent: str = pparent(out_path)
-    if parent.len() > 0u64 && fs_exists(parent) && !fs_is_dir(parent) {
+    if parent.len() > 0u64 && fs_is_non_dir_entry(parent) {
         return .Err("output parent path is not a directory")
     }
     let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(json_text.len() + 1u64)

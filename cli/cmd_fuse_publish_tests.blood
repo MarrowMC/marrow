@@ -115,3 +115,56 @@ test "issue_3912_fuse_skips_republishing_identical_clot_and_repairs_sidecars" {
         assert fs_list_sorted_names(out_dir).len() == 3u64
     }
 }
+
+test "fuse_validate_output_target_allows_symlinked_ancestor_dirs" {
+    provide { std.sys.MemFs() } {
+        std.sys.Fs.make_dir_all("/private/var/folders/tmp")?
+        std.sys.Fs.make_dir_all("/private/tmp")?
+        assert fs_write_text("/private/file.txt", "not a dir")
+        std.sys.Fs.symlink("/private/var", "/var")?
+        std.sys.Fs.symlink("/private/tmp", "/tmp")?
+        std.sys.Fs.symlink("/private/file.txt", "/file_link")?
+        std.sys.Fs.symlink("/private/missing", "/dangling")?
+
+        // fs_is_dir keeps lstat semantics; fs_is_dir_follow resolves directory symlinks.
+        assert !fs_is_dir("/var")
+        assert fs_is_dir_follow("/var")
+        assert !fs_is_non_dir_entry("/var")
+        assert !fs_is_non_dir_entry("/tmp")
+        assert !fs_is_non_dir_entry("/private/var/folders/tmp/new_sub")
+
+        // Symlinked ancestor directories (like macOS /var and /tmp) are allowed.
+        assert fuse_validate_output_target("/var/folders/tmp/out/plain.clot") is .Ok
+        assert fuse_validate_output_target("/tmp/plain.clot") is .Ok
+
+        // Destination symlinked to a directory, regular-file ancestors, file symlinks, and dangling symlinks fail.
+        assert fuse_validate_output_target("/var") is .Err
+        assert fuse_validate_output_target("/private/file.txt/plain.clot") is .Err
+        assert fuse_validate_output_target("/file_link/plain.clot") is .Err
+        assert fuse_validate_output_target("/dangling/plain.clot") is .Err
+    }
+
+    if !(std.os.target() is .Windows) {
+        provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+            let base: str = pjoin(std.sys.temp_dir(), "marrow-fuse-sym-${std.sys.Clock.now()}")
+            fs_remove_tree_quiet(base)
+            defer { fs_remove_tree_quiet(base) }
+            let real_dir: str = pjoin(base, "real")
+            let link_dir: str = pjoin(base, "link_dir")
+            let real_file: str = pjoin(base, "file.txt")
+            let link_file: str = pjoin(base, "link_file")
+            let dangling: str = pjoin(base, "dangling")
+            assert fs_mkdir_all(real_dir)
+            assert fs_write_text(real_file, "x")
+            std.sys.Fs.symlink(real_dir, link_dir)?
+            std.sys.Fs.symlink(real_file, link_file)?
+            std.sys.Fs.symlink(pjoin(base, "nope"), dangling)?
+
+            assert !fs_is_dir(link_dir) && fs_is_dir_follow(link_dir)
+            assert fuse_validate_output_target(pjoin(link_dir, "sub/plain.clot")) is .Ok
+            assert fuse_validate_output_target(link_dir) is .Err
+            assert fuse_validate_output_target(pjoin(link_file, "plain.clot")) is .Err
+            assert fuse_validate_output_target(pjoin(dangling, "plain.clot")) is .Err
+        }
+    }
+}
