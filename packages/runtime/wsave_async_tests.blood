@@ -221,12 +221,6 @@ test "wsave_async pending v1 + newer v2 + HOOK_WORLD_SAVE + rt_shutdown reopens 
     provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
         rt_shutdown()
         wsave_async_shutdown()
-        defer {
-            let _c: i32 = test_set_cfg(0u64, "world_dir", "")
-            rt_shutdown()
-            wsave_async_shutdown()
-        }
-
         let gdir: str = rt_test_temp_dir("wsave_async_sq_game")
         let wdir: str = rt_test_temp_dir("wsave_async_sq_world")
         defer lt_rm_tree_quiet(gdir)
@@ -238,6 +232,11 @@ test "wsave_async pending v1 + newer v2 + HOOK_WORLD_SAVE + rt_shutdown reopens 
 
         let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
         defer RtC.mrt_free(frame_addr)
+        defer {
+            let _c: i32 = test_set_cfg(0u64, "world_dir", "")
+            rt_shutdown()
+            wsave_async_shutdown()
+        }
         let sflags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
         test_init_offheap_frame(frame_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, sflags)
         assert test_set_cfg(sflags.to_u64(), "game_dir", gdir) == 0i32
@@ -294,12 +293,6 @@ test "wsave_async direct rt_shutdown while v1 is pending flushes newer v2 cleanl
     provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
         rt_shutdown()
         wsave_async_shutdown()
-        defer {
-            let _c: i32 = test_set_cfg(0u64, "world_dir", "")
-            rt_shutdown()
-            wsave_async_shutdown()
-        }
-
         let gdir: str = rt_test_temp_dir("wsave_async_sd_game")
         let wdir: str = rt_test_temp_dir("wsave_async_sd_world")
         defer lt_rm_tree_quiet(gdir)
@@ -311,6 +304,11 @@ test "wsave_async direct rt_shutdown while v1 is pending flushes newer v2 cleanl
 
         let frame_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
         defer RtC.mrt_free(frame_addr)
+        defer {
+            let _c: i32 = test_set_cfg(0u64, "world_dir", "")
+            rt_shutdown()
+            wsave_async_shutdown()
+        }
         let sflags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
         test_init_offheap_frame(frame_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, sflags)
         assert test_set_cfg(sflags.to_u64(), "game_dir", gdir) == 0i32
