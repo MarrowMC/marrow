@@ -4684,6 +4684,51 @@ priv fn svc_reply_tagged_bytes(out_ptr: u64, out_cap: u32, tag: u8, payload: [u8
     }
     need.to_i32()
 }
+// Writes `tag` (1 B) + `hex_len` (4 B LE) + lowercase ASCII hex of `raw` directly
+// into `out_ptr` in fixed 1 KiB stack chunks with zero heap allocations.
+// Returns `SVC_ERR_TOO_SMALL` before encoding when `out_cap` cannot hold the reply.
+@budget(max_heap_allocs: 0)
+priv fn svc_reply_tagged_lower_hex(out_ptr: u64, out_cap: u32, tag: u8, raw: [u8]) -> i32 needs { sys.SysC } {
+    if out_cap > 0u32 && out_ptr == 0u64 {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let max_raw: u64 = (std.i32.MAX.to_u64() - 5u64) / 2u64
+    if raw.len() > max_raw {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    let hex_len: u64 = raw.len() * 2u64
+    let need: u64 = 5u64 + hex_len
+    if out_cap.to_u64() < need {
+        return abi_vtable.SVC_ERR_TOO_SMALL
+    }
+    if out_ptr > std.u64.MAX - need {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let hdr: [u8; 5] = [0u8; 5]
+    hdr[0u64] = tag
+    wire.put_u32_le(mut hdr, 1u64, hex_len.to_u32())
+    sys.SysC.msys_mem_write(out_ptr, hdr)
+    let digits: [u8; 16] = [
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+    ]
+    let buf: [u8; 1024] = [0u8; 1024]
+    let off: u64 = 0u64
+    while off < raw.len() {
+        let rem: u64 = raw.len() - off
+        let n: u64 = if rem > 512u64 { 512u64 } else { rem }
+        let i: u64 = 0u64
+        while i < n {
+            let b: u8 = raw[off + i]
+            buf[i * 2u64] = digits[(b >> 4u8).to_u64()]
+            buf[i * 2u64 + 1u64] = digits[(b & 0x0Fu8).to_u64()]
+            i += 1u64
+        }
+        sys.SysC.msys_mem_write(out_ptr + 5u64 + off * 2u64, buf[0u64..(n * 2u64)])
+        off += n
+    }
+    need.to_i32()
+}
 
 // Writes `1` + `ItemView` directly into `out_ptr` without allocating or cloning `item.id`.
 // Matches `marrow.encode_opt_item_view_resp(.Some(item))` byte-for-byte.
@@ -4776,7 +4821,15 @@ priv fn svc_reply_cfg_with_overlay(
         }
     }
     match svc_config_find_idx(b.config, key_raw) {
-        .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+        .None => {
+            // Serve legacy `ui.vanilla_tags_mtag_hex` on demand from the binary region
+            // snapshot stored by `marrow.vanilla_tags_mtag_region` (#4015 / #4149).
+            if std.bytes.eq(key_raw, CFG_VANILLA_TAGS_MTAG_HEX) && b.vanilla_mtag.len() > 0u64 {
+                svc_reply_tagged_lower_hex(out_ptr, out_cap, 1u8, b.vanilla_mtag.view_of())
+            } else {
+                svc_reply_u8(out_ptr, out_cap, 0u8)
+            }
+        },
         .Some(idx) => {
             let vals: [str] = b.config.values_view()
             svc_reply_tagged_bytes(out_ptr, out_cap, 1u8, vals[idx])
