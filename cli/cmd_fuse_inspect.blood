@@ -12303,13 +12303,15 @@ priv fn fuse_validate_output_target(path: str) -> Result<(), str> needs { std.sy
         return .Ok(())
     }
     let last: u8 = path.byte(path.len() - 1u64)
-    if last == '/' || last == '\\' || fs_is_dir(path) {
+    if last == '/' || last == '\\' || fs_is_dir_follow(path) {
         return .Err("failed to write ${path}: destination is a directory")
     }
     let prev: str = path.clone()
     let cur: str = pparent(path)
     while cur.len() > 0u64 && cur != "." && cur != prev {
-        if fs_exists(cur) && !fs_is_dir(cur) {
+        // Follow symlinked ancestor directories (such as macOS /var -> /private/var and /tmp -> /private/tmp),
+        // while still rejecting regular files, symlinks to files, and dangling symlinks.
+        if fs_is_non_dir_entry(cur) {
             return .Err("failed to write ${path}: parent path '${cur}' is not a directory")
         }
         prev = cur.clone()
@@ -12408,7 +12410,7 @@ priv fn fuse_promote_staged_outputs(
     while i < n {
         let dst: str = paths[i]
         let sp: str = stage_paths[i]
-        if fs_is_dir(dst) {
+        if fs_is_dir_follow(dst) {
             return .Err(fuse_rollback_promoted(paths, backups.view_of(), i, stage_paths, dst, "destination is a directory"))
         }
         let is_last: bool = i + 1u64 == n

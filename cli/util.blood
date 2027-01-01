@@ -148,6 +148,42 @@ priv fn fs_is_dir(p: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// Returns `true` when `p` exists and resolves (following symlinks) to a directory.
+/// Keep using `fs_is_dir` (`lstat` semantics) where symlinked directories must be rejected.
+priv fn fs_is_dir_follow(p: str) -> bool needs { std.sys.Fs } {
+    if p.len() == 0u64 {
+        return false
+    }
+    try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))?.kind == std.sys.FileKind.Dir
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Returns `true` when `p` exists (including as a dangling symlink) and does not resolve
+/// to a directory after following symlinks.
+priv fn fs_is_non_dir_entry(p: str) -> bool needs { std.sys.Fs } {
+    if p.len() == 0u64 {
+        return false
+    }
+    let kind_opt: Option<std.sys.FileKind> = try {
+        .Some(std.sys.Fs.lstat(p)?.kind)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match kind_opt {
+        .None => false,
+        .Some(k) => if k == std.sys.FileKind.Dir {
+            false
+        } else if k == std.sys.FileKind.Symlink {
+            !fs_is_dir_follow(p)
+        } else {
+            true
+        },
+    }
+}
+
 priv fn fs_read_bytes(p: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     try {
         .Some(std.sys.Fs.read(p)?)
