@@ -445,7 +445,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
     private LoadedPass dhTerrainPass, dhWaterPass;
     private LoadedPass entitiesPass, entitiesTransPass, blockPass, blockTransPass;
     private LoadedPass texturedPass, basicPass, weatherPass;
-    private LoadedPass beaconPass, spiderEyesPass, glintPass, lightningPass;
+    private LoadedPass beaconPass, spiderEyesPass, glintPass, lightningPass, damagedBlockPass;
     private LoadedPass finalPass;
 
     // Redirect groups & caches.
@@ -943,10 +943,15 @@ public final class BloodstreamZipRunner implements AutoCloseable {
 
     /** Returns the default {@link BlendFunction} for a pass when {@code blend_state == BLEND_DEFAULT}. */
     public static BlendFunction defaultBlendForPass(BszpBundle.Pass pass) {
-        if (pass.kind() != BszpBundle.KIND_GBUFFER) {
+        return defaultBlendForPassName(pass.kind(), pass.name());
+    }
+
+    /** Returns the default {@link BlendFunction} for a BSZP pass {@code (kind, name)}, or {@code null} when opaque. */
+    public static BlendFunction defaultBlendForPassName(int kind, String name) {
+        if (kind != BszpBundle.KIND_GBUFFER || name == null) {
             return null;
         }
-        return switch (pass.name()) {
+        return switch (name) {
             case "gbuffers_water", "dh_water", "gbuffers_hand_water", "gbuffers_weather",
                  "gbuffers_entities_translucent", "gbuffers_block_translucent",
                  "gbuffers_skybasic", "gbuffers_clouds", "gbuffers_beaconbeam",
@@ -954,8 +959,44 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             case "gbuffers_skytextured", "gbuffers_spidereyes" -> BlendFunction.ADDITIVE;
             case "gbuffers_lightning" -> BlendFunction.LIGHTNING;
             case "gbuffers_armor_glint" -> BlendFunction.GLINT;
+            case "gbuffers_damagedblock" -> com.marrow.mc264.bloodstream.BloodstreamPipelines.BLEND_CRUMBLING;
             default -> null;
         };
+    }
+
+    /**
+     * Selects the redirect target for a {@code crumbling} draw, preferring a
+     * {@link BszpBundle#VERTEX_MODE_STANDARD} {@code gbuffers_damagedblock} pass and falling back
+     * to {@code textured} then {@code basic}.
+     */
+    public static <T> T selectCrumblingCandidate(T damagedBlock, int damagedVertexMode, T textured, T basic) {
+        if (damagedBlock != null && damagedVertexMode == BszpBundle.VERTEX_MODE_STANDARD) {
+            return damagedBlock;
+        }
+        if (textured != null) {
+            return textured;
+        }
+        return basic;
+    }
+
+    /**
+     * Returns how many leading {@code drawBuffers} a redirected pipeline may write.
+     * Crumbling fallbacks (when a pack omits {@code gbuffers_damagedblock}) are capped to
+     * attachment 0 so multiplicative {@code 2 * src * dst} blending does not corrupt auxiliary MRTs.
+     */
+    public static int redirectActiveWriteCount(boolean crumbling, boolean isDedicatedDamagedBlock, int drawBufferCount) {
+        if (crumbling && !isDedicatedDamagedBlock) {
+            return Math.min(1, drawBufferCount);
+        }
+        return drawBufferCount;
+    }
+
+    /** Returns the {@link BloodstreamZipUniforms} {@code renderStage} for a redirected draw. */
+    public static int redirectStageForPass(String passName, boolean crumbling, boolean translucent) {
+        if (crumbling) {
+            return BloodstreamZipUniforms.STAGE_DESTROY;
+        }
+        return defaultStageForPass(passName, translucent ? RedirectRole.TRANSLUCENT : RedirectRole.SOLID);
     }
 
     /**
@@ -2591,16 +2632,17 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         spiderEyesPass = passByName.get("gbuffers_spidereyes");
         glintPass = passByName.get("gbuffers_armor_glint");
         lightningPass = passByName.get("gbuffers_lightning");
+        damagedBlockPass = passByName.get("gbuffers_damagedblock");
     }
 
     private void buildRedirectGroups() {
         // Add widest draw_buffers first so narrower prefix-compatible passes share the same RenderPass.
-        LoadedPass[] solidCandidates = { entitiesPass, blockPass, texturedPass, basicPass, spiderEyesPass, beaconPass, glintPass };
+        LoadedPass[] solidCandidates = { entitiesPass, blockPass, texturedPass, basicPass, spiderEyesPass, beaconPass, glintPass, damagedBlockPass };
         addGrouped(solidGroups, RedirectRole.SOLID, solidCandidates);
 
         LoadedPass entT = firstNonNull(entitiesTransPass, entitiesPass);
         LoadedPass blkT = firstNonNull(blockTransPass, blockPass);
-        LoadedPass[] transCandidates = { entT, blkT, texturedPass, basicPass, lightningPass, spiderEyesPass, beaconPass, glintPass };
+        LoadedPass[] transCandidates = { entT, blkT, texturedPass, basicPass, lightningPass, spiderEyesPass, beaconPass, glintPass, damagedBlockPass };
         addGrouped(transGroups, RedirectRole.TRANSLUCENT, transCandidates);
 
         LoadedPass wp = firstNonNull(weatherPass, texturedPass, basicPass);
@@ -2649,12 +2691,14 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             return getOrCompileDiscard(grp, orig.getPrimitiveTopology());
         }
 
-        boolean cutout = hasDefine(orig, "ALPHA_CUTOUT") || key.contains("cutout") || key.contains("particles_opaque");
+        boolean crumbling = com.marrow.mc264.bloodstream.BloodstreamPipelines.isCrumblingKey(key);
+        boolean cutout = crumbling || hasDefine(orig, "ALPHA_CUTOUT") || key.contains("cutout") || key.contains("particles_opaque");
         byte[] fsBytes = cutout ? firstNonNull(getOrCompileCutoutFs(chosen), chosen.fsSpv) : chosen.fsSpv;
-        DepthStencilState ds = flipDepthStateToForwardZ(orig.getDepthStencilState(), grp.role == RedirectRole.SOLID);
-        BlendFunction defBlend = grp.role == RedirectRole.SOLID
+        DepthStencilState ds = flipDepthStateToForwardZ(orig.getDepthStencilState(), grp.role == RedirectRole.SOLID && !crumbling);
+        BlendFunction defBlend = (grp.role == RedirectRole.SOLID && !crumbling)
             ? null
             : firstNonNull(extractVanillaBlend(orig), defaultBlendForPass(chosen.spec), BlendFunction.TRANSLUCENT);
+        int activeWrites = redirectActiveWriteCount(crumbling, chosen == damagedBlockPass, chosen.drawBuffers.length);
         String name = "bsz:r:" + grp.role + ":" + chosen.spec.name() + ":" + orig.getLocation();
         List<VertexFormat> vfs = orig.getVertexFormatBindings();
 
@@ -2675,7 +2719,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 }
                 BuiltPipelineSpec spec = buildPassCreateInfo(
                     name, bundle.header(), chosen.spec, useVs, fs, grp.subpass,
-                    grp.drawBuffers, chosen.drawBuffers.length,
+                    grp.drawBuffers, activeWrites,
                     vfs, true,
                     orig.isCull(), ds, orig.getPrimitiveTopology(), defBlend);
                 if (isMetalBackend && exceedsMetalBindings(spec.createInfo())) {
@@ -2683,7 +2727,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
                 }
                 CompiledRenderPipeline p = finishCompile(activeDevice, spec.createInfo());
                 ownedRedirects.add(p);
-                int stage = defaultStageForPass(chosen.spec.name(), grp.role);
+                int stage = crumbling ? BloodstreamZipUniforms.STAGE_DESTROY : defaultStageForPass(chosen.spec.name(), grp.role);
                 float aRef = chosen.spec.alphaTestFunc() != BszpBundle.ALPHA_OFF ? chosen.spec.alphaTestRef() : (cutout ? CUTOUT_ALPHA_REF : 0.0f);
                 redirectMeta.put(p, new RedirectMeta(chosen, spec, false, stage, aRef));
                 return p;
@@ -2706,9 +2750,13 @@ public final class BloodstreamZipRunner implements AutoCloseable {
             return firstNonNull(texturedPass, basicPass, entitiesPass);
         }
         if (key.contains("rendertype_lines") || key.contains("debug") || key.contains("end_portal")
-            || key.contains("crumbling") || key.contains("outline") || key.contains("water_mask")
+            || key.contains("outline") || key.contains("water_mask")
             || key.contains("gui") || key.contains("sky") || key.contains("clouds")) {
             return null;
+        }
+        if (com.marrow.mc264.bloodstream.BloodstreamPipelines.isCrumblingKey(key)) {
+            int dmgMode = damagedBlockPass != null ? damagedBlockPass.spec.vertexMode() : -1;
+            return selectCrumblingCandidate(damagedBlockPass, dmgMode, texturedPass, basicPass);
         }
         boolean hasOverlay = hasElement(orig, DefaultVertexFormat.UV1_SEMANTIC_NAME);
         if (role == RedirectRole.SOLID) {
@@ -2811,6 +2859,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         if (role == RedirectRole.WEATHER) return BloodstreamZipUniforms.STAGE_RAIN_SNOW;
         if (role == RedirectRole.WORLD_BORDER) return BloodstreamZipUniforms.STAGE_WORLD_BORDER;
         return switch (name) {
+            case "gbuffers_damagedblock" -> BloodstreamZipUniforms.STAGE_DESTROY;
             case "gbuffers_block", "gbuffers_block_translucent" -> BloodstreamZipUniforms.STAGE_BLOCK_ENTITIES;
             case "gbuffers_textured", "gbuffers_textured_lit" ->
                 role == RedirectRole.TRANSLUCENT ? BloodstreamZipUniforms.STAGE_PARTICLES : BloodstreamZipUniforms.STAGE_ENTITIES;
@@ -3701,7 +3750,7 @@ public final class BloodstreamZipRunner implements AutoCloseable {
         frameLodSeamMaskView = null;
         entitiesPass = entitiesTransPass = blockPass = blockTransPass = null;
         texturedPass = basicPass = weatherPass = null;
-        beaconPass = spiderEyesPass = glintPass = lightningPass = null;
+        beaconPass = spiderEyesPass = glintPass = lightningPass = damagedBlockPass = null;
         finalPass = null;
         bundle = null;
         loadedPackId = "";

@@ -88,7 +88,6 @@ pub fn VkVertexInputMode.for_stage(stage: str, kind: PassKind) -> VkVertexInputM
         || stage == "gbuffers_terrain_cutout"
         || stage == "gbuffers_terrain_cutout_mip"
         || stage == "gbuffers_water"
-        || stage == "gbuffers_damagedblock"
         || stage == "shadow"
         || stage == "shadow_solid"
         || stage == "shadow_cutout"

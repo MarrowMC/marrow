@@ -1294,6 +1294,7 @@ public final class BloodstreamEngine implements AutoCloseable {
                         pass, "u1", com.marrow.mc264.Mc264PosedBlockScene.LAYER_CUTOUT, false, seqIb, seqIt, maxIndirect);
                 }
             }
+            pipelines.resetCrumblingLatch();
             if (preparedFrame != null) {
                 RenderSystem.bindDefaultUniforms(pass);
                 pass.setUniform("BsFrame", frameUbo);
@@ -1306,6 +1307,14 @@ public final class BloodstreamEngine implements AutoCloseable {
             }
             if (worldBridge != null) {
                 worldBridge.renderBloodstreamV32Gbuffer(device, pass, frameUbo);
+            }
+        }
+        // Pass 1b (mining frames only): replay solid-phase block-breaking cracks onto sRGB gbuf0
+        // with opaqueDepth so gbuf1..gbuf3 stay untouched without requiring Vulkan independentBlend.
+        if (preparedFrame != null && pipelines.consumeSawCrumbling() && targets.crumblingDesc != null) {
+            try (RenderPass pass = encoder.createRenderPass(targets.crumblingDesc)) {
+                RenderSystem.bindDefaultUniforms(pass);
+                preparedFrame.executeSolid(pass);
             }
         }
         profiler.mark(encoder, BloodstreamProfiler.TS_AFTER_GBUF);

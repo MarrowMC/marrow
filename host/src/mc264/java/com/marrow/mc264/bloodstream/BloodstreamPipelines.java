@@ -10,6 +10,7 @@ import com.mojang.blaze3d.vertex.VertexFormatElement;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.BlendFactor;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.CompareOp;
@@ -43,7 +44,7 @@ import net.minecraft.resources.Identifier;
  * declared bindings always match the exact active SPIR-V descriptors (even if {@code glslc -O}
  * stripped an unused binding).
  */
-final class BloodstreamPipelines implements AutoCloseable {
+public final class BloodstreamPipelines implements AutoCloseable {
     static final int SHADOW_PC_BYTES = 16;
     static final int WATER_PC_BYTES = 16;
     static final int BLOOM_DOWN_PC_BYTES = 32;
@@ -80,6 +81,9 @@ final class BloodstreamPipelines implements AutoCloseable {
         new ColorTargetState(BlendFunction.TRANSLUCENT));
     private static final List<ColorTargetState> CT_1_ADDITIVE = List.of(
         new ColorTargetState(BlendFunction.ADDITIVE));
+    /** Vanilla {@code RenderPipelines.crumbling} multiplicative decal blend ({@code 2 * src * dst}). */
+    public static final BlendFunction BLEND_CRUMBLING = new BlendFunction(
+        BlendFactor.DST_COLOR, BlendFactor.SRC_COLOR, BlendFactor.ONE, BlendFactor.ZERO);
 
     private static final List<CreateInfo.VertexBuffer> CHUNK_VBS = List.of(
         new CreateInfo.VertexBuffer(0, BloodstreamTerrainBatch.INSTANCE_STRIDE, 1));
@@ -185,7 +189,9 @@ final class BloodstreamPipelines implements AutoCloseable {
     private volatile RenderPassLayout.Subpass shadowSubpass;
     private volatile RenderPassLayout.Subpass gbufferSubpass;
     private volatile RenderPassLayout.Subpass hdrTranslucentSubpass;
+    private volatile RenderPassLayout.Subpass crumblingSubpass;
     private volatile boolean suppressEntityShadow;
+    private boolean sawCrumblingInGbuffer;
 
     private GpuDevice activeDevice;
     private HostCoreRuntime activeRuntime;
@@ -197,9 +203,11 @@ final class BloodstreamPipelines implements AutoCloseable {
     private final IdentityHashMap<RenderPipeline, CompiledRenderPipeline> shadowRedirects = new IdentityHashMap<>();
     private final IdentityHashMap<RenderPipeline, CompiledRenderPipeline> gbufferRedirects = new IdentityHashMap<>();
     private final IdentityHashMap<RenderPipeline, Boolean> entityShadowFlags = new IdentityHashMap<>();
+    private final IdentityHashMap<RenderPipeline, Boolean> crumblingFlags = new IdentityHashMap<>();
     private final EnumMap<PrimitiveTopology, CompiledRenderPipeline> discardShadowByTopo = new EnumMap<>(PrimitiveTopology.class);
     private final EnumMap<PrimitiveTopology, CompiledRenderPipeline> discardGbufByTopo = new EnumMap<>(PrimitiveTopology.class);
     private final EnumMap<PrimitiveTopology, CompiledRenderPipeline> discardColorByTopo = new EnumMap<>(PrimitiveTopology.class);
+    private final EnumMap<PrimitiveTopology, CompiledRenderPipeline> discardCrumblingByTopo = new EnumMap<>(PrimitiveTopology.class);
     private final List<CompiledRenderPipeline> ownedRedirects = new ArrayList<>();
     private final Set<String> loggedUnmapped = new HashSet<>();
 
@@ -213,6 +221,25 @@ final class BloodstreamPipelines implements AutoCloseable {
 
     void setSuppressEntityShadow(boolean suppress) {
         this.suppressEntityShadow = suppress;
+    }
+
+    /** Clears the per-frame {@code crumbling} latch before Pass 1 {@code executeSolid}. */
+    public void resetCrumblingLatch() {
+        this.sawCrumblingInGbuffer = false;
+    }
+
+    /** Records a G-buffer pipeline key for the per-frame {@code crumbling} replay latch. */
+    public void noteGbufferPipelineKey(String key) {
+        if (isCrumblingKey(key)) {
+            this.sawCrumblingInGbuffer = true;
+        }
+    }
+
+    /** Returns and clears whether Pass 1 observed at least one {@code crumbling} pipeline. */
+    public boolean consumeSawCrumbling() {
+        boolean saw = this.sawCrumblingInGbuffer;
+        this.sawCrumblingInGbuffer = false;
+        return saw;
     }
 
     boolean ensureCompiled(
@@ -230,6 +257,7 @@ final class BloodstreamPipelines implements AutoCloseable {
         this.shadowSubpass = targets.shadowSubpass;
         this.gbufferSubpass = targets.gbufferSubpass;
         this.hdrTranslucentSubpass = targets.hdrTranslucentSubpass;
+        this.crumblingSubpass = targets.crumblingSubpass;
 
         if (compiled && finalPass != null && finalPassFormat == mainColorFormat) {
             syncTerrainHookPipelines(device, targets, runtime, allowCustomTerrainBindings);
@@ -425,11 +453,20 @@ final class BloodstreamPipelines implements AutoCloseable {
      * {@code PipelineCache.get} (3 reference-equality checks on the non-Bloodstream fast path).
      */
     CompiledRenderPipeline redirectPipeline(RenderPipeline pipeline, RenderPassLayout.Subpass subpass) {
-        if (subpass != gbufferSubpass && subpass != shadowSubpass && subpass != hdrTranslucentSubpass) {
+        if (subpass != gbufferSubpass && subpass != shadowSubpass
+            && subpass != hdrTranslucentSubpass && subpass != crumblingSubpass) {
             return null;
         }
         if (subpass == null || pipeline == null || !compiled || compileFailed || activeDevice == null) {
             return null;
+        }
+        if (subpass == crumblingSubpass) {
+            // Delegate crumbling straight to vanilla PipelineCache (1-attachment RGBA8_UNORM + D32_FLOAT);
+            // discard every other solid pipeline during the replay.
+            if (isCrumbling(pipeline)) {
+                return null;
+            }
+            return getOrCompileDiscard(discardCrumblingByTopo, pipeline, spvDiscardColorFrag, CT_1_NONE, subpass, "crumbling");
         }
         if (subpass == hdrTranslucentSubpass) {
             if (suppressEntityShadow && isEntityShadow(pipeline)) {
@@ -445,6 +482,9 @@ final class BloodstreamPipelines implements AutoCloseable {
             CompiledRenderPipeline built = buildShadowRedirect(pipeline, subpass);
             shadowRedirects.put(pipeline, built);
             return built;
+        }
+        if (isCrumbling(pipeline)) {
+            sawCrumblingInGbuffer = true;
         }
         CompiledRenderPipeline cached = gbufferRedirects.get(pipeline);
         if (cached != null) {
@@ -497,10 +537,7 @@ final class BloodstreamPipelines implements AutoCloseable {
 
     private CompiledRenderPipeline buildGbufferRedirect(RenderPipeline pipeline, RenderPassLayout.Subpass subpass) {
         String key = pipelineKey(pipeline);
-        if (isEntityShadow(pipeline) || isBlended(pipeline)
-            || key.contains("rendertype_lines") || key.contains("debug_point")
-            || key.contains("end_portal") || key.contains("crumbling")
-            || key.contains("lightning") || key.contains("additive_visual_effect")) {
+        if (shouldDiscardInGbuffer(key, isEntityShadow(pipeline), isBlended(pipeline))) {
             if (key.contains("end_portal")) {
                 logUnmappedOnce(pipeline, "gbuffer:end_portal");
             }
@@ -647,6 +684,39 @@ final class BloodstreamPipelines implements AutoCloseable {
         boolean match = pipelineKey(pipeline).contains("entity_shadow");
         entityShadowFlags.put(pipeline, match);
         return match;
+    }
+
+    private boolean isCrumbling(RenderPipeline pipeline) {
+        Boolean cached = crumblingFlags.get(pipeline);
+        if (cached != null) {
+            return cached;
+        }
+        boolean match = isCrumblingKey(pipelineKey(pipeline));
+        crumblingFlags.put(pipeline, match);
+        return match;
+    }
+
+    /** Returns {@code true} when {@code key} identifies a block-breaking {@code crumbling} pipeline. */
+    public static boolean isCrumblingKey(String key) {
+        return key != null && key.contains("crumbling");
+    }
+
+    /** Returns {@code true} when a vanilla pipeline should be discarded during the 4-MRT G-buffer pass. */
+    public static boolean shouldDiscardInGbuffer(String key, boolean entityShadow, boolean blended) {
+        return entityShadow || blended
+            || key.contains("rendertype_lines") || key.contains("debug_point")
+            || key.contains("end_portal") || isCrumblingKey(key)
+            || key.contains("lightning") || key.contains("additive_visual_effect");
+    }
+
+    /** Returns {@code true} when a vanilla pipeline should be discarded in the {@code crumbling}-only replay pass. */
+    public static boolean shouldDiscardInCrumblingPass(String key) {
+        return !isCrumblingKey(key);
+    }
+
+    /** Returns {@code true} when a vanilla pipeline key must be excluded from the shadow pass. */
+    public static boolean isNonShadowCasterKey(String key) {
+        return isNonShadowCaster(key);
     }
 
     private static boolean isNonShadowCaster(String key) {
@@ -936,9 +1006,12 @@ final class BloodstreamPipelines implements AutoCloseable {
         shadowRedirects.clear();
         gbufferRedirects.clear();
         entityShadowFlags.clear();
+        crumblingFlags.clear();
         discardShadowByTopo.clear();
         discardGbufByTopo.clear();
         discardColorByTopo.clear();
+        discardCrumblingByTopo.clear();
+        sawCrumblingInGbuffer = false;
         for (int i = 0, n = ownedRedirects.size(); i < n; i++) {
             closePipe(ownedRedirects.get(i));
         }
@@ -1340,6 +1413,7 @@ final class BloodstreamPipelines implements AutoCloseable {
         shadowSubpass = null;
         gbufferSubpass = null;
         hdrTranslucentSubpass = null;
+        crumblingSubpass = null;
         clearRedirectCaches();
         closeCorePipelines();
         activeDevice = null;

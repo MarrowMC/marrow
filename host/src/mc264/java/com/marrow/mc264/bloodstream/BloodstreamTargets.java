@@ -54,6 +54,11 @@ final class BloodstreamTargets implements AutoCloseable {
         GpuFormat.RGBA8_UNORM,
         GpuFormat.D32_FLOAT);
     final RenderPassLayout.Subpass gbufferSubpass = gbufferLayout.subpass(0);
+    // Single-color-attachment pass (gbuf0 sRGB albedo + opaqueDepth) used only on frames where
+    // Pass 1 saw a vanilla crumbling draw. Avoids Vulkan independentBlend (not enabled by Renderpearl).
+    final RenderPassLayout crumblingLayout = RenderPassLayout.simple(
+        "bs_crumbling", GpuFormat.RGBA8_UNORM, GpuFormat.D32_FLOAT);
+    final RenderPassLayout.Subpass crumblingSubpass = crumblingLayout.subpass(0);
 
     // RG11B10_FLOAT (4 B/px, 2x lower bandwidth than RGBA16_FLOAT) for hdrOpaque and hdrScene:
     // no vanilla world pipeline uses DST_ALPHA, and all Bloodstream consumers read .rgb only.
@@ -109,6 +114,7 @@ final class BloodstreamTargets implements AutoCloseable {
     GpuTexture gbuf0Tex, gbuf1Tex, gbuf2Tex, gbuf3Tex, opaqueDepthTex;
     GpuTextureView gbuf0View, gbuf1View, gbuf2View, gbuf3View, opaqueDepthView;
     RenderPassDescriptor gbufferDesc;
+    RenderPassDescriptor crumblingDesc;
 
     // Fixed-size sky LUT (192x108) and 1x1 exposure ping-pong.
     GpuTexture skyLutTex;
@@ -242,6 +248,12 @@ final class BloodstreamTargets implements AutoCloseable {
             b.withAttachment(gbuf3View, CLEAR_ZERO);
             b.withAttachment(opaqueDepthView, 0.0f);
             gbufferDesc = b.build();
+        }
+        {
+            RenderPassDescriptor.Builder b = RenderPassDescriptor.builder(() -> "bs:crumbling", crumblingLayout);
+            b.withAttachment(gbuf0View);
+            b.withAttachment(opaqueDepthView);
+            crumblingDesc = b.build();
         }
 
         for (int i = 0; i < 2; i++) {
@@ -466,6 +478,7 @@ final class BloodstreamTargets implements AutoCloseable {
 
     private void closeViewportTargets() {
         gbufferDesc = null;
+        crumblingDesc = null;
         gbuf0View = closeView(gbuf0View); gbuf0Tex = closeTex(gbuf0Tex);
         gbuf1View = closeView(gbuf1View); gbuf1Tex = closeTex(gbuf1Tex);
         gbuf2View = closeView(gbuf2View); gbuf2Tex = closeTex(gbuf2Tex);
