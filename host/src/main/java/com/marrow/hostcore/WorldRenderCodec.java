@@ -385,6 +385,17 @@ public final class WorldRenderCodec {
         public int space(int i) { return (packed[Objects.checkIndex(i, size)] >>> 8) & 0xFF; }
         public int blockLight(int i) { return (packed[Objects.checkIndex(i, size)] >>> 16) & 0xF; }
         public int skyLight(int i) { return (packed[Objects.checkIndex(i, size)] >>> 20) & 0xF; }
+        /** Returns the 1-based posed WRI space index ({@code 0} = Pass 0 world rendering). */
+        public int spaceIndex(int i) { return (packed[Objects.checkIndex(i, size)] >>> 24) & 0xFF; }
+
+        /** Tags slots {@code [fromIdx, toIdx)} with posed WRI {@code spaceIndex} ({@code 0..255}). */
+        public void setSpaceIndexRange(int fromIdx, int toIdx, int spaceIndex) {
+            int sBits = (spaceIndex & 0xFF) << 24;
+            int end = Math.min(size, toIdx);
+            for (int i = Math.max(0, fromIdx); i < end; i++) {
+                packed[i] = (packed[i] & 0x00FF_FFFF) | sBits;
+            }
+        }
         public double x(int i) { return x[Objects.checkIndex(i, size)]; }
         public double y(int i) { return y[Objects.checkIndex(i, size)]; }
         public double z(int i) { return z[Objects.checkIndex(i, size)]; }
@@ -544,6 +555,21 @@ public final class WorldRenderCodec {
         WorldItemBuffer offHandOut,
         WorldItemBuffer cameraOut
     ) {
+        return decodeWorldItems(src, worldOut, mainHandOut, offHandOut, cameraOut, 0);
+    }
+
+    /**
+     * Zero-allocation overload of {@link #decodeWorldItems(ByteBuffer, WorldItemBuffer, WorldItemBuffer, WorldItemBuffer, WorldItemBuffer)}
+     * accounting for {@code reservedCount} already-queued items outside the supplied destination buffers.
+     */
+    public static int decodeWorldItems(
+        ByteBuffer src,
+        WorldItemBuffer worldOut,
+        WorldItemBuffer mainHandOut,
+        WorldItemBuffer offHandOut,
+        WorldItemBuffer cameraOut,
+        int reservedCount
+    ) {
         if (src == null) return -1;
         ByteBuffer bb = src.order() == ByteOrder.LITTLE_ENDIAN
             ? src
@@ -552,13 +578,21 @@ public final class WorldRenderCodec {
         int count = validateWorldItemsHeader(bb, base, bb.remaining());
         if (count < 0) return -1;
 
+        int reserved = Math.max(0, reservedCount);
         int added = 0;
         for (int i = 0; i < count; i++) {
-            int handNow = mainHandOut.size() + offHandOut.size() + cameraOut.size();
-            if (worldOut.size() + handNow >= MAX_WORLD_ITEMS_PER_FRAME) break;
+            int handNow = (mainHandOut != null ? mainHandOut.size() : 0)
+                + (offHandOut != null ? offHandOut.size() : 0)
+                + (cameraOut != null ? cameraOut.size() : 0);
+            if (worldOut.size() + handNow + reserved >= MAX_WORLD_ITEMS_PER_FRAME) break;
             int o = base + HEADER_BYTES + i * WORLD_ITEM_BYTES;
             int space = bb.get(o + 13) & 0xFF;
-            if (space != SPACE_WORLD && handNow >= MAX_HAND_ITEMS_PER_FRAME) continue;
+            if (space != SPACE_WORLD) {
+                if (handNow >= MAX_HAND_ITEMS_PER_FRAME) continue;
+                if (space == SPACE_FIRST_PERSON_MAIN_HAND && mainHandOut == null) continue;
+                if (space == SPACE_FIRST_PERSON_OFF_HAND && offHandOut == null) continue;
+                if (space == SPACE_CAMERA && cameraOut == null) continue;
+            }
             long itemHash = bb.getLong(o);
             int metaId = bb.getInt(o + 8);
             int dctx = bb.get(o + 12) & 0xFF;
@@ -588,7 +622,7 @@ public final class WorldRenderCodec {
             } else {
                 dst = cameraOut;
             }
-            if (dst.add(itemHash, metaId, dctx, space, bl, sl, x, y, z, qx, qy, qz, qw, sx, sy, sz, flags)) {
+            if (dst != null && dst.add(itemHash, metaId, dctx, space, bl, sl, x, y, z, qx, qy, qz, qw, sx, sy, sz, flags)) {
                 added++;
             }
         }
@@ -638,6 +672,17 @@ public final class WorldRenderCodec {
      * {@link #MAX_WORLD_TEXTS_PER_FRAME} cap.
      */
     public static int decodeWorldTexts(ByteBuffer src, List<WorldText> worldOut, List<WorldText> cameraOut) {
+        return decodeWorldTexts(src, worldOut, cameraOut, 0);
+    }
+
+    /**
+     * Decodes {@link #MRHI_RES_WORLD_TEXT}, routing {@link #TEXT_FLAG_CAMERA_SPACE} commands into
+     * {@code cameraOut} and accounting for {@code reservedCount} already-queued texts under
+     * {@link #MAX_WORLD_TEXTS_PER_FRAME}.
+     */
+    public static int decodeWorldTexts(
+        ByteBuffer src, List<WorldText> worldOut, List<WorldText> cameraOut, int reservedCount
+    ) {
         if (src == null) return -1;
         ByteBuffer bb = src.order() == ByteOrder.LITTLE_ENDIAN
             ? src
@@ -657,7 +702,9 @@ public final class WorldRenderCodec {
         long expected = (long) HEADER_BYTES + (long) count * WORLD_TEXT_BYTES + poolLen
             + (hasOutlines ? (long) count * WORLD_TEXT_OUTLINE_BYTES : 0L);
         if (rem != expected) return -1;
-        int used = worldOut == cameraOut ? worldOut.size() : (worldOut.size() + cameraOut.size());
+        int used = ((worldOut == cameraOut || cameraOut == null)
+            ? worldOut.size()
+            : (worldOut.size() + cameraOut.size())) + Math.max(0, reservedCount);
         if (count == 0 || used >= MAX_WORLD_TEXTS_PER_FRAME) return 0;
 
         int poolBase = base + HEADER_BYTES + count * WORLD_TEXT_BYTES;
@@ -687,6 +734,7 @@ public final class WorldRenderCodec {
                 int sl = Math.min(15, bb.get(o + 59) & 0xFF);
                 int flags = bb.getShort(o + 60) & 0xFFFF;
                 if ((flags & ~TEXT_FLAG_VALID_MASK) != 0 || (flags & TEXT_ALIGN_MASK) > TEXT_ALIGN_RIGHT) continue;
+                if ((flags & TEXT_FLAG_CAMERA_SPACE) != 0 && cameraOut == null) continue;
                 if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) continue;
                 if ((flags & TEXT_FLAG_BILLBOARD) == 0 && !quatValid(qx, qy, qz, qw)) continue;
                 if (!Float.isFinite(scale) || scale <= 0.0f || scale > MAX_SCALE) continue;

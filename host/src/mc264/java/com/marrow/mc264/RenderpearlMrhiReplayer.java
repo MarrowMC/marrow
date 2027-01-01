@@ -91,6 +91,11 @@ public final class RenderpearlMrhiReplayer {
         CompiledRenderPipeline pipeline(long handle);
         String uniformName(int slot);
         RenderPassLayout renderPassLayout(GpuTextureView[] colors, int colorCount, GpuTextureView depth);
+
+        /** Optional write-buffer payload transform hook (identity by default; used for posed V32 instance composition). */
+        default ByteBuffer transformWriteBuffer(long handle, ByteBuffer data, int len) {
+            return data;
+        }
     }
 
     /**
@@ -225,7 +230,8 @@ public final class RenderpearlMrhiReplayer {
                     case CMD_WRITE_BUFFER -> {
                         requireNoPass(dp != null ? dp.inPass : pass != null, op, seen);
                         if (plen < 24L) throw badLen(op, plen, seen);
-                        GpuBuffer buf = reqBuf(resources, stream.get(I64_LE, p), seen);
+                        long bufH = stream.get(I64_LE, p);
+                        GpuBuffer buf = reqBuf(resources, bufH, seen);
                         long off = stream.get(I64_LE, p + 8L);
                         long slen = stream.get(I64_LE, p + 16L);
                         long dlen = plen - 24L;
@@ -233,7 +239,11 @@ public final class RenderpearlMrhiReplayer {
                         if (off < 0L || slen < 0L || dlen > slen || off > bufLen || dlen > bufLen - off) {
                             throw new MrhiException("CMD_WRITE_BUFFER out of bounds", seen);
                         }
-                        ByteBuffer data = ensureDirect(stream.asSlice(p + 24L, dlen).asByteBuffer());
+                        ByteBuffer data = resources.transformWriteBuffer(
+                            bufH,
+                            ensureDirect(stream.asSlice(p + 24L, dlen).asByteBuffer()),
+                            (int) dlen
+                        );
                         encoder.writeToBuffer(new GpuBufferSlice(buf, off, dlen), data);
                     }
                     case CMD_COPY_BUFFER -> {

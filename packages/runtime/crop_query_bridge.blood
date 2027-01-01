@@ -389,6 +389,7 @@ pub fn rt_dispatch_gpu_world_entity_draw_raw(
             }
             i += 1u64
         }
+        b_sl[0u64].posed_wri.draw_counter += acc.to_u64()
         return bp_reply_u32(out_ptr, out_cap, acc)
     }
     if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_reply_u32(out_ptr, out_cap, 0u32) }
@@ -398,6 +399,7 @@ pub fn rt_dispatch_gpu_world_entity_draw_raw(
     let bv: [u8] = buf.view_of()
     let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WORLD_ENTITY_DRAW, bv[0u64..(8u64 + kept * stride)], mut out)
     let n: u32 = if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
+    b_sl[0u64].posed_wri.draw_counter += n.to_u64()
     bp_reply_u32(out_ptr, out_cap, n)
 }
 
@@ -493,6 +495,7 @@ pub fn rt_dispatch_gpu_world_entity_draw_ex_raw(
             }
             i += 1u64
         }
+        b_sl[0u64].posed_wri.draw_counter += acc.to_u64()
         return bp_reply_u32(out_ptr, out_cap, acc)
     }
     if !rt_host_sync_mut_allowed(b_sl[0u64]) { return bp_reply_u32(out_ptr, out_cap, 0u32) }
@@ -502,5 +505,6 @@ pub fn rt_dispatch_gpu_world_entity_draw_ex_raw(
     let bv: [u8] = buf.view_of()
     let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_WORLD_ENTITY_DRAW_EX, bv[0u64..(8u64 + kept * stride)], mut out)
     let n: u32 = if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
+    b_sl[0u64].posed_wri.draw_counter += n.to_u64()
     bp_reply_u32(out_ptr, out_cap, n)
 }

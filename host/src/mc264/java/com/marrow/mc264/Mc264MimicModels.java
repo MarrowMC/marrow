@@ -107,6 +107,35 @@ public final class Mc264MimicModels {
     /** Stored client-side per-position block tint ({@code 0xAARRGGBB}). */
     record TintEntry(int ownerSlot, int argb) {}
 
+    /**
+     * Thread-local coordinate override bound around {@code SectionCompiler.compile} in
+     * {@link Mc264PosedBlockScene} so background worker threads resolve mimics, materials,
+     * tints, and block quads from a linked posed space's {@code srcDim} without racing
+     * main-world chunk compilation.
+     */
+    public record MimicSpaceOverride(int srcDim, int offsetX, int offsetY, int offsetZ) {}
+
+    private static final ThreadLocal<MimicSpaceOverride> MIMIC_SPACE_OVERRIDE = new ThreadLocal<>();
+
+    /** Binds {@code override} on the calling thread for posed-scene section baking. */
+    public static void setMimicSpaceOverride(MimicSpaceOverride override) {
+        if (override == null) {
+            MIMIC_SPACE_OVERRIDE.remove();
+        } else {
+            MIMIC_SPACE_OVERRIDE.set(override);
+        }
+    }
+
+    /** Clears any thread-local posed-scene mimic override bound on the calling thread. */
+    public static void clearMimicSpaceOverride() {
+        MIMIC_SPACE_OVERRIDE.remove();
+    }
+
+    /** Returns the active thread-local {@link MimicSpaceOverride}, or {@code null}. */
+    public static MimicSpaceOverride currentMimicSpaceOverride() {
+        return MIMIC_SPACE_OVERRIDE.get();
+    }
+
     private static final ConcurrentHashMap<Integer, ConcurrentHashMap<Long, OverrideEntry>> BY_DIM = new ConcurrentHashMap<>();
     private static final AtomicInteger TOTAL_ENTRIES = new AtomicInteger();
     private static volatile boolean hasAnyOverrides;
@@ -212,7 +241,9 @@ public final class Mc264MimicModels {
         }
         int argb = rgbaToArgb(tintRgba);
         int applied = 0;
-        java.util.HashSet<Long> dirtySections = (mc != null && mc.level != null && Mc264Adapter.dimensionId(mc.level) == dim)
+        java.util.HashSet<Long> dirtySections =
+            ((mc != null && mc.level != null && Mc264Adapter.dimensionId(mc.level) == dim)
+                || Mc264PosedSpaceRegistry.CLIENT.hasSceneSpaceInSrcDim(dim))
             ? new java.util.HashSet<>() : null;
         if (tintIndex != com.marrow.hostcore.ClientVfxCodec.BLOCK_TINT_LAYER_ALL) {
             applied = applyLayerTintBatch(slot, dim, tintIndex, tintRgba, argb, in, hdrLen, count, dirtySections);
@@ -319,6 +350,8 @@ public final class Mc264MimicModels {
     }
 
     private static void markSectionsDirty(Minecraft mc, int dim, java.util.Set<Long> sections) {
+        if (sections == null || sections.isEmpty()) return;
+        Mc264PosedBlockScene.markDirtyForPosedSpaceSections(dim, sections);
         if (mc == null || mc.level == null || Mc264Adapter.dimensionId(mc.level) != dim) return;
         for (Long sec : sections) {
             long s = sec.longValue();
@@ -345,15 +378,25 @@ public final class Mc264MimicModels {
         return arr != null ? arr[layer] : null;
     }
 
-    /** Returns the active per-layer tint entry at {@code pos} in the active client dimension, or {@code null}. */
+    /** Returns the active per-layer tint entry at {@code pos} in the active (or thread-local overridden) dimension. */
     static TintEntry layerTintAtActive(BlockPos pos, int layer) {
-        return pos != null ? layerTintAt(activeDim, pos.getX(), pos.getY(), pos.getZ(), layer) : null;
+        if (pos == null) return null;
+        MimicSpaceOverride ov = MIMIC_SPACE_OVERRIDE.get();
+        if (ov != null) {
+            return layerTintAt(ov.srcDim(), pos.getX() + ov.offsetX(), pos.getY() + ov.offsetY(), pos.getZ() + ov.offsetZ(), layer);
+        }
+        return layerTintAt(activeDim, pos.getX(), pos.getY(), pos.getZ(), layer);
     }
 
     private static TintEntry[] lookupActiveLayerTints(BlockPos pos) {
         if (!hasAnyLayerTints || pos == null) return null;
-        ConcurrentHashMap<Long, TintEntry[]> map = LAYER_TINT_BY_DIM.get(activeDim);
-        return map != null ? map.get(packPos(pos.getX(), pos.getY(), pos.getZ())) : null;
+        MimicSpaceOverride ov = MIMIC_SPACE_OVERRIDE.get();
+        int dim = ov != null ? ov.srcDim() : activeDim;
+        int x = ov != null ? pos.getX() + ov.offsetX() : pos.getX();
+        int y = ov != null ? pos.getY() + ov.offsetY() : pos.getY();
+        int z = ov != null ? pos.getZ() + ov.offsetZ() : pos.getZ();
+        ConcurrentHashMap<Long, TintEntry[]> map = LAYER_TINT_BY_DIM.get(dim);
+        return map != null ? map.get(packPos(x, y, z)) : null;
     }
 
     private static int applyLayerTintBatch(
@@ -507,7 +550,68 @@ public final class Mc264MimicModels {
     }
 
     private static TintEntry lookupActiveTint(BlockPos pos) {
-        return pos != null ? tintAt(activeDim, pos.getX(), pos.getY(), pos.getZ()) : null;
+        if (pos == null) return null;
+        return resolveEffectiveTint(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    /** Pure coordinate-based lookup checking thread-local {@link MimicSpaceOverride} before {@code activeDim}. */
+    static TintEntry resolveEffectiveTint(int x, int y, int z) {
+        if (!hasAnyTints) return null;
+        MimicSpaceOverride ov = MIMIC_SPACE_OVERRIDE.get();
+        if (ov != null) {
+            return tintAt(ov.srcDim(), x + ov.offsetX(), y + ov.offsetY(), z + ov.offsetZ());
+        }
+        return tintAt(activeDim, x, y, z);
+    }
+
+    static void putTintForTest(int dim, int ownerSlot, int x, int y, int z, int argb) {
+        TINT_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>())
+            .put(packPos(x, y, z), new TintEntry(ownerSlot, argb));
+        TOTAL_TINTS.incrementAndGet();
+        hasAnyTints = true;
+    }
+
+    static void putLayerTintForTest(int dim, int ownerSlot, int x, int y, int z, int layer, int argb) {
+        if (layer < 0 || layer >= TINT_LAYER_COUNT) return;
+        TintEntry[] arr = LAYER_TINT_BY_DIM.computeIfAbsent(dim, k -> new ConcurrentHashMap<>())
+            .computeIfAbsent(packPos(x, y, z), k -> new TintEntry[TINT_LAYER_COUNT]);
+        arr[layer] = new TintEntry(ownerSlot, argb);
+        TOTAL_LAYER_TINTS.incrementAndGet();
+        hasAnyLayerTints = true;
+    }
+
+    /** Pure coordinate-based per-layer tint lookup checking thread-local {@link MimicSpaceOverride} before {@code activeDim}. */
+    static TintEntry resolveEffectiveLayerTint(int x, int y, int z, int layer) {
+        if (!hasAnyLayerTints) return null;
+        MimicSpaceOverride ov = MIMIC_SPACE_OVERRIDE.get();
+        if (ov != null) {
+            return layerTintAt(ov.srcDim(), x + ov.offsetX(), y + ov.offsetY(), z + ov.offsetZ(), layer);
+        }
+        return layerTintAt(activeDim, x, y, z, layer);
+    }
+
+    /** Pure coordinate-based override lookup checking thread-local {@link MimicSpaceOverride} before {@code activeDim}. */
+    static OverrideEntry resolveEffectiveOverride(int x, int y, int z) {
+        if (!hasAnyOverrides) return null;
+        MimicSpaceOverride ov = MIMIC_SPACE_OVERRIDE.get();
+        int dim = ov != null ? ov.srcDim() : activeDim;
+        int rx = ov != null ? x + ov.offsetX() : x;
+        int ry = ov != null ? y + ov.offsetY() : y;
+        int rz = ov != null ? z + ov.offsetZ() : z;
+        ConcurrentHashMap<Long, OverrideEntry> map = BY_DIM.get(dim);
+        return map != null ? map.get(packPos(rx, ry, rz)) : null;
+    }
+
+    /** Pure coordinate-based block-quad presence check honoring thread-local {@link MimicSpaceOverride}. */
+    static boolean hasEffectiveQuads(int x, int y, int z) {
+        if (!hasAnyBlockQuads) return false;
+        MimicSpaceOverride ov = MIMIC_SPACE_OVERRIDE.get();
+        int dim = ov != null ? ov.srcDim() : activeDim;
+        int rx = ov != null ? x + ov.offsetX() : x;
+        int ry = ov != null ? y + ov.offsetY() : y;
+        int rz = ov != null ? z + ov.offsetZ() : z;
+        ConcurrentHashMap<Long, QuadEntry> map = QUADS_BY_DIM.get(Integer.valueOf(dim));
+        return map != null && map.containsKey(Long.valueOf(packPos(rx, ry, rz)));
     }
 
     /** Packs {@code (x, y, z)} using Minecraft's {@code BlockPos.asLong} layout (without triggering MC {@code <clinit>}). */
@@ -909,8 +1013,13 @@ public final class Mc264MimicModels {
 
     private static QuadEntry lookupActiveQuads(BlockPos pos) {
         if (!hasAnyBlockQuads || pos == null) return null;
-        ConcurrentHashMap<Long, QuadEntry> map = QUADS_BY_DIM.get(Integer.valueOf(activeDim));
-        return map != null ? map.get(Long.valueOf(packPos(pos.getX(), pos.getY(), pos.getZ()))) : null;
+        MimicSpaceOverride ov = MIMIC_SPACE_OVERRIDE.get();
+        int dim = ov != null ? ov.srcDim() : activeDim;
+        int x = ov != null ? pos.getX() + ov.offsetX() : pos.getX();
+        int y = ov != null ? pos.getY() + ov.offsetY() : pos.getY();
+        int z = ov != null ? pos.getZ() + ov.offsetZ() : pos.getZ();
+        ConcurrentHashMap<Long, QuadEntry> map = QUADS_BY_DIM.get(Integer.valueOf(dim));
+        return map != null ? map.get(Long.valueOf(packPos(x, y, z))) : null;
     }
 
     private static BakedQuadModel getOrBakeQuadEntry(QuadEntry entry, BlockStateModelSet ms, BlockStateModel baseModel) {
@@ -1198,6 +1307,7 @@ public final class Mc264MimicModels {
     }
 
     private static void markDirty(Minecraft mc, int dim, int x, int y, int z) {
+        Mc264PosedBlockScene.markDirtyForPosedSpaceBlock(dim, x, y, z);
         if (mc == null || mc.level == null) return;
         if (Mc264Adapter.dimensionId(mc.level) != dim) return;
         mc.level.setSectionRangeDirty(
@@ -1207,8 +1317,7 @@ public final class Mc264MimicModels {
 
     private static OverrideEntry lookupActive(BlockPos pos) {
         if (!hasAnyOverrides || pos == null) return null;
-        ConcurrentHashMap<Long, OverrideEntry> map = BY_DIM.get(activeDim);
-        return map != null ? map.get(packPos(pos.getX(), pos.getY(), pos.getZ())) : null;
+        return resolveEffectiveOverride(pos.getX(), pos.getY(), pos.getZ());
     }
 
     private static BlockStateModelSet modelSet() {

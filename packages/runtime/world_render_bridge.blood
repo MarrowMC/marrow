@@ -119,6 +119,9 @@ pub fn rt_emit_world_items(mut b: HostBridge, raw: [u8], count: u64) -> u32 need
             continue
         }
         let is_hand: bool = inst.space != marrow.WORLD_ITEM_SPACE_WORLD
+        if is_hand && b.posed_wri.active_render_space_id != 0u32 {
+            continue
+        }
         if is_hand && hand_used + buf_hand >= marrow.WORLD_ITEM_MAX_HAND_PER_FRAME {
             continue
         }
@@ -154,6 +157,7 @@ pub fn rt_emit_world_items(mut b: HostBridge, raw: [u8], count: u64) -> u32 need
     }
     b.lod.wr_budget.items += accepted_total
     b.lod.wr_budget.hand_items = hand_used
+    b.posed_wri.draw_counter += accepted_total.to_u64()
     accepted_total
 }
 
@@ -251,6 +255,11 @@ pub fn rt_emit_world_text_outlined(
         if !marrow.world_text_valid(cmd, pool) {
             continue
         }
+        if b.posed_wri.active_render_space_id != 0u32
+            && (cmd.flags & marrow.WORLD_TEXT_FLAG_CAMERA_SPACE) != 0u16
+        {
+            continue
+        }
         let s_off: u64 = cmd.text_off.to_u64()
         let s_len: u64 = cmd.text_len.to_u64()
         let key: u64 = (s_off << 16u64) | s_len
@@ -337,6 +346,7 @@ pub fn rt_emit_world_text_outlined(
         return 0u32
     }
     b.lod.wr_budget.texts += accepted
+    b.posed_wri.draw_counter += accepted.to_u64()
     accepted
 }
 
@@ -386,6 +396,9 @@ pub fn rt_mrhi_encode_player_arm(mut out: [u8], cmd: marrow.SimPlayerArmDraw) ->
 
 /// Emits one validated `Gpu.player_arm_draw` command onto `clientCmd` within `PLAYER_ARM_MAX_PER_FRAME`.
 pub fn rt_emit_player_arm(mut b: HostBridge, cmd: marrow.SimPlayerArmDraw) -> bool needs { sys.SysC } {
+    if b.posed_wri.active_render_space_id != 0u32 {
+        return false
+    }
     if !marrow.player_arm_args_valid(cmd.pos, cmd.quat, cmd.scale) {
         return false
     }

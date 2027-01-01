@@ -453,7 +453,7 @@ test "rt_proxied_actor_case1_client_guard_and_no_double_transform" {
 }
 
 test "rt_multi_space_raycast_heightmap_and_bounded_read_aliasing" {
-    provide { sys.SysC } {
+    provide { sys.SysC, RtC } {
         let b: HostBridge = HostBridge.new()
         b.world_mirror = world_mirror.WorldMirror.new()
         b.world_borrowed = true
@@ -577,7 +577,7 @@ test "rt_multi_space_raycast_heightmap_and_bounded_read_aliasing" {
 }
 
 test "rt_vtable_raycast_shapes_ex_dispatch_and_errors" {
-    provide { sys.SysC } {
+    provide { sys.SysC, RtC } {
         let b: HostBridge = HostBridge.new()
         b.world_mirror = world_mirror.WorldMirror.new()
         b.world_borrowed = true
@@ -766,4 +766,328 @@ test "rt_client_alias_ttl_uses_monotonic_frame_index" {
     b.world_time = 0i64
     b.frame_index = 121u64
     assert rt_posed_alias_now_tick(b) == 121u64
+}
+
+test "rt_posed_wri_modes_20_frame_throttle_mailbox_and_camera_space_skip" {
+    assert SYNC_OP_POSED_SPACE_RENDER_POSE == 464u32
+    assert rt_host_sync_op_is_mutating(SYNC_OP_POSED_SPACE_RENDER_POSE)
+    assert !rt_host_sync_op_is_read_only(SYNC_OP_POSED_SPACE_RENDER_POSE)
+    assert rt_is_gpu_posed_wri_op(marrow.OP_GPU_POSED_SPACE_RENDER_POSE)
+    assert rt_is_gpu_posed_wri_op(marrow.OP_GPU_WRI_SET_POSE_MODE)
+    assert rt_is_gpu_posed_wri_op(marrow.OP_GPU_RENDER_SPACE_ID)
+    assert !rt_is_gpu_posed_wri_op(marrow.OP_GPU_CAMERA_POSE)
+
+    provide { sys.SysC } {
+        let b: HostBridge = HostBridge.new()
+        // 1. Mailbox region parsing (48 B off-heap region) + host-only config key guard.
+        assert rt_is_host_only_cfg_key(CFG_POSED_WRI_REGION)
+        let mb: u64 = sys.SysC.msys_mem_alloc_zero(48u64)
+        defer sys.SysC.msys_mem_free(mb)
+        b.posed_wri_mailbox_addr = mb
+        let raw_mb: [u8; 48] = [0u8; 48]
+        wire.put_u32_le(mut raw_mb, 0u64, 7u32)
+        wire.put_i32_le(mut raw_mb, 4u64, 99i32)
+        wire.put_u32_le(mut raw_mb, 8u64, 1u32)
+        wire.put_u32_le(mut raw_mb, 12u64, 100u32)
+        wire.put_f64_le(mut raw_mb, 16u64, 12.5f64)
+        wire.put_f64_le(mut raw_mb, 24u64, 65.0f64)
+        wire.put_f64_le(mut raw_mb, 32u64, -4.25f64)
+        wire.put_u32_le(mut raw_mb, 40u64, 1u32)
+        sys.SysC.msys_mem_write(mb, raw_mb)
+
+        let ctx: RtPosedWriContext = rt_read_posed_wri_context(b)
+        assert ctx.render_space_id == 7u32
+        assert ctx.src_dim == 99i32
+        assert ctx.space_epoch == 1u32
+        assert ctx.frame_seq == 100u32
+        assert ctx.has_world_cam
+        assert rt_ps_near(ctx.world_cam[0u64], 12.5f64, 1.0e-9f64)
+        assert rt_ps_near(ctx.world_cam[1u64], 65.0f64, 1.0e-9f64)
+        assert rt_ps_near(ctx.world_cam[2u64], -4.25f64, 1.0e-9f64)
+
+        // 2. Default opt-in WRI_MODE_WORLD_ONLY + WRI_MODE_AWARE + WRI_MODE_AUTO_POSED 20-frame throttle.
+        assert rt_wri_pose_mode(b.posed_wri, 99u32) == marrow.WRI_MODE_WORLD_ONLY
+        let _ = rt_wri_set_pose_mode(mut b.posed_wri, 1u32, marrow.WRI_MODE_AUTO_POSED)
+        let _ = rt_wri_set_pose_mode(mut b.posed_wri, 2u32, marrow.WRI_MODE_WORLD_ONLY)
+        let _ = rt_wri_set_pose_mode(mut b.posed_wri, 3u32, marrow.WRI_MODE_AWARE)
+
+        // Pass 0 (render_space_id == 0): every mode (including unset slot 99) runs.
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 0u32, src_dim: 0i32, space_epoch: 1u32, frame_seq: 100u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        assert rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+        assert rt_wri_should_invoke_slot(b.posed_wri, 2u32)
+        assert rt_wri_should_invoke_slot(b.posed_wri, 3u32)
+        assert rt_wri_should_invoke_slot(b.posed_wri, 99u32)
+
+        // Posed Pass 1 at frame 100: unset default & WORLD_ONLY skipped; AUTO_POSED and AWARE run.
+        rt_wri_sync_context(mut b.posed_wri, ctx)
+        assert rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+        assert !rt_wri_should_invoke_slot(b.posed_wri, 2u32)
+        assert rt_wri_should_invoke_slot(b.posed_wri, 3u32)
+        assert !rt_wri_should_invoke_slot(b.posed_wri, 99u32)
+
+        // Record 0 draws for AUTO_POSED slot 1 and AWARE slot 3 at frame 100.
+        rt_wri_record_slot_result(mut b.posed_wri, 1u32, false)
+        rt_wri_record_slot_result(mut b.posed_wri, 3u32, false)
+
+        // Frames 101..119: AUTO_POSED slot 1 throttled on space 7, AWARE slot 3 still runs,
+        // and AUTO_POSED slot 1 STILL runs on sibling space 8 sharing the same src_dim (99)!
+        let f: u32 = 101u32
+        while f < 120u32 {
+            rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+                render_space_id: 7u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: f,
+                world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+            })
+            assert !rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+            assert rt_wri_should_invoke_slot(b.posed_wri, 3u32)
+            // Sibling space 8 in the SAME src_dim = 99 must not be starved by empty space 7.
+            rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+                render_space_id: 8u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: f,
+                world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+            })
+            assert rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+            f += 1u32
+        }
+
+        // Frame 135 (active_frame_seq > next_probe_frame = 120, e.g. returning to frustum later):
+        // wrapping_sub must not underflow and must allow re-probing.
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: 135u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        assert rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+
+        // Frame wrap-around near u32::MAX (0xFFFF_FFF6 + 20 wraps to 10): throttled at 0xFFFF_FFFF and 9, unthrottled at 10 and 15.
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: 0xFFFF_FFF6u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        rt_wri_record_slot_result(mut b.posed_wri, 1u32, false)
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: 0xFFFF_FFFFu32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        assert !rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: 9u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        assert !rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: 10u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        assert rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: 15u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        assert rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+
+        // Emitting a draw immediately clears throttle.
+        rt_wri_record_slot_result(mut b.posed_wri, 1u32, true)
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: 121u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        assert rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+
+        // Re-throttle at frame 121, then advance space_epoch -> immediate reset at frame 122!
+        rt_wri_record_slot_result(mut b.posed_wri, 1u32, false)
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 1u32, frame_seq: 122u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        assert !rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 2u32, frame_seq: 122u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+        assert rt_wri_should_invoke_slot(b.posed_wri, 1u32)
+
+        // rt_wri_clear_transient preserves per-slot modes while clearing throttle/active state.
+        rt_wri_record_slot_result(mut b.posed_wri, 1u32, false)
+        rt_wri_clear_transient(mut b.posed_wri)
+        assert rt_wri_pose_mode(b.posed_wri, 1u32) == marrow.WRI_MODE_AUTO_POSED
+        assert rt_wri_pose_mode(b.posed_wri, 3u32) == marrow.WRI_MODE_AWARE
+        assert b.posed_wri.throttle_count == 0u16
+        assert b.posed_wri.active_render_space_id == 0u32
+        rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+            render_space_id: 7u32, src_dim: 99i32, space_epoch: 2u32, frame_seq: 122u32,
+            world_cam: [0.0f64, 0.0f64, 0.0f64], has_world_cam: false,
+        })
+
+        // 3. Camera-space / hand / player-arm skip during posed pass (active_render_space_id != 0).
+        let item_buf: [u8; 72] = [0u8; 72]
+        let hand_item: marrow.WorldItemInstance = marrow.WorldItemInstance {
+            item_hash: 0x1234u64,
+            meta_id: 0u32,
+            display_ctx: marrow.ITEM_DISPLAY_FIXED,
+            space: marrow.WORLD_ITEM_SPACE_FIRST_PERSON_MAIN_HAND,
+            block_light: 15u8,
+            sky_light: 15u8,
+            pos: [0.0f64, 0.0f64, 0.0f64],
+            quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: [1.0f32, 1.0f32, 1.0f32],
+            flags: 0u16,
+            pad: 0u16,
+        }
+        assert marrow.encode_world_item(mut item_buf, 0u64, hand_item)
+        let draws_before: u64 = b.posed_wri.draw_counter
+        assert rt_emit_world_items(mut b, item_buf, 1u64) == 0u32
+        assert b.posed_wri.draw_counter == draws_before
+        // WORLD_ITEM_SPACE_CAMERA also skipped.
+        let cam_item: marrow.WorldItemInstance = marrow.WorldItemInstance {
+            item_hash: 0x1234u64,
+            meta_id: 0u32,
+            display_ctx: marrow.ITEM_DISPLAY_FIXED,
+            space: marrow.WORLD_ITEM_SPACE_CAMERA,
+            block_light: 15u8,
+            sky_light: 15u8,
+            pos: [0.0f64, 0.0f64, 0.0f64],
+            quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: [1.0f32, 1.0f32, 1.0f32],
+            flags: 0u16,
+            pad: 0u16,
+        }
+        assert marrow.encode_world_item(mut item_buf, 0u64, cam_item)
+        assert rt_emit_world_items(mut b, item_buf, 1u64) == 0u32
+        assert b.posed_wri.draw_counter == draws_before
+        // Player arm draw skipped during posed pass.
+        let arm: marrow.SimPlayerArmDraw = marrow.SimPlayerArmDraw {
+            main_hand: true,
+            pos: [0.0f32, 0.0f32, 0.0f32],
+            quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: [1.0f32, 1.0f32, 1.0f32],
+            flags: 0u32,
+        }
+        assert !rt_emit_player_arm(mut b, arm)
+        // Camera-space world text skipped during posed pass.
+        let txt_cmd: [u8; 64] = [0u8; 64]
+        let cam_txt: marrow.WorldTextCmd = marrow.WorldTextCmd {
+            pos: [0.0f64, 0.0f64, 0.0f64],
+            quat: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: 0.02f32,
+            rgba: 0xFFFF_FFFFu32,
+            bg_rgba: 0u32,
+            text_off: 0u32,
+            text_len: 2u16,
+            block_light: 15u8,
+            sky_light: 15u8,
+            flags: marrow.WORLD_TEXT_FLAG_CAMERA_SPACE,
+            pad: 0u16,
+        }
+        assert marrow.encode_world_text(mut txt_cmd, 0u64, cam_txt)
+        let pool: [u8; 2] = ['H', 'i']
+        let no_outline: [u8; 0] = []
+        assert rt_emit_world_text_outlined(mut b, txt_cmd, 1u64, pool, no_outline) == 0u32
+
+        // 4. Raw vtable dispatcher for OP_GPU_WRI_SET_POSE_MODE / OP_GPU_RENDER_SPACE_ID / OP_GPU_POSED_SPACE_RENDER_POSE.
+        let wri_desc: marrow.PosedSpaceDesc = marrow.PosedSpaceDesc {
+            space_id: 0u32,
+            flags: marrow.POSED_SPACE_FLAG_WRI_PASS,
+            src_dim: 99i32,
+            world_dim: 0i32,
+            min_pos: [0i32, 0i32, 0i32],
+            max_pos: [15i32, 15i32, 15i32],
+            src_pivot: [0.0f64, 0.0f64, 0.0f64],
+            world_origin: [10.0f64, 64.0f64, 0.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: 1.0f32,
+            scene_id: 0u32,
+        }
+        let sid: u32 = rtw_posed_space_upsert(mut b, 4u32, wri_desc)
+        assert sid != 0u32
+        b.posed_wri.active_render_space_id = sid
+        b.active_mod_slot = 4u32
+
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let in_mem: u64 = sys.SysC.msys_mem_alloc_zero(64u64)
+        let out_mem: u64 = sys.SysC.msys_mem_alloc_zero(16u64)
+        defer sys.SysC.msys_mem_free(in_mem)
+        defer sys.SysC.msys_mem_free(out_mem)
+
+        // OP_GPU_RENDER_SPACE_ID returns active space_id (4 B) and checks buffer size.
+        assert rt_dispatch_gpu_posed_wri_raw(bh, 4u32, marrow.OP_GPU_RENDER_SPACE_ID, 0u64, 0u32, out_mem, 2u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert rt_dispatch_gpu_posed_wri_raw(bh, 4u32, marrow.OP_GPU_RENDER_SPACE_ID, 0u64, 0u32, out_mem, 4u32) == 4i32
+        let r4: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(out_mem, mut r4)
+        assert wire.get_u32_le(r4, 0u64) == sid
+
+        // OP_GPU_WRI_SET_POSE_MODE accepts 0..2 and rejects 99 or short input.
+        let m4: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut m4, 0u64, marrow.WRI_MODE_AWARE)
+        sys.SysC.msys_mem_write(in_mem, m4)
+        assert rt_dispatch_gpu_posed_wri_raw(bh, 4u32, marrow.OP_GPU_WRI_SET_POSE_MODE, in_mem, 4u32, 0u64, 0u32) == 0i32
+        wire.put_u32_le(mut m4, 0u64, 99u32)
+        sys.SysC.msys_mem_write(in_mem, m4)
+        assert rt_dispatch_gpu_posed_wri_raw(bh, 4u32, marrow.OP_GPU_WRI_SET_POSE_MODE, in_mem, 4u32, 0u64, 0u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert rt_dispatch_gpu_posed_wri_raw(bh, 4u32, marrow.OP_GPU_WRI_SET_POSE_MODE, in_mem, 2u32, 0u64, 0u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // OP_GPU_POSED_SPACE_RENDER_POSE rejects bad length with SVC_ERR_BAD_ARG, returns false for scale=0, and true for valid pose.
+        assert rt_dispatch_gpu_posed_wri_raw(bh, 4u32, marrow.OP_GPU_POSED_SPACE_RENDER_POSE, in_mem, 16u32, out_mem, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
+        let rp_req: [u8; 52] = [0u8; 52]
+        wire.put_u32_le(mut rp_req, 0u64, sid)
+        assert marrow.encode_posed_space_pose(mut rp_req[4u64..52u64], marrow.PosedSpacePose {
+            world_dim: 0i32,
+            scale: 0.0f32,
+            world_origin: [0.0f64, 0.0f64, 0.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        })
+        sys.SysC.msys_mem_write(in_mem, rp_req)
+        assert rt_dispatch_gpu_posed_wri_raw(bh, 4u32, marrow.OP_GPU_POSED_SPACE_RENDER_POSE, in_mem, 52u32, out_mem, 1u32) == 1i32
+        let r1: [u8; 1] = [9u8; 1]
+        sys.SysC.msys_mem_copy(out_mem, mut r1)
+        assert r1[0u64] == 0u8
+        assert marrow.encode_posed_space_pose(mut rp_req[4u64..52u64], marrow.PosedSpacePose {
+            world_dim: 0i32,
+            scale: 1.5f32,
+            world_origin: [25.0f64, 70.0f64, -10.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        })
+        sys.SysC.msys_mem_write(in_mem, rp_req)
+        assert rt_dispatch_gpu_posed_wri_raw(bh, 4u32, marrow.OP_GPU_POSED_SPACE_RENDER_POSE, in_mem, 52u32, out_mem, 1u32) == 1i32
+        sys.SysC.msys_mem_copy(out_mem, mut r1)
+        assert r1[0u64] == 1u8
+
+        // Verify Gpu.posed_space_render_pose updated ONLY client_posed_spaces and did NOT mutate
+        // server-authoritative posed_spaces, and that Case 3 posed-WRI player aliasing reads client_posed_spaces!
+        {
+            let chk_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move chk_bx)
+            let chk_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut chk_bx)
+            if rt_posed_space_find(chk_sl[0u64].posed_spaces, sid) is .Some(srv_sp) {
+                assert rt_ps_near(srv_sp.world_origin[0u64], 10.0f64, 1.0e-5f64)
+                assert rt_ps_near(srv_sp.scale.to_f64(), 1.0f64, 1.0e-5f64)
+            } else {
+                assert false
+            }
+            if rt_posed_space_find(chk_sl[0u64].client_posed_spaces, sid) is .Some(cli_sp) {
+                assert rt_ps_near(cli_sp.world_origin[0u64], 25.0f64, 1.0e-5f64)
+                assert rt_ps_near(cli_sp.scale.to_f64(), 1.5f64, 1.0e-5f64)
+            } else {
+                assert false
+            }
+            // Live client hook Case 3 reads client_posed_spaces (origin 25, 70, -10, scale 1.5).
+            chk_sl[0u64].world_borrowed = true
+            chk_sl[0u64].is_server_hook = false
+            chk_sl[0u64].local_player_entity_id = 42u64
+            if rt_posed_space_alias_player_with_scope(
+                chk_sl[0u64], rt_proxied_actor_scope_empty(), 42u32, 42u64, 0i32,
+                marrow.Vec3d { x: 28.0f64, y: 73.0f64, z: -7.0f64 }, 0.0f32, 0.0f32,
+            ) is .Some((adim, apos, _, _)) {
+                assert adim == 99i32
+                // (28-25)/1.5 = 2.0, (73-70)/1.5 = 2.0, (-7 - -10)/1.5 = 2.0
+                assert rt_ps_near(apos.x, 2.0f64, 1.0e-4f64)
+                assert rt_ps_near(apos.y, 2.0f64, 1.0e-4f64)
+                assert rt_ps_near(apos.z, 2.0f64, 1.0e-4f64)
+            } else {
+                assert false
+            }
+        }
+    }
 }

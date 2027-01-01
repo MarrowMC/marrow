@@ -287,6 +287,7 @@ pub fn rt_menu_actions_drop_slot(mut b: HostBridge, slot: u32) -> u32 {
         && rt_posed_space_find(b.client_posed_spaces, b.proxied_actor_override.space_id) is .None {
         b.proxied_actor_override = rt_proxied_actor_scope_empty()
     }
+    rt_wri_clear_slot(mut b.posed_wri, slot)
     let v_dropped: u32 = 0u32
     if b.menu.virt.pending.len() > 0u64 {
         let vw: u64 = 0u64

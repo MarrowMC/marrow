@@ -23,6 +23,13 @@ pub const POSED_SPACE_CLIENT_SYNC_FREE: u8 = 3u8
 pub const POSED_SPACE_CLIENT_SYNC_CLEAR_SLOT: u8 = 4u8
 /// `CTL_POSED_SPACE_CLIENT_SYNC` op: clear all client spaces (`1` byte).
 pub const POSED_SPACE_CLIENT_SYNC_CLEAR_ALL: u8 = 5u8
+/// Native config key carrying `"<addr>:<len>"` of the 48-byte posed WRI pass context mailbox.
+pub const CFG_POSED_WRI_REGION: str = "marrow.posed_wri_region"
+/// Exact byte size of the reusable posed WRI pass context off-heap mailbox (`48` bytes).
+pub const POSED_WRI_MAILBOX_BYTES: u64 = 48u64
+
+/// Mutating client-only sync opcode (`ClientVfxCodec.SYNC_OP_POSED_SPACE_RENDER_POSE = 464`).
+pub const SYNC_OP_POSED_SPACE_RENDER_POSE: u32 = 464u32
 
 /// Mutating server-only sync opcode (`ServerPolicyCodec.SYNC_OP_POSED_SPACE_UPSERT = 992`).
 pub const SYNC_OP_POSED_SPACE_UPSERT: u32 = 992u32
@@ -66,6 +73,370 @@ pub fn rt_proxied_actor_scope_empty() -> RtProxiedActorScope {
         local_pitch: 0.0f32,
         has_local_look: false,
     }
+}
+
+/// Fixed capacity of the per-`(mod_slot, space_id)` empty-draw WRI auto-throttle table (`128` entries).
+pub const WRI_AUTO_THROTTLE_CAP: u64 = 128u64
+
+/// Active posed WRI pass context synced from JVM `HostCoreRuntime` (`CFG_POSED_WRI_REGION`) or
+/// set in offline tests via `HostBridge.posed_wri_override`.
+@derive(Copy, Eq)
+pub struct RtPosedWriContext {
+    /// Active posed `space_id` (`0` during Pass 0 main-world rendering).
+    pub render_space_id: u32
+    /// Source dimension ID of the active posed space (`0` during Pass 0).
+    pub src_dim: i32
+    /// Monotonic client posed-space table epoch (resets empty-draw throttles on change).
+    pub space_epoch: u32
+    /// Monotonic client frame counter driving `WRI_AUTO_THROTTLE_FRAMES`.
+    pub frame_seq: u32
+    /// Pass 0 world-space camera position used to pack posed `Gpu.light_draw` lights on the same frame.
+    pub world_cam: [f64; 3]
+    /// `true` when `world_cam` holds finite Pass 0 world camera coordinates from the mailbox.
+    pub has_world_cam: bool
+}
+
+/// Returns an inactive Pass 0 `RtPosedWriContext`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_wri_context_empty() -> RtPosedWriContext {
+    RtPosedWriContext {
+        render_space_id: 0u32,
+        src_dim: 0i32,
+        space_epoch: 0u32,
+        frame_seq: 0u32,
+        world_cam: [0.0f64, 0.0f64, 0.0f64],
+        has_world_cam: false,
+    }
+}
+
+/// One per-`(mod_slot, space_id)` empty-draw throttle entry for `WRI_MODE_AUTO_POSED`.
+@derive(Copy, Eq)
+pub struct RtWriAutoThrottleEntry {
+    /// `true` when this slot holds an active throttle window.
+    pub active: bool
+    /// Throttled mod slot index.
+    pub slot: u32
+    /// Posed `space_id` for which zero draws were observed (keyed per space so sibling spaces in
+    /// the same shipyard `src_dim` never starve or flicker each other).
+    pub space_id: u32
+    /// Earliest `frame_seq` at which this `(slot, space_id)` pair will be probed again.
+    pub next_probe_frame: u32
+}
+
+/// Returns an empty inactive `RtWriAutoThrottleEntry`.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_throttle_entry_empty() -> RtWriAutoThrottleEntry {
+    RtWriAutoThrottleEntry {
+        active: false,
+        slot: 0u32,
+        space_id: 0u32,
+        next_probe_frame: 0u32,
+    }
+}
+
+/// Per-slot `WRI_MODE_*` participation table and zero-alloc `WRI_MODE_AUTO_POSED` throttle state.
+pub struct RtPosedWriState {
+    /// Dense per-slot encoded `WRI_MODE_*` bytes (`0` = unset default `WRI_MODE_WORLD_ONLY`; `mode + 1` = explicit).
+    pub modes: Vec<u8>
+    /// Fixed-size zero-alloc per-`(slot, space_id)` empty-draw throttle ring (`128` entries).
+    pub throttle: [RtWriAutoThrottleEntry; 128]
+    /// Next eviction cursor when `throttle` is full.
+    pub throttle_head: u64
+    /// Count of currently active entries in `throttle` (`O(1)` empty fast-path skip).
+    pub throttle_count: u16
+    /// Last observed `space_epoch` (change clears `throttle` immediately).
+    pub last_space_epoch: u32
+    /// Active posed `space_id` during the current WRI dispatch (`0` = Pass 0 world pass).
+    pub active_render_space_id: u32
+    /// Active posed `src_dim` during the current WRI dispatch.
+    pub active_render_src_dim: i32
+    /// Current client `frame_seq` during WRI dispatch.
+    pub active_frame_seq: u32
+    /// Monotonic counter incremented by direct/resource WRI draw primitives for empty-draw detection.
+    pub draw_counter: u64
+    /// `true` when `last_light_space_id` tracks the space ID of the most recently queued light batch.
+    pub has_light_space: bool
+    /// Posed `space_id` (`0` = Pass 0) of the most recently queued light batch (prevents cross-space `LIGHT_JOIN`).
+    pub last_light_space_id: u32
+}
+
+/// Creates a fresh empty `RtPosedWriState`.
+pub fn RtPosedWriState.new() -> RtPosedWriState {
+    RtPosedWriState {
+        modes: Vec.new<u8>(),
+        throttle: [rt_wri_throttle_entry_empty(); 128],
+        throttle_head: 0u64,
+        throttle_count: 0u16,
+        last_space_epoch: 0u32,
+        active_render_space_id: 0u32,
+        active_render_src_dim: 0i32,
+        active_frame_seq: 0u32,
+        draw_counter: 0u64,
+        has_light_space: false,
+        last_light_space_id: 0u32,
+    }
+}
+
+priv fn rt_apply_posed_wri_region(val: str) -> bool needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if val.len() == 0u64 || val == "0" {
+        if bh != 0u64 {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].posed_wri_mailbox_addr = 0u64
+            b_sl[0u64].posed_wri_override = rt_posed_wri_context_empty()
+            b_sl[0u64].posed_wri.active_render_space_id = 0u32
+            b_sl[0u64].posed_wri.active_render_src_dim = 0i32
+        }
+        return true
+    }
+    let .Some((addr, len)) = rt_parse_ring_desc(val) else { return false }
+    if addr == 0u64 || (addr & 3u64) != 0u64 || len != POSED_WRI_MAILBOX_BYTES || bh == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    b_sl[0u64].posed_wri_mailbox_addr = addr
+    true
+}
+
+/// Reads the active posed WRI pass context from `b.posed_wri_override` or the 48 B off-heap mailbox.
+@budget(max_heap_allocs: 0)
+pub fn rt_read_posed_wri_context(b: HostBridge) -> RtPosedWriContext needs { sys.SysC } {
+    if b.posed_wri_override.render_space_id != 0u32
+        || b.posed_wri_override.space_epoch != 0u32
+        || b.posed_wri_override.frame_seq != 0u32
+    {
+        return b.posed_wri_override
+    }
+    let addr: u64 = b.posed_wri_mailbox_addr
+    if addr == 0u64 {
+        return rt_posed_wri_context_empty()
+    }
+    let raw: [u8; 48] = [0u8; 48]
+    sys.SysC.msys_mem_copy(addr, mut raw)
+    let wcx: f64 = wire.get_f64_le(raw, 16u64)
+    let wcy: f64 = wire.get_f64_le(raw, 24u64)
+    let wcz: f64 = wire.get_f64_le(raw, 32u64)
+    let has_wc: bool = wire.get_u32_le(raw, 40u64) != 0u32
+        && std.f64.is_finite(wcx)
+        && std.f64.is_finite(wcy)
+        && std.f64.is_finite(wcz)
+    RtPosedWriContext {
+        render_space_id: wire.get_u32_le(raw, 0u64),
+        src_dim: wire.get_i32_le(raw, 4u64),
+        space_epoch: wire.get_u32_le(raw, 8u64),
+        frame_seq: wire.get_u32_le(raw, 12u64),
+        world_cam: if has_wc { [wcx, wcy, wcz] } else { [0.0f64, 0.0f64, 0.0f64] },
+        has_world_cam: has_wc,
+    }
+}
+
+/// Returns the `WRI_MODE_*` participation mode for `slot` (`WRI_MODE_WORLD_ONLY` by default).
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_pose_mode(w: RtPosedWriState, slot: u32) -> u32 {
+    if slot >= MAX_MOD_SLOTS || slot.to_u64() >= w.modes.len() {
+        return marrow.WRI_MODE_WORLD_ONLY
+    }
+    let raw: u8 = w.modes[slot.to_u64()]
+    if raw == 0u8 {
+        return marrow.WRI_MODE_WORLD_ONLY
+    }
+    (raw - 1u8).to_u32()
+}
+
+/// Sets the `WRI_MODE_*` participation mode for `slot`. Returns `false` for invalid `slot` or `mode`.
+pub fn rt_wri_set_pose_mode(mut w: RtPosedWriState, slot: u32, mode: u32) -> bool {
+    if slot >= MAX_MOD_SLOTS || !marrow.wri_pose_mode_valid(mode) {
+        return false
+    }
+    let idx: u64 = slot.to_u64()
+    while w.modes.len() <= idx {
+        w.modes.push(0u8)
+    }
+    w.modes[idx] = (mode + 1u32).to_u8()
+    rt_wri_clear_throttle_slot(mut w, slot)
+    true
+}
+
+/// Clears all empty-draw throttle entries without allocating.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_clear_throttle(mut w: RtPosedWriState) {
+    if w.throttle_count == 0u16 {
+        w.throttle_head = 0u64
+        return
+    }
+    let i: u64 = 0u64
+    while i < WRI_AUTO_THROTTLE_CAP {
+        w.throttle[i].active = false
+        i += 1u64
+    }
+    w.throttle_head = 0u64
+    w.throttle_count = 0u16
+}
+
+/// Clears empty-draw throttle entries for `slot` without allocating.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_clear_throttle_slot(mut w: RtPosedWriState, slot: u32) {
+    if w.throttle_count == 0u16 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < WRI_AUTO_THROTTLE_CAP {
+        if w.throttle[i].active && w.throttle[i].slot == slot {
+            w.throttle[i].active = false
+            if w.throttle_count > 0u16 {
+                w.throttle_count -= 1u16
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Resets `slot`'s `WRI_MODE_*` to `WRI_MODE_WORLD_ONLY` and clears its throttle entries without allocating.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_clear_slot(mut w: RtPosedWriState, slot: u32) {
+    if slot == NO_ACTIVE_MOD_SLOT {
+        return
+    }
+    if slot.to_u64() < w.modes.len() {
+        w.modes[slot.to_u64()] = 0u8
+    }
+    rt_wri_clear_throttle_slot(mut w, slot)
+}
+
+/// Resets transient posed WRI throttles and active pass state while preserving per-slot `WRI_MODE_*`
+/// participation modes across world reconnects and timeline restores without allocating.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_clear_transient(mut w: RtPosedWriState) {
+    rt_wri_clear_throttle(mut w)
+    w.last_space_epoch = 0u32
+    w.active_render_space_id = 0u32
+    w.active_render_src_dim = 0i32
+    w.active_frame_seq = 0u32
+    w.draw_counter = 0u64
+    w.has_light_space = false
+    w.last_light_space_id = 0u32
+}
+
+/// Resets all posed WRI modes, throttles, and active pass state without allocating.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_clear_all(mut w: RtPosedWriState) {
+    w.modes.clear()
+    rt_wri_clear_transient(mut w)
+}
+
+/// Synchronizes `w` with `ctx` at the start of a `HOOK_WORLD_RENDER_INSTANCED` dispatch,
+/// clearing empty-draw throttles immediately whenever `ctx.space_epoch` advances.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_sync_context(mut w: RtPosedWriState, ctx: RtPosedWriContext) {
+    if ctx.space_epoch != w.last_space_epoch {
+        rt_wri_clear_throttle(mut w)
+        w.last_space_epoch = ctx.space_epoch
+    }
+    w.active_render_space_id = ctx.render_space_id
+    w.active_render_src_dim = ctx.src_dim
+    w.active_frame_seq = ctx.frame_seq
+}
+
+/// Returns `true` when mod `slot` should be invoked during the current `HOOK_WORLD_RENDER_INSTANCED` pass.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_should_invoke_slot(w: RtPosedWriState, slot: u32) -> bool {
+    if w.active_render_space_id == 0u32 {
+        return true
+    }
+    let mode: u32 = rt_wri_pose_mode(w, slot)
+    if mode == marrow.WRI_MODE_WORLD_ONLY {
+        return false
+    }
+    if mode == marrow.WRI_MODE_AWARE {
+        return true
+    }
+    if w.throttle_count == 0u16 {
+        return true
+    }
+    let i: u64 = 0u64
+    while i < WRI_AUTO_THROTTLE_CAP {
+        let e: RtWriAutoThrottleEntry = w.throttle[i]
+        if e.active && e.slot == slot && e.space_id == w.active_render_space_id {
+            let delta: i32 = std.u32.wrapping_sub(e.next_probe_frame, w.active_frame_seq).to_i32()
+            return delta <= 0i32
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Records whether `slot` emitted any draw calls during a posed WRI pass, engaging or clearing
+/// the 20-frame empty-draw throttle under `WRI_MODE_AUTO_POSED`.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_record_slot_result(mut w: RtPosedWriState, slot: u32, emitted_draws: bool) {
+    if w.active_render_space_id == 0u32 || rt_wri_pose_mode(w, slot) != marrow.WRI_MODE_AUTO_POSED {
+        return
+    }
+    let sid: u32 = w.active_render_space_id
+    if emitted_draws {
+        if w.throttle_count == 0u16 {
+            return
+        }
+        let i: u64 = 0u64
+        while i < WRI_AUTO_THROTTLE_CAP {
+            if w.throttle[i].active && w.throttle[i].slot == slot && w.throttle[i].space_id == sid {
+                w.throttle[i].active = false
+                if w.throttle_count > 0u16 {
+                    w.throttle_count -= 1u16
+                }
+                return
+            }
+            i += 1u64
+        }
+        return
+    }
+    let next_f: u32 = std.u32.wrapping_add(w.active_frame_seq, marrow.WRI_AUTO_THROTTLE_FRAMES)
+    let free_slot: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < WRI_AUTO_THROTTLE_CAP {
+        let e: RtWriAutoThrottleEntry = w.throttle[i]
+        if e.active && e.slot == slot && e.space_id == sid {
+            w.throttle[i].next_probe_frame = next_f
+            return
+        }
+        if !e.active && free_slot.is_none() {
+            free_slot = .Some(i)
+        }
+        i += 1u64
+    }
+    let dst: u64 = match free_slot {
+        .Some(idx) => {
+            w.throttle_count += 1u16
+            idx
+        },
+        .None => {
+            let idx: u64 = w.throttle_head % WRI_AUTO_THROTTLE_CAP
+            w.throttle_head = (idx + 1u64) % WRI_AUTO_THROTTLE_CAP
+            idx
+        },
+    }
+    w.throttle[dst] = RtWriAutoThrottleEntry {
+        active: true,
+        slot,
+        space_id: sid,
+        next_probe_frame: next_f,
+    }
+}
+
+/// Returns an O(1) monotonic snapshot of WRI draw activity on `b` for empty-draw throttle detection.
+@budget(max_heap_allocs: 0)
+pub fn rt_wri_draw_snapshot(b: HostBridge) -> u64 {
+    b.posed_wri.draw_counter
+        + b.sim.mesh_draws.len()
+        + b.sim.beam_draws.len()
+        + b.sim.volumetric_beams.len()
+        + b.sim.particle_draws.len()
+        + b.sim.vfx.vfx_draws.len()
+        + b.sim.vfx.decals_64b.len()
 }
 
 /// Fixed capacity of the bounded posed-space read-aliasing ring cache (`16` entries).
@@ -1366,6 +1737,23 @@ pub fn rt_posed_space_alias_player_with_scope(
             }
         }
     }
+    // Case 3: active posed WorldRenderInstanced pass for the local client player.
+    if !b.is_server_hook
+        && b.posed_wri.active_render_space_id != 0u32
+        && (player_id == 0u32
+            || (b.local_player_entity_id != 0u64
+                && (player_id.to_u64() == b.local_player_entity_id
+                    || resolved_mc_id.to_u64() == b.local_player_entity_id
+                    || (player_eid != 0u64 && player_eid == b.local_player_entity_id))))
+    {
+        if rt_posed_space_find_for_bridge(b, b.posed_wri.active_render_space_id) is .Some(sp) {
+            if real_dim == sp.world_dim {
+                let local_pos: marrow.Vec3d = marrow.posed_space_apply_world_to_src(sp, real_pos.x, real_pos.y, real_pos.z)
+                let (lyaw, lpitch): (f32, f32) = marrow.posed_space_world_look_to_src(sp, real_yaw, real_pitch)
+                return .Some((sp.src_dim, local_pos, lyaw, lpitch))
+            }
+        }
+    }
     .None
 }
 
@@ -1384,10 +1772,15 @@ pub fn rt_posed_space_alias_player(
     if rt_posed_spaces_len_for_bridge(b) == 0u64 {
         return .None
     }
-    // Live client/render hooks never alias into a server-only ProxiedActorScope or open-menu reach scope;
-    // skipping before reading proxied_actor_mailbox_addr avoids cross-thread off-heap mailbox races on SP.
+    // Live client/render hooks never read the server-only proxied_actor_mailbox_addr (avoiding
+    // cross-thread off-heap mailbox races on SP); only posed WRI passes alias on the client.
     if rt_bridge_uses_live_world(b) && !b.is_server_hook {
-        return .None
+        if b.posed_wri.active_render_space_id == 0u32 {
+            return .None
+        }
+        return rt_posed_space_alias_player_with_scope(
+            b, rt_proxied_actor_scope_empty(), player_id, player_eid, real_dim, real_pos, real_yaw, real_pitch,
+        )
     }
     let scope: RtProxiedActorScope = rt_read_proxied_actor_scope(b)
     rt_posed_space_alias_player_with_scope(b, scope, player_id, player_eid, real_dim, real_pos, real_yaw, real_pitch)
@@ -1725,6 +2118,150 @@ pub fn rt_is_ww_posed_space_op(op: u32) -> bool {
         || op == marrow.OP_WW_POSED_SPACE_FREE
         || op == marrow.OP_WW_PLAYER_ACT_BLOCK_PROXIED
         || op == marrow.OP_WW_PLAYER_ACT_BLOCK_PROXIED_TAKE
+}
+
+/// Returns `true` when `op` is a client-only `Gpu` posed-space / WRI participation opcode.
+@budget(max_heap_allocs: 0)
+pub fn rt_is_gpu_posed_wri_op(op: u32) -> bool {
+    op == marrow.OP_GPU_POSED_SPACE_RENDER_POSE
+        || op == marrow.OP_GPU_WRI_SET_POSE_MODE
+        || op == marrow.OP_GPU_RENDER_SPACE_ID
+}
+
+/// Runtime implementation of `Gpu.posed_space_render_pose` (`SYNC_OP_POSED_SPACE_RENDER_POSE = 464`).
+/// Updates ONLY `b.client_posed_spaces`, never mutating server-authoritative `b.posed_spaces`.
+pub fn rt_gpu_posed_space_render_pose(
+    mut b: HostBridge,
+    mod_slot: u32,
+    space_id: u32,
+    pose: marrow.PosedSpacePose,
+) -> bool needs { sys.SysC } {
+    if space_id == 0u32 || !marrow.posed_space_pose_valid(pose) {
+        return false
+    }
+    let owner: u32 = rt_ps_effective_owner_slot(b, mod_slot)
+    if !rt_bridge_uses_live_world(b) {
+        let ok: bool = rt_posed_space_update_pose_local(mut b.client_posed_spaces, owner, space_id, pose)
+        if ok {
+            let _ = marrow.sim_posed_space_update_pose_locked(mut b.sim, owner, space_id, pose)
+        }
+        return ok
+    }
+    if b.is_server_hook || (b.host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 {
+        return rt_posed_space_update_pose_local(mut b.client_posed_spaces, owner, space_id, pose)
+    }
+    let req: [u8; 56] = [0u8; 56]
+    wire.put_u32_le(mut req, 0u64, owner)
+    wire.put_u32_le(mut req, 4u64, space_id)
+    if !marrow.encode_posed_space_pose(mut req[8u64..56u64], pose) {
+        return false
+    }
+    let resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_POSED_SPACE_RENDER_POSE, req, mut resp)
+    if rc != 1i32 || resp[0u64] == 0u8 {
+        return false
+    }
+    let _ = rt_posed_space_update_pose_local(mut b.client_posed_spaces, owner, space_id, pose)
+    true
+}
+
+/// Raw vtable dispatcher for client-only `Gpu` posed-space and WRI participation opcodes.
+pub fn rt_dispatch_gpu_posed_wri_raw(
+    bh: u64,
+    mod_slot: u32,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if op == marrow.OP_GPU_POSED_SPACE_RENDER_POSE {
+        if in_len.to_u64() != marrow.POSED_SPACE_UPDATE_REQ_WIRE_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 1u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let raw: [u8; 52] = [0u8; 52]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let space_id: u32 = wire.get_u32_le(raw, 0u64)
+        let .Some(pose) = marrow.decode_posed_space_pose(raw[4u64..52u64]) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let (denied, ok): (bool, bool) = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+                (true, false)
+            } else {
+                (false, rt_gpu_posed_space_render_pose(mut b_sl[0u64], mod_slot, space_id, pose))
+            }
+        }
+        if denied { return abi_vtable.SVC_ERR_DENIED }
+        return svc_reply_bool(out_ptr, out_cap, ok)
+    }
+    if op == marrow.OP_GPU_WRI_SET_POSE_MODE {
+        if in_len != 4u32 || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let raw: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(in_ptr, mut raw)
+        let mode: u32 = wire.get_u32_le(raw, 0u64)
+        if !marrow.wri_pose_mode_valid(mode) {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let denied: bool = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+                true
+            } else {
+                let owner: u32 = rt_ps_effective_owner_slot(b_sl[0u64], mod_slot)
+                let _ = rt_wri_set_pose_mode(mut b_sl[0u64].posed_wri, owner, mode)
+                if !rt_bridge_uses_live_world(b_sl[0u64]) {
+                    let _ = marrow.sim_wri_set_pose_mode_locked(mut b_sl[0u64].sim, owner, mode)
+                }
+                false
+            }
+        }
+        if denied { return abi_vtable.SVC_ERR_DENIED }
+        return 0i32
+    }
+    if op == marrow.OP_GPU_RENDER_SPACE_ID {
+        if in_len != 0u32 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 4u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let (denied, sid): (bool, u32) = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            if b_sl[0u64].is_server_hook || (b_sl[0u64].host_flags & wire.HOST_FLAG_SERVER) != 0u32 {
+                (true, 0u32)
+            } else {
+                let cur: u32 = b_sl[0u64].posed_wri.active_render_space_id
+                let resolved: u32 = if cur != 0u32 || rt_bridge_uses_live_world(b_sl[0u64]) {
+                    cur
+                } else {
+                    b_sl[0u64].sim.automation.posed_spaces.render_space_id
+                }
+                (false, resolved)
+            }
+        }
+        if denied { return abi_vtable.SVC_ERR_DENIED }
+        return svc_reply_u32(out_ptr, out_cap, sid)
+    }
+    abi_vtable.SVC_ERR_UNKNOWN_OP
 }
 
 /// Raw vtable dispatcher for `WorldRead` posed-space queries (`OP_WR_POSED_SPACE_*`).

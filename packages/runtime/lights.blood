@@ -23,15 +23,26 @@ pub fn rt_lights_pack(lights: [marrow.Light], cam: [f64; 3], mut out: Vec<u8>) {
 /// mod slot in `owners` changes so one mod's light never joins onto another mod's light.
 pub fn rt_lights_pack_owned(lights: [marrow.Light], owners: [u32], cam: [f64; 3], mut out: Vec<u8>) {
     out.clear()
+    rt_lights_pack_owned_append(lights, owners, cam, mut out)
+}
+
+/// Appends packed `lights` onto `out` without clearing prior entries, clearing `LIGHT_JOIN` on the
+/// first appended light and whenever the owning mod slot in `owners` changes, and stopping once
+/// `out` reaches `marrow.LIGHTS_MAX * LIGHT_PACKED_BYTES` so posed passes never overflow `QUERY_LIGHTS`.
+pub fn rt_lights_pack_owned_append(lights: [marrow.Light], owners: [u32], cam: [f64; 3], mut out: Vec<u8>) {
     if !std.f64.is_finite(cam[0u64]) || !std.f64.is_finite(cam[1u64]) || !std.f64.is_finite(cam[2u64]) {
         return
     }
+    let max_bytes: u64 = marrow.LIGHTS_MAX.to_u64() * LIGHT_PACKED_BYTES
     let has_prev: bool = false
     let prev_owner: u32 = LIGHT_OWNER_NONE
     let prev_shape: u32 = LIGHT_SHAPE_LENS
     let idx: u64 = 0u64
     let n: u64 = lights.len()
     while idx < n {
+        if out.len() + LIGHT_PACKED_BYTES > max_bytes {
+            break
+        }
         let l: marrow.Light = lights[idx]
         let owner: u32 = if idx < owners.len() { owners[idx] } else { LIGHT_OWNER_NONE }
         idx += 1u64
@@ -77,10 +88,55 @@ pub fn rt_lights_pack_owned(lights: [marrow.Light], owners: [u32], cam: [f64; 3]
     }
 }
 
+/// Transforms a source-space `marrow.Light` into world space using `e` during a posed WRI pass.
+priv fn rt_light_apply_posed_space(l: marrow.Light, e: marrow.PosedSpaceEntry) -> marrow.Light {
+    let wp: marrow.Vec3d = marrow.posed_space_apply_src_to_world(e, l.pos[0u64], l.pos[1u64], l.pos[2u64])
+    let wr: marrow.Vec3d = marrow.posed_space_rotate_vec_to_world(
+        e,
+        l.right[0u64].to_f64(),
+        l.right[1u64].to_f64(),
+        l.right[2u64].to_f64(),
+    )
+    let wn: marrow.Vec3d = marrow.posed_space_rotate_vec_to_world(
+        e,
+        l.normal[0u64].to_f64(),
+        l.normal[1u64].to_f64(),
+        l.normal[2u64].to_f64(),
+    )
+    let s: f32 = e.scale
+    let shape_id: u32 = marrow.light_shape_id(l.shape)
+    // Beam stores the segment endpoint offset in `right`; plane shapes store unit axes in `right`/`normal`.
+    let rs: f32 = if shape_id == 1u32 { s } else { 1.0f32 }
+    let out_path: [f32; 4] = if shape_id == 2u32 {
+        [l.path[0u64] * s, l.path[1u64] * s, l.path[2u64] * s, l.path[3u64] * s]
+    } else if shape_id == 3u32 {
+        [l.path[0u64] * s, l.path[1u64], l.path[2u64], l.path[3u64]]
+    } else {
+        l.path
+    }
+    marrow.Light {
+        shape: l.shape,
+        pos: [wp.x, wp.y, wp.z],
+        right: [(wr.x.to_f32()) * rs, (wr.y.to_f32()) * rs, (wr.z.to_f32()) * rs],
+        normal: [wn.x.to_f32(), wn.y.to_f32(), wn.z.to_f32()],
+        path: out_path,
+        color: l.color,
+        power: l.power,
+        glow: l.glow,
+        width: l.width * s,
+        reach: l.reach * s,
+        haze: l.haze,
+        soft: l.soft * s,
+        fade: l.fade,
+        flags: l.flags,
+    }
+}
+
 /// Decodes a `Gpu.light_draw` batch onto `b.sim.light_draws` and tags appended entries with `owner_slot`.
 /// Clears `LIGHT_JOIN` on the first appended light unless the immediately preceding queued light
 /// belongs to the same valid `owner_slot` (so 16-light chunks from one mod stay joined, while two
-/// different mods never join).
+/// different mods never join). When called inside a posed `WorldRenderInstanced` pass, transforms
+/// every appended light from source space into world space and records the draw for auto-throttle.
 pub fn rt_lights_queue_batch(mut b: HostBridge, owner_slot: u32, req: [u8]) -> bool {
     let before: u64 = b.sim.light_draws.len()
     if !marrow.queue_light_batch(mut b.sim.light_draws, req) {
@@ -88,12 +144,32 @@ pub fn rt_lights_queue_batch(mut b: HostBridge, owner_slot: u32, req: [u8]) -> b
     }
     let after: u64 = b.sim.light_draws.len()
     if after > before {
+        let active_sid: u32 = b.posed_wri.active_render_space_id
+        if active_sid != 0u32 {
+            match rt_posed_space_find_for_bridge(b, active_sid) {
+                .Some(entry) => {
+                    let ti: u64 = before
+                    while ti < after {
+                        b.sim.light_draws[ti] = rt_light_apply_posed_space(b.sim.light_draws[ti], entry)
+                        ti += 1u64
+                    }
+                    b.posed_wri.draw_counter += after - before
+                },
+                .None => {
+                    // Active posed space disappeared: drop untransformed source-space lights cleanly.
+                    b.sim.light_draws.truncate(before)
+                    return true
+                },
+            }
+        }
         while b.light_draw_owners.len() < before {
             b.light_draw_owners.push(LIGHT_OWNER_NONE)
         }
+        let same_space: bool = b.posed_wri.has_light_space && b.posed_wri.last_light_space_id == active_sid
         let same_prev: bool = before > 0u64
             && owner_slot != LIGHT_OWNER_NONE
             && b.light_draw_owners[before - 1u64] == owner_slot
+            && same_space
         if !same_prev {
             let first: marrow.Light = b.sim.light_draws[before]
             first.flags = first.flags & ~marrow.LIGHT_JOIN
@@ -102,6 +178,8 @@ pub fn rt_lights_queue_batch(mut b: HostBridge, owner_slot: u32, req: [u8]) -> b
         while b.light_draw_owners.len() < after {
             b.light_draw_owners.push(owner_slot)
         }
+        b.posed_wri.has_light_space = true
+        b.posed_wri.last_light_space_id = active_sid
     }
     true
 }
@@ -172,4 +250,29 @@ pub fn rt_lights_take(mut core: RuntimeCore, bh: u64) {
         b[0u64].sim.light_draws.clear()
     }
     b[0u64].light_draw_owners.clear()
+    b[0u64].posed_wri.has_light_space = false
+    b[0u64].posed_wri.last_light_space_id = 0u32
+}
+
+/// Packs lights queued during a posed `WorldRenderInstanced` pass relative to Pass 0's `world_cam`
+/// and appends them onto `core.lights` so they render in the same frame's `drawLights` pass.
+pub fn rt_lights_append_posed(mut core: RuntimeCore, bh: u64, world_cam: [f64; 3]) {
+    if bh == 0u64 {
+        return
+    }
+    let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move bx)
+    let b: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+    if b[0u64].sim.light_draws.len() > 0u64 {
+        rt_lights_pack_owned_append(
+            b[0u64].sim.light_draws.view_of(),
+            b[0u64].light_draw_owners.view_of(),
+            world_cam,
+            mut core.lights,
+        )
+        b[0u64].sim.light_draws.clear()
+    }
+    b[0u64].light_draw_owners.clear()
+    b[0u64].posed_wri.has_light_space = false
+    b[0u64].posed_wri.last_light_space_id = 0u32
 }

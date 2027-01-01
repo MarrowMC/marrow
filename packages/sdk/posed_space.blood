@@ -41,9 +41,11 @@ pub const POSED_SPACE_FLAG_HEIGHTMAP: u32 = 1u32 << 3u32
 pub const POSED_SPACE_FLAG_AUDIO_PARTICLES: u32 = 1u32 << 4u32
 /// `PosedSpaceDesc.flags` bit 5: opt this posed space into virtual chunk-tracking relay.
 pub const POSED_SPACE_FLAG_VIRTUAL_TRACK: u32 = 1u32 << 5u32
+/// `PosedSpaceDesc.flags` bit 6: opt this posed space into posed `WorldRenderInstanced` render passes.
+pub const POSED_SPACE_FLAG_WRI_PASS: u32 = 1u32 << 6u32
 /// Default posed space flag mask enabling open-menu reach aliasing.
 pub const POSED_SPACE_FLAG_DEFAULTS: u32 = POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH
-/// Bitmask of all defined `POSED_SPACE_FLAG_*` bits (`0x3F`; reserved bits rejected).
+/// Bitmask of all defined `POSED_SPACE_FLAG_*` bits (`0x7F`; reserved bits rejected).
 pub const POSED_SPACE_FLAGS_MASK: u32 =
     POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH
         | POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS
@@ -51,6 +53,26 @@ pub const POSED_SPACE_FLAGS_MASK: u32 =
         | POSED_SPACE_FLAG_HEIGHTMAP
         | POSED_SPACE_FLAG_AUDIO_PARTICLES
         | POSED_SPACE_FLAG_VIRTUAL_TRACK
+        | POSED_SPACE_FLAG_WRI_PASS
+
+/// `Gpu.wri_set_pose_mode`: opt into automatic posed WRI passes; engine runs posed passes
+/// for visible posed spaces and throttles empty probes to every `WRI_AUTO_THROTTLE_FRAMES`.
+pub const WRI_MODE_AUTO_POSED: u32 = 0u32
+/// `Gpu.wri_set_pose_mode`: default participation; invoke `WorldRenderInstanced` only on Pass 0
+/// so unmodified camera-relative or unfiltered mods never duplicate draws in posed spaces.
+pub const WRI_MODE_WORLD_ONLY: u32 = 1u32
+/// `Gpu.wri_set_pose_mode`: always invoke `WorldRenderInstanced` for visible posed spaces without throttling.
+pub const WRI_MODE_AWARE: u32 = 2u32
+/// Maximum number of visible posed spaces dispatched for `WorldRenderInstanced` per frame (`32`).
+pub const MAX_POSED_WRI_SPACES_PER_FRAME: u32 = 32u32
+/// Frame interval for empty-draw probe throttling under `WRI_MODE_AUTO_POSED` (`20` frames).
+pub const WRI_AUTO_THROTTLE_FRAMES: u32 = 20u32
+
+/// Returns `true` when `mode` is a valid `WRI_MODE_*` constant (`0..=2`).
+@budget(max_heap_allocs: 0)
+pub fn wri_pose_mode_valid(mode: u32) -> bool {
+    mode <= WRI_MODE_AWARE
+}
 
 /// Fixed little-endian wire byte size of `PosedSpaceDesc` (`112` bytes).
 pub const POSED_SPACE_DESC_WIRE_BYTES: u64 = 112u64
@@ -1113,6 +1135,10 @@ pub struct SimPosedSpaceState {
     pub next_ticket: u32
     /// Optional programmed result applied automatically on submission in `SimHost`.
     pub next_proxied_result: Option<ProxiedActResult>
+    /// Per-mod-slot WRI pose participation mode (`WRI_MODE_*`, default `WRI_MODE_WORLD_ONLY`).
+    pub wri_pose_modes: Map<u32, u32>
+    /// Active posed `space_id` returned by `Gpu.render_space_id()` (`0` during Pass 0 world rendering).
+    pub render_space_id: u32
 }
 
 /// Returns an empty `SimPosedSpaceState`.
@@ -1123,6 +1149,8 @@ pub fn sim_posed_space_state_new() -> SimPosedSpaceState {
         proxied_acts: Vec.new<SimProxiedActEntry>(),
         next_ticket: 1u32,
         next_proxied_result: .None,
+        wri_pose_modes: Map.new<u32, u32>(),
+        render_space_id: 0u32,
     }
 }
 
@@ -1653,5 +1681,40 @@ pub fn sim_posed_spaces_clear_all_locked(mut st: SimState) {
 pub fn sim_posed_spaces_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_slot: u32) {
     std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
         sim_posed_spaces_clear_slot_locked(mut st, owner_slot)
+        let _ = st.automation.posed_spaces.wri_pose_modes.remove(owner_slot)
+    })
+}
+
+/// Sets the calling mod slot's `WRI_MODE_*` pose participation mode in `SimState`.
+pub fn sim_wri_set_pose_mode_locked(mut st: SimState, owner_slot: u32, mode: u32) -> bool {
+    if !wri_pose_mode_valid(mode) {
+        return false
+    }
+    if mode == WRI_MODE_WORLD_ONLY {
+        let _ = st.automation.posed_spaces.wri_pose_modes.remove(owner_slot)
+    } else {
+        st.automation.posed_spaces.wri_pose_modes.insert(owner_slot, mode)
+    }
+    true
+}
+
+/// Returns the recorded `WRI_MODE_*` pose participation mode for `owner_slot` in `SimHost`.
+pub fn sim_wri_pose_mode(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_slot: u32) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        st.automation.posed_spaces.wri_pose_modes.lookup(owner_slot) ?? WRI_MODE_WORLD_ONLY
+    })
+}
+
+/// Programs the active `space_id` returned by `Gpu.render_space_id()` in `SimHost` (`0` = Pass 0).
+pub fn sim_set_render_space_id(s: std.sync.Shared<std.sync.Mutex<SimState>>, space_id: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.automation.posed_spaces.render_space_id = space_id
+    })
+}
+
+/// Returns the active `space_id` programmed in `SimHost` for `Gpu.render_space_id()`.
+pub fn sim_render_space_id(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> u32 {
+    std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+        st.automation.posed_spaces.render_space_id
     })
 }

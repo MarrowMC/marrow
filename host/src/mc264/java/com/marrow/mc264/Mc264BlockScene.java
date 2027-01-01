@@ -256,14 +256,16 @@ final class Mc264BlockScene {
         float sx, float sy, float sz,
         int tintRgba,
         float clipYMin, float clipYMax,
-        int cullMask, int blockLight, int skyLight, int flags
+        int cullMask, int blockLight, int skyLight, int flags,
+        int spaceIndex
     ) {}
 
     record SceneDrawCmd(
         int slot, int sceneId, int flags,
         double ox, double oy, double oz,
         float sx, float sy, float sz,
-        float yawDeg, int tintRgba
+        float yawDeg, int tintRgba,
+        int spaceIndex
     ) {}
 
     record UiSceneCmd(
@@ -1647,6 +1649,23 @@ final class Mc264BlockScene {
     }
 
     /**
+     * Returns {@code true} when {@code (slot, sceneId)} has non-empty bounds overlapping {@code sp}'s
+     * inclusive source-space bounds (indicating absolute source-space scene coordinates).
+     */
+    static boolean sceneBoundsOverlapPosedSpace(int slot, int sceneId, Mc264PosedSpaceRegistry.PosedSpace sp) {
+        if (sceneId == 0 || sp == null) {
+            return false;
+        }
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            return sc != null && sc.count > 0 && sc.hasBounds
+                && sc.minX <= sp.maxX && sp.minX <= sc.maxX
+                && sc.minY <= sp.maxY && sp.minY <= sc.maxY
+                && sc.minZ <= sp.maxZ && sp.minZ <= sc.maxZ;
+        }
+    }
+
+    /**
      * Creates a lock-free per-raycast {@link Mc264PosedSpaceRegistry.IntBlockQuery} backed by a
      * frozen section snapshot of {@code (slot, sceneId)}, mapping source coordinates {@code (sx, sy, sz)}
      * into scene-local coordinates using the last posed draw pivot (or inclusive bounds fallback).
@@ -1928,6 +1947,7 @@ final class Mc264BlockScene {
             || inLen != 8 + count * ClientVfxCodec.WORLD_BLOCK_INSTANCE_BYTES) {
             return -1;
         }
+        int spaceIndex = Mc264WorldItemText.activeWriSpaceIndex();
         int added = 0;
         synchronized (LOCK) {
             for (int i = 0; i < count && WORLD_BLOCKS.size() < ClientVfxCodec.WORLD_BLOCK_MAX_PER_FRAME; i++) {
@@ -1958,7 +1978,7 @@ final class Mc264BlockScene {
                     continue;
                 }
                 if (sx == 0.0f || sy == 0.0f || sz == 0.0f || cmax - cmin <= EPS) continue;
-                WORLD_BLOCKS.add(new WorldBlockCmd(slot, x, y, z, stateId, sx, sy, sz, tint, cmin, cmax, cull, bl, sl, flags));
+                WORLD_BLOCKS.add(new WorldBlockCmd(slot, x, y, z, stateId, sx, sy, sz, tint, cmin, cmax, cull, bl, sl, flags, spaceIndex));
                 added++;
             }
         }
@@ -2384,7 +2404,8 @@ final class Mc264BlockScene {
             if (SCENE_DRAWS.size() >= ClientVfxCodec.BLOCK_SCENE_MAX_DRAWS_PER_FRAME) {
                 return replyBool(out, outCap, false);
             }
-            SCENE_DRAWS.add(new SceneDrawCmd(slot, sceneId, flags, ox, oy, oz, sx, sy, sz, yaw, tint));
+            int spaceIndex = Mc264WorldItemText.activeWriSpaceIndex();
+            SCENE_DRAWS.add(new SceneDrawCmd(slot, sceneId, flags, ox, oy, oz, sx, sy, sz, yaw, tint, spaceIndex));
             return replyBool(out, outCap, true);
         }
     }
@@ -3529,8 +3550,9 @@ final class Mc264BlockScene {
             WORLD_BLOCKS.clear();
             SCENE_DRAWS.clear();
         }
-        GpuBuffer[] immVbos = null;
-        int[] immIndexCounts = null;
+        record ImmBatch(GpuBuffer[] vbos, int[] indexCounts, GpuBufferSlice transform) {}
+        ArrayList<ImmBatch> immBatches = null;
+        ArrayList<GpuBuffer[]> allImmVbos = null;
         try {
             GpuTextureView atlasView = blockAtlasView(mc);
             GpuTextureView lightView = mc.gameRenderer.levelLightmap();
@@ -3546,18 +3568,78 @@ final class Mc264BlockScene {
 
             int maxIndexCount = 0;
 
-            GpuBufferSlice immTransform = null;
             if (wbList != null) {
                 ModelManager mm = mc.getModelManager();
                 BlockStateModelSet modelSet = mm != null ? mm.getBlockStateModelSet() : null;
                 FluidStateModelSet fluidSet = mm != null ? mm.getFluidStateModelSet() : null;
                 if (modelSet != null) {
-                    immVbos = new GpuBuffer[PIPELINE_COUNT];
-                    immIndexCounts = new int[PIPELINE_COUNT];
-                    maxIndexCount = Math.max(maxIndexCount,
-                        buildImmediateBuffers(wit, mc, device, modelSet, fluidSet, camPos, wbList, immVbos, immIndexCounts));
-                    if (maxIndexCount > 0) {
-                        immTransform = RenderSystem.getDynamicUniforms().writeTransform(baseView);
+                    boolean hasPosed = false;
+                    for (int i = 0; i < wbList.size(); i++) {
+                        if (wbList.get(i).spaceIndex() > 0) {
+                            hasPosed = true;
+                            break;
+                        }
+                    }
+                    immBatches = new ArrayList<>(hasPosed ? 4 : 1);
+                    allImmVbos = new ArrayList<>(hasPosed ? 4 : 1);
+                    if (!hasPosed) {
+                        GpuBuffer[] vbos = new GpuBuffer[PIPELINE_COUNT];
+                        allImmVbos.add(vbos);
+                        int[] counts = new int[PIPELINE_COUNT];
+                        int batchMax = buildImmediateBuffers(
+                            wit, mc, device, modelSet, fluidSet, camPos, null, wbList, vbos, counts);
+                        if (batchMax > 0) {
+                            maxIndexCount = Math.max(maxIndexCount, batchMax);
+                            immBatches.add(new ImmBatch(vbos, counts,
+                                RenderSystem.getDynamicUniforms().writeTransform(baseView)));
+                        }
+                    } else {
+                        // Group immediate world-block draws by posed WRI space index (0 = Pass 0 world, 1..MAX = posed).
+                        final int maxSpaces = Mc264PosedSpaceRegistry.MAX_POSED_WRI_SPACES_PER_FRAME;
+                        it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<ArrayList<WorldBlockCmd>> bySpace =
+                            new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>();
+                        for (int i = 0; i < wbList.size(); i++) {
+                            WorldBlockCmd cmd = wbList.get(i);
+                            int si = cmd.spaceIndex();
+                            if (si < 0 || si > maxSpaces) continue;
+                            ArrayList<WorldBlockCmd> grp = bySpace.get(si);
+                            if (grp == null) {
+                                grp = new ArrayList<>();
+                                bySpace.put(si, grp);
+                            }
+                            grp.add(cmd);
+                        }
+                        for (int si = 0; si <= maxSpaces; si++) {
+                            ArrayList<WorldBlockCmd> grp = bySpace.get(si);
+                            if (grp == null || grp.isEmpty()) continue;
+                            Mc264PosedSpaceRegistry.PosedSpace sp = si > 0 ? wit.wriSpace(si) : null;
+                            if (si > 0 && sp == null) continue;
+                            Vec3 refOrigin = sp != null
+                                ? new Vec3(sp.srcPivotX, sp.srcPivotY, sp.srcPivotZ)
+                                : camPos;
+                            GpuBuffer[] vbos = new GpuBuffer[PIPELINE_COUNT];
+                            allImmVbos.add(vbos);
+                            int[] counts = new int[PIPELINE_COUNT];
+                            int batchMax = buildImmediateBuffers(
+                                wit, mc, device, modelSet, fluidSet, refOrigin, sp, grp, vbos, counts);
+                            if (batchMax > 0) {
+                                maxIndexCount = Math.max(maxIndexCount, batchMax);
+                                Matrix4f mv;
+                                if (sp != null) {
+                                    mv = new Matrix4f(baseView)
+                                        .translate(
+                                            (float) (sp.worldOriginX - camPos.x),
+                                            (float) (sp.worldOriginY - camPos.y),
+                                            (float) (sp.worldOriginZ - camPos.z))
+                                        .rotate(new org.joml.Quaternionf(sp.qx, sp.qy, sp.qz, sp.qw))
+                                        .scale(sp.scale);
+                                } else {
+                                    mv = baseView;
+                                }
+                                immBatches.add(new ImmBatch(vbos, counts,
+                                    RenderSystem.getDynamicUniforms().writeTransform(mv)));
+                            }
+                        }
                     }
                 }
             }
@@ -3567,20 +3649,38 @@ final class Mc264BlockScene {
                 prepScenes = new ArrayList<>(sdList.size());
                 for (int i = 0; i < sdList.size(); i++) {
                     SceneDrawCmd cmd = sdList.get(i);
+                    Mc264PosedSpaceRegistry.PosedSpace sp = cmd.spaceIndex() > 0 ? wit.wriSpace(cmd.spaceIndex()) : null;
+                    if (cmd.spaceIndex() > 0 && sp == null) continue;
                     RetainedScene sc;
                     synchronized (LOCK) {
                         sc = SCENES.get(sceneKey(cmd.slot(), cmd.sceneId()));
                     }
                     if (sc == null) continue;
+                    double bakeX = sp != null ? sp.srcToWorldX(cmd.ox(), cmd.oy(), cmd.oz()) : cmd.ox();
+                    double bakeY = sp != null ? sp.srcToWorldY(cmd.ox(), cmd.oy(), cmd.oz()) : cmd.oy();
+                    double bakeZ = sp != null ? sp.srcToWorldZ(cmd.ox(), cmd.oy(), cmd.oz()) : cmd.oz();
                     ensureBaked(wit, mc, device, sc,
-                        (int) Math.floor(cmd.ox()), (int) Math.floor(cmd.oy()), (int) Math.floor(cmd.oz()));
+                        (int) Math.floor(bakeX), (int) Math.floor(bakeY), (int) Math.floor(bakeZ));
                     int mic = sc.maxIndexCount();
                     if (mic <= 0) continue;
                     if (mic > maxIndexCount) maxIndexCount = mic;
 
                     // Fresh Matrix4f/Vector4f per call: DynamicGpuDataStorageMapped caches lastData without copying.
                     Matrix4f mv = new Matrix4f(baseView);
-                    mv.translate((float) (cmd.ox() - camPos.x), (float) (cmd.oy() - camPos.y), (float) (cmd.oz() - camPos.z));
+                    if (sp != null) {
+                        mv.translate(
+                            (float) (sp.worldOriginX - camPos.x),
+                            (float) (sp.worldOriginY - camPos.y),
+                            (float) (sp.worldOriginZ - camPos.z));
+                        mv.rotate(new org.joml.Quaternionf(sp.qx, sp.qy, sp.qz, sp.qw));
+                        mv.scale(sp.scale);
+                        mv.translate(
+                            (float) (cmd.ox() - sp.srcPivotX),
+                            (float) (cmd.oy() - sp.srcPivotY),
+                            (float) (cmd.oz() - sp.srcPivotZ));
+                    } else {
+                        mv.translate((float) (cmd.ox() - camPos.x), (float) (cmd.oy() - camPos.y), (float) (cmd.oz() - camPos.z));
+                    }
                     if (cmd.yawDeg() != 0.0f) {
                         float rad = (float) Math.toRadians(cmd.yawDeg());
                         if ((cmd.flags() & ClientVfxCodec.SCENE_DRAW_ROTATE_CENTER) != 0) {
@@ -3643,16 +3743,19 @@ final class Mc264BlockScene {
                                     }
                                 }
                             }
-                            if (immVbos != null && immTransform != null) {
-                                for (int dm = 0; dm < DEPTH_MODE_COUNT; dm++) {
-                                    if ((dm == DEPTH_NONE) != wantNoDepth) continue;
-                                    for (int g = 0; g <= 1; g++) {
-                                        int pi = pipelineIndex(layer, dm, g == 1);
-                                        GpuBuffer vbo = immVbos[pi];
-                                        int ic = immIndexCounts[pi];
-                                        if (vbo == null || ic <= 0) continue;
-                                        drawVbo(pass, layer, dm, g == 1,
-                                            immTransform, vbo, ic, indexBuf, seq, atlasView, atlasSamp, lightView, lightSamp, runtime);
+                            if (immBatches != null) {
+                                for (int bi = 0; bi < immBatches.size(); bi++) {
+                                    ImmBatch batch = immBatches.get(bi);
+                                    for (int dm = 0; dm < DEPTH_MODE_COUNT; dm++) {
+                                        if ((dm == DEPTH_NONE) != wantNoDepth) continue;
+                                        for (int g = 0; g <= 1; g++) {
+                                            int pi = pipelineIndex(layer, dm, g == 1);
+                                            GpuBuffer vbo = batch.vbos()[pi];
+                                            int ic = batch.indexCounts()[pi];
+                                            if (vbo == null || ic <= 0) continue;
+                                            drawVbo(pass, layer, dm, g == 1,
+                                                batch.transform(), vbo, ic, indexBuf, seq, atlasView, atlasSamp, lightView, lightSamp, runtime);
+                                        }
                                     }
                                 }
                             }
@@ -3670,9 +3773,13 @@ final class Mc264BlockScene {
                     "Failed rendering world blocks/scenes: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
             }
         } finally {
-            if (immVbos != null) {
-                for (GpuBuffer b : immVbos) {
-                    if (b != null && !b.isClosed()) b.close();
+            if (allImmVbos != null) {
+                for (int bi = 0; bi < allImmVbos.size(); bi++) {
+                    GpuBuffer[] vbos = allImmVbos.get(bi);
+                    if (vbos == null) continue;
+                    for (GpuBuffer b : vbos) {
+                        if (b != null && !b.isClosed()) b.close();
+                    }
                 }
             }
         }
@@ -3681,7 +3788,7 @@ final class Mc264BlockScene {
     private static int buildImmediateBuffers(
         Mc264WorldItemText wit, Minecraft mc, GpuDevice device,
         BlockStateModelSet modelSet, FluidStateModelSet fluidSet,
-        Vec3 camPos, ArrayList<WorldBlockCmd> wbList,
+        Vec3 refOrigin, Mc264PosedSpaceRegistry.PosedSpace posedSpace, ArrayList<WorldBlockCmd> wbList,
         GpuBuffer[] outVbos, int[] outIndexCounts
     ) {
         ClientLevel level = mc.level;
@@ -3732,9 +3839,12 @@ final class Mc264BlockScene {
                 WorldBlockCmd c = wbList.get(i);
                 BlockState st = wit.resolveBlockState(0L, c.stateId());
                 if (st == null) continue;
-                int wx = (int) Math.floor(c.x());
-                int wy = (int) Math.floor(c.y());
-                int wz = (int) Math.floor(c.z());
+                double sampleX = posedSpace != null ? posedSpace.srcToWorldX(c.x(), c.y(), c.z()) : c.x();
+                double sampleY = posedSpace != null ? posedSpace.srcToWorldY(c.x(), c.y(), c.z()) : c.y();
+                double sampleZ = posedSpace != null ? posedSpace.srcToWorldZ(c.x(), c.y(), c.z()) : c.z();
+                int wx = (int) Math.floor(sampleX);
+                int wy = (int) Math.floor(sampleY);
+                int wz = (int) Math.floor(sampleZ);
                 int fl = c.flags();
                 int light;
                 if ((fl & ClientVfxCodec.WORLD_BLOCK_FULLBRIGHT) != 0) {
@@ -3760,9 +3870,9 @@ final class Mc264BlockScene {
                     false);
                 curClipMode[0] = (fl & ClientVfxCodec.WORLD_BLOCK_CLIP_UV_BOTTOM_UP) != 0 ? 2
                     : ((fl & ClientVfxCodec.WORLD_BLOCK_CLIP_UV_ADJUST) != 0 ? 1 : 0);
-                curRel[0] = (float) (c.x() - camPos.x);
-                curRel[1] = (float) (c.y() - camPos.y);
-                curRel[2] = (float) (c.z() - camPos.z);
+                curRel[0] = (float) (c.x() - refOrigin.x);
+                curRel[1] = (float) (c.y() - refOrigin.y);
+                curRel[2] = (float) (c.z() - refOrigin.z);
 
                 if (fr != null && (fl & ClientVfxCodec.WORLD_BLOCK_INCLUDE_FLUID) != 0) {
                     FluidState fs = st.getFluidState();

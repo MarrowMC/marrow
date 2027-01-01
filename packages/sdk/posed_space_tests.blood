@@ -49,7 +49,7 @@ test "posed_space_wire_codecs_and_validation" {
     assert !posed_space_desc_valid(PosedSpaceDesc { rot: [0.0f32, 0.0f32, 0.0f32, 2.0f32], ..desc })
     assert !posed_space_desc_valid(PosedSpaceDesc { world_origin: [0.0f64 / 0.0f64, 70.0f64, -50.0f64], ..desc })
     assert !posed_space_desc_valid(PosedSpaceDesc { flags: 0x8000u32, ..desc })
-    assert !posed_space_desc_valid(PosedSpaceDesc { flags: 1u32 << 6u32, ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { flags: 1u32 << 7u32, ..desc })
     // NaN guards in posed_space_nearest_cardinal_face and posed_space_ray_aabb_t_entry.
     let nan64: f64 = 0.0f64 / 0.0f64
     assert posed_space_nearest_cardinal_face(nan64, 0.0f64, 0.0f64) == prim.FACE_NONE
@@ -549,4 +549,73 @@ test "block_hit_ex_codec_multi_space_raycast_and_heightmap_simhost" {
         sim_set_heightmap_y(s, 0i32, HEIGHTMAP_MOTION_BLOCKING, 50i32, 50i32, 60i32)
         assert WorldRead.heightmap_y(0i32, HEIGHTMAP_MOTION_BLOCKING, 50i32, 50i32) == .Some(60i32)
     }
+}
+
+test "gpu_posed_wri_opcodes_simhost_modes_render_pose_and_space_id" {
+    assert OP_GPU_POSED_SPACE_RENDER_POSE == 0x0683u32
+    assert OP_GPU_WRI_SET_POSE_MODE == 0x0684u32
+    assert OP_GPU_RENDER_SPACE_ID == 0x0685u32
+    assert WRI_MODE_AUTO_POSED == 0u32
+    assert WRI_MODE_WORLD_ONLY == 1u32
+    assert WRI_MODE_AWARE == 2u32
+    assert MAX_POSED_WRI_SPACES_PER_FRAME == 32u32
+    assert WRI_AUTO_THROTTLE_FRAMES == 20u32
+    assert wri_pose_mode_valid(WRI_MODE_AUTO_POSED)
+    assert wri_pose_mode_valid(WRI_MODE_WORLD_ONLY)
+    assert wri_pose_mode_valid(WRI_MODE_AWARE)
+    assert !wri_pose_mode_valid(3u32)
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    let sid: u32 = 0u32
+    provide { SimHost(s) } {
+        // Default mode is opt-in WORLD_ONLY and Pass 0 render_space_id is 0.
+        assert sim_wri_pose_mode(s, 0u32) == WRI_MODE_WORLD_ONLY
+        assert Gpu.render_space_id() == 0u32
+
+        Gpu.wri_set_pose_mode(WRI_MODE_AUTO_POSED)
+        assert sim_wri_pose_mode(s, 0u32) == WRI_MODE_AUTO_POSED
+        Gpu.wri_set_pose_mode(WRI_MODE_AWARE)
+        assert sim_wri_pose_mode(s, 0u32) == WRI_MODE_AWARE
+        // Invalid mode is ignored and preserves prior mode.
+        Gpu.wri_set_pose_mode(99u32)
+        assert sim_wri_pose_mode(s, 0u32) == WRI_MODE_AWARE
+
+        sid = WorldWrite.posed_space_upsert(ps_sample_desc(0u32, 99i32, 0i32, 0i32, 16i32))
+        assert sid != 0u32
+
+        sim_set_render_space_id(s, sid)
+        assert Gpu.render_space_id() == sid
+        sim_set_render_space_id(s, 0u32)
+        assert Gpu.render_space_id() == 0u32
+
+        // Client 120 FPS render pose override updates pose and transforms.
+        let rpose: PosedSpacePose = PosedSpacePose {
+            world_dim: 0i32,
+            scale: 2.0f32,
+            world_origin: [500.0f64, 90.0f64, -120.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        }
+        assert Gpu.posed_space_render_pose(sid, rpose)
+        if WorldRead.posed_space_src_to_world(sid, 1.0f64, 65.0f64, 0.0f64) is .Some(wp) {
+            assert ps_near(wp.x, 502.0f64, 1.0e-5f64)
+            assert ps_near(wp.y, 92.0f64, 1.0e-5f64)
+            assert ps_near(wp.z, -120.0f64, 1.0e-5f64)
+        } else {
+            assert false
+        }
+
+        // Unknown space or invalid scale returns false.
+        assert !Gpu.posed_space_render_pose(9999u32, rpose)
+        let bad_pose: PosedSpacePose = PosedSpacePose {
+            world_dim: 0i32,
+            scale: 0.0f32,
+            world_origin: [0.0f64, 0.0f64, 0.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        }
+        assert !Gpu.posed_space_render_pose(sid, bad_pose)
+    }
+
+    sim_posed_spaces_clear_slot(s, 0u32)
+    assert sim_wri_pose_mode(s, 0u32) == WRI_MODE_WORLD_ONLY
 }

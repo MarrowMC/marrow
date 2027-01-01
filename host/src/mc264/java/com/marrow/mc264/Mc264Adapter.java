@@ -12221,6 +12221,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ad.worldBridge.clearAtmosphereSnapshot();
             ad.worldBridge.clearWorldFog();
             ad.worldBridge.resetOpaqueDepth();
+            ad.worldBridge.releasePosedWriBuffers();
         }
         Mc264CameraOps camOps = ad.cameraOps;
         if (camOps != null) {
@@ -12764,6 +12765,90 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             runtime.syncClientOutputs(instOut);
         }
         runtime.drainClientCommands();
+        dispatchPosedWriPasses(mc, rfs, earlyInstPackedCamX, earlyInstPackedCamY, earlyInstPackedCamZ);
+    }
+
+    private final Mc264PosedSpaceRegistry.PosedSpace[] wriVisibleSpacesScratch =
+        new Mc264PosedSpaceRegistry.PosedSpace[Mc264PosedSpaceRegistry.MAX_POSED_WRI_SPACES_PER_FRAME];
+    private final double[] wriDistSqScratch = new double[Mc264PosedSpaceRegistry.MAX_POSED_WRI_SPACES_PER_FRAME];
+    private final float[] wriViewProjScratch = new float[16];
+    private final float[] wriLookScratch = new float[2];
+    private int wriFrameSeq;
+
+    /**
+     * Runs posed {@code WorldRenderInstanced} passes {@code 1..K} for visible client posed spaces
+     * with {@code POSED_SPACE_FLAG_WRI_PASS} in the active camera dimension (O(1) instant skip when
+     * no client posed spaces are registered). Always restores world camera and {@code render_space_id = 0}
+     * in {@code finally}.
+     */
+    private void dispatchPosedWriPasses(
+        Minecraft mc, RenderFrameSync rfs, double worldCamX, double worldCamY, double worldCamZ
+    ) {
+        if (Mc264PosedSpaceRegistry.CLIENT.activeCount() == 0) {
+            if (worldBridge != null) {
+                worldBridge.releasePosedWriBuffers();
+            }
+            return;
+        }
+        if (mc == null || mc.level == null || rfs == null || worldBridge == null) {
+            return;
+        }
+        int worldDim = dimensionId(asLevel(mc.level));
+        float worldYaw = rfs.getYaw();
+        float worldPitch = rfs.getPitch();
+        float[] vp = worldBridge.copyWorldViewProj(wriViewProjScratch) ? wriViewProjScratch : null;
+        if (vp == null) {
+            rfs.copyViewProj(wriViewProjScratch, 0);
+            vp = wriViewProjScratch;
+        }
+        int visibleCount = Mc264PosedSpaceRegistry.collectVisibleWriSpaces(
+            Mc264PosedSpaceRegistry.CLIENT,
+            worldDim,
+            worldCamX, worldCamY, worldCamZ,
+            rfs.getRenderDistanceBlocks(),
+            vp,
+            wriVisibleSpacesScratch,
+            wriDistSqScratch
+        );
+        if (visibleCount <= 0) {
+            return;
+        }
+        int frameSeq = ++wriFrameSeq;
+        int spaceEpoch = Mc264PosedSpaceRegistry.CLIENT.mutationEpoch();
+        Mc264WorldItemText wit = ensureWorldItemText();
+        try {
+            for (int i = 0; i < visibleCount; i++) {
+                Mc264PosedSpaceRegistry.PosedSpace sp = wriVisibleSpacesScratch[i];
+                if (sp == null) continue;
+                double camSrcX = sp.worldToSrcX(worldCamX, worldCamY, worldCamZ);
+                double camSrcY = sp.worldToSrcY(worldCamX, worldCamY, worldCamZ);
+                double camSrcZ = sp.worldToSrcZ(worldCamX, worldCamY, worldCamZ);
+                sp.worldLookToSrc(worldYaw, worldPitch, wriLookScratch);
+                float yawSrc = wriLookScratch[0];
+                float pitchSrc = wriLookScratch[1];
+                int spaceIndex = worldBridge.registerWriSpace(sp, camSrcX, camSrcY, camSrcZ, yawSrc, pitchSrc);
+                if (spaceIndex <= 0) {
+                    break;
+                }
+                wit.registerWriSpace(spaceIndex, sp);
+                worldBridge.setActiveEnqueueSpaceIndex(spaceIndex);
+                wit.setActiveEnqueueSpaceIndex(spaceIndex);
+                try {
+                    if (runtime.dispatchPosedWriPass(
+                        sp.spaceId, sp.srcDim, spaceEpoch, frameSeq,
+                        worldCamX, worldCamY, worldCamZ,
+                        camSrcX, camSrcY, camSrcZ, yawSrc, pitchSrc
+                    )) {
+                        runtime.drainClientCommands();
+                    }
+                } finally {
+                    worldBridge.setActiveEnqueueSpaceIndex(0);
+                    wit.setActiveEnqueueSpaceIndex(0);
+                }
+            }
+        } finally {
+            java.util.Arrays.fill(wriVisibleSpacesScratch, 0, visibleCount, null);
+        }
     }
 
     /**
@@ -13206,6 +13291,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     if (instOut != 0) {
                         ad.runtime.syncClientOutputs(instOut);
                     }
+                    if (Mc264PosedSpaceRegistry.CLIENT.activeCount() > 0) {
+                        ad.runtime.drainClientCommands();
+                    }
+                    ad.dispatchPosedWriPasses(mc, rfs, packedCamX, packedCamY, packedCamZ);
                     if (mc != null && mc.level != null && mc.gameRenderer != null
                         && camera != null && camera.pos != null && projection != null) {
                         ad.drawLights(camera, projection, packedCamX, packedCamY, packedCamZ);
@@ -15161,6 +15250,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.worldBridge.clearAtmosphereSnapshot();
                 ad.worldBridge.clearWorldFog();
                 ad.worldBridge.resetOpaqueDepth();
+                ad.worldBridge.releasePosedWriBuffers();
             }
             Mc264CameraOps camOps = ad.cameraOps;
             if (camOps != null) {

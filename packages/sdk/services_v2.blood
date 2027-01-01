@@ -5534,6 +5534,22 @@ pub shareable service Gpu {
     /// shutdown. Client-only; returns `false` on server, audio, job, and dedicated-server calls
     /// or without `.Render`.
     fn set_sky_override(day_time: i64, rain: f32, thunder: f32) -> bool
+    /// Overrides the client-side render pose of registered posed space `space_id` for smooth
+    /// frame-rate-independent rendering (matching `block_scene_draw_posed`).
+    ///
+    /// Client-only (`false` / `SVC_ERR_DENIED` on server hooks and dedicated servers). Rejects
+    /// zero `space_id`, non-unit quaternions, out-of-range scales or origins, and unowned spaces.
+    fn posed_space_render_pose(space_id: u32, pose: PosedSpacePose) -> bool
+    /// Sets the calling mod slot's `WorldRenderInstanced` posed-space participation mode
+    /// (`WRI_MODE_AUTO_POSED = 0`, `WRI_MODE_WORLD_ONLY = 1`, `WRI_MODE_AWARE = 2`).
+    ///
+    /// Client-only; defaults to `WRI_MODE_WORLD_ONLY` (opt-in) and auto-resets on mod disable,
+    /// reload, unload, quarantine, pack swap, and shutdown (preserving per-slot modes across
+    /// reconnects and timeline restores). Invalid mode values are ignored.
+    fn wri_set_pose_mode(mode: u32)
+    /// Returns `0` during normal Pass 0 world rendering, or the active posed `space_id` during
+    /// a posed `WorldRenderInstanced` pass. Client-only (`0` on server).
+    fn render_space_id() -> u32
 }
 
 /// Service `7` (`abi_vtable.SVC_WORLD_READ`): read-only dimension-aware world queries,

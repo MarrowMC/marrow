@@ -1066,14 +1066,17 @@ public final class ServerPolicyCodec {
     public static final int POSED_SPACE_FLAG_AUDIO_PARTICLES = 1 << 4;
     /** {@code PosedSpaceDesc.flags} bit 5: opt into virtual chunk-tracking relay for Net.send_tracking. */
     public static final int POSED_SPACE_FLAG_VIRTUAL_TRACK = 1 << 5;
-    /** Bitmask of all defined {@code POSED_SPACE_FLAG_*} bits ({@code 0x3F}; reserved bits rejected). */
+    /** {@code PosedSpaceDesc.flags} bit 6: opt this posed space into posed {@code WorldRenderInstanced} render passes. */
+    public static final int POSED_SPACE_FLAG_WRI_PASS = 1 << 6;
+    /** Bitmask of all defined {@code POSED_SPACE_FLAG_*} bits ({@code 0x7F}; reserved bits rejected). */
     public static final int POSED_SPACE_FLAGS_MASK =
         POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH
             | POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS
             | POSED_SPACE_FLAG_RAYCAST
             | POSED_SPACE_FLAG_HEIGHTMAP
             | POSED_SPACE_FLAG_AUDIO_PARTICLES
-            | POSED_SPACE_FLAG_VIRTUAL_TRACK;
+            | POSED_SPACE_FLAG_VIRTUAL_TRACK
+            | POSED_SPACE_FLAG_WRI_PASS;
 
     /** Fixed wire byte size of {@code ProxiedBlockActReq} ({@code 48 B}). */
     public static final int PROXIED_ACT_REQ_BYTES = 48;

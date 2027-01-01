@@ -5646,6 +5646,31 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_sky_override_locked(mut st, slot, day_time, rain, thunder)
         })
     }
+    fn posed_space_render_pose(space_id: u32, pose: PosedSpacePose) -> bool {
+        if space_id == 0u32 || !posed_space_pose_valid(pose) { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_posed_space_update_pose_locked(mut st, slot, space_id, pose)
+        })
+    }
+    fn wri_set_pose_mode(mode: u32) {
+        if !wri_pose_mode_valid(mode) { return }
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            let _ = sim_wri_set_pose_mode_locked(mut st, slot, mode)
+        })
+    }
+    fn render_space_id() -> u32 {
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return 0u32 }
+            st.automation.posed_spaces.render_space_id
+        })
+    }
     fn set_hurt_tilt(scale: f32, directional: bool) -> bool {
         if !hurt_tilt_scale_valid(scale) { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {

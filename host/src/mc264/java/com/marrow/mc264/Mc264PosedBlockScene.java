@@ -1420,6 +1420,176 @@ public final class Mc264PosedBlockScene {
         }
     }
 
+    private static Mc264MimicModels.MimicSpaceOverride resolveMimicOverrideForScene(long sceneKey, SceneSnapshot snap) {
+        if (Mc264PosedSpaceRegistry.CLIENT.activeSpaceCount() == 0 || snap == null) {
+            return null;
+        }
+        int slot = (int) (sceneKey >>> 32);
+        int sceneId = (int) sceneKey;
+        Mc264PosedSpaceRegistry.PosedSpace sp = Mc264PosedSpaceRegistry.CLIENT.findByScene(slot, sceneId);
+        if (sp == null) {
+            return null;
+        }
+        int[] off = resolveSceneSrcOriginOffset(slot, sceneId, sp);
+        return new Mc264MimicModels.MimicSpaceOverride(
+            sp.srcDim, off[0] - snap.homeX, off[1] - snap.homeY, off[2] - snap.homeZ);
+    }
+
+    static int[] resolveSceneSrcOriginOffset(int slot, int sceneId, Mc264PosedSpaceRegistry.PosedSpace sp) {
+        double[] posePivot = new double[3];
+        if (getLastPosePivot(slot, sceneId, posePivot)) {
+            return new int[] {
+                (int) Math.round(sp.srcPivotX - posePivot[0]),
+                (int) Math.round(sp.srcPivotY - posePivot[1]),
+                (int) Math.round(sp.srcPivotZ - posePivot[2])
+            };
+        }
+        if (Mc264BlockScene.sceneBoundsOverlapPosedSpace(slot, sceneId, sp)) {
+            return new int[] { 0, 0, 0 };
+        }
+        return new int[] { sp.minX, sp.minY, sp.minZ };
+    }
+
+    /**
+     * Marks the {@code 16x16x16} section containing {@code (srcDim, x, y, z)} dirty in any linked
+     * posed block scene matching a registered client {@link Mc264PosedSpaceRegistry.PosedSpace}.
+     * Returns the number of posed scene sections marked dirty (O(1) instant skip when no spaces exist).
+     */
+    static int markDirtyForPosedSpaceBlock(int srcDim, int x, int y, int z) {
+        if (Mc264PosedSpaceRegistry.CLIENT.activeSpaceCount() == 0) {
+            return 0;
+        }
+        Mc264PosedSpaceRegistry.PosedSpace sp = Mc264PosedSpaceRegistry.CLIENT.findAtBlock(srcDim, x, y, z);
+        if (sp == null || sp.sceneId == 0) {
+            return 0;
+        }
+        int[] off = resolveSceneSrcOriginOffset(sp.ownerSlot, sp.sceneId, sp);
+        int lx = x - off[0];
+        int ly = y - off[1];
+        int lz = z - off[2];
+        int sx0 = lx >> 4;
+        int sy0 = ly >> 4;
+        int sz0 = lz >> 4;
+        int dxMin = (lx & 15) == 0 ? -1 : 0;
+        int dxMax = (lx & 15) == 15 ? 1 : 0;
+        int dyMin = (ly & 15) == 0 ? -1 : 0;
+        int dyMax = (ly & 15) == 15 ? 1 : 0;
+        int dzMin = (lz & 15) == 0 ? -1 : 0;
+        int dzMax = (lz & 15) == 15 ? 1 : 0;
+        long key = Mc264BlockScene.sceneKey(sp.ownerSlot, sp.sceneId);
+        synchronized (STATE_LOCK) {
+            PosedSceneState st = SCENE_STATES.get(key);
+            if (st == null) {
+                return 0;
+            }
+            int marked = 0;
+            for (int dx = dxMin; dx <= dxMax; dx++) {
+                for (int dy = dyMin; dy <= dyMax; dy++) {
+                    for (int dz = dzMin; dz <= dzMax; dz++) {
+                        long secKey = Mc264BlockScene.packSectionKey(sx0 + dx, sy0 + dy, sz0 + dz);
+                        if (st.occupiedSections.contains(secKey)) {
+                            st.inFlightJobs.remove(secKey);
+                            st.pendingSections.add(secKey);
+                            marked++;
+                        }
+                    }
+                }
+            }
+            return marked;
+        }
+    }
+
+    /**
+     * Marks all {@code 16x16x16} sections overlapping {@code sections} (packed via
+     * {@link Mc264MimicModels#packPos}) in {@code srcDim} dirty in any linked posed block scene.
+     */
+    static int markDirtyForPosedSpaceSections(int srcDim, java.util.Set<Long> sections) {
+        if (Mc264PosedSpaceRegistry.CLIENT.activeSpaceCount() == 0 || sections == null || sections.isEmpty()) {
+            return 0;
+        }
+        Mc264PosedSpaceRegistry.PosedSpace[] snap = Mc264PosedSpaceRegistry.CLIENT.snapshotAll();
+        int marked = 0;
+        for (int i = 0; i < snap.length; i++) {
+            Mc264PosedSpaceRegistry.PosedSpace sp = snap[i];
+            if (sp.srcDim != srcDim || sp.sceneId == 0) {
+                continue;
+            }
+            int[] off = resolveSceneSrcOriginOffset(sp.ownerSlot, sp.sceneId, sp);
+            long key = Mc264BlockScene.sceneKey(sp.ownerSlot, sp.sceneId);
+            synchronized (STATE_LOCK) {
+                PosedSceneState st = SCENE_STATES.get(key);
+                if (st == null || st.occupiedSections.isEmpty()) {
+                    continue;
+                }
+                for (Long packedSec : sections) {
+                    long ps = packedSec.longValue();
+                    int sx0 = Mc264MimicModels.unpackX(ps) << 4;
+                    int sy0 = Mc264MimicModels.unpackY(ps) << 4;
+                    int sz0 = Mc264MimicModels.unpackZ(ps) << 4;
+                    int sx1 = sx0 + 15;
+                    int sy1 = sy0 + 15;
+                    int sz1 = sz0 + 15;
+                    if (sx1 < sp.minX || sx0 > sp.maxX || sy1 < sp.minY || sy0 > sp.maxY || sz1 < sp.minZ || sz0 > sp.maxZ) {
+                        continue;
+                    }
+                    int minLsx = (Math.max(sx0, sp.minX) - off[0]) >> 4;
+                    int maxLsx = (Math.min(sx1, sp.maxX) - off[0]) >> 4;
+                    int minLsy = (Math.max(sy0, sp.minY) - off[1]) >> 4;
+                    int maxLsy = (Math.min(sy1, sp.maxY) - off[1]) >> 4;
+                    int minLsz = (Math.max(sz0, sp.minZ) - off[2]) >> 4;
+                    int maxLsz = (Math.min(sz1, sp.maxZ) - off[2]) >> 4;
+                    for (int lsy = minLsy; lsy <= maxLsy; lsy++) {
+                        for (int lsz = minLsz; lsz <= maxLsz; lsz++) {
+                            for (int lsx = minLsx; lsx <= maxLsx; lsx++) {
+                                long lsk = Mc264BlockScene.packSectionKey(lsx, lsy, lsz);
+                                if (st.occupiedSections.contains(lsk)) {
+                                    st.inFlightJobs.remove(lsk);
+                                    if (st.pendingSections.add(lsk)) {
+                                        marked++;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return marked;
+    }
+
+    /** Test-only hook registering an occupied posed section to verify dirty propagation without GPU init. */
+    static void registerOccupiedSectionForTest(int slot, int sceneId, int lsx, int lsy, int lsz) {
+        long key = Mc264BlockScene.sceneKey(slot, sceneId);
+        long secKey = Mc264BlockScene.packSectionKey(lsx, lsy, lsz);
+        synchronized (STATE_LOCK) {
+            PosedSceneState st = SCENE_STATES.get(key);
+            if (st == null) {
+                st = new PosedSceneState(key);
+                SCENE_STATES.put(key, st);
+            }
+            st.occupiedSections.add(secKey);
+            st.pendingSections.remove(secKey);
+        }
+    }
+
+    /** Test-only hook checking whether a posed section is currently marked pending re-bake. */
+    static boolean isSectionPendingForTest(int slot, int sceneId, int lsx, int lsy, int lsz) {
+        long key = Mc264BlockScene.sceneKey(slot, sceneId);
+        long secKey = Mc264BlockScene.packSectionKey(lsx, lsy, lsz);
+        synchronized (STATE_LOCK) {
+            PosedSceneState st = SCENE_STATES.get(key);
+            return st != null && st.pendingSections.contains(secKey);
+        }
+    }
+
+    /** Test-only hook clearing posed scene states registered by unit tests. */
+    static void clearSceneStatesForTest() {
+        synchronized (STATE_LOCK) {
+            SCENE_STATES.clear();
+            LAST_POSE_PIVOTS.clear();
+        }
+    }
+
     private static void dispatchPendingLocked(
         PosedSceneState st,
         ClientLevel level,
@@ -1437,6 +1607,7 @@ public final class Mc264PosedBlockScene {
         long epoch = EPOCH.get();
         SceneSnapshot snap = st.snapshot;
         long sceneKey = st.sceneKey;
+        Mc264MimicModels.MimicSpaceOverride mimicOv = resolveMimicOverrideForScene(sceneKey, snap);
         int pSize = st.pendingSections.size();
         if (pSize == 1 || !hasLastCam || !st.hasLastPose) {
             LongIterator it = st.pendingSections.iterator();
@@ -1446,7 +1617,7 @@ public final class Mc264PosedBlockScene {
                 long jobId = JOB_SEQ.getAndIncrement();
                 try {
                     pool.execute(() -> runBakeJob(
-                        epoch, sceneKey, secKey, jobId, snap, level, modelSet, fluidSet, blockColors, ao, cutoutLeaves));
+                        epoch, sceneKey, secKey, jobId, snap, level, modelSet, fluidSet, blockColors, ao, cutoutLeaves, mimicOv));
                     st.inFlightJobs.put(secKey, jobId);
                     it.remove();
                 } catch (RejectedExecutionException ex) {
@@ -1486,7 +1657,7 @@ public final class Mc264PosedBlockScene {
             long jobId = JOB_SEQ.getAndIncrement();
             try {
                 pool.execute(() -> runBakeJob(
-                    epoch, sceneKey, secKey, jobId, snap, level, modelSet, fluidSet, blockColors, ao, cutoutLeaves));
+                    epoch, sceneKey, secKey, jobId, snap, level, modelSet, fluidSet, blockColors, ao, cutoutLeaves, mimicOv));
                 st.inFlightJobs.put(secKey, jobId);
                 st.pendingSections.remove(secKey);
             } catch (RejectedExecutionException ex) {
@@ -1540,7 +1711,8 @@ public final class Mc264PosedBlockScene {
         FluidStateModelSet fluidSet,
         BlockColors blockColors,
         boolean ao,
-        boolean cutoutLeaves
+        boolean cutoutLeaves,
+        Mc264MimicModels.MimicSpaceOverride mimicOverride
     ) {
         if (EPOCH.get() != epoch) return;
         CompiledLayerData[] out = null;
@@ -1555,7 +1727,16 @@ public final class Mc264PosedBlockScene {
             SceneRenderSectionRegion region = new SceneRenderSectionRegion(level, secPos, snap);
             pack = acquirePack();
             SectionCompiler compiler = new SectionCompiler(ao, cutoutLeaves, modelSet, fluidSet, blockColors);
-            results = compiler.compile(secPos, region, VertexSorting.DISTANCE_TO_ORIGIN, pack);
+            if (mimicOverride != null) {
+                Mc264MimicModels.setMimicSpaceOverride(mimicOverride);
+            }
+            try {
+                results = compiler.compile(secPos, region, VertexSorting.DISTANCE_TO_ORIGIN, pack);
+            } finally {
+                if (mimicOverride != null) {
+                    Mc264MimicModels.clearMimicSpaceOverride();
+                }
+            }
             out = new CompiledLayerData[LAYER_COUNT];
             for (Map.Entry<ChunkSectionLayer, MeshData> e : results.renderedLayers.entrySet()) {
                 ChunkSectionLayer layer = e.getKey();

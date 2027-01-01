@@ -129,6 +129,7 @@ pub fn rt_dispatch_gpu_block_scene_raw(
                 }
                 i += 1u64
             }
+            b_sl[0u64].posed_wri.draw_counter += added.to_u64()
             return bs_reply_u32(out_ptr, out_cap, added)
         }
         let total_added: u32 = 0u32
@@ -150,6 +151,7 @@ pub fn rt_dispatch_gpu_block_scene_raw(
             total_added += wire.get_u32_le(resp, 0u64)
             sent += cn
         }
+        b_sl[0u64].posed_wri.draw_counter += total_added.to_u64()
         return bs_reply_u32(out_ptr, out_cap, total_added)
     }
 
@@ -260,6 +262,9 @@ pub fn rt_dispatch_gpu_block_scene_raw(
             }
             let ok: bool = marrow.sim_block_scene_draw_locked(
                 mut b_sl[0u64].sim.block_scene, mod_slot, scene_id, origin, scale, yaw_deg, tint_rgba, flags)
+            if ok {
+                b_sl[0u64].posed_wri.draw_counter += 1u64
+            }
             return bs_reply_bool(out_ptr, out_cap, ok)
         }
         let req: [u8; 56] = [0u8; 56]
@@ -268,7 +273,11 @@ pub fn rt_dispatch_gpu_block_scene_raw(
         while i < 52u64 { req[4u64 + i] = raw[i]; i += 1u64 }
         let resp: [u8; 1] = [0u8; 1]
         let rc: i32 = rt_host_sync_call_mut(b_sl[0u64], SYNC_OP_BLOCK_SCENE_DRAW, req, mut resp)
-        return bs_reply_bool(out_ptr, out_cap, rc >= 1i32 && resp[0u64] != 0u8)
+        let ok: bool = rc >= 1i32 && resp[0u64] != 0u8
+        if ok {
+            b_sl[0u64].posed_wri.draw_counter += 1u64
+        }
+        return bs_reply_bool(out_ptr, out_cap, ok)
     }
 
     if op == marrow.OP_GPU_BLOCK_SCENE_DRAW_POSED {
@@ -281,6 +290,10 @@ pub fn rt_dispatch_gpu_block_scene_raw(
         if count == 0u64 { return bs_reply_u32(out_ptr, out_cap, 0u32) }
         if count > marrow.BLOCK_SCENE_MAX_POSED_PER_FRAME {
             return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        // Posed block scenes already submit their own world-space 6-DOF pose; suppress during posed WRI passes.
+        if b_sl[0u64].posed_wri.active_render_space_id != 0u32 {
+            return bs_reply_u32(out_ptr, out_cap, 0u32)
         }
         if b_sl[0u64].host_sync_call_fn == 0u64 {
             if rt_bridge_uses_live_world(b_sl[0u64]) {

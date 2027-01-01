@@ -6872,6 +6872,105 @@ public final class RenderpearlWorldBridgeTest {
         }
     }
 
+    private static void testPosedWriViewProjCompositionAndCameraSpaceSkip() {
+        Mc264PosedSpaceRegistry.Registry reg = new Mc264PosedSpaceRegistry.Registry();
+        float halfS = (float) Math.sqrt(0.5d);
+        // Far-from-origin space: +90 deg Y around pivot (4100, 128, 4100), scale 2.0, world origin (1_000_000, 70, -500_000).
+        int sid = reg.upsert(
+            1, 0, com.marrow.hostcore.ServerPolicyCodec.POSED_SPACE_FLAG_WRI_PASS, 99, 0,
+            4096, 128, 4096, 4111, 140, 4111,
+            4100.0d, 128.0d, 4100.0d,
+            1_000_000.0d, 70.0d, -500_000.0d,
+            0.0f, halfS, 0.0f, halfS, 2.0f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace sp = reg.findById(sid);
+        check(sp != null, "posed_wri: space created");
+
+        double cwX = 1_000_004.0d, cwY = 72.0d, cwZ = -500_002.0d;
+        double csX = sp.worldToSrcX(cwX, cwY, cwZ);
+        double csY = sp.worldToSrcY(cwX, cwY, cwZ);
+        double csZ = sp.worldToSrcZ(cwX, cwY, cwZ);
+
+        // 1. computePosedViewProj: identity worldViewProj (camera-relative world coords) maps v_rel_src -> T_S(p_src) - c_world.
+        float[] ident = new float[16];
+        ident[0] = 1.0f; ident[5] = 1.0f; ident[10] = 1.0f; ident[15] = 1.0f;
+        float[] posedVp = new float[16];
+        RenderpearlWorldBridge.computePosedViewProj(ident, cwX, cwY, cwZ, sp, csX, csY, csZ, posedVp);
+
+        // Test source vertex p_src = (4103, 130, 4098) -> camera-relative source v = p_src - c_src.
+        double px = 4103.0d, py = 130.0d, pz = 4098.0d;
+        float vx = (float) (px - csX), vy = (float) (py - csY), vz = (float) (pz - csZ);
+        float outX = posedVp[0] * vx + posedVp[4] * vy + posedVp[8] * vz + posedVp[12];
+        float outY = posedVp[1] * vx + posedVp[5] * vy + posedVp[9] * vz + posedVp[13];
+        float outZ = posedVp[2] * vx + posedVp[6] * vy + posedVp[10] * vz + posedVp[14];
+        float expX = (float) (sp.srcToWorldX(px, py, pz) - cwX);
+        float expY = (float) (sp.srcToWorldY(px, py, pz) - cwY);
+        float expZ = (float) (sp.srcToWorldZ(px, py, pz) - cwZ);
+        check(Math.abs(outX - expX) < 1e-4f && Math.abs(outY - expY) < 1e-4f && Math.abs(outZ - expZ) < 1e-4f,
+            "posed_wri: computePosedViewProj preserves far-from-origin f64 precision");
+
+        // 2. composePosedV32Instances: Bloodstream v2 G-buffer/shadow M_pose_rel * M_inst composition + verbatim tail bytes.
+        int stride = RenderpearlBuiltinPipelines.V32_INSTANCE_STRIDE;
+        ByteBuffer srcInst = ByteBuffer.allocate(stride).order(ByteOrder.LITTLE_ENDIAN);
+        // Instance model matrix: scale(0.5) + translate(vx, vy, vz) in camera-relative source space.
+        srcInst.putFloat(0, 0.5f);
+        srcInst.putFloat(20, 0.5f);
+        srcInst.putFloat(40, 0.5f);
+        srcInst.putFloat(48, vx);
+        srcInst.putFloat(52, vy);
+        srcInst.putFloat(56, vz);
+        srcInst.putFloat(60, 1.0f);
+        for (int off = 64; off < stride; off += 4) {
+            srcInst.putInt(off, 0xCAFE_0000 | off);
+        }
+        ByteBuffer dstInst = ByteBuffer.allocate(stride).order(ByteOrder.LITTLE_ENDIAN);
+        RenderpearlWorldBridge.composePosedV32Instances(srcInst, dstInst, stride, cwX, cwY, cwZ, sp, csX, csY, csZ);
+        dstInst.flip();
+        // Transform local vertex (2, 4, 6) through composed matrix -> equals T_S(p_src + (1, 2, 3)) - c_world.
+        float lx = 2.0f, ly = 4.0f, lz = 6.0f;
+        float cx = dstInst.getFloat(0) * lx + dstInst.getFloat(16) * ly + dstInst.getFloat(32) * lz + dstInst.getFloat(48);
+        float cy = dstInst.getFloat(4) * lx + dstInst.getFloat(20) * ly + dstInst.getFloat(36) * lz + dstInst.getFloat(52);
+        float cz = dstInst.getFloat(8) * lx + dstInst.getFloat(24) * ly + dstInst.getFloat(40) * lz + dstInst.getFloat(56);
+        float e2x = (float) (sp.srcToWorldX(px + 1.0d, py + 2.0d, pz + 3.0d) - cwX);
+        float e2y = (float) (sp.srcToWorldY(px + 1.0d, py + 2.0d, pz + 3.0d) - cwY);
+        float e2z = (float) (sp.srcToWorldZ(px + 1.0d, py + 2.0d, pz + 3.0d) - cwZ);
+        check(Math.abs(cx - e2x) < 1e-4f && Math.abs(cy - e2y) < 1e-4f && Math.abs(cz - e2z) < 1e-4f,
+            "posed_wri: composePosedV32Instances matches T_S(M_inst * v) - c_world");
+        for (int off = 64; off < stride; off += 4) {
+            check(dstInst.getInt(off) == (0xCAFE_0000 | off), "posed_wri: V32 tail byte " + off + " preserved");
+        }
+
+        // 3. Camera-space / UI / final-post streams are skipped when activeEnqueueSpaceIndex > 0, while world streams queue.
+        try (RenderpearlWorldBridge bridge = new RenderpearlWorldBridge()) {
+            int spaceIdx = bridge.registerWriSpace(sp, csX, csY, csZ, 0.0f, 0.0f);
+            check(spaceIdx == 1, "posed_wri: registered spaceIndex == 1");
+            bridge.setActiveEnqueueSpaceIndex(spaceIdx);
+            check(bridge.activeEnqueueSpaceIndex() == 1, "posed_wri: activeEnqueueSpaceIndex == 1");
+
+            MemorySegment dummyStream = MemorySegment.ofArray(new byte[16]);
+            bridge.enqueueCameraSpaceStream(dummyStream);
+            bridge.enqueueFinalPostStream(dummyStream);
+            bridge.enqueueStream(dummyStream, false, true);
+            bridge.enqueueStream(dummyStream, true, false);
+            check(!bridge.hasPendingCameraSpace(), "posed_wri: camera-space stream skipped in posed pass");
+            check(!bridge.hasPendingFinalPost(), "posed_wri: final-post stream skipped in posed pass");
+            check(!bridge.hasPendingUiForTest(), "posed_wri: UI stream skipped in posed pass");
+            check(!bridge.hasPendingStreamsForTest(), "posed_wri: copySceneColor stream skipped in posed pass");
+
+            bridge.enqueueStream(dummyStream);
+            bridge.enqueuePreTranslucentStream(dummyStream);
+            bridge.enqueueShadowStream(dummyStream);
+            check(bridge.hasPendingStreamsForTest(), "posed_wri: world stream accepted in posed pass");
+            check(bridge.hasPendingPreTranslucent(), "posed_wri: pre-translucent stream accepted in posed pass");
+            check(bridge.hasPendingShadow(), "posed_wri: shadow stream accepted in posed pass");
+
+            bridge.setActiveEnqueueSpaceIndex(0);
+            check(bridge.activeEnqueueSpaceIndex() == 0, "posed_wri: restored to spaceIndex == 0");
+            bridge.enqueueCameraSpaceStream(dummyStream);
+            check(bridge.hasPendingCameraSpace(), "posed_wri: camera-space stream accepted on Pass 0");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testPostGuiOverlayOrderingAndVboRing();
         testBlendPresetMultiplyAndAudit();
@@ -6906,6 +7005,7 @@ public final class RenderpearlWorldBridgeTest {
         testIssue2932PerAxisRepeatSamplers();
         testIssue2935R8TextureCreateWriteAndBudget();
         testIssue3454AsyncScreenshotEncodeAndShutdown();
+        testPosedWriViewProjCompositionAndCameraSpaceSkip();
         System.out.println("[RenderpearlWorldBridgeTest] PASS (" + checks + " checks)");
     }
 }

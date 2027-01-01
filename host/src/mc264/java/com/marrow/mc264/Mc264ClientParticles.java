@@ -1434,6 +1434,7 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_SET_WEATHER_LEAN -> Mc264WeatherControl.syncSetWeatherLean(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_BLOCK_TINT_BATCH -> Mc264MimicModels.syncSetBlockTintBatch(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_SET_BLOCK_QUADS -> Mc264MimicModels.syncSetBlockQuads(mc, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_POSED_SPACE_RENDER_POSE -> syncPosedSpaceRenderPose(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW -> Mc264WorldItemText.syncWorldEntityDraw(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_ENTITY_PREVIEW_INTERN -> Mc264WorldItemText.syncEntityPreviewIntern(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_WORLD_ENTITY_DRAW_EX -> Mc264WorldItemText.syncWorldEntityDrawEx(mc, in, inLen, out, outCap);
@@ -1466,6 +1467,18 @@ public final class Mc264ClientParticles {
                  ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY -> Mc264BlockScene.handleSyncCall(mc, op, in, inLen, out, outCap);
             default -> -1;
         };
+    }
+
+    /** Client render-thread guard for {@link ClientVfxCodec#SYNC_OP_POSED_SPACE_RENDER_POSE}. */
+    private static int syncPosedSpaceRenderPose(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        if (mc == null || !mc.isSameThread() || mc.level == null) {
+            return 1;
+        }
+        return Mc264PosedSpaceRegistry.applyClientRenderPoseUnchecked(in, inLen, out, outCap);
     }
 
     /** Head-veto hook on {@code ClientLevel.destroyBlockProgress(int, BlockPos, int)} for {@link Mc264BreakingRedirect}. */

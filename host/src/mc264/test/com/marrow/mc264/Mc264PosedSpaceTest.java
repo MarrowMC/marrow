@@ -64,7 +64,7 @@ public final class Mc264PosedSpaceTest {
             0.0, 60.0, 0.0, 100.0, 70.0, 200.0, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
         ) == 0, "reject invalid flags");
         check(Mc264PosedSpaceRegistry.SERVER.upsert(
-            1, 0, 1 << 6, 99, 0, 0, 60, 0, 10, 70, 10,
+            1, 0, 1 << 7, 99, 0, 0, 60, 0, 10, 70, 10,
             0.0, 60.0, 0.0, 100.0, 70.0, 200.0, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
         ) == 0, "reject reserved flag bit");
         check(Mc264PosedSpaceRegistry.nearestCardinalFace(Double.NaN, 0.0, 0.0) == 6, "NaN normal -> FACE_NONE");
@@ -412,6 +412,7 @@ public final class Mc264PosedSpaceTest {
 
         // Backwards ABI compatibility hashes.
         check(VersionPolicy.isCompatibleSdkSchemaHash(VersionPolicy.SDK_SCHEMA_HASH), "current hash compatible");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xA9D317B917B14730L), "Branch 2 1076-op hash compatible");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xBB471CFBDF794CACL), "Branch 1 1075-op hash compatible");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xC0A1FC72FDBAD0CEL), "v0.3.31 1067-op hash compatible");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xD00194369BC0651AL), "prior main 1059-op hash compatible");
@@ -629,13 +630,302 @@ public final class Mc264PosedSpaceTest {
         check(deliveries == 2, "multiplayer virtual tracking deduplicates to exactly 1 packet per player");
     }
 
-    public static void main(String[] args) {
+    private static void testWriVisibilityCullingRenderPoseAndInverseCamera() {
+        Mc264PosedSpaceRegistry.Registry reg = new Mc264PosedSpaceRegistry.Registry();
+        int wriFlag = ServerPolicyCodec.POSED_SPACE_FLAG_WRI_PASS;
+        // Standard right-handed perspective looking along -Z (fovY=90 deg, aspect=1, near=0.1, far=200).
+        float[] vp = new float[16];
+        vp[0] = 1.0f;
+        vp[5] = 1.0f;
+        vp[10] = -(200.1f / 199.9f);
+        vp[11] = -1.0f;
+        vp[14] = -(2.0f * 200.0f * 0.1f / 199.9f);
+
+        // Space A: in front at z=-30, WRI enabled.
+        int sidA = reg.upsert(
+            1, 0, wriFlag, 99, 0,
+            0, 0, 0, 7, 7, 7,
+            0.0d, 0.0d, 0.0d,
+            -3.0d, -3.0d, -30.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        // Space B: closer in front at z=-12, WRI enabled.
+        int sidB = reg.upsert(
+            1, 0, wriFlag, 99, 0,
+            16, 0, 0, 23, 7, 7,
+            16.0d, 0.0d, 0.0d,
+            -3.0d, -3.0d, -12.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        // Space C: behind camera at z=+20 -> frustum culled.
+        int sidC = reg.upsert(
+            1, 0, wriFlag, 99, 0,
+            32, 0, 0, 39, 7, 7,
+            32.0d, 0.0d, 0.0d,
+            -3.0d, -3.0d, 20.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        // Space D: outside frustum far to the right (x=+100, z=-10) -> frustum culled.
+        int sidD = reg.upsert(
+            1, 0, wriFlag, 99, 0,
+            48, 0, 0, 55, 7, 7,
+            48.0d, 0.0d, 0.0d,
+            100.0d, 0.0d, -10.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        // Space E: beyond render distance (z=-150 with renderDist=64) -> distance culled.
+        int sidE = reg.upsert(
+            1, 0, wriFlag, 99, 0,
+            64, 0, 0, 71, 7, 7,
+            64.0d, 0.0d, 0.0d,
+            0.0d, 0.0d, -150.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        // Space F: in front at z=-15, but WITHOUT POSED_SPACE_FLAG_WRI_PASS -> skipped.
+        int sidF = reg.upsert(
+            1, 0, ServerPolicyCodec.POSED_SPACE_FLAG_RAYCAST, 99, 0,
+            80, 0, 0, 87, 7, 7,
+            80.0d, 0.0d, 0.0d,
+            0.0d, 0.0d, -15.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        // Space G: wrong world dimension -> skipped.
+        int sidG = reg.upsert(
+            1, 0, wriFlag, 99, -1,
+            96, 0, 0, 103, 7, 7,
+            96.0d, 0.0d, 0.0d,
+            0.0d, 0.0d, -15.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        check(sidA != 0 && sidB != 0 && sidC != 0 && sidD != 0 && sidE != 0 && sidF != 0 && sidG != 0,
+            "all 7 visibility test spaces registered");
+
+        Mc264PosedSpaceRegistry.PosedSpace[] out = new Mc264PosedSpaceRegistry.PosedSpace[Mc264PosedSpaceRegistry.MAX_POSED_WRI_SPACES_PER_FRAME];
+        double[] distSq = new double[Mc264PosedSpaceRegistry.MAX_POSED_WRI_SPACES_PER_FRAME];
+        int visible = Mc264PosedSpaceRegistry.collectVisibleWriSpaces(
+            reg, 0, 0.0d, 0.0d, 0.0d, 64.0d, vp, out, distSq
+        );
+        check(visible == 2, "only spaces B and A pass flag/dim/distance/frustum checks (got " + visible + ")");
+        check(out[0].spaceId == sidB && out[1].spaceId == sidA, "nearest-first sort puts B before A");
+
+        // Reverse-Z [0, 1] perspective (Renderpearl 26.4.1 convention: near=0.1 -> z=1, far=200 -> z=0, m23 > 0).
+        float[] vpRevZ = new float[16];
+        vpRevZ[0] = 1.0f;
+        vpRevZ[5] = 1.0f;
+        vpRevZ[10] = 0.1f / (200.0f - 0.1f);
+        vpRevZ[11] = -1.0f;
+        vpRevZ[14] = (200.0f * 0.1f) / (200.0f - 0.1f);
+        int visibleRevZ = Mc264PosedSpaceRegistry.collectVisibleWriSpaces(
+            reg, 0, 0.0d, 0.0d, 0.0d, 64.0d, vpRevZ, out, distSq
+        );
+        check(visibleRevZ == 2, "reverse-Z frustum keeps only B and A (got " + visibleRevZ + ")");
+        check(out[0].spaceId == sidB && out[1].spaceId == sidA, "reverse-Z nearest-first puts B before A");
+
+        // Cap at MAX_POSED_WRI_SPACES_PER_FRAME (32) when 40 spaces are visible.
+        Mc264PosedSpaceRegistry.Registry manyReg = new Mc264PosedSpaceRegistry.Registry();
+        for (int i = 0; i < 40; i++) {
+            int sid = manyReg.upsert(
+                1, 0, wriFlag, 99, 0,
+                i * 16, 0, 0, i * 16 + 7, 7, 7,
+                i * 16.0d, 0.0d, 0.0d,
+                0.0d, 0.0d, -(5.0d + i * 1.5d),
+                0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+            );
+            check(sid != 0, "manyReg space " + i);
+        }
+        int capped = Mc264PosedSpaceRegistry.collectVisibleWriSpaces(
+            manyReg, 0, 0.0d, 0.0d, 0.0d, 256.0d, vp, out, distSq
+        );
+        check(capped == Mc264PosedSpaceRegistry.MAX_POSED_WRI_SPACES_PER_FRAME, "capped at 32 spaces per frame");
+        for (int i = 1; i < capped; i++) {
+            check(distSq[i - 1] <= distSq[i], "sorted non-decreasing distance squared at " + i);
+        }
+
+        // Inverse camera pose: +90 deg Y around pivot (4100, 128, 4100) -> world origin (100, 70, 200), scale 2.0.
+        float halfS = (float) Math.sqrt(0.5d);
+        int sidRot = reg.upsert(
+            2, 0, wriFlag, 99, 0,
+            4096, 128, 4096, 4111, 140, 4111,
+            4100.0d, 128.0d, 4100.0d,
+            100.0d, 70.0d, 200.0d,
+            0.0f, halfS, 0.0f, halfS, 2.0f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace spRot = reg.findById(sidRot);
+        // World camera at (104, 72, 198): local offset (4, 2, -2) -> inv rot (-90 deg Y) -> (2, 2, 4) -> /2 -> (1, 1, 2) + pivot.
+        check(near(spRot.worldToSrcX(104.0d, 72.0d, 198.0d), 4101.0d, 1.0e-5d), "inverse camera X");
+        check(near(spRot.worldToSrcY(104.0d, 72.0d, 198.0d), 129.0d, 1.0e-5d), "inverse camera Y");
+        check(near(spRot.worldToSrcZ(104.0d, 72.0d, 198.0d), 4102.0d, 1.0e-5d), "inverse camera Z");
+        // World look yaw=0 (looking +Z) under +90 deg Y space maps to local look along -X (MC yaw=+90 deg).
+        float[] localLook = spRot.worldLookToSrc(0.0f, -15.0f);
+        check(near(localLook[0], 90.0f, 1.0e-3d), "inverse camera yaw rotated +90 deg (got " + localLook[0] + ")");
+        check(near(localLook[1], -15.0f, 1.0e-3d), "inverse camera pitch preserved");
+
+        // SYNC_OP_POSED_SPACE_RENDER_POSE client handler (applyClientRenderPoseUnchecked).
+        Mc264PosedSpaceRegistry.CLIENT.clearAll();
+        try {
+            int cSid = Mc264PosedSpaceRegistry.CLIENT.upsert(
+                5, 0, wriFlag, 99, 0,
+                0, 0, 0, 15, 15, 15,
+                0.0d, 0.0d, 0.0d,
+                10.0d, 64.0d, 20.0d,
+                0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+            );
+            int epochBefore = Mc264PosedSpaceRegistry.CLIENT.mutationEpoch();
+            byte[] req = new byte[com.marrow.hostcore.ClientVfxCodec.POSED_SPACE_RENDER_POSE_REQ_BYTES];
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 0, 5);
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 4, cSid);
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 8, 0);
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 12, Float.floatToRawIntBits(1.5f));
+            com.marrow.hostcore.HostCallCodec.putLe64(req, 16, Double.doubleToRawLongBits(55.5d));
+            com.marrow.hostcore.HostCallCodec.putLe64(req, 24, Double.doubleToRawLongBits(77.25d));
+            com.marrow.hostcore.HostCallCodec.putLe64(req, 32, Double.doubleToRawLongBits(-12.5d));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 40, Float.floatToRawIntBits(0.0f));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 44, Float.floatToRawIntBits(halfS));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 48, Float.floatToRawIntBits(0.0f));
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 52, Float.floatToRawIntBits(halfS));
+            byte[] resp = new byte[1];
+            check(Mc264PosedSpaceRegistry.applyClientRenderPoseUnchecked(req, req.length, resp, 1) == 1,
+                "render pose returns 1 byte");
+            check(resp[0] == 1, "render pose succeeded");
+            // 120 FPS pose updates must NOT bump mutationEpoch (preserves 20-frame WRI auto-throttle);
+            // structural upsert/free bumps mutationEpoch.
+            check(Mc264PosedSpaceRegistry.CLIENT.mutationEpoch() == epochBefore,
+                "render pose preserves mutationEpoch for WRI auto-throttle");
+            Mc264PosedSpaceRegistry.PosedSpace updated = Mc264PosedSpaceRegistry.CLIENT.findById(cSid);
+            check(updated != null && near(updated.worldOriginX, 55.5d, 1.0e-6d) && near(updated.scale, 1.5d, 1.0e-6d),
+                "client render pose updated in registry");
+
+            // Wrong owner slot rejected (resp[0] == 0).
+            com.marrow.hostcore.HostCallCodec.putLe32(req, 0, 9);
+            resp[0] = 99;
+            check(Mc264PosedSpaceRegistry.applyClientRenderPoseUnchecked(req, req.length, resp, 1) == 1 && resp[0] == 0,
+                "wrong owner slot rejected");
+            // Bad length returns HC_ERR_BAD_ARG.
+            check(Mc264PosedSpaceRegistry.applyClientRenderPoseUnchecked(req, 12, resp, 1)
+                == com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG, "short req rejected");
+        } finally {
+            Mc264PosedSpaceRegistry.CLIENT.clearAll();
+        }
+    }
+
+    private static void testMimicThreadLocalOverrideAndSceneDirtyPropagation() throws Exception {
+        Mc264MimicModels.reset();
+        Mc264PosedSpaceRegistry.CLIENT.clearAll();
+        Mc264PosedBlockScene.clearSceneStatesForTest();
+        try {
+            // Seed distinct tints and layer tints across activeDim=0 and posed srcDim=99 and srcDim=100.
+            Mc264MimicModels.setActiveContext(0, null);
+            Mc264MimicModels.putTintForTest(0, 1, 10, 64, 10, 0xFF112233);
+            Mc264MimicModels.putTintForTest(99, 1, 4100, 128, 4100, 0xFF445566);
+            Mc264MimicModels.putTintForTest(100, 1, 5100, 200, 5100, 0xFF778899);
+            Mc264MimicModels.putLayerTintForTest(0, 1, 10, 64, 10, 1, 0xFFAABBCC);
+            Mc264MimicModels.putLayerTintForTest(99, 1, 4100, 128, 4100, 1, 0xFFDDEEFF);
+
+            // Two worker threads resolve their own ThreadLocal MimicSpaceOverride concurrently while main thread uses activeDim=0.
+            java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(2);
+            java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicReference<Throwable> workerErr = new java.util.concurrent.atomic.AtomicReference<>();
+
+            Thread w1 = new Thread(() -> {
+                Mc264MimicModels.setMimicSpaceOverride(new Mc264MimicModels.MimicSpaceOverride(99, 4096, 128, 4096));
+                try {
+                    ready.countDown();
+                    go.await();
+                    for (int i = 0; i < 200; i++) {
+                        Mc264MimicModels.TintEntry t = Mc264MimicModels.resolveEffectiveTint(4, 0, 4);
+                        if (t == null || t.argb() != 0xFF445566) {
+                            throw new AssertionError("worker1 tint mismatch: " + t);
+                        }
+                        Mc264MimicModels.TintEntry lt = Mc264MimicModels.resolveEffectiveLayerTint(4, 0, 4, 1);
+                        if (lt == null || lt.argb() != 0xFFDDEEFF) {
+                            throw new AssertionError("worker1 layer tint mismatch: " + lt);
+                        }
+                    }
+                } catch (Throwable ex) {
+                    workerErr.compareAndSet(null, ex);
+                } finally {
+                    Mc264MimicModels.clearMimicSpaceOverride();
+                }
+            }, "test-mimic-w1");
+
+            Thread w2 = new Thread(() -> {
+                Mc264MimicModels.setMimicSpaceOverride(new Mc264MimicModels.MimicSpaceOverride(100, 5096, 200, 5096));
+                try {
+                    ready.countDown();
+                    go.await();
+                    for (int i = 0; i < 200; i++) {
+                        Mc264MimicModels.TintEntry t = Mc264MimicModels.resolveEffectiveTint(4, 0, 4);
+                        if (t == null || t.argb() != 0xFF778899) {
+                            throw new AssertionError("worker2 tint mismatch: " + t);
+                        }
+                    }
+                } catch (Throwable ex) {
+                    workerErr.compareAndSet(null, ex);
+                } finally {
+                    Mc264MimicModels.clearMimicSpaceOverride();
+                }
+            }, "test-mimic-w2");
+
+            w1.start();
+            w2.start();
+            check(ready.await(5, java.util.concurrent.TimeUnit.SECONDS), "mimic workers ready");
+            go.countDown();
+
+            // Main thread unaffected by worker overrides.
+            for (int i = 0; i < 200; i++) {
+                Mc264MimicModels.TintEntry mainT = Mc264MimicModels.resolveEffectiveTint(10, 64, 10);
+                check(mainT != null && mainT.argb() == 0xFF112233, "main thread keeps activeDim=0 tint");
+                Mc264MimicModels.TintEntry mainLt = Mc264MimicModels.resolveEffectiveLayerTint(10, 64, 10, 1);
+                check(mainLt != null && mainLt.argb() == 0xFFAABBCC, "main thread keeps activeDim=0 layer tint");
+            }
+            w1.join(5000);
+            w2.join(5000);
+            check(workerErr.get() == null, "concurrent worker ThreadLocal mimic overrides error-free: " + workerErr.get());
+            check(Mc264MimicModels.currentMimicSpaceOverride() == null, "main thread override still null");
+
+            // Dirty propagation: linked PosedSpace (ownerSlot=3, sceneId=77, srcDim=99, min=(4096, 128, 4096)).
+            int sid = Mc264PosedSpaceRegistry.CLIENT.upsert(
+                3, 0, ServerPolicyCodec.POSED_SPACE_FLAG_WRI_PASS, 99, 0,
+                4096, 128, 4096, 4127, 159, 4127,
+                4096.0d, 128.0d, 4096.0d,
+                0.0d, 64.0d, 0.0d,
+                0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 77
+            );
+            check(sid != 0, "linked scene posed space registered");
+            // Register local sections (0,0,0) and (1,0,0) as occupied in scene (slot=3, sceneId=77).
+            Mc264PosedBlockScene.registerOccupiedSectionForTest(3, 77, 0, 0, 0);
+            Mc264PosedBlockScene.registerOccupiedSectionForTest(3, 77, 1, 0, 0);
+            check(!Mc264PosedBlockScene.isSectionPendingForTest(3, 77, 0, 0, 0), "sec (0,0,0) initially clean");
+            check(!Mc264PosedBlockScene.isSectionPendingForTest(3, 77, 1, 0, 0), "sec (1,0,0) initially clean");
+
+            // Single-block markDirty at (4100, 130, 4100) -> local (4, 2, 4) -> section (0, 0, 0) marked pending!
+            int marked1 = Mc264PosedBlockScene.markDirtyForPosedSpaceBlock(99, 4100, 130, 4100);
+            check(marked1 == 1, "single-block dirty propagated to 1 linked scene section");
+            check(Mc264PosedBlockScene.isSectionPendingForTest(3, 77, 0, 0, 0), "sec (0,0,0) pending after block dirty");
+            check(!Mc264PosedBlockScene.isSectionPendingForTest(3, 77, 1, 0, 0), "sec (1,0,0) untouched");
+
+            // Batch section markDirty for world section (4112>>4=257, 128>>4=8, 4096>>4=256) -> local section (1, 0, 0)!
+            java.util.Set<Long> secKeys = java.util.Set.of(Mc264MimicModels.packPos(4112 >> 4, 128 >> 4, 4096 >> 4));
+            int marked2 = Mc264PosedBlockScene.markDirtyForPosedSpaceSections(99, secKeys);
+            check(marked2 == 1, "batch section dirty propagated to sec (1,0,0)");
+            check(Mc264PosedBlockScene.isSectionPendingForTest(3, 77, 1, 0, 0), "sec (1,0,0) pending after section dirty");
+        } finally {
+            Mc264MimicModels.clearMimicSpaceOverride();
+            Mc264MimicModels.reset();
+            Mc264PosedSpaceRegistry.CLIENT.clearAll();
+            Mc264PosedBlockScene.clearSceneStatesForTest();
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
         testRegistryLifecycleAndDisjointBounds();
         testTransformsDropsReachAndMbs1Sync();
         testDeferredProxiedActQueueAndValidator();
         testFlagsAndVersionPolicyCompat();
         testMultiSpaceRaycastHeightmapAndAliasCache();
         testAudioParticleRelayAndVirtualTracking();
+        testWriVisibilityCullingRenderPoseAndInverseCamera();
+        testMimicThreadLocalOverrideAndSceneDirtyPropagation();
         System.out.println("Mc264PosedSpaceTest: OK (" + passed + " assertions)");
     }
 }

@@ -113,12 +113,17 @@ public final class Mc264WorldItemText implements AutoCloseable {
     private final ArrayList<PlayerArm> playerArms = new ArrayList<>();
     private final ArrayList<WorldText> worldTexts = new ArrayList<>();
     private final ArrayList<WorldText> cameraTexts = new ArrayList<>();
+    private int[] worldTextSpaceIndices = new int[64];
+    private final Mc264PosedSpaceRegistry.PosedSpace[] wriSpaces =
+        new Mc264PosedSpaceRegistry.PosedSpace[Mc264PosedSpaceRegistry.MAX_POSED_WRI_SPACES_PER_FRAME];
+    private int activeEnqueueSpaceIndex;
+    private static volatile int activeWorldEntitySpaceIndex;
     private final ArrayList<UiEntity> uiEntities = new ArrayList<>();
     private final ArrayList<UiEntity> hudLayerUiEntities = new ArrayList<>();
 
     private record WorldEntityCmd(
         int slot, long typeHash, double x, double y, double z,
-        float yawDeg, float pitchDeg, float scale, int flags, int previewHandle
+        float yawDeg, float pitchDeg, float scale, int flags, int previewHandle, int spaceIndex
     ) {}
     private record PreviewKey(int slot, long typeHash, String snbt) {}
     private record PreviewEntry(int handle, int slot, long typeHash, String snbt, Entity entity) {}
@@ -199,7 +204,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
                     continue;
                 }
                 PENDING_WORLD_ENTITIES.add(new WorldEntityCmd(
-                    slot, typeHash, x, y, z, yaw, pitch, scale, flags, previewHandle));
+                    slot, typeHash, x, y, z, yaw, pitch, scale, flags, previewHandle, activeWorldEntitySpaceIndex));
                 accepted++;
             }
         }
@@ -454,6 +459,14 @@ public final class Mc264WorldItemText implements AutoCloseable {
         }
     }
 
+    static int pendingWorldEntitySpaceIndex(int index) {
+        synchronized (PENDING_WORLD_ENTITIES) {
+            return index >= 0 && index < PENDING_WORLD_ENTITIES.size()
+                ? PENDING_WORLD_ENTITIES.get(index).spaceIndex()
+                : -1;
+        }
+    }
+
     /** Removes queued in-world entity draws and interned entity previews owned by {@code slot}. */
     static void clearWorldEntitiesBySlot(int slot) {
         synchronized (PENDING_WORLD_ENTITIES) {
@@ -489,6 +502,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
     private int indexedBlockCount = -1;
     private PoseStack poseStack;
     private final Quaternionf quatScratch = new Quaternionf();
+    private final Quaternionf spaceQuatScratch = new Quaternionf();
     private final Matrix4f invViewRotScratch = new Matrix4f();
     private BlockPos.MutableBlockPos posScratch;
     private ProjectionMatrixBuffer worldProjBuf;
@@ -580,6 +594,58 @@ public final class Mc264WorldItemText implements AutoCloseable {
         return hudLayerUiEntities.size();
     }
 
+    /** Registers posed space {@code sp} under 1-based {@code spaceIndex} for the active frame. */
+    public void registerWriSpace(int spaceIndex, Mc264PosedSpaceRegistry.PosedSpace sp) {
+        if (spaceIndex > 0 && spaceIndex <= wriSpaces.length) {
+            wriSpaces[spaceIndex - 1] = sp;
+        }
+    }
+
+    /** Sets the active posed WRI {@code spaceIndex} ({@code 0} = Pass 0 world, {@code 1..32} = posed space). */
+    public void setActiveEnqueueSpaceIndex(int spaceIndex) {
+        int clamped = (spaceIndex > 0 && spaceIndex <= wriSpaces.length) ? spaceIndex : 0;
+        this.activeEnqueueSpaceIndex = clamped;
+        activeWorldEntitySpaceIndex = clamped;
+    }
+
+    /** Returns the active posed WRI {@code spaceIndex} ({@code 0} = Pass 0 world, {@code 1..32} = posed space). */
+    static int activeWriSpaceIndex() {
+        return activeWorldEntitySpaceIndex;
+    }
+
+    /** Returns the posed space registered under 1-based {@code spaceIndex} for the active frame, or {@code null}. */
+    Mc264PosedSpaceRegistry.PosedSpace wriSpace(int spaceIndex) {
+        return wriSpaceForIndex(spaceIndex);
+    }
+
+    private Mc264PosedSpaceRegistry.PosedSpace wriSpaceForIndex(int spaceIndex) {
+        return (spaceIndex > 0 && spaceIndex <= wriSpaces.length) ? wriSpaces[spaceIndex - 1] : null;
+    }
+
+    /** Returns the queued world-space item's posed space index (for tests). */
+    public int pendingWorldItemSpaceIndex(int index) {
+        return worldItems.spaceIndex(index);
+    }
+
+    /** Returns the queued world-space text's posed space index (for tests). */
+    public int pendingWorldTextSpaceIndex(int index) {
+        if (index < 0 || index >= worldTexts.size()) {
+            throw new IndexOutOfBoundsException(index);
+        }
+        return index < worldTextSpaceIndices.length ? worldTextSpaceIndices[index] : 0;
+    }
+
+    private void recordWorldTextSpaces(int fromIdx, int toIdx, int spaceIdx) {
+        if (toIdx <= fromIdx) return;
+        if (toIdx > worldTextSpaceIndices.length) {
+            int next = Math.max(toIdx, worldTextSpaceIndices.length << 1);
+            worldTextSpaceIndices = java.util.Arrays.copyOf(worldTextSpaceIndices, next);
+        }
+        for (int i = fromIdx; i < toIdx; i++) {
+            worldTextSpaceIndices[i] = spaceIdx;
+        }
+    }
+
     /**
      * Decodes a {@code CMD_MRHI_RESOURCE} packet ({@code 26..28}) immediately on the render thread
      * so shared MRHI arena slices can be marked consumed right away.
@@ -590,13 +656,29 @@ public final class Mc264WorldItemText implements AutoCloseable {
         }
         int rawSub = bb.getInt(bb.position());
         int sub = bb.order() == ByteOrder.LITTLE_ENDIAN ? rawSub : Integer.reverseBytes(rawSub);
+        int spaceIdx = activeEnqueueSpaceIndex;
         if (sub == WorldRenderCodec.MRHI_RES_WORLD_ITEMS) {
-            return WorldRenderCodec.decodeWorldItems(bb, worldItems, mainHandItems, offHandItems, cameraItems) >= 0;
+            int before = worldItems.size();
+            int decoded = spaceIdx > 0
+                ? WorldRenderCodec.decodeWorldItems(
+                    bb, worldItems, null, null, null,
+                    mainHandItems.size() + offHandItems.size() + cameraItems.size())
+                : WorldRenderCodec.decodeWorldItems(bb, worldItems, mainHandItems, offHandItems, cameraItems);
+            if (decoded < 0) return false;
+            worldItems.setSpaceIndexRange(before, worldItems.size(), spaceIdx);
+            return true;
         }
         if (sub == WorldRenderCodec.MRHI_RES_WORLD_TEXT) {
-            return WorldRenderCodec.decodeWorldTexts(bb, worldTexts, cameraTexts) >= 0;
+            int before = worldTexts.size();
+            int decoded = spaceIdx > 0
+                ? WorldRenderCodec.decodeWorldTexts(bb, worldTexts, null, cameraTexts.size())
+                : WorldRenderCodec.decodeWorldTexts(bb, worldTexts, cameraTexts);
+            if (decoded < 0) return false;
+            recordWorldTextSpaces(before, worldTexts.size(), spaceIdx);
+            return true;
         }
         if (sub == WorldRenderCodec.MRHI_RES_UI_ENTITY) {
+            if (spaceIdx > 0) return true;
             UiEntity cmd = WorldRenderCodec.decodeUiEntity(bb);
             if (cmd == null) return false;
             if (uiEntities.size() + hudLayerUiEntities.size() < WorldRenderCodec.MAX_UI_ENTITIES_PER_FRAME) {
@@ -609,6 +691,7 @@ public final class Mc264WorldItemText implements AutoCloseable {
             return true;
         }
         if (sub == WorldRenderCodec.MRHI_RES_PLAYER_ARM) {
+            if (spaceIdx > 0) return true;
             PlayerArm cmd = WorldRenderCodec.decodePlayerArm(bb);
             if (cmd == null) return false;
             if (playerArms.size() < WorldRenderCodec.MAX_PLAYER_ARMS_PER_FRAME) {
@@ -900,9 +983,15 @@ public final class Mc264WorldItemText implements AutoCloseable {
         double wx = items.x(idx);
         double wy = items.y(idx);
         double wz = items.z(idx);
-        double dx = cameraSpace ? wx : wx - camPos.x;
-        double dy = cameraSpace ? wy : wy - camPos.y;
-        double dz = cameraSpace ? wz : wz - camPos.z;
+        int itemSpaceIdx = !cameraSpace ? items.spaceIndex(idx) : 0;
+        Mc264PosedSpaceRegistry.PosedSpace posedSp = itemSpaceIdx > 0 ? wriSpaceForIndex(itemSpaceIdx) : null;
+        if (itemSpaceIdx > 0 && posedSp == null) return Lit.NONE;
+        double worldX = posedSp != null ? posedSp.srcToWorldX(wx, wy, wz) : wx;
+        double worldY = posedSp != null ? posedSp.srcToWorldY(wx, wy, wz) : wy;
+        double worldZ = posedSp != null ? posedSp.srcToWorldZ(wx, wy, wz) : wz;
+        double dx = cameraSpace ? wx : worldX - camPos.x;
+        double dy = cameraSpace ? wy : worldY - camPos.y;
+        double dz = cameraSpace ? wz : worldZ - camPos.z;
         if ((flags & WorldRenderCodec.ITEM_FLAG_DEPTH_BIAS) != 0) {
             double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (dist > 0.05) {
@@ -912,9 +1001,9 @@ public final class Mc264WorldItemText implements AutoCloseable {
                 dz *= pull;
             }
         }
-        double lx = cameraSpace ? camPos.x : wx;
-        double ly = cameraSpace ? camPos.y : wy;
-        double lz = cameraSpace ? camPos.z : wz;
+        double lx = cameraSpace ? camPos.x : worldX;
+        double ly = cameraSpace ? camPos.y : worldY;
+        double lz = cameraSpace ? camPos.z : worldZ;
         int light = resolvePackedLight(
             level, posScratch, lx, ly, lz,
             items.blockLight(idx), items.skyLight(idx),
@@ -949,6 +1038,11 @@ public final class Mc264WorldItemText implements AutoCloseable {
                 poseStack.mulPose(camera.viewRotationMatrix);
             }
             poseStack.translate(dx, dy, dz);
+            if (posedSp != null) {
+                spaceQuatScratch.set(posedSp.qx, posedSp.qy, posedSp.qz, posedSp.qw);
+                poseStack.rotate(spaceQuatScratch);
+                poseStack.scale(posedSp.scale, posedSp.scale, posedSp.scale);
+            }
             poseStack.rotate(quatScratch);
             poseStack.scale(items.sx(idx), items.sy(idx), items.sz(idx));
             if (isBlock) {
@@ -989,6 +1083,9 @@ public final class Mc264WorldItemText implements AutoCloseable {
             hasWorldEntities = !PENDING_WORLD_ENTITIES.isEmpty();
         }
         if (worldItems.isEmpty() && worldTexts.isEmpty() && !hasBlockScenes && !hasWorldEntities) {
+            java.util.Arrays.fill(wriSpaces, null);
+            activeEnqueueSpaceIndex = 0;
+            activeWorldEntitySpaceIndex = 0;
             return;
         }
         try {
@@ -1052,24 +1149,37 @@ public final class Mc264WorldItemText implements AutoCloseable {
                         mode = Font.DisplayMode.NORMAL;
                     }
                     boolean shadow = (wt.flags() & WorldRenderCodec.TEXT_FLAG_SHADOW) != 0;
+                    int textSpaceIdx = i < worldTextSpaceIndices.length ? worldTextSpaceIndices[i] : 0;
+                    Mc264PosedSpaceRegistry.PosedSpace textSp = textSpaceIdx > 0 ? wriSpaceForIndex(textSpaceIdx) : null;
+                    if (textSpaceIdx > 0 && textSp == null) continue;
+                    double txW = textSp != null ? textSp.srcToWorldX(wt.x(), wt.y(), wt.z()) : wt.x();
+                    double tyW = textSp != null ? textSp.srcToWorldY(wt.x(), wt.y(), wt.z()) : wt.y();
+                    double tzW = textSp != null ? textSp.srcToWorldZ(wt.x(), wt.y(), wt.z()) : wt.z();
                     int light = resolvePackedLight(
-                        level, posScratch, wt.x(), wt.y(), wt.z(),
+                        level, posScratch, txW, tyW, tzW,
                         wt.blockLight(), wt.skyLight(),
                         (wt.flags() & WorldRenderCodec.TEXT_FLAG_FULLBRIGHT) != 0,
                         (wt.flags() & WorldRenderCodec.TEXT_FLAG_AUTO_LIGHT) != 0,
                         (wt.flags() & WorldRenderCodec.TEXT_FLAG_MIN_LIGHT) != 0);
 
-                    if ((wt.flags() & WorldRenderCodec.TEXT_FLAG_BILLBOARD) != 0 && camera.orientation != null) {
+                    boolean isBillboard = (wt.flags() & WorldRenderCodec.TEXT_FLAG_BILLBOARD) != 0 && camera.orientation != null;
+                    if (isBillboard) {
                         quatScratch.set(camera.orientation);
                     } else {
                         quatScratch.set(wt.qx(), wt.qy(), wt.qz(), wt.qw()).normalize();
                     }
                     poseStack.pushPose();
                     try {
-                        poseStack.translate(wt.x() - camPos.x, wt.y() - camPos.y, wt.z() - camPos.z);
+                        poseStack.translate(txW - camPos.x, tyW - camPos.y, tzW - camPos.z);
+                        if (textSp != null && !isBillboard) {
+                            spaceQuatScratch.set(textSp.qx, textSp.qy, textSp.qz, textSp.qw);
+                            poseStack.rotate(spaceQuatScratch);
+                            poseStack.scale(textSp.scale, textSp.scale, textSp.scale);
+                        }
                         poseStack.rotate(quatScratch);
+                        float effScale = (textSp != null && isBillboard) ? (wt.scale() * textSp.scale) : wt.scale();
                         // Minecraft Font draws with +Y down; flip Y so identity quat faces +Z with +Y up.
-                        poseStack.scale(wt.scale(), -wt.scale(), wt.scale());
+                        poseStack.scale(effScale, -effScale, effScale);
                         levelNodes.order(1).submitText(
                             poseStack, tx, ty, seq, shadow, mode, light, wt.argb(), wt.bgArgb(), wt.outlineArgb());
                         levelCount++;
@@ -1100,15 +1210,21 @@ public final class Mc264WorldItemText implements AutoCloseable {
                             if (ent == null) continue;
                             boolean spawnerFit = (cmd.flags() & com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_FLAG_SPAWNER_FIT) != 0;
                             boolean fullbright = (cmd.flags() & com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_FLAG_FULLBRIGHT) != 0;
+                            int entSpaceIdx = cmd.spaceIndex();
+                            Mc264PosedSpaceRegistry.PosedSpace entSp = entSpaceIdx > 0 ? wriSpaceForIndex(entSpaceIdx) : null;
+                            if (entSpaceIdx > 0 && entSp == null) continue;
                             double lx = spawnerFit ? cmd.x() + 0.5d : cmd.x();
                             double ly = spawnerFit ? cmd.y() + 0.5d : cmd.y();
                             double lz = spawnerFit ? cmd.z() + 0.5d : cmd.z();
-                            ent.setPosRaw(lx, ly, lz);
+                            double wlx = entSp != null ? entSp.srcToWorldX(lx, ly, lz) : lx;
+                            double wly = entSp != null ? entSp.srcToWorldY(lx, ly, lz) : ly;
+                            double wlz = entSp != null ? entSp.srcToWorldZ(lx, ly, lz) : lz;
+                            ent.setPosRaw(wlx, wly, wlz);
                             ent.setYRot(0.0f);
                             ent.setXRot(0.0f);
                             EntityRenderState rs = erd.extractEntity(ent, 0.0f);
                             if (rs == null) continue;
-                            rs.lightCoords = resolvePackedLight(level, posScratch, lx, ly, lz, 0, 0, fullbright, true, false);
+                            rs.lightCoords = resolvePackedLight(level, posScratch, wlx, wly, wlz, 0, 0, fullbright, true, false);
                             rs.shadowRadius = 0.0f;
                             rs.shadowPieces.clear();
                             if (rs instanceof LivingEntityRenderState lrs) {
@@ -1116,9 +1232,17 @@ public final class Mc264WorldItemText implements AutoCloseable {
                                 lrs.yRot = 0.0f;
                                 lrs.xRot = 0.0f;
                             }
+                            double exW = entSp != null ? entSp.srcToWorldX(cmd.x(), cmd.y(), cmd.z()) : cmd.x();
+                            double eyW = entSp != null ? entSp.srcToWorldY(cmd.x(), cmd.y(), cmd.z()) : cmd.y();
+                            double ezW = entSp != null ? entSp.srcToWorldZ(cmd.x(), cmd.y(), cmd.z()) : cmd.z();
                             poseStack.pushPose();
                             try {
-                                poseStack.translate(cmd.x() - camPos.x, cmd.y() - camPos.y, cmd.z() - camPos.z);
+                                poseStack.translate(exW - camPos.x, eyW - camPos.y, ezW - camPos.z);
+                                if (entSp != null) {
+                                    spaceQuatScratch.set(entSp.qx, entSp.qy, entSp.qz, entSp.qw);
+                                    poseStack.rotate(spaceQuatScratch);
+                                    poseStack.scale(entSp.scale, entSp.scale, entSp.scale);
+                                }
                                 SubmitNodeCollector entityTarget = Mc264HeldItemTint.wrapCollector(levelNodes, tintArgb);
                                 if (spawnerFit) {
                                     float maxDim = Math.max(ent.getBbWidth(), ent.getBbHeight());
@@ -1196,6 +1320,9 @@ public final class Mc264WorldItemText implements AutoCloseable {
             worldItems.clear();
             worldTexts.clear();
             clearPendingWorldEntities();
+            java.util.Arrays.fill(wriSpaces, null);
+            activeEnqueueSpaceIndex = 0;
+            activeWorldEntitySpaceIndex = 0;
             itemStateCursor = 0;
             blockStateCursor = 0;
         }
@@ -1819,6 +1946,9 @@ public final class Mc264WorldItemText implements AutoCloseable {
         playerArms.clear();
         worldTexts.clear();
         cameraTexts.clear();
+        java.util.Arrays.fill(wriSpaces, null);
+        activeEnqueueSpaceIndex = 0;
+        activeWorldEntitySpaceIndex = 0;
         uiEntities.clear();
         hudLayerUiEntities.clear();
         clearPendingWorldEntities();
