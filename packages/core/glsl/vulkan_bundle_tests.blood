@@ -4,7 +4,7 @@ namespace glsl
 priv fn vbt_zero_alloc_tags_and_modes() -> bool {
     let ok: bool = VkVertexInputMode.for_stage("gbuffers_terrain", .Gbuffers) == .TerrainPull264
         && VkVertexInputMode.for_stage("gbuffers_water", .Gbuffers) == .TerrainPull264
-        && VkVertexInputMode.for_stage("gbuffers_damagedblock", .Gbuffers) == .TerrainPull264
+        && VkVertexInputMode.for_stage("gbuffers_damagedblock", .Gbuffers) == .Standard
         && VkVertexInputMode.for_stage("shadow", .Shadow) == .TerrainPull264
         && VkVertexInputMode.for_stage("shadow_solid", .Shadow) == .TerrainPull264
         && VkVertexInputMode.for_stage("shadow_cutout", .Shadow) == .TerrainPull264
