@@ -1387,11 +1387,6 @@ test "mod_cfg_issue_3727_bucket_index_order_cap_and_swap_remove" {
 test "mod_cfg_issue_3728_loose_bmod_scan_skips_redundant_cfg_discovery" {
     provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
         rt_shutdown()
-        defer {
-            let _c: i32 = test_set_cfg(0u64, "game_dir", "")
-            rt_shutdown()
-        }
-
         let dir: str = test_temp_subdir("rt-cfg-3728")
         lt_rm_tree_quiet(dir)
         defer lt_rm_tree_quiet(dir)
@@ -1402,6 +1397,10 @@ test "mod_cfg_issue_3728_loose_bmod_scan_skips_redundant_cfg_discovery" {
 
         let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
         defer RtC.mrt_free(f_addr)
+        defer {
+            let _c: i32 = test_set_cfg(0u64, "game_dir", "")
+            rt_shutdown()
+        }
         let sflags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
         test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, sflags)
         assert test_set_cfg(sflags.to_u64(), "game_dir", dir) == 0i32
@@ -1486,10 +1485,9 @@ test "mod_cfg_issue_3770_encode_map_matches_bcfg_set_and_roundtrips" {
 test "mod_cfg_issue_3807_reuses_mcfg_across_stable_slot_probes" {
     provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live } {
         rt_shutdown()
-        defer rt_shutdown()
-
         let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
         defer RtC.mrt_free(f_addr)
+        defer rt_shutdown()
         let sflags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
         test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, sflags)
         assert rt_init(f_addr, 0u64) == 0i32
