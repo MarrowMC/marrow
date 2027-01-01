@@ -2,6 +2,57 @@
 
 What changed in Marrow, newest first.
 
+## 2027-01-01 v0.3.30
+
+### Highlights
+
+- **Vanilla Tag Lookup Restored for Published Mods (`ui.vanilla_tags_mtag_hex`)**: Already-published mods such as EMI, JEI, Refined Storage, and Tom's Storage now receive vanilla tags again (fixing a `v0.3.26` regression). The runtime streams `ui.vanilla_tags_mtag_hex` on demand from the binary `MTAG` region with zero heap allocations, keeping the fast binary publish path intact. ([#4150](https://github.com/MarrowMC/marrow/pull/4150))
+- **Smoother Startup, Singleplayer Join, and First Creative Open**: Skip the initial `LoadingOverlay` and `TitleScreen` fade when a local `vessel` pack is active (or with `-Dmarrow.skip_title_fade=true`), shorten singleplayer world-join handshake and post-ready screen waits behind `NetSyncAccelState`, prewarm creative inventory tabs and screen classes in the background, and yield `Worker-Main` chunk workers on `<= 4`-thread CPUs. ([#4141](https://github.com/MarrowMC/marrow/pull/4141), [#4147](https://github.com/MarrowMC/marrow/pull/4147), [#4146](https://github.com/MarrowMC/marrow/pull/4146))
+- **Less Integrated-Server Contention and Bounded Chunk Work**: Integrated-server and Render-thread native dispatches no longer serialize on `eventContextLock`, server `ChunkIngestQueue` draining is time-budgeted (`3 ms`) with fewer first-join `VCAT`/`MRC2` rebuilds, and synchronous `HOOK_CHUNK_GEN` dispatch is bounded per server tick (`6 ms` / `16` chunks, strict FIFO, zero dropped worldgen). ([#4143](https://github.com/MarrowMC/marrow/pull/4143), [#4139](https://github.com/MarrowMC/marrow/pull/4139), [#4140](https://github.com/MarrowMC/marrow/pull/4140))
+- **`WorldRead.block_pick_item` (`1,059` SDK v3 Opcodes)**: HUD inspector and gameplay mods can now resolve per-position block pick items on both client and server without loading chunks, including S2C-replicated `WorldWrite.block_set_pick_item` overrides. Existing ABI v4 `.clot` builds remain compatible (`392` prior hashes). ([#4134](https://github.com/MarrowMC/marrow/pull/4134))
+- **Sub-Frame Click Latching and `marrow pack` `MrcpBuilder` Fix**: Short mouse clicks and modifiers between frames now stay visible for one `HOOK_HUD_2D` frame (and synthetic agent click modifiers are preserved across held frames), and `marrow pack` again packs mods with signed `craft.MrcpBuilder` `MRC2` recipe graphs such as LaserIO and Mekanism. ([#4145](https://github.com/MarrowMC/marrow/pull/4145), [#4135](https://github.com/MarrowMC/marrow/pull/4135))
+
+### Core & Runtime
+
+#### Improvements
+
+- Isolate integrated-server native dispatches onto a dedicated `4 KiB` `serverEventFrame` and `serverEventLock` (parking transient `HostBridge` fields in `DomainCallCtx` with zero-alloc swaps) and release `eventContextLock` across client and server `dispatch*` calls so the Render thread and integrated server stop blocking each other on `eventContextLock`. Thanks [@jimman2003](https://github.com/jimman2003) for [#4136](https://github.com/MarrowMC/marrow/issues/4136). ([#4143](https://github.com/MarrowMC/marrow/pull/4143))
+
+#### Bug fixes
+
+- Serve `ui.vanilla_tags_mtag_hex` on demand from `HostBridge.vanilla_mtag` with zero heap allocations (`@budget(max_heap_allocs: 0)`, streaming lowercase ASCII hex in `1 KiB` stack chunks and returning `SVC_ERR_TOO_SMALL` in O(1) on growth probes), restoring vanilla tags for already-published mods such as EMI, JEI, Refined Storage, and Tom's Storage after the `v0.3.26` binary `MTAG` switch without retaining hex in `HostBridge.config`. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#4149](https://github.com/MarrowMC/marrow/issues/4149). ([#4150](https://github.com/MarrowMC/marrow/pull/4150))
+- Latch sub-frame mouse button presses and modifiers for one `HOOK_HUD_2D` frame so quick clicks remain visible to `Input.mouse_buttons` and `Input.mods_mask` (clearing cleanly on the next frame and on screen/cancel transitions), hold screen-open `Mc264AgentDriver` `WAIT_TICKS` barriers until at least one frame renders (capped at `20` ticks), and preserve per-button synthetic mouse modifiers. Thanks [@G9Pedro](https://github.com/G9Pedro) for [#4144](https://github.com/MarrowMC/marrow/issues/4144). ([#4145](https://github.com/MarrowMC/marrow/pull/4145))
+
+### SDK
+
+#### Improvements
+
+- Add common, read-only, zero-load `WorldRead.block_pick_item(dim, x, y, z) -> Option<(u64, u32)>` (using non-inserting `meta_id` lookup and `includeData = false` so hovering never grows `ComponentInternBridge` or leaks private block-entity NBT), plus S2C replication of `WorldWrite.block_set_pick_item` overrides via `MBS1_BLOCK_PICK_ITEM_SET` (bounded to `16,384` entries) and `SimHost` parity. Thanks [@jimman2003](https://github.com/jimman2003) for [#4133](https://github.com/MarrowMC/marrow/issues/4133). ([#4134](https://github.com/MarrowMC/marrow/pull/4134))
+- **Schema compatibility**: SDK v3 advances from `1,058` to `1,059` opcodes (`SDK_SCHEMA_HASH = 0xD00194369BC0651A`, `ABI_SCHEMA_HASH = 0x115DB6A9205AF6A3` unchanged, `HOOK_ACTIVE_COUNT = 57`, `EXT_HOOK_COUNT = 48`, `39` `MEXT` tags), keeping `392` prior ABI v4 schema hashes compatible (`393` total, including `v0.3.29` `0x9B81E7C2A305F701`).
+
+### Host
+
+#### Improvements
+
+- **Startup & world join**: Skip the initial `LoadingOverlay` fade-out and `TitleScreen` button fade-in (startup-only; later error-recovery reloads keep their fade) when a local `vessel` pack is active or `-Dmarrow.skip_title_fade=true`, keeping bare 0-mod Marrow and `vanilla_parity` unchanged ([#4141](https://github.com/MarrowMC/marrow/pull/4141)). Shorten singleplayer world-join waits behind `NetSyncAccelState.isActive()` via faster 0-player `IntegratedServer` configuration-phase polling and skipping only the post-ready `500 ms` `LevelLoadTracker` close delay (opt out with `-Dmarrow.accel.disable=net_join_handshake,net_join_screen`; dedicated servers untouched) ([#4147](https://github.com/MarrowMC/marrow/pull/4147)). Thanks [@G9Pedro](https://github.com/G9Pedro).
+- **Creative inventory & small CPUs**: Prewarm creative inventory tab contents (into detached copies without mutating live tabs or `CACHED_PARAMETERS`) and screen classes on `Util.backgroundExecutor()` to remove the first creative-inventory open hitch, and lower `Worker-Main` thread priority on `<= 4`-thread CPUs (dedicated servers untouched). Thanks [@G9Pedro](https://github.com/G9Pedro). ([#4146](https://github.com/MarrowMC/marrow/pull/4146))
+- **Storage & Vessel `c2me` startup knobs**: Wire existing `StorageAccel` (`HOST_ACCEL_STORAGE`, standard vanilla-readable Anvil `.mca` files) and three persisted Vessel startup knobs (`features_parallel`, `cold_spill_unload`, `storage_compression`) into `PerfAccelConfig` for local `vessel`/`c2me` `.clot`s, frozen at premain with explicit `-Dmarrow.*` properties always taking precedence (matching `MarrowMC/vessel#109`). Thanks [@FloorIsGround](https://github.com/FloorIsGround). ([#4142](https://github.com/MarrowMC/marrow/pull/4142))
+- **Chunk ingest, catalogs & worldgen budgets**: Time-budget server `ChunkIngestQueue` draining (`3 ms` default, unloads first, at least 1 section per tick) and eliminate redundant first-join `VCAT`/`MRC2` rebuilds by publishing on `onServerLoadLevel` and reusing warm creative-tab state ([#4139](https://github.com/MarrowMC/marrow/pull/4139)). Bound synchronous `HOOK_CHUNK_GEN` dispatch per server tick (`6 ms` / `16` chunks default) while preserving strict FIFO ordering, zero dropped worldgen, and the 0-subscriber fast path ([#4140](https://github.com/MarrowMC/marrow/pull/4140)). Thanks [@jimman2003](https://github.com/jimman2003).
+
+### CLI & Installers
+
+#### Bug fixes
+
+- Keep 128-byte-header, BLAKE3-signed `MRC2` recipe graphs produced by `craft.MrcpBuilder.finish` on the existing `marrow pack` warning path instead of failing compact-header validation, restoring `marrow pack` for mods such as LaserIO and Mekanism while still failing closed on mismatched-length or corrupt graphs. Thanks [@G9Pedro](https://github.com/G9Pedro). ([#4135](https://github.com/MarrowMC/marrow/pull/4135))
+
+### Site & Docs
+
+#### Improvements
+
+- Update `README.md`, `quickstart.md`, and `gen_registry.ts` `SEED_RUNTIME` to `v0.3.30` (Blood `0.0.28`, `host: "26.4.1+1"`, `1,059` SDK v3 opcodes, `SDK_SCHEMA_HASH = 0xD00194369BC0651A`, `392` prior compatible ABI v4 hashes; all 28 historical release pins preserved), alongside docs for `WorldRead.block_pick_item` ([#4134](https://github.com/MarrowMC/marrow/pull/4134)).
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.29...v0.3.30
+
 ## 2026-12-31 v0.3.29
 
 ### Highlights
