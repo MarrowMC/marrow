@@ -3571,6 +3571,7 @@ priv fn rt_reset_live_world_mirror(mut core: RuntimeCore, bh: u64) needs { RtC }
         world_mirror.item_details_clear_all(mut b_sl17[0u64].menu.item_details)
         b_sl17[0u64].local_player_entity_id = 0u64
         b_sl17[0u64].inv = RtInvState.new()
+        rt_inv_clear_pending(mut b_sl17[0u64])
         b_sl17[0u64].active_screen_id = 0u32
         rt_open_menu_clear_all(mut b_sl17[0u64].open_menus)
         marrow.sim_clear_all_open_menus_locked(mut b_sl17[0u64].sim)
@@ -3662,8 +3663,8 @@ priv fn rt_sync_bridge_pose_and_screen(core: RuntimeCore, is_client_hook: bool) 
 }
 
 @inline
-priv fn rt_inv_sync_bridge_inplace(frame_bytes: [u8], mut b: HostBridge) -> bool needs { sys.SysC } {
-    rt_inv_sync_into_bridge(frame_bytes, mut b.inv, mut b.world_mirror.players)
+priv fn rt_inv_sync_bridge_inplace(frame_bytes: [u8], mut b: HostBridge, preserve_mask: u64) -> bool needs { sys.SysC } {
+    rt_inv_sync_into_bridge_masked(frame_bytes, mut b.inv, mut b.world_mirror.players, preserve_mask)
 }
 
 @inline
@@ -3687,10 +3688,12 @@ priv fn rt_refresh_inv_on_delta(mut core: RuntimeCore) needs { sys.SysC, RtC } {
     if b_sl19[0u64].inv.last_gen == host_gen {
         b_sl19[0u64].inv.last_gen = host_gen ^ 1u32
     }
+    let eid: u64 = wire.get_u64_le(core.frame.bytes, wire.HF_LOCAL_PLAYER_ENTITY)
+    let preserve: u64 = rt_inv_active_pending_mask(mut b_sl19[0u64], eid)
     let updated: bool = if b_sl19[0u64].world_borrowed {
-        rt_inv_sync_bridge_inplace(core.frame.bytes, mut b_sl19[0u64])
+        rt_inv_sync_bridge_inplace(core.frame.bytes, mut b_sl19[0u64], preserve)
     } else {
-        rt_inv_sync_into_bridge(core.frame.bytes, mut b_sl19[0u64].inv, mut core.world_mirror.players)
+        rt_inv_sync_into_bridge_masked(core.frame.bytes, mut b_sl19[0u64].inv, mut core.world_mirror.players, preserve)
     }
     if updated {
         rt_record_known_max_stacks_from_inv(mut b_sl19[0u64])
@@ -12760,6 +12763,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].diag_ring_addr = 0u64
     b_sl62[0u64].local_player_entity_id = 0u64
     b_sl62[0u64].inv = RtInvState.new()
+    rt_inv_clear_pending(mut b_sl62[0u64])
     b_sl62[0u64].sim.content_pack = Vec.new<u8>()
     b_sl62[0u64].sim.beam_draws.clear()
     b_sl62[0u64].beam_draw_owners.clear()

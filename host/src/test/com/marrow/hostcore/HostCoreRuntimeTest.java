@@ -20915,6 +20915,80 @@ public final class HostCoreRuntimeTest {
             }
             checkEq(-1L, pRt.findPendingBlockWrite(-1, -5, 64, 17), "i1026: shutdown returns -1");
         }
+        // #4163: hasPendingPlayerInventoryWrite and ServerCommandListener.onServerCommandsDrained.
+        {
+            Path iDir = Files.createTempDirectory("marrow-i4163-pending-");
+            HostCoreRuntime iRt = new HostCoreRuntime(NativeBackend.create(), iDir, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                long pA = (1L << 32) | 11L;
+                long pB = (1L << 32) | 22L;
+                iRt.playerInvSync().registerPlayer(pA);
+                iRt.playerInvSync().registerPlayer(pB);
+                final int[] drainedCalls = { 0 };
+                iRt.setServerCommandListener(new HostCoreRuntime.ServerCommandListener() {
+                    @Override
+                    public boolean onApplyInventoryCommand(PlayerInvSync.ValidatedCommand command) {
+                        return true;
+                    }
+
+                    @Override
+                    public void onServerCommandsDrained() {
+                        drainedCalls[0]++;
+                    }
+                });
+                check(!iRt.hasPendingPlayerInventoryWrite(0L), "i4163: zero eid returns false");
+                check(!iRt.hasPendingPlayerInventoryWrite(pA), "i4163: empty ring returns false");
+
+                // Unrelated CMD_SET_BLOCK does not count as a pending inventory write.
+                byte[] sb = new byte[20];
+                check(iRt.rings().serverCmd.tryPush(
+                    HostCoreRuntime.encodeCommandRecord(HostAbi.CMD_SET_BLOCK, 0, sb, 0, sb.length)),
+                    "i4163: push CMD_SET_BLOCK");
+                check(!iRt.hasPendingPlayerInventoryWrite(pA), "i4163: CMD_SET_BLOCK ignored");
+
+                // Short CMD_SET_PLAYER_SLOT payload is ignored.
+                byte[] shortSlot = new byte[16];
+                check(iRt.rings().serverCmd.tryPush(
+                    HostCoreRuntime.encodeCommandRecord(HostAbi.CMD_SET_PLAYER_SLOT, 0, shortSlot, 0, shortSlot.length)),
+                    "i4163: push short CMD_SET_PLAYER_SLOT");
+                check(!iRt.hasPendingPlayerInventoryWrite(pA), "i4163: short CMD_SET_PLAYER_SLOT ignored");
+
+                // Valid CMD_SET_PLAYER_SLOT matches only pA.
+                byte[] setA = PlayerInvSync.encodeSetPlayerSlotCmd(1, 14, 0x1234L, pA, 0);
+                check(iRt.rings().serverCmd.tryPush(
+                    HostCoreRuntime.encodeCommandRecord(HostAbi.CMD_SET_PLAYER_SLOT, 0, setA, 0, setA.length)),
+                    "i4163: push setA");
+                check(iRt.hasPendingPlayerInventoryWrite(pA), "i4163: CMD_SET_PLAYER_SLOT matches pA");
+                check(!iRt.hasPendingPlayerInventoryWrite(pB), "i4163: CMD_SET_PLAYER_SLOT ignores pB");
+
+                // Valid CMD_SET_CARRIED matches only pB.
+                byte[] carB = PlayerInvSync.encodeSetCarriedCmd(2, 0, 0x5678L, pB);
+                check(iRt.rings().serverCmd.tryPush(
+                    HostCoreRuntime.encodeCommandRecord(HostAbi.CMD_SET_CARRIED, 0, carB, 0, carB.length)),
+                    "i4163: push carB");
+                check(iRt.hasPendingPlayerInventoryWrite(pB), "i4163: CMD_SET_CARRIED matches pB");
+
+                // Drain clears pending writes and invokes onServerCommandsDrained once without bumping processed.
+                checkEq(4, iRt.drainServerCommands(), "i4163: drain returns exact command count");
+                checkEq(1, drainedCalls[0], "i4163: onServerCommandsDrained fired once");
+                check(!iRt.hasPendingPlayerInventoryWrite(pA), "i4163: pA cleared after drain");
+                check(!iRt.hasPendingPlayerInventoryWrite(pB), "i4163: pB cleared after drain");
+
+                // CMD_CONSUME_HELD carries no player ID so it matches any non-zero player.
+                byte[] consume = new byte[8];
+                PlayerOpsCodec.putLe32(consume, 0, 1);
+                check(iRt.rings().serverCmd.tryPush(
+                    HostCoreRuntime.encodeCommandRecord(HostAbi.CMD_CONSUME_HELD, 0, consume, 0, consume.length)),
+                    "i4163: push CMD_CONSUME_HELD");
+                check(iRt.hasPendingPlayerInventoryWrite(pA), "i4163: CMD_CONSUME_HELD matches pA");
+                check(iRt.hasPendingPlayerInventoryWrite(pB), "i4163: CMD_CONSUME_HELD matches pB");
+                checkEq(1, iRt.drainServerCommands(), "i4163: drain consume");
+                checkEq(2, drainedCalls[0], "i4163: onServerCommandsDrained fired after consume");
+            } finally {
+                iRt.shutdown();
+            }
+            check(!iRt.hasPendingPlayerInventoryWrite((1L << 32) | 11L), "i4163: shutdown returns false");
+        }
         check(VersionPolicy.checkClotCompat("prev-742.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5A5C144F78B1B70AL, 0L, 5141, "0.3.12"),
             HostAbi.MC_26_4_1, true).ok(), "i1098: prior 742-op SDK_SCHEMA_HASH stays compatible");

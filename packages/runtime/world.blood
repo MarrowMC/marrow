@@ -4267,10 +4267,13 @@ priv fn rtw_set_player_slot(
         if rt_consume_fuzz_fault(mut b, FUZZ_FAULT_SET_PLAYER_SLOT) {
             return false
         }
-        if rt_bridge_has_cmd_ring(b) {
+        let pushed_cmd: bool = if rt_bridge_has_cmd_ring(b) {
             if !rt_inv_set_slot_bridge(b, eid, slot.to_i32(), ms.count, ms.item_hash, ms.meta_id) {
                 return false
             }
+            true
+        } else {
+            false
         }
         // Keep the host's last inv_gen so a subsequent host republish (inv_gen + 1) is never deduplicated.
         if !world_mirror.set_player_slot(mut b.world_mirror.players, eid, slot.to_u8(), ms, player.inv_gen) {
@@ -4281,6 +4284,9 @@ priv fn rtw_set_player_slot(
         }
         if eid == b.local_player_entity_id {
             b.inv.slots[su] = rt_inv_slot_from_mirror(ms)
+            if pushed_cmd {
+                rt_inv_mark_pending_slot(mut b, eid, su)
+            }
         }
         true
     } else {
@@ -4384,10 +4390,13 @@ priv fn rtw_set_carried(
         if rt_consume_fuzz_fault(mut b, FUZZ_FAULT_SET_CARRIED) {
             return false
         }
-        if rt_bridge_has_cmd_ring(b) {
+        let pushed_cmd: bool = if rt_bridge_has_cmd_ring(b) {
             if !rt_inv_set_carried_bridge(b, eid, ms.count, ms.item_hash, ms.meta_id) {
                 return false
             }
+            true
+        } else {
+            false
         }
         // Keep the host's last inv_gen so a subsequent host republish (inv_gen + 1) is never deduplicated.
         if !world_mirror.set_player_slot(
@@ -4404,6 +4413,9 @@ priv fn rtw_set_carried(
         }
         if eid == b.local_player_entity_id {
             b.inv.carried = rt_inv_slot_from_mirror(ms)
+            if pushed_cmd {
+                rt_inv_mark_pending_slot(mut b, eid, world_mirror.PLAYER_CARRIED_SLOT)
+            }
         }
         true
     } else {

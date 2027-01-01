@@ -612,6 +612,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     }
     private final HashMap<Long, Long> serverPlayerInvHashes = new HashMap<>();
     private final HashMap<Long, Integer> serverPlayerInvGens = new HashMap<>();
+    private final java.util.LinkedHashSet<Long> deferredInvRepublishPlayers = new java.util.LinkedHashSet<>();
     private final PlayerInvSync.OverflowTracker serverPlayerOverflow =
         new PlayerInvSync.OverflowTracker("server");
     private final PlayerInvSync.OverflowTracker clientPlayerOverflow =
@@ -4138,6 +4139,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 owned.seenStamp = stamp;
                 seen++;
             }
+            Long eidKey = Long.valueOf(eid);
+            if (runtime.hasPendingPlayerInventoryWrite(eid)) {
+                deferredInvRepublishPlayers.add(eidKey);
+                continue;
+            }
+            deferredInvRepublishPlayers.remove(eidKey);
             encodePlayerInventory(sp, serverInvBuf, 0, owned);
             if (localEid != 0L && eid == localEid) {
                 runtime.publishPlayerInventory(serverInvBuf, 0);
@@ -5131,12 +5138,41 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    @Override
+    public void onServerCommandsDrained() {
+        if (deferredInvRepublishPlayers.isEmpty()) {
+            return;
+        }
+        MinecraftServer srv = this.server;
+        if (srv == null) {
+            deferredInvRepublishPlayers.clear();
+            return;
+        }
+        Long[] pending = deferredInvRepublishPlayers.toArray(new Long[0]);
+        deferredInvRepublishPlayers.clear();
+        for (Long key : pending) {
+            long eid = key.longValue();
+            Entity target = resolveTargetEntity(srv, eid, (int) eid);
+            if (target instanceof ServerPlayer sp) {
+                forceRepublishServerPlayerInventory(sp, liveEntityId(sp.getId()));
+            }
+        }
+    }
+
     void forceRepublishServerPlayerInventory(ServerPlayer sp, long eid) {
         if (sp == null || Mc264FakePlayer.isSyntheticPlayer(sp)) {
             return;
         }
         Long key = Long.valueOf(eid);
         serverPlayerInvHashes.remove(key);
+        // Defer full 42-slot republish while inventory writes for this player are still queued
+        // in serverCmd; otherwise a synchronous upcall (such as damage_player_item) publishes
+        // stale pre-drain counts for other slots (#4163).
+        if (runtime.hasPendingPlayerInventoryWrite(eid)) {
+            deferredInvRepublishPlayers.add(key);
+            return;
+        }
+        deferredInvRepublishPlayers.remove(key);
         encodePlayerInventory(sp, serverInvBuf, 0, serverPlayerMetaSlots(eid));
         OffHeapRegion frame = runtime.hostFrame();
         long localEid = (!runtime.isDedicatedServer() && frame != null && frame.address() != 0L)
@@ -13676,6 +13712,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.acts.stop(srv);
         ad.serverPlayerInvHashes.clear();
         ad.serverPlayerInvGens.clear();
+        ad.deferredInvRepublishPlayers.clear();
         ad.serverPlayerOverflow.reset();
         ad.releaseAllServerPlayerInvMeta();
         ad.serverItemDetails.resetLocal();
@@ -17423,6 +17460,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             EntityMoves.stop(srv);
             ad.serverPlayerInvHashes.clear();
             ad.serverPlayerInvGens.clear();
+            ad.deferredInvRepublishPlayers.clear();
             ad.serverPlayerOverflow.reset();
             ad.releaseAllServerPlayerInvMeta();
             ad.serverItemDetails.resetLocal();
@@ -20395,6 +20433,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             returnCarriedInventoryMenuItem(player, false);
             ad.serverPlayerInvHashes.remove(eidKey);
             ad.serverPlayerInvGens.remove(eidKey);
+            ad.deferredInvRepublishPlayers.remove(eidKey);
             ad.releaseServerPlayerInvMeta(eid);
             ad.serverItemDetails.removePlayer(eid, ad.runtime);
             ad.runtime.playerInvSync().removePlayer(eid);

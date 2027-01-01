@@ -472,6 +472,68 @@ pub fn rt_inv_apply_to_player_mirror(
     )
 }
 
+/// Clears tracked undrained local-player inventory slot writes on `b`.
+@budget(max_heap_allocs: 0)
+priv fn rt_inv_clear_pending(mut b: HostBridge) {
+    b.pending_inv_mask = 0u64
+    b.pending_inv_ring = 0u64
+    b.pending_inv_eid = 0u64
+}
+
+/// Records an undrained `CMD_SET_PLAYER_SLOT` or `CMD_SET_CARRIED` push for the local player
+/// so a stale `HF_PLAYER_INV_GEN` snapshot cannot overwrite `slot` before the host pops it.
+priv fn rt_inv_mark_pending_slot(mut b: HostBridge, eid: u64, slot: u64) needs { sys.SysC } {
+    if slot >= world_mirror.PLAYER_TOTAL_SLOTS || eid == 0u64 || eid != b.local_player_entity_id {
+        return
+    }
+    if !b.ring_routes.is_dual || b.ring_routes.server_cmd == 0u64 {
+        return
+    }
+    let ring: u64 = b.ring_routes.server_cmd
+    if b.pending_inv_ring != ring || b.pending_inv_eid != eid {
+        b.pending_inv_mask = 0u64
+        b.pending_inv_ring = ring
+        b.pending_inv_eid = eid
+    }
+    b.pending_inv_head[slot] = dual_ring_head(ring)
+    b.pending_inv_mask = b.pending_inv_mask | (1u64 << slot)
+}
+
+/// Prunes and returns the 42-bit mask of local-player inventory slots (`0..40` plus carried `41`)
+/// whose latest `CMD_SET_PLAYER_SLOT` or `CMD_SET_CARRIED` has not yet been popped from
+/// `server_cmd`. Returns `0` without reading the ring when no write is pending.
+priv fn rt_inv_active_pending_mask(mut b: HostBridge, eid: u64) -> u64 needs { sys.SysC } {
+    let mask: u64 = b.pending_inv_mask
+    if mask == 0u64 {
+        return 0u64
+    }
+    let ring: u64 = b.ring_routes.server_cmd
+    if !b.ring_routes.is_dual || ring == 0u64 || ring != b.pending_inv_ring || eid == 0u64 || eid != b.pending_inv_eid {
+        rt_inv_clear_pending(mut b)
+        return 0u64
+    }
+    let head: u64 = dual_ring_head(ring)
+    let tail: u64 = dual_ring_tail(ring)
+    let used: u64 = u64_wrap_sub(head, tail)
+    if used == 0u64 {
+        b.pending_inv_mask = 0u64
+        return 0u64
+    }
+    let keep: u64 = 0u64
+    let s: u64 = 0u64
+    while s < world_mirror.PLAYER_TOTAL_SLOTS {
+        let bit: u64 = 1u64 << s
+        if (mask & bit) != 0u64 {
+            let rem: u64 = u64_wrap_sub(b.pending_inv_head[s], tail)
+            if rem > 0u64 && rem <= used {
+                keep = keep | bit
+            }
+        }
+        s += 1u64
+    }
+    b.pending_inv_mask = keep
+    keep
+}
 /// Copies and decodes the 42-slot host player inventory mirror referenced by `frame_bytes`
 /// into `st` and mirrors it into `players` when `wire.HF_LOCAL_PLAYER_ENTITY` is non-zero.
 ///
@@ -484,6 +546,18 @@ pub fn rt_inv_sync_into_bridge(
     frame_bytes: [u8],
     mut st: RtInvState,
     mut players: world_mirror.PlayerMirror,
+) -> bool needs { sys.SysC } {
+    rt_inv_sync_into_bridge_masked(frame_bytes, mut st, mut players, 0u64)
+}
+
+/// Same as `rt_inv_sync_into_bridge`, except any slot bit set in `preserve_mask` (`0..40`
+/// inventory, `41` carried) keeps its current `players` entry instead of being overwritten
+/// by the incoming snapshot while its queued command is still undrained in `server_cmd`.
+priv fn rt_inv_sync_into_bridge_masked(
+    frame_bytes: [u8],
+    mut st: RtInvState,
+    mut players: world_mirror.PlayerMirror,
+    preserve_mask: u64,
 ) -> bool needs { sys.SysC } {
     if frame_bytes.len() < IB_FRAME_INV_END {
         return false
@@ -510,6 +584,17 @@ pub fn rt_inv_sync_into_bridge(
     }
     let raw: [u8; 1008] = [0u8; 1008]
     sys.SysC.msys_mem_copy(addr, mut raw)
+    if preserve_mask != 0u64 && eid != 0u64 {
+        if world_mirror.get_player(players, eid) is .Some(cur_p) {
+            let s: u64 = 0u64
+            while s < world_mirror.PLAYER_TOTAL_SLOTS {
+                if (preserve_mask & (1u64 << s)) != 0u64 {
+                    let _enc: bool = world_mirror.encode_stack_le(mut raw, s * RT_INV_SLOT_BYTES, cur_p.slots[s])
+                }
+                s += 1u64
+            }
+        }
+    }
     let updated: bool = false
     if gen_changed {
         let prev_gen: u32 = st.last_gen

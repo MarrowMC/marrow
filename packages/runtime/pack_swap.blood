@@ -2388,6 +2388,7 @@ priv fn ps_teardown_for_full_swap(mut core: RuntimeCore) needs { sys.SysC, RtC, 
 
         b_sl[0u64].local_player_entity_id = 0u64
         b_sl[0u64].inv = RtInvState.new()
+        rt_inv_clear_pending(mut b_sl[0u64])
         b_sl[0u64].vanilla_mtag.clear()
         b_sl[0u64].vanilla_mtag_len = 0u64
         b_sl[0u64].vanilla_mtag_hash = 0u64
