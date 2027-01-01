@@ -63,6 +63,8 @@ public final class Mc264PillarOPr3Test {
         checkEq(1 << 21, McntDefs.BLK_CROP, "BLK_CROP");
         checkEq(1 << 22, McntDefs.BLK_EXPLOSION_IMMUNE, "BLK_EXPLOSION_IMMUNE");
         checkEq(1 << 23, McntDefs.BLK_AXIS_FROM_LOOK, "BLK_AXIS_FROM_LOOK");
+        checkEq(1 << 24, McntDefs.BLK_DROPS_SELF, "BLK_DROPS_SELF");
+        checkEq(1 << 25, McntDefs.BLK_CONSUME_USE_CLIENT, "BLK_CONSUME_USE_CLIENT");
         checkEq(0xFFFF_FFFF, McntDefs.MBLX_FLAGS_MASK, "MBLX_FLAGS_MASK");
 
         checkEq(1 << 14, HostCoreRuntime.EV_FLAG_ITEM_BROKEN, "EV_FLAG_ITEM_BROKEN");

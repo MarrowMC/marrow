@@ -64,6 +64,7 @@ public final class Mc264CraftBlockOps {
     private static final Set<Block> EXPLOSION_IMMUNE_BLOCKS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static volatile boolean hasExplosionImmuneBlocks;
     private static final Set<Block> DISPENSER_TARGET_BLOCKS = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private static final Set<Block> CONSUME_USE_CLIENT_BLOCKS = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static final ConcurrentHashMap<Block, Long> BLOCK_HASHES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Block, String> BLOCK_DESC_KEYS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<Block, StateCloneTable> STATE_CLONE_ITEMS = new ConcurrentHashMap<>();
@@ -109,6 +110,13 @@ public final class Mc264CraftBlockOps {
         if (block == null) return false;
         if (block instanceof MarrowBlock mb && mb.isCropFlag()) return true;
         return !CROP_BLOCKS.isEmpty() && CROP_BLOCKS.contains(block);
+    }
+
+    /** Returns {@code true} when {@code block} was registered with {@link McntDefs#BLK_CONSUME_USE_CLIENT}. */
+    static boolean isConsumeUseClientBlock(Block block) {
+        if (block == null) return false;
+        if (block instanceof MarrowBlock mb && mb.isConsumeUseClientFlag()) return true;
+        return !CONSUME_USE_CLIENT_BLOCKS.isEmpty() && CONSUME_USE_CLIENT_BLOCKS.contains(block);
     }
 
     /** Returns the {@code IntegerProperty} named {@code "age"} on {@code state}, or {@code null}. */
@@ -302,6 +310,11 @@ public final class Mc264CraftBlockOps {
             CROP_BLOCKS.add(blk);
         } else {
             CROP_BLOCKS.remove(blk);
+        }
+        if ((bd.flags() & McntDefs.BLK_CONSUME_USE_CLIENT) != 0) {
+            CONSUME_USE_CLIENT_BLOCKS.add(blk);
+        } else {
+            CONSUME_USE_CLIENT_BLOCKS.remove(blk);
         }
         if ((bd.flags() & McntDefs.BLK_EXPLOSION_IMMUNE) != 0) {
             EXPLOSION_IMMUNE_BLOCKS.add(blk);

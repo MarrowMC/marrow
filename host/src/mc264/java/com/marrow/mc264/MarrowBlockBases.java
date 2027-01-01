@@ -909,7 +909,7 @@ public final class MarrowBlockBases {
             }
             return true;
         }
-        return false;
+        return level.isClientSide() && Mc264CraftBlockOps.isConsumeUseClientBlock(self);
     }
 
     static boolean firePlaced(

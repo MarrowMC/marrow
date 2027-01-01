@@ -1483,9 +1483,10 @@ test "validate_data_only_mcnt_allows_uppercase_in_keybind_path_only" {
 
 test "validate_data_only_mcnt_accepts_blk_drops_self_and_rejects_next_bit" {
     assert BLK_DROPS_SELF == (1u32 << 24u32)
+    assert BLK_CONSUME_USE_CLIENT == (1u32 << 25u32)
     let b_ok: ContentPackBuilder = ContentPackBuilder.new()
     let d_ok: BlockDef = vdt_block()
-    d_ok.flags = BLK_OPAQUE | BLK_DROPS_SELF
+    d_ok.flags = BLK_OPAQUE | BLK_DROPS_SELF | BLK_CONSUME_USE_CLIENT
     b_ok.add_block("comp", "stone_1", d_ok)
     let raw_ok: Vec<u8> = ContentPackBuilder.finish(move b_ok)
     let .Ok { value: canon } = validate_data_only_mcnt(raw_ok.view_of(), ["comp"], true, true) else {
@@ -1496,7 +1497,7 @@ test "validate_data_only_mcnt_accepts_blk_drops_self_and_rejects_next_bit" {
 
     let b_bad: ContentPackBuilder = ContentPackBuilder.new()
     let d_bad: BlockDef = vdt_block()
-    d_bad.flags = 1u32 << 25u32
+    d_bad.flags = 1u32 << 26u32
     b_bad.add_block("comp", "stone_bad", d_bad)
     vdt_expect_err(ContentPackBuilder.finish(move b_bad).view_of(), ["comp"], true, "unknown block flags")
 }

@@ -1826,6 +1826,8 @@ public final class HostCoreRuntimeTest {
             "EV_FLAG_USE_FIRST disjoint from EV_FLAG_CAN_HARVEST");
         check(McntDefs.BLK_ATTACK_INTERACT == (1 << 11) && (McntDefs.BLK_ATTACK_INTERACT & (McntDefs.BLK_DOUBLE_TALL | McntDefs.BLK_AIR)) == 0,
             "BLK_ATTACK_INTERACT disjoint from BLK_DOUBLE_TALL");
+        check(McntDefs.BLK_CONSUME_USE_CLIENT == (1 << 25) && (McntDefs.BLK_CONSUME_USE_CLIENT & 0x01FF_FFFF) == 0,
+            "BLK_CONSUME_USE_CLIENT bit 25 disjoint from prior BLK_* bits");
         check(ItemDef88.ITEM_USE_FIRST == (1 << 8) && ItemDef88.ITEM_NO_CREATIVE_BREAK == (1 << 9),
             "ITEM_USE_FIRST and ITEM_NO_CREATIVE_BREAK bits");
         // Named MTAG v1 round-trip header + flag + contiguous trailer

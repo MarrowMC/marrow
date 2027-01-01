@@ -139,6 +139,13 @@ pub const BLK_AXIS_FROM_LOOK: u32 = 1u32 << 23u32
 /// `survives_explosion`). Skipped when no matching item is registered, or when `BLK_AIR` or
 /// `MBLX_NO_LOOT_TABLE` is set.
 pub const BLK_DROPS_SELF: u32 = 1u32 << 24u32
+/// `BlockDef.flags`: opt-in client-side right-click consumption for interactive blocks (such as
+/// drawers, machines, and terminals) that handle `.BlockInteract`. On the client, `useItemOn` and
+/// `useWithoutItem` return a consuming result (`InteractionResult.SUCCESS` on plain `MarrowBlock`,
+/// matching vanilla `ChestBlock`) so `MultiPlayerGameMode` still sends `ServerboundUseItemOnPacket`
+/// while skipping speculative `BlockItem` placement and offhand fallthrough. Sneak-right-clicking
+/// with an item still places blocks against it, and server-side `.BlockInteract` handling is unchanged.
+pub const BLK_CONSUME_USE_CLIENT: u32 = 1u32 << 25u32
 
 /// `BlockDef.state_bits`: block carries a horizontal `facing` state property (`NORTH..EAST`).
 pub const STATE_FACING: u16 = 1u16 << 0u16
