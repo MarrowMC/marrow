@@ -1646,6 +1646,63 @@ final class Mc264BlockScene {
         sc.beRevision++;
     }
 
+    /**
+     * Creates a lock-free per-raycast {@link Mc264PosedSpaceRegistry.IntBlockQuery} backed by a
+     * frozen section snapshot of {@code (slot, sceneId)}, mapping source coordinates {@code (sx, sy, sz)}
+     * into scene-local coordinates using the last posed draw pivot (or inclusive bounds fallback).
+     */
+    static Mc264PosedSpaceRegistry.IntBlockQuery createPosedVoxelQuery(
+        int slot, int sceneId, Mc264PosedSpaceRegistry.PosedSpace sp
+    ) {
+        if (sceneId == 0 || sp == null) {
+            return null;
+        }
+        final Long2ObjectOpenHashMap<SceneSection> frozenSections;
+        final int offX;
+        final int offY;
+        final int offZ;
+        double[] posePivot = new double[3];
+        boolean hasPosePivot = Mc264PosedBlockScene.getLastPosePivot(slot, sceneId, posePivot);
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null || sc.count == 0) {
+                return null;
+            }
+            frozenSections = sc.freezeSectionSnapshot();
+            if (hasPosePivot) {
+                offX = (int) Math.round(sp.srcPivotX - posePivot[0]);
+                offY = (int) Math.round(sp.srcPivotY - posePivot[1]);
+                offZ = (int) Math.round(sp.srcPivotZ - posePivot[2]);
+            } else if (sc.hasBounds
+                && sc.minX <= sp.maxX && sp.minX <= sc.maxX
+                && sc.minY <= sp.maxY && sp.minY <= sc.maxY
+                && sc.minZ <= sp.maxZ && sp.minZ <= sc.maxZ) {
+                offX = 0;
+                offY = 0;
+                offZ = 0;
+            } else {
+                offX = sp.minX;
+                offY = sp.minY;
+                offZ = sp.minZ;
+            }
+        }
+        return (sx, sy, sz) -> {
+            long lx = (long) sx - (long) offX;
+            long ly = (long) sy - (long) offY;
+            long lz = (long) sz - (long) offZ;
+            if (lx < Short.MIN_VALUE || lx > Short.MAX_VALUE
+                || ly < Short.MIN_VALUE || ly > Short.MAX_VALUE
+                || lz < Short.MIN_VALUE || lz > Short.MAX_VALUE) {
+                return 0;
+            }
+            int ix = (int) lx;
+            int iy = (int) ly;
+            int iz = (int) lz;
+            SceneSection sec = frozenSections.get(packSectionKey(ix >> 4, iy >> 4, iz >> 4));
+            return sec != null ? sec.getStateIdLocal(ix & 15, iy & 15, iz & 15) : 0;
+        };
+    }
+
     /** Returns {@code true} when {@code (slot, sceneId)} currently contains at least one block entity block. */
     static boolean sceneHasBlockEntities(int slot, int sceneId) {
         synchronized (LOCK) {
@@ -2365,6 +2422,7 @@ final class Mc264BlockScene {
         if (wasRemoved) {
             Mc264PosedBlockScene.onSceneFreed(key);
             Mc264ClientBlockCollider.onSceneFreed(key);
+            Mc264PosedSpaceRegistry.CLIENT.invalidateAliasesForScene(slot, sceneId);
         }
         return replyBool(out, outCap, wasRemoved);
     }

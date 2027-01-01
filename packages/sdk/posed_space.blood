@@ -33,14 +33,31 @@ pub const POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH: u32 = 1u32 << 0u32
 /// `PosedSpaceDesc.flags` bit 1: allow mod slots other than `owner_slot` to submit deferred
 /// proxied real-player block actions targeting blocks inside this posed space.
 pub const POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS: u32 = 1u32 << 1u32
+/// `PosedSpaceDesc.flags` bit 2: opt this posed space into posed raycast queries.
+pub const POSED_SPACE_FLAG_RAYCAST: u32 = 1u32 << 2u32
+/// `PosedSpaceDesc.flags` bit 3: opt this posed space into posed heightmap queries.
+pub const POSED_SPACE_FLAG_HEIGHTMAP: u32 = 1u32 << 3u32
+/// `PosedSpaceDesc.flags` bit 4: opt this posed space into posed sound and particle relay.
+pub const POSED_SPACE_FLAG_AUDIO_PARTICLES: u32 = 1u32 << 4u32
+/// `PosedSpaceDesc.flags` bit 5: opt this posed space into virtual chunk-tracking relay.
+pub const POSED_SPACE_FLAG_VIRTUAL_TRACK: u32 = 1u32 << 5u32
 /// Default posed space flag mask enabling open-menu reach aliasing.
 pub const POSED_SPACE_FLAG_DEFAULTS: u32 = POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH
-/// Bitmask of all defined `POSED_SPACE_FLAG_*` bits (`0x03`; reserved bits rejected).
+/// Bitmask of all defined `POSED_SPACE_FLAG_*` bits (`0x3F`; reserved bits rejected).
 pub const POSED_SPACE_FLAGS_MASK: u32 =
-    POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH | POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS
+    POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH
+        | POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS
+        | POSED_SPACE_FLAG_RAYCAST
+        | POSED_SPACE_FLAG_HEIGHTMAP
+        | POSED_SPACE_FLAG_AUDIO_PARTICLES
+        | POSED_SPACE_FLAG_VIRTUAL_TRACK
 
 /// Fixed little-endian wire byte size of `PosedSpaceDesc` (`112` bytes).
 pub const POSED_SPACE_DESC_WIRE_BYTES: u64 = 112u64
+/// Fixed little-endian wire byte size of `BlockHitEx` (`76` bytes: `52 B BlockHit + 24 B space/src metadata`).
+pub const BLOCK_HIT_EX_WIRE_BYTES: u64 = 76u64
+/// Fixed little-endian wire byte size of a present `OP_WR_RAYCAST_SHAPES_EX` response (`77` bytes: `1 B present + 76 B`).
+pub const BLOCK_HIT_EX_RESP_WIRE_BYTES: u64 = 77u64
 /// Fixed little-endian wire byte size of `PosedSpacePose` (`48` bytes).
 pub const POSED_SPACE_POSE_WIRE_BYTES: u64 = 48u64
 /// Fixed little-endian request wire size of `OP_WW_POSED_SPACE_UPDATE_POSE` (`52` bytes).
@@ -117,6 +134,93 @@ pub const PROXIED_ACT_REQ_WIRE_BYTES: u64 = 48u64
 pub const PROXIED_ACT_SUBMIT_WIRE_BYTES: u64 = 8u64
 /// Fixed little-endian wire byte size of `ProxiedActResult` (`20` bytes).
 pub const PROXIED_ACT_RESULT_WIRE_BYTES: u64 = 20u64
+
+/// Extended raycast hit result carrying both the world-space `BlockHit` and posed-space
+/// source coordinates (`space_id == 0` for direct main-world hits).
+@repr(C)
+@derive(Copy)
+pub struct BlockHitEx {
+    /// World-space hit result (identical to `WorldRead.raycast_shapes`).
+    pub hit: BlockHit
+    /// Registered posed space ID struck (`0` when the nearest hit was in the base world).
+    pub space_id: u32
+    /// Source dimension ID (`hit.dim` when `space_id == 0`).
+    pub src_dim: i32
+    /// Source block X coordinate (`hit.x` when `space_id == 0`).
+    pub src_x: i32
+    /// Source block Y coordinate (`hit.y` when `space_id == 0`).
+    pub src_y: i32
+    /// Source block Z coordinate (`hit.z` when `space_id == 0`).
+    pub src_z: i32
+    /// Struck block face in source-local coordinates (`hit.face` when `space_id == 0`).
+    pub src_face: u8
+    /// Alignment padding (`0`).
+    pub pad0: u8
+    /// Alignment padding (`0`).
+    pub pad1: u16
+}
+
+/// Wraps a base-world `BlockHit` into a `BlockHitEx` with `space_id = 0` and mirrored source coords.
+@budget(max_heap_allocs: 0)
+pub fn block_hit_ex_world(hit: BlockHit) -> BlockHitEx {
+    BlockHitEx {
+        hit,
+        space_id: 0u32,
+        src_dim: hit.dim,
+        src_x: hit.x,
+        src_y: hit.y,
+        src_z: hit.z,
+        src_face: hit.face,
+        pad0: 0u8,
+        pad1: 0u16,
+    }
+}
+
+/// Encodes `ex` into `out` (`BLOCK_HIT_EX_WIRE_BYTES` = `76` bytes).
+@budget(max_heap_allocs: 0)
+pub fn encode_block_hit_ex(mut out: [u8], ex: BlockHitEx) -> bool {
+    if out.len() < BLOCK_HIT_EX_WIRE_BYTES {
+        return false
+    }
+    if !encode_block_hit(mut out[0u64..52u64], ex.hit) {
+        return false
+    }
+    wire.put_u32_le(mut out, 52u64, ex.space_id)
+    wire.put_i32_le(mut out, 56u64, ex.src_dim)
+    wire.put_i32_le(mut out, 60u64, ex.src_x)
+    wire.put_i32_le(mut out, 64u64, ex.src_y)
+    wire.put_i32_le(mut out, 68u64, ex.src_z)
+    out[72u64] = ex.src_face
+    out[73u64] = 0u8
+    wire.put_u16_le(mut out, 74u64, 0u16)
+    true
+}
+
+/// Decodes a `BlockHitEx` from `raw` (`BLOCK_HIT_EX_WIRE_BYTES` = `76` bytes).
+@budget(max_heap_allocs: 0)
+pub fn decode_block_hit_ex(raw: [u8]) -> Option<BlockHitEx> {
+    if raw.len() != BLOCK_HIT_EX_WIRE_BYTES {
+        return .None
+    }
+    let src_face: u8 = raw[72u64]
+    if src_face > prim.FACE_NONE || raw[73u64] != 0u8 || raw[74u64] != 0u8 || raw[75u64] != 0u8 {
+        return .None
+    }
+    let .Some(hit) = decode_block_hit(raw[0u64..52u64]) else {
+        return .None
+    }
+    .Some(BlockHitEx {
+        hit,
+        space_id: wire.get_u32_le(raw, 52u64),
+        src_dim: wire.get_i32_le(raw, 56u64),
+        src_x: wire.get_i32_le(raw, 60u64),
+        src_y: wire.get_i32_le(raw, 64u64),
+        src_z: wire.get_i32_le(raw, 68u64),
+        src_face,
+        pad0: 0u8,
+        pad1: 0u16,
+    })
+}
 
 /// Dynamic 6-DOF pose update for a registered posed space (`48` bytes wire).
 @repr(C)
@@ -506,6 +610,161 @@ pub fn posed_space_apply_world_to_src(e: PosedSpaceEntry, x: f64, y: f64, z: f64
         y: e.src_pivot[1u64] + isc * (e.r01 * dx + e.r11 * dy + e.r21 * dz),
         z: e.src_pivot[2u64] + isc * (e.r02 * dx + e.r12 * dy + e.r22 * dz),
     }
+}
+
+/// Rotates a direction or velocity vector from source space into world space via `R`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_rotate_vec_to_world(e: PosedSpaceEntry, vx: f64, vy: f64, vz: f64) -> Vec3d {
+    Vec3d {
+        x: e.r00 * vx + e.r01 * vy + e.r02 * vz,
+        y: e.r10 * vx + e.r11 * vy + e.r12 * vz,
+        z: e.r20 * vx + e.r21 * vy + e.r22 * vz,
+    }
+}
+
+/// Rotates a direction or velocity vector from world space into source space via `R^T`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_rotate_vec_to_src(e: PosedSpaceEntry, vx: f64, vy: f64, vz: f64) -> Vec3d {
+    Vec3d {
+        x: e.r00 * vx + e.r10 * vy + e.r20 * vz,
+        y: e.r01 * vx + e.r11 * vy + e.r21 * vz,
+        z: e.r02 * vx + e.r12 * vy + e.r22 * vz,
+    }
+}
+
+/// Returns the outward unit normal `(nx, ny, nz)` of canonical face `face` (`prim.FACE_*`), or `(0, 0, 0)`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_face_normal(face: u8) -> (f64, f64, f64) {
+    if face == prim.FACE_DOWN {
+        (0.0f64, -1.0f64, 0.0f64)
+    } else if face == prim.FACE_UP {
+        (0.0f64, 1.0f64, 0.0f64)
+    } else if face == prim.FACE_NORTH {
+        (0.0f64, 0.0f64, -1.0f64)
+    } else if face == prim.FACE_SOUTH {
+        (0.0f64, 0.0f64, 1.0f64)
+    } else if face == prim.FACE_WEST {
+        (-1.0f64, 0.0f64, 0.0f64)
+    } else if face == prim.FACE_EAST {
+        (1.0f64, 0.0f64, 0.0f64)
+    } else {
+        (0.0f64, 0.0f64, 0.0f64)
+    }
+}
+
+/// Maps a non-zero normal `(nx, ny, nz)` to the nearest canonical cardinal face (`prim.FACE_*`).
+@budget(max_heap_allocs: 0)
+pub fn posed_space_nearest_cardinal_face(nx: f64, ny: f64, nz: f64) -> u8 {
+    if !std.f64.is_finite(nx) || !std.f64.is_finite(ny) || !std.f64.is_finite(nz) {
+        return prim.FACE_NONE
+    }
+    let ax: f64 = std.f64.abs(nx)
+    let ay: f64 = std.f64.abs(ny)
+    let az: f64 = std.f64.abs(nz)
+    if ax == 0.0f64 && ay == 0.0f64 && az == 0.0f64 {
+        return prim.FACE_NONE
+    }
+    if ay >= ax && ay >= az {
+        if ny >= 0.0f64 { prim.FACE_UP } else { prim.FACE_DOWN }
+    } else if az >= ax {
+        if nz >= 0.0f64 { prim.FACE_SOUTH } else { prim.FACE_NORTH }
+    } else {
+        if nx >= 0.0f64 { prim.FACE_EAST } else { prim.FACE_WEST }
+    }
+}
+
+/// Rotates a source-local block face (`prim.FACE_*`) into world space via `R` and snaps to nearest cardinal face.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_face_to_world(e: PosedSpaceEntry, src_face: u8) -> u8 {
+    if src_face > prim.FACE_EAST {
+        return src_face
+    }
+    let (nx, ny, nz): (f64, f64, f64) = posed_space_face_normal(src_face)
+    let w: Vec3d = posed_space_rotate_vec_to_world(e, nx, ny, nz)
+    posed_space_nearest_cardinal_face(w.x, w.y, w.z)
+}
+
+/// Rotates a world-space block face (`prim.FACE_*`) into source space via `R^T` and snaps to nearest cardinal face.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_face_to_src(e: PosedSpaceEntry, world_face: u8) -> u8 {
+    if world_face > prim.FACE_EAST {
+        return world_face
+    }
+    let (nx, ny, nz): (f64, f64, f64) = posed_space_face_normal(world_face)
+    let s: Vec3d = posed_space_rotate_vec_to_src(e, nx, ny, nz)
+    posed_space_nearest_cardinal_face(s.x, s.y, s.z)
+}
+
+/// Computes the world-space integer block coordinate `(wx, wy, wz)` snapped slightly inward
+/// from `hit_pos` along `-outward_normal(world_face)` so probes land on the struck block cell.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_snap_world_block(hit_pos: Vec3d, world_face: u8) -> (i32, i32, i32) {
+    let (nx, ny, nz): (f64, f64, f64) = posed_space_face_normal(world_face)
+    let eps: f64 = 1.0e-4f64
+    let wx: i32 = std.f64.floor(hit_pos.x - eps * nx).to_i32()
+    let wy: i32 = std.f64.floor(hit_pos.y - eps * ny).to_i32()
+    let wz: i32 = std.f64.floor(hit_pos.z - eps * nz).to_i32()
+    (wx, wy, wz)
+}
+
+/// O(1) slab broad-phase test of normalized world ray `(o, nd)` against `e`'s tight world AABB
+/// `[world_min, world_max]` up to `max_t`. Returns `.Some(t_entry)` (`>= 0.0`) on intersection.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_ray_aabb_t_entry(
+    e: PosedSpaceEntry,
+    ox: f64,
+    oy: f64,
+    oz: f64,
+    ndx: f64,
+    ndy: f64,
+    ndz: f64,
+    max_t: f64,
+) -> Option<f64> {
+    if !(max_t >= 0.0f64) || !std.f64.is_finite(max_t)
+        || !std.f64.is_finite(ox) || !std.f64.is_finite(oy) || !std.f64.is_finite(oz)
+        || !std.f64.is_finite(ndx) || !std.f64.is_finite(ndy) || !std.f64.is_finite(ndz)
+    {
+        return .None
+    }
+    let t_near: f64 = -1.0e300f64
+    let t_far: f64 = 1.0e300f64
+    if ndx == 0.0f64 {
+        if !(ox >= e.world_min[0u64] && ox <= e.world_max[0u64]) { return .None }
+    } else {
+        let inv: f64 = 1.0f64 / ndx
+        let t0: f64 = (e.world_min[0u64] - ox) * inv
+        let t1: f64 = (e.world_max[0u64] - ox) * inv
+        let lo: f64 = if t0 < t1 { t0 } else { t1 }
+        let hi: f64 = if t0 > t1 { t0 } else { t1 }
+        if lo > t_near { t_near = lo }
+        if hi < t_far { t_far = hi }
+    }
+    if ndy == 0.0f64 {
+        if !(oy >= e.world_min[1u64] && oy <= e.world_max[1u64]) { return .None }
+    } else {
+        let inv: f64 = 1.0f64 / ndy
+        let t0: f64 = (e.world_min[1u64] - oy) * inv
+        let t1: f64 = (e.world_max[1u64] - oy) * inv
+        let lo: f64 = if t0 < t1 { t0 } else { t1 }
+        let hi: f64 = if t0 > t1 { t0 } else { t1 }
+        if lo > t_near { t_near = lo }
+        if hi < t_far { t_far = hi }
+    }
+    if ndz == 0.0f64 {
+        if !(oz >= e.world_min[2u64] && oz <= e.world_max[2u64]) { return .None }
+    } else {
+        let inv: f64 = 1.0f64 / ndz
+        let t0: f64 = (e.world_min[2u64] - oz) * inv
+        let t1: f64 = (e.world_max[2u64] - oz) * inv
+        let lo: f64 = if t0 < t1 { t0 } else { t1 }
+        let hi: f64 = if t0 > t1 { t0 } else { t1 }
+        if lo > t_near { t_near = lo }
+        if hi < t_far { t_far = hi }
+    }
+    if t_near > t_far || t_far < 0.0f64 || t_near > max_t {
+        return .None
+    }
+    .Some(if t_near < 0.0f64 { 0.0f64 } else { t_near })
 }
 
 /// Transforms a world-space Minecraft `(yaw, pitch)` in degrees into source-local `(yaw, pitch)` via `R^T`.

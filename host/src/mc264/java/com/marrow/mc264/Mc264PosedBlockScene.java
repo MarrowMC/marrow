@@ -303,6 +303,7 @@ public final class Mc264PosedBlockScene {
     private static boolean preparedHasTransWater;
     private static boolean preparedHasTransNonWater;
     private static final Long2ObjectOpenHashMap<PosedSceneState> SCENE_STATES = new Long2ObjectOpenHashMap<>();
+    private static final Long2ObjectOpenHashMap<double[]> LAST_POSE_PIVOTS = new Long2ObjectOpenHashMap<>();
     private static final ConcurrentLinkedQueue<CompiledSectionResult> COMPLETED_BUILDS = new ConcurrentLinkedQueue<>();
     private static final AtomicInteger COMPLETED_BUILDS_COUNT = new AtomicInteger(0);
     private static final ConcurrentLinkedQueue<GpuBuffer> PENDING_CLOSE = new ConcurrentLinkedQueue<>();
@@ -1227,6 +1228,15 @@ public final class Mc264PosedBlockScene {
 
                 QUEUED_POSES.add(new PoseCmd(
                     slot, sceneId, flags, x, y, z, px, py, pz, qx, qy, qz, qw, scale, tint, instance, anchorBits));
+                long pKey = Mc264BlockScene.sceneKey(slot, sceneId);
+                double[] prevPiv = LAST_POSE_PIVOTS.get(pKey);
+                if (prevPiv == null) {
+                    LAST_POSE_PIVOTS.put(pKey, new double[] { px, py, pz });
+                } else {
+                    prevPiv[0] = px;
+                    prevPiv[1] = py;
+                    prevPiv[2] = pz;
+                }
                 hasActivePoses = true;
                 if (mc != null) {
                     if (ensureSceneScheduledLocked(mc, slot, sceneId, effX, effY, effZ, px, py, pz,
@@ -3466,6 +3476,12 @@ public final class Mc264PosedBlockScene {
                     it.remove();
                 }
             }
+            ObjectIterator<Long2ObjectMap.Entry<double[]>> pit = LAST_POSE_PIVOTS.long2ObjectEntrySet().fastIterator();
+            while (pit.hasNext()) {
+                if ((int) (pit.next().getLongKey() >>> 32) == slot) {
+                    pit.remove();
+                }
+            }
             QUEUED_POSES.removeIf(p -> p.slot() == slot);
             EASED_LIGHT.values().removeIf(v -> v.slot == slot);
             if (QUEUED_POSES.isEmpty()) hasActivePoses = false;
@@ -3473,6 +3489,7 @@ public final class Mc264PosedBlockScene {
     }
 
     private static void removeSceneStateLocked(long sceneKey) {
+        LAST_POSE_PIVOTS.remove(sceneKey);
         PosedSceneState st = SCENE_STATES.remove(sceneKey);
         if (st != null) {
             retireAllSections(st);
@@ -3529,6 +3546,22 @@ public final class Mc264PosedBlockScene {
         drainPendingClose();
     }
 
+    static boolean getLastPosePivot(int slot, int sceneId, double[] outPivot3) {
+        if (outPivot3 == null || outPivot3.length < 3 || sceneId == 0) {
+            return false;
+        }
+        synchronized (STATE_LOCK) {
+            double[] p = LAST_POSE_PIVOTS.get(Mc264BlockScene.sceneKey(slot, sceneId));
+            if (p == null) {
+                return false;
+            }
+            outPivot3[0] = p[0];
+            outPivot3[1] = p[1];
+            outPivot3[2] = p[2];
+            return true;
+        }
+    }
+
     /** Drops all posed scene state, pending builds, and GPU buffers (disconnect, pack swap, close, uninstall). */
     static void reset() {
         EPOCH.incrementAndGet();
@@ -3536,6 +3569,7 @@ public final class Mc264PosedBlockScene {
             QUEUED_POSES.clear();
             RESOLVED_POSES.clear();
             SHADOW_SECTIONS.clear();
+            LAST_POSE_PIVOTS.clear();
             preparedHasTransWater = false;
             preparedHasTransNonWater = false;
             SCENE_STATES.clear();

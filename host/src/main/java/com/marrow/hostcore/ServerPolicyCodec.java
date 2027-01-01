@@ -1058,9 +1058,22 @@ public final class ServerPolicyCodec {
     public static final int POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH = 1 << 0;
     /** {@code PosedSpaceDesc.flags} bit 1: allow non-owning mod slots to submit proxied actions. */
     public static final int POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS = 1 << 1;
-    /** Bitmask of all defined {@code POSED_SPACE_FLAG_*} bits ({@code 0x03}; reserved bits rejected). */
+    /** {@code PosedSpaceDesc.flags} bit 2: opt into posed raycast, client_clip, and crosshair queries. */
+    public static final int POSED_SPACE_FLAG_RAYCAST = 1 << 2;
+    /** {@code PosedSpaceDesc.flags} bit 3: opt into posed heightmap queries. */
+    public static final int POSED_SPACE_FLAG_HEIGHTMAP = 1 << 3;
+    /** {@code PosedSpaceDesc.flags} bit 4: opt into 6-DOF spatial sound and particle relay. */
+    public static final int POSED_SPACE_FLAG_AUDIO_PARTICLES = 1 << 4;
+    /** {@code PosedSpaceDesc.flags} bit 5: opt into virtual chunk-tracking relay for Net.send_tracking. */
+    public static final int POSED_SPACE_FLAG_VIRTUAL_TRACK = 1 << 5;
+    /** Bitmask of all defined {@code POSED_SPACE_FLAG_*} bits ({@code 0x3F}; reserved bits rejected). */
     public static final int POSED_SPACE_FLAGS_MASK =
-        POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH | POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS;
+        POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH
+            | POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS
+            | POSED_SPACE_FLAG_RAYCAST
+            | POSED_SPACE_FLAG_HEIGHTMAP
+            | POSED_SPACE_FLAG_AUDIO_PARTICLES
+            | POSED_SPACE_FLAG_VIRTUAL_TRACK;
 
     /** Fixed wire byte size of {@code ProxiedBlockActReq} ({@code 48 B}). */
     public static final int PROXIED_ACT_REQ_BYTES = 48;

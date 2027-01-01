@@ -1604,23 +1604,79 @@ pub fn sim_poll_intercepted_particles_locked(mut st: SimState, slot: u32, max_n:
     out
 }
 
-/// Locked `SimState` implementation of `WorldRead.heightmap_y`.
+/// Locked `SimState` implementation of `WorldRead.heightmap_y` (folding posed spaces with `POSED_SPACE_FLAG_HEIGHTMAP`).
 pub fn sim_heightmap_y_locked(st: SimState, dim: i32, kind: u8, x: i32, z: i32) -> Option<i32> {
     if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 || kind > HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES {
         return .None
     }
     let ek: CvHmKey = CvHmKey { dim, kind, x, z }
-    if st.active_state_domain == STATE_DOMAIN_CLIENT {
-        if st.client_vfx.client_heightmaps.lookup(ek) is .Some(ov) {
-            return ov
+    let base: Option<i32> = if st.active_state_domain == STATE_DOMAIN_CLIENT {
+        match st.client_vfx.client_heightmaps.lookup(ek) {
+            .Some(ov) => ov,
+            .None => if st.client_vfx.heightmaps.len() == 0u64 { .None } else { st.client_vfx.heightmaps_exact.lookup(ek) },
         }
     } else if st.active_state_domain == STATE_DOMAIN_SERVER {
-        if st.client_vfx.server_heightmaps.lookup(ek) is .Some(ov) {
-            return ov
+        match st.client_vfx.server_heightmaps.lookup(ek) {
+            .Some(ov) => ov,
+            .None => if st.client_vfx.heightmaps.len() == 0u64 { .None } else { st.client_vfx.heightmaps_exact.lookup(ek) },
         }
+    } else {
+        if st.client_vfx.heightmaps.len() == 0u64 { .None } else { st.client_vfx.heightmaps_exact.lookup(ek) }
     }
-    if st.client_vfx.heightmaps.len() == 0u64 { return .None }
-    st.client_vfx.heightmaps_exact.lookup(ek)
+    let spaces: [PosedSpaceEntry] = st.automation.posed_spaces.spaces.view_of()
+    if spaces.len() == 0u64 {
+        return base
+    }
+    let wx: f64 = x.to_f64() + 0.5f64
+    let wz: f64 = z.to_f64() + 0.5f64
+    let best: Option<i32> = base
+    let flags: u32 = if kind == HEIGHTMAP_OCEAN_FLOOR {
+        RAYCAST_COLLISION
+    } else if kind == HEIGHTMAP_WORLD_SURFACE {
+        RAYCAST_OUTLINE | RAYCAST_HIT_FLUIDS
+    } else {
+        RAYCAST_COLLISION | RAYCAST_HIT_FLUIDS
+    }
+    let i: u64 = 0u64
+    let n: u64 = spaces.len()
+    while i < n {
+        let sp: PosedSpaceEntry = spaces[i]
+        let below_best: bool = match best {
+            .Some(by) => sp.world_max[1u64] <= by.to_f64(),
+            .None => false,
+        }
+        if !below_best
+            && sp.world_dim == dim
+            && (sp.flags & POSED_SPACE_FLAG_HEIGHTMAP) != 0u32
+            && wx >= sp.world_min[0u64] && wx <= sp.world_max[0u64]
+            && wz >= sp.world_min[2u64] && wz <= sp.world_max[2u64]
+        {
+            let top_y: f64 = sp.world_max[1u64] + 0.5f64
+            let span_y: f64 = (sp.world_max[1u64] - sp.world_min[1u64]) + 1.0f64
+            if span_y > 0.0f64 && std.f64.is_finite(span_y) {
+                let o_src: Vec3d = posed_space_apply_world_to_src(sp, wx, top_y, wz)
+                let d_src: Vec3d = posed_space_rotate_vec_to_src(sp, 0.0f64, -1.0f64, 0.0f64)
+                let max_src: f64 = span_y * sp.inv_scale
+                let max_src_f32: f32 = if max_src > 3.4e38f64 { 3.4e38f32 } else { max_src.to_f32() }
+                if sim_raycast_shapes_core_locked(
+                    st, sp.src_dim, o_src, d_src, max_src_f32, flags,
+                    true, sp.min_pos[0u64], sp.min_pos[1u64], sp.min_pos[2u64],
+                    sp.max_pos[0u64], sp.max_pos[1u64], sp.max_pos[2u64],
+                ) is .Some(sh) {
+                    let hit_y_w: f64 = posed_space_apply_src_to_world(sp, sh.hit_pos.x, sh.hit_pos.y, sh.hit_pos.z).y
+                    if std.f64.is_finite(hit_y_w) {
+                        let roof_y: i32 = std.f64.ceil(hit_y_w - 1.0e-6f64).to_i32()
+                        best = match best {
+                            .Some(by) => .Some(if roof_y > by { roof_y } else { by }),
+                            .None => .Some(roof_y),
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    best
 }
 
 /// Locked `SimState` implementation of `WorldRead.biome_climate_at`.

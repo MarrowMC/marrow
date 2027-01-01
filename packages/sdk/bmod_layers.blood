@@ -9990,6 +9990,26 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
             z: std.f64.from_bits(wire.get_u64_le(resp, 17u64)),
         })
     }
+    fn raycast_shapes_ex(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f32, flags: u32) -> Option<BlockHitEx> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) {
+            return .None
+        }
+        if (flags & (~RAYCAST_VALID_MASK)) != 0u32 {
+            return .None
+        }
+        let req: [u8; 60] = [0u8; 60]
+        if !encode_raycast_shapes_req(mut req, dim, origin, dir, max_dist, flags) {
+            return .None
+        }
+        let resp: [u8; 77] = [0u8; 77]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_RAYCAST_SHAPES_EX, req, mut resp) else {
+            return .None
+        }
+        if n < BLOCK_HIT_EX_RESP_WIRE_BYTES || resp[0u64] != 1u8 {
+            return .None
+        }
+        decode_block_hit_ex(resp[1u64..77u64])
+    }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ)
             || item_hash == 0u64 || attr_hash == 0u64 || meta_id == META_ID_INVALID || !item_attr_slot_valid(slot)

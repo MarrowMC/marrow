@@ -348,20 +348,26 @@ pub fn rtw_heightmap_y(b: HostBridge, dim: i32, kind: u8, x: i32, z: i32) -> Opt
         return .None
     }
     if rt_bridge_uses_live_world(b) {
-        if b.host_sync_call_fn == 0u64 { return .None }
-        let req: [u8; 16] = [0u8; 16]
-        wire.put_i32_le(mut req, 0u64, dim)
-        wire.put_i32_le(mut req, 4u64, x)
-        wire.put_i32_le(mut req, 8u64, z)
-        req[12u64] = kind
-        let resp: [u8; 5] = [0u8; 5]
-        let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_HEIGHTMAP_Y, req, mut resp)
-        if rc == 5i32 && resp[0u64] == 1u8 {
-            return .Some(wire.get_i32_le(resp, 1u64))
+        if b.host_sync_call_fn != 0u64 {
+            let req: [u8; 16] = [0u8; 16]
+            wire.put_i32_le(mut req, 0u64, dim)
+            wire.put_i32_le(mut req, 4u64, x)
+            wire.put_i32_le(mut req, 8u64, z)
+            req[12u64] = kind
+            let resp: [u8; 5] = [0u8; 5]
+            let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_HEIGHTMAP_Y, req, mut resp)
+            if rc == 5i32 && resp[0u64] == 1u8 {
+                return .Some(wire.get_i32_le(resp, 1u64))
+            }
+            return .None
         }
-        return .None
+        return rt_posed_fold_heightmap_y(b, dim, kind, x, z, .None)
     }
-    marrow.sim_heightmap_y_locked(b.sim, dim, kind, x, z)
+    let sim_base: Option<i32> = marrow.sim_heightmap_y_locked(b.sim, dim, kind, x, z)
+    if rt_posed_spaces_len_for_bridge(b) == 0u64 {
+        return sim_base
+    }
+    rt_posed_fold_heightmap_y(b, dim, kind, x, z, sim_base)
 }
 
 /// Runtime implementation of `WorldRead.heightmap_y_batch` (#3349).
@@ -383,7 +389,9 @@ pub fn rtw_heightmap_y_batch(
         if b.host_sync_call_fn == 0u64 {
             let zi: u64 = 0u64
             while zi < count {
-                out[zi] = .None
+                out[zi] = rt_posed_fold_heightmap_y(
+                    b, dim, kind, coords_xz[zi * 2u64], coords_xz[zi * 2u64 + 1u64], .None,
+                )
                 zi += 1u64
             }
             return count.to_u32()
@@ -412,18 +420,22 @@ pub fn rtw_heightmap_y_batch(
         let oi: u64 = 0u64
         while oi < count {
             let off: u64 = oi * 5u64
-            if resp[off] == 1u8 {
-                out[oi] = .Some(wire.get_i32_le(resp, off + 1u64))
+            out[oi] = if resp[off] == 1u8 {
+                .Some(wire.get_i32_le(resp, off + 1u64))
             } else {
-                out[oi] = .None
+                .None
             }
             oi += 1u64
         }
         return count.to_u32()
     }
     let si: u64 = 0u64
+    let has_rt_ps: bool = rt_posed_spaces_len_for_bridge(b) > 0u64
     while si < count {
-        out[si] = marrow.sim_heightmap_y_locked(b.sim, dim, kind, coords_xz[si * 2u64], coords_xz[si * 2u64 + 1u64])
+        let sx: i32 = coords_xz[si * 2u64]
+        let sz: i32 = coords_xz[si * 2u64 + 1u64]
+        let base: Option<i32> = marrow.sim_heightmap_y_locked(b.sim, dim, kind, sx, sz)
+        out[si] = if has_rt_ps { rt_posed_fold_heightmap_y(b, dim, kind, sx, sz, base) } else { base }
         si += 1u64
     }
     count.to_u32()
@@ -1849,14 +1861,30 @@ priv fn rt_dispatch_wr_client_vfx(
                 if rc != expected_out.to_i32() {
                     ok = false
                 }
+            } else if rt_posed_spaces_len_for_bridge(b_sl[0u64]) > 0u64 {
+                let fi: u64 = 0u64
+                while fi < count {
+                    let ioff: u64 = 12u64 + fi * 8u64
+                    let ooff: u64 = fi * 5u64
+                    let x: i32 = wire.get_i32_le(in_bytes, ioff)
+                    let z: i32 = wire.get_i32_le(in_bytes, ioff + 4u64)
+                    if rt_posed_fold_heightmap_y(b_sl[0u64], dim, kind, x, z, .None) is .Some(y) {
+                        resp[ooff] = 1u8
+                        wire.put_i32_le(mut resp, ooff + 1u64, y)
+                    }
+                    fi += 1u64
+                }
             }
         } else {
             let i: u64 = 0u64
+            let has_rt_ps: bool = rt_posed_spaces_len_for_bridge(b_sl[0u64]) > 0u64
             while i < count {
                 let ioff: u64 = 12u64 + i * 8u64
                 let x: i32 = wire.get_i32_le(in_bytes, ioff)
                 let z: i32 = wire.get_i32_le(in_bytes, ioff + 4u64)
-                if marrow.sim_heightmap_y_locked(b_sl[0u64].sim, dim, kind, x, z) is .Some(y) {
+                let base: Option<i32> = marrow.sim_heightmap_y_locked(b_sl[0u64].sim, dim, kind, x, z)
+                let folded: Option<i32> = if has_rt_ps { rt_posed_fold_heightmap_y(b_sl[0u64], dim, kind, x, z, base) } else { base }
+                if folded is .Some(y) {
                     let ooff: u64 = i * 5u64
                     resp[ooff] = 1u8
                     wire.put_i32_le(mut resp, ooff + 1u64, y)

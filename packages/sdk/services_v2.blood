@@ -6908,6 +6908,11 @@ pub shareable service WorldRead {
     /// 6-DOF transform `src_pivot + (1 / scale) * R^T * (p - world_origin)`. Returns `.None`
     /// when `space_id` is unknown or any coordinate is non-finite. Zero-allocation. Common.
     fn posed_space_world_to_src(space_id: u32, x: f64, y: f64, z: f64) -> Option<Vec3d>
+    /// Casts a shape-aware ray like `raycast_shapes`, also traversing registered posed spaces in
+    /// `dim` that enable `POSED_SPACE_FLAG_RAYCAST`, and returns the nearest hit along with
+    /// posed-space source coordinates (`space_id == 0` for direct main-world hits).
+    /// Zero-allocation, O(1) posed-space skip when no posed spaces are active. Common.
+    fn raycast_shapes_ex(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f32, flags: u32) -> Option<BlockHitEx>
     /// Returns the effective `DataComponents.ATTRIBUTE_MODIFIERS` delta (from base `0.0`, including
     /// prototype defaults) for `(item_hash, meta_id, attr_hash, slot)` (`0..=7` or `ITEM_ATTR_SLOT_ANY`),
     /// or `.None` when no matching modifier exists. Works on both client and server hooks.

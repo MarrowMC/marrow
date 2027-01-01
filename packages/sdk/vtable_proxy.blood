@@ -8814,6 +8814,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_posed_space_world_to_src_locked(st, space_id, x, y, z)
         })
     }
+    fn raycast_shapes_ex(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f32, flags: u32) -> Option<BlockHitEx> {
+        std.sync.Shared.with_mutex<SimState, Option<BlockHitEx>>(s, |mut st: SimState| -> Option<BlockHitEx> {
+            sim_raycast_shapes_ex_locked(st, dim, origin, dir, max_dist, flags)
+        })
+    }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         std.sync.Shared.with_mutex<SimState, Option<f64>>(s, |mut st: SimState| -> Option<f64> {
             sim_item_attribute_modifier_locked(st, item_hash, meta_id, attr_hash, slot)

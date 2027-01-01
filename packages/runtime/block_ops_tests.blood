@@ -826,9 +826,9 @@ test "issue_1201_client_clip_client_only_bridge_and_vtable" {
                 pos: marrow.Vec3d { x: 1.5f64, y: 64.2f64, z: 2.5f64 },
             }),
         })
-        let .Some(sim_got) = rtw_client_clip(b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_ANY) else { assert false; return }
+        let .Some(sim_got) = rtw_client_clip(mut b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_ANY) else { assert false; return }
         assert sim_got.hit && sim_got.is_fluid && sim_got.state_id == 55u32
-        assert rtw_client_clip(b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_COLLIDER, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_COLLIDER, marrow.CLIP_FLUID_NONE) is .None
 
         // 1. Live remote client hook forwards to HC_CLIENT_CLIP and clamps max_dist to 64.0.
         b0.frame_addr = frame_addr
@@ -840,40 +840,40 @@ test "issue_1201_client_clip_client_only_bridge_and_vtable" {
         b0.host_sync_call_fn = spy_fn
 
         tlt_spy_reset(spy_mem)
-        let .Some(live_hit) = rtw_client_clip(b0, eye, fwd, 200.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_ANY) else { assert false; return }
+        let .Some(live_hit) = rtw_client_clip(mut b0, eye, fwd, 200.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_ANY) else { assert false; return }
         assert live_hit.hit && live_hit.is_fluid && !live_hit.inside && live_hit.face == prim.FACE_WEST
         assert live_hit.state_id == 112u32 && live_hit.pos.x == 64.0f64
         assert tlt_spy_read(spy_mem) == (1u64, HC_CLIENT_CLIP)
 
         // 2. Clean miss, absent, error, short, future flag bits, invalid face, and invalid inputs.
-        let .Some(ms) = rtw_client_clip(b0, marrow.Vec3d { x: 903.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) else { assert false; return }
+        let .Some(ms) = rtw_client_clip(mut b0, marrow.Vec3d { x: 903.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) else { assert false; return }
         assert !ms.hit && ms.face == prim.FACE_NONE && ms.state_id == 0u32
-        let .Some(fut) = rtw_client_clip(b0, marrow.Vec3d { x: 904.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_ANY) else { assert false; return }
+        let .Some(fut) = rtw_client_clip(mut b0, marrow.Vec3d { x: 904.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_ANY) else { assert false; return }
         assert fut.hit && fut.is_fluid && fut.inside && fut.face == prim.FACE_UP && fut.state_id == 77u32
-        assert rtw_client_clip(b0, marrow.Vec3d { x: 900.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
-        assert rtw_client_clip(b0, marrow.Vec3d { x: 901.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
-        assert rtw_client_clip(b0, marrow.Vec3d { x: 902.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
-        assert rtw_client_clip(b0, marrow.Vec3d { x: 905.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, marrow.Vec3d { x: 900.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, marrow.Vec3d { x: 901.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, marrow.Vec3d { x: 902.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, marrow.Vec3d { x: 905.0f64, y: 64.5f64, z: 5.5f64 }, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
 
         tlt_spy_reset(spy_mem)
-        assert rtw_client_clip(b0, eye, fwd, nanf, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
-        assert rtw_client_clip(b0, eye, marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
-        assert rtw_client_clip(b0, eye, fwd, 5.0f32, 2u8, marrow.CLIP_FLUID_NONE) is .None
-        assert rtw_client_clip(b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, 3u8) is .None
+        assert rtw_client_clip(mut b0, eye, fwd, nanf, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, eye, marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, eye, fwd, 5.0f32, 2u8, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, 3u8) is .None
         b0.host_sync_call_fn = 0u64
-        assert rtw_client_clip(b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
         b0.host_sync_call_fn = spy_fn
         assert tlt_spy_read(spy_mem).0 == 0u64
 
         // 3. Server hook and dedicated server return .None without upcall.
         b0.is_server_hook = true
-        assert rtw_client_clip(b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
         b0.is_server_hook = false
         b0.host_flags = wire.HOST_FLAG_SERVER
-        assert rtw_client_clip(b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
         b0.host_flags = 0u32
         b0.sim.host_caps_mask = RT_SVC_DEDICATED_SERVER_MASK
-        assert rtw_client_clip(b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
+        assert rtw_client_clip(mut b0, eye, fwd, 5.0f32, marrow.CLIP_BLOCK_OUTLINE, marrow.CLIP_FLUID_NONE) is .None
         assert tlt_spy_read(spy_mem).0 == 0u64
 
         // 4. Vtable dispatch and RuntimeWorldRead on a client hook, plus SVC_ERR_DENIED on server/dedicated.

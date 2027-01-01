@@ -805,7 +805,7 @@ priv fn rt_drain_chunk_ingest_into_bridge_inner(
     mut warn_logs: Vec<str>,
 ) -> u32 needs { sys.SysC, RtC } {
     rt_chunk_events_sync_world_meta(mut b)
-    drain_chunk_ingest_ring_tracked(
+    let applied: u32 = drain_chunk_ingest_ring_tracked(
         mut b.world_mirror.chunks,
         mut b.chunk_events,
         true,
@@ -817,6 +817,19 @@ priv fn rt_drain_chunk_ingest_into_bridge_inner(
         diag_ring_addr,
         mut warn_logs,
     )
+    if b.posed_spaces.alias_count > 0u8 {
+        rt_posed_alias_prune_expired(mut b.posed_spaces, b.server_tick)
+        if applied > 0u32 && b.posed_spaces.alias_count > 0u8 {
+            rt_posed_alias_invalidate_changed_in_mirror(mut b.posed_spaces, b.world_mirror.chunks)
+        }
+    }
+    if b.client_posed_spaces.alias_count > 0u8 {
+        rt_posed_alias_prune_expired(mut b.client_posed_spaces, b.frame_index)
+        if applied > 0u32 && b.client_posed_spaces.alias_count > 0u8 {
+            rt_posed_alias_invalidate_changed_in_mirror(mut b.client_posed_spaces, b.world_mirror.chunks)
+        }
+    }
+    applied
 }
 
 priv fn rt_drain_chunk_ingest_into_bridge_boxed(

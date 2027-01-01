@@ -545,25 +545,128 @@ public final class Mc264BiomeClimate {
         boolean[] isClient = new boolean[1];
         Level lvl = resolveLevelForCaller(srv, ad, dim, isClient);
         LevelChunk chunk = resolveLoadedChunkForRead(ad, lvl, isClient[0], x >> 4, z >> 4);
-        if (chunk == null) {
-            out[0] = 0;
-            PlayerOpsCodec.putLe32(out, 1, 0);
-            return 5;
+        boolean hasBase = false;
+        int baseY = 0;
+        if (chunk != null) {
+            boolean isActiveTarget = !isClient[0] && ad != null && chunk == ad.activeChunkGenTarget();
+            try {
+                baseY = readChunkHeight(lvl, chunk, isActiveTarget, type, x, z);
+                hasBase = true;
+            } catch (IllegalStateException unboundTags) {
+                // OCEAN_FLOOR.isOpaque() checks BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP in 26.4.1;
+                // return None rather than a bogus minY if queried before client block tags bind.
+                hasBase = false;
+            }
         }
-        boolean isActiveTarget = !isClient[0] && ad != null && chunk == ad.activeChunkGenTarget();
-        final int y;
-        try {
-            y = readChunkHeight(lvl, chunk, isActiveTarget, type, x, z);
-        } catch (IllegalStateException unboundTags) {
-            // OCEAN_FLOOR.isOpaque() checks BlockTags.BLOCKS_MOTION_IN_HEIGHTMAP in 26.4.1;
-            // return None rather than a bogus minY if queried before client block tags bind.
+        Mc264PosedSpaceRegistry.Registry psReg = isClient[0]
+            ? Mc264PosedSpaceRegistry.CLIENT
+            : Mc264PosedSpaceRegistry.SERVER;
+        if (hasBase && lvl != null && psReg.activeSpaceCount() > 0) {
+            boolean[] outHas = new boolean[] { hasBase };
+            int[] stepBudget = new int[] { Mc264PosedSpaceRegistry.HEIGHTMAP_AGGREGATE_STEP_BUDGET };
+            baseY = foldPosedSpacesHeightCached(
+                psReg, srv, ad, lvl, isClient[0], type, dim, x, z, hasBase, baseY, outHas, null, stepBudget
+            );
+            hasBase = outHas[0];
+        }
+        if (!hasBase) {
             out[0] = 0;
             PlayerOpsCodec.putLe32(out, 1, 0);
             return 5;
         }
         out[0] = 1;
-        PlayerOpsCodec.putLe32(out, 1, y);
+        PlayerOpsCodec.putLe32(out, 1, baseY);
         return 5;
+    }
+
+    private static int foldPosedSpacesHeightCached(
+        Mc264PosedSpaceRegistry.Registry reg,
+        MinecraftServer srv,
+        Mc264Adapter ad,
+        Level worldLevel,
+        boolean isClient,
+        Heightmap.Types type,
+        int worldDim,
+        int wx,
+        int wz,
+        boolean hasBase,
+        int baseY,
+        boolean[] outHas,
+        it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Mc264PosedSpaceRegistry.IntBlockQuery> queryCache,
+        int[] stepBudget
+    ) {
+        if (reg.activeSpaceCount() == 0 || (stepBudget != null && stepBudget.length > 0 && stepBudget[0] <= 0)) {
+            outHas[0] = hasBase;
+            return baseY;
+        }
+        Predicate<BlockState> isOpaque = type.isOpaque();
+        Mc264PosedSpaceRegistry.ClientSceneVoxelLookup sceneLookup =
+            isClient ? Mc264PosedSpaceRegistry.clientSceneVoxelLookup() : null;
+        return Mc264PosedSpaceRegistry.foldHeightmapSpaces(
+            reg, worldDim, wx, wz, hasBase, baseY,
+            (sp, cx, cz) -> {
+                if (stepBudget != null && stepBudget.length > 0 && stepBudget[0] <= 0) {
+                    return Double.NaN;
+                }
+                double topY = sp.worldMaxY + 0.5d;
+                double spanY = (sp.worldMaxY - sp.worldMinY) + 1.0d;
+                if (!(spanY > 0.0d) || !Double.isFinite(spanY)) {
+                    return Double.NaN;
+                }
+                Mc264PosedSpaceRegistry.IntBlockQuery query = queryCache != null ? queryCache.get(sp.spaceId) : null;
+                if (query == null) {
+                    if (isClient) {
+                        Mc264PosedSpaceRegistry.IntBlockQuery sq = (sp.sceneId != 0 && sceneLookup != null)
+                            ? sceneLookup.createQuery(sp.ownerSlot, sp.sceneId, sp)
+                            : null;
+                        if (sq != null) {
+                            query = (sx, sy, sz) -> {
+                                int sid = sq.getStateId(sx, sy, sz);
+                                if (sid == 0) return 0;
+                                BlockState bs = Block.stateById(sid);
+                                return (bs != null && !bs.isAir() && isOpaque.test(bs)) ? sid : 0;
+                            };
+                        } else if (sp.srcDim == worldDim && worldLevel != null) {
+                            BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
+                            query = (sx, sy, sz) -> {
+                                LevelChunk ch = resolveLoadedChunkForRead(ad, worldLevel, true, sx >> 4, sz >> 4);
+                                if (ch == null) return 0;
+                                mp.set(sx, sy, sz);
+                                BlockState bs = ch.getBlockState(mp);
+                                return (bs != null && !bs.isAir() && isOpaque.test(bs)) ? Block.getId(bs) : 0;
+                            };
+                        } else {
+                            return Double.NaN;
+                        }
+                    } else {
+                        Level srcLvl = resolveLevelForDim(srv, ad, sp.srcDim);
+                        if (srcLvl == null) {
+                            return Double.NaN;
+                        }
+                        BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
+                        query = (sx, sy, sz) -> {
+                            LevelChunk ch = resolveLoadedChunkForRead(ad, srcLvl, false, sx >> 4, sz >> 4);
+                            if (ch == null) return 0;
+                            mp.set(sx, sy, sz);
+                            BlockState bs = ch.getBlockState(mp);
+                            return (bs != null && !bs.isAir() && isOpaque.test(bs)) ? Block.getId(bs) : 0;
+                        };
+                    }
+                    if (queryCache != null) {
+                        queryCache.put(sp.spaceId, query);
+                    }
+                }
+                try {
+                    Mc264PosedSpaceRegistry.PosedRaycastHit hit = Mc264PosedSpaceRegistry.traceBoundedDda(
+                        sp, cx, topY, cz, 0.0d, -1.0d, 0.0d, spanY, query, stepBudget
+                    );
+                    return hit != null ? hit.hitY : Double.NaN;
+                } catch (IllegalStateException unboundTags) {
+                    return Double.NaN;
+                }
+            },
+            outHas
+        );
     }
 
     private static Heightmap.Types heightmapTypeForKind(int kind) {
@@ -632,6 +735,16 @@ public final class Mc264BiomeClimate {
         int lastCz = 0;
         LevelChunk lastChunk = null;
         it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<LevelChunk> seen = null;
+        Mc264PosedSpaceRegistry.Registry psReg = client
+            ? Mc264PosedSpaceRegistry.CLIENT
+            : Mc264PosedSpaceRegistry.SERVER;
+        boolean hasPosedSpaces = psReg.activeSpaceCount() > 0;
+        boolean[] outHas = hasPosedSpaces ? new boolean[1] : null;
+        int[] batchStepBudget = hasPosedSpaces
+            ? new int[] { Mc264PosedSpaceRegistry.HEIGHTMAP_AGGREGATE_STEP_BUDGET * 2 }
+            : null;
+        it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<Mc264PosedSpaceRegistry.IntBlockQuery> posedQueryCache =
+            hasPosedSpaces ? new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(4) : null;
 
         for (int i = 0; i < count; i++) {
             int ioff = ClientVfxCodec.HEIGHTMAP_Y_BATCH_HDR_BYTES + (i << 3);
@@ -662,24 +775,33 @@ public final class Mc264BiomeClimate {
                 lastChunk = chunk;
             }
             int ooff = i * ClientVfxCodec.HEIGHTMAP_Y_BATCH_RESP_ENTRY_BYTES;
-            if (chunk == null) {
+            boolean hasY = false;
+            int y = 0;
+            if (chunk != null) {
+                boolean isActiveTarget = activeTarget != null && chunk == activeTarget;
+                boolean needFlush = isActiveTarget && !flushedActiveTarget;
+                try {
+                    y = readChunkHeight(lvl, chunk, needFlush, type, x, z);
+                    hasY = true;
+                } catch (IllegalStateException unboundTags) {
+                    hasY = false;
+                }
+                if (hasY && needFlush && x >= -Level.MAX_LEVEL_SIZE && z >= -Level.MAX_LEVEL_SIZE
+                    && x < Level.MAX_LEVEL_SIZE && z < Level.MAX_LEVEL_SIZE) {
+                    flushedActiveTarget = true;
+                }
+            }
+            if (hasY && hasPosedSpaces) {
+                outHas[0] = hasY;
+                y = foldPosedSpacesHeightCached(
+                    psReg, srv, ad, lvl, client, type, dim, x, z, hasY, y, outHas, posedQueryCache, batchStepBudget
+                );
+                hasY = outHas[0];
+            }
+            if (!hasY) {
                 out[ooff] = 0;
                 PlayerOpsCodec.putLe32(out, ooff + 1, 0);
                 continue;
-            }
-            boolean isActiveTarget = activeTarget != null && chunk == activeTarget;
-            boolean needFlush = isActiveTarget && !flushedActiveTarget;
-            final int y;
-            try {
-                y = readChunkHeight(lvl, chunk, needFlush, type, x, z);
-            } catch (IllegalStateException unboundTags) {
-                out[ooff] = 0;
-                PlayerOpsCodec.putLe32(out, ooff + 1, 0);
-                continue;
-            }
-            if (needFlush && x >= -Level.MAX_LEVEL_SIZE && z >= -Level.MAX_LEVEL_SIZE
-                && x < Level.MAX_LEVEL_SIZE && z < Level.MAX_LEVEL_SIZE) {
-                flushedActiveTarget = true;
             }
             out[ooff] = 1;
             PlayerOpsCodec.putLe32(out, ooff + 1, y);

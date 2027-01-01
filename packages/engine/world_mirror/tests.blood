@@ -7378,3 +7378,52 @@ test "issue_2968_oversized_entity_remove_reverse_forward_and_resize" {
     }
     assert entity_count(em) == 0u64 && em.oversized_len == 0u64
 }
+
+test "raycast_shapes_bounded clips strictly to region and handles distant origins" {
+    let wm: WorldMirror = WorldMirror.new()
+    assert load_section_empty(mut wm.chunks, 99i32, coord_to_section(4095i32), coord_to_section(128i32), coord_to_section(4096i32), 15u8)
+    assert load_section_empty(mut wm.chunks, 99i32, coord_to_section(4100i32), coord_to_section(128i32), coord_to_section(4096i32), 15u8)
+    // Block outside the clipped region (x = 4095) must be ignored; block inside (x = 4100) must be hit.
+    assert set_block(mut wm.chunks, 99i32, 4095i32, 128i32, 4096i32, 11u32)
+    assert set_block(mut wm.chunks, 99i32, 4100i32, 128i32, 4096i32, 22u32)
+    assert set_block(mut wm.chunks, 99i32, 4105i32, 128i32, 4096i32, 33u32)
+
+    // Ray starts 50 blocks before the clipped box [4096..=4104, 128..=130, 4096..=4100].
+    let got: Option<WorldHit> = raycast_shapes_bounded(
+        wm, 99i32,
+        4046.0f64, 128.5f64, 4096.5f64,
+        1.0f64, 0.0f64, 0.0f64,
+        60.0f64, RAYCAST_COLLISION,
+        4096i32, 128i32, 4096i32,
+        4104i32, 130i32, 4100i32,
+    )
+    if got is .Some(h) {
+        assert h.x == 4100i32 && h.y == 128i32 && h.z == 4096i32
+        assert h.state_id == 22u32
+        assert h.face == FACE_WEST
+        assert std.f64.abs(h.hit_t - 54.0f64) < 1.0e-6f64
+        assert std.f64.abs(h.hit_x - 4100.0f64) < 1.0e-6f64
+    } else {
+        assert false
+    }
+
+    // Ray missing the bounded region returns None immediately.
+    assert raycast_shapes_bounded(
+        wm, 99i32,
+        4046.0f64, 135.5f64, 4096.5f64,
+        1.0f64, 0.0f64, 0.0f64,
+        60.0f64, RAYCAST_COLLISION,
+        4096i32, 128i32, 4096i32,
+        4104i32, 130i32, 4100i32,
+    ) is .None
+
+    // Ray with max_dist shorter than distance to block 4100 returns None.
+    assert raycast_shapes_bounded(
+        wm, 99i32,
+        4046.0f64, 128.5f64, 4096.5f64,
+        1.0f64, 0.0f64, 0.0f64,
+        53.5f64, RAYCAST_COLLISION,
+        4096i32, 128i32, 4096i32,
+        4104i32, 130i32, 4100i32,
+    ) is .None
+}

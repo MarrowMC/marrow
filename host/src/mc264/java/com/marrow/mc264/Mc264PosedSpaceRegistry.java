@@ -140,11 +140,72 @@ public final class Mc264PosedSpaceRegistry {
             return (flags & ServerPolicyCodec.POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS) != 0;
         }
 
+        public boolean allowsRaycast() {
+            return (flags & ServerPolicyCodec.POSED_SPACE_FLAG_RAYCAST) != 0;
+        }
+
+        public boolean allowsHeightmap() {
+            return (flags & ServerPolicyCodec.POSED_SPACE_FLAG_HEIGHTMAP) != 0;
+        }
+
+        public boolean allowsAudioParticles() {
+            return (flags & ServerPolicyCodec.POSED_SPACE_FLAG_AUDIO_PARTICLES) != 0;
+        }
+
+        public boolean allowsVirtualTrack() {
+            return (flags & ServerPolicyCodec.POSED_SPACE_FLAG_VIRTUAL_TRACK) != 0;
+        }
+
         public boolean containsBlock(int dim, int x, int y, int z) {
             return srcDim == dim
                 && x >= minX && x <= maxX
                 && y >= minY && y <= maxY
                 && z >= minZ && z <= maxZ;
+        }
+
+        public boolean containsPointInSrc(double x, double y, double z, double margin) {
+            return x >= (minX - margin) && x <= (maxX + 1.0d + margin)
+                && y >= (minY - margin) && y <= (maxY + 1.0d + margin)
+                && z >= (minZ - margin) && z <= (maxZ + 1.0d + margin);
+        }
+
+        public boolean overlapsSrcChunkForVirtualTrack(int dim, int cx, int cz) {
+            return srcDim == dim
+                && allowsVirtualTrack()
+                && (minX >> 4) <= cx && cx <= (maxX >> 4)
+                && (minZ >> 4) <= cz && cz <= (maxZ >> 4);
+        }
+
+        public int worldMinChunkX() {
+            return Math.clamp(worldMinChunkXLong(), Integer.MIN_VALUE, Integer.MAX_VALUE);
+        }
+
+        public int worldMaxChunkX() {
+            return Math.clamp(worldMaxChunkXLong(), Integer.MIN_VALUE, Integer.MAX_VALUE);
+        }
+
+        public int worldMinChunkZ() {
+            return Math.clamp(worldMinChunkZLong(), Integer.MIN_VALUE, Integer.MAX_VALUE);
+        }
+
+        public int worldMaxChunkZ() {
+            return Math.clamp(worldMaxChunkZLong(), Integer.MIN_VALUE, Integer.MAX_VALUE);
+        }
+
+        public long worldMinChunkXLong() {
+            return ((long) Math.floor(worldMinX)) >> 4;
+        }
+
+        public long worldMaxChunkXLong() {
+            return ((long) Math.floor(worldMaxX)) >> 4;
+        }
+
+        public long worldMinChunkZLong() {
+            return ((long) Math.floor(worldMinZ)) >> 4;
+        }
+
+        public long worldMaxChunkZLong() {
+            return ((long) Math.floor(worldMaxZ)) >> 4;
         }
 
         public double srcToWorldX(double x, double y, double z) {
@@ -181,6 +242,97 @@ public final class Mc264PosedSpaceRegistry {
 
         public double rotateVecToWorldZ(double vx, double vy, double vz) {
             return r20 * vx + r21 * vy + r22 * vz;
+        }
+
+        public double rotateVecToSrcX(double vx, double vy, double vz) {
+            return r00 * vx + r10 * vy + r20 * vz;
+        }
+
+        public double rotateVecToSrcY(double vx, double vy, double vz) {
+            return r01 * vx + r11 * vy + r21 * vz;
+        }
+
+        public double rotateVecToSrcZ(double vx, double vy, double vz) {
+            return r02 * vx + r12 * vy + r22 * vz;
+        }
+
+        /** Maps a source-local face (0..5: DOWN, UP, NORTH, SOUTH, WEST, EAST) to nearest world cardinal face. */
+        public int faceToWorld(int srcFace) {
+            if (srcFace < 0 || srcFace > 5) {
+                return srcFace;
+            }
+            double nx = srcFace == 4 ? -1.0d : (srcFace == 5 ? 1.0d : 0.0d);
+            double ny = srcFace == 0 ? -1.0d : (srcFace == 1 ? 1.0d : 0.0d);
+            double nz = srcFace == 2 ? -1.0d : (srcFace == 3 ? 1.0d : 0.0d);
+            return nearestCardinalFace(
+                rotateVecToWorldX(nx, ny, nz),
+                rotateVecToWorldY(nx, ny, nz),
+                rotateVecToWorldZ(nx, ny, nz)
+            );
+        }
+
+        /** Maps a world cardinal face (0..5) to nearest source-local cardinal face via {@code R^T}. */
+        public int faceToSrc(int worldFace) {
+            if (worldFace < 0 || worldFace > 5) {
+                return worldFace;
+            }
+            double nx = worldFace == 4 ? -1.0d : (worldFace == 5 ? 1.0d : 0.0d);
+            double ny = worldFace == 0 ? -1.0d : (worldFace == 1 ? 1.0d : 0.0d);
+            double nz = worldFace == 2 ? -1.0d : (worldFace == 3 ? 1.0d : 0.0d);
+            return nearestCardinalFace(
+                rotateVecToSrcX(nx, ny, nz),
+                rotateVecToSrcY(nx, ny, nz),
+                rotateVecToSrcZ(nx, ny, nz)
+            );
+        }
+
+        /**
+         * O(1) slab broad-phase test of normalized world ray {@code (o, nd)} against this space's
+         * tight world AABB up to {@code maxT}. Returns {@code tEntry >= 0.0} on hit, or {@code NaN} on miss.
+         */
+        public double rayAabbEntry(
+            double ox, double oy, double oz,
+            double ndx, double ndy, double ndz,
+            double maxT
+        ) {
+            if (!(maxT >= 0.0d) || !Double.isFinite(maxT)
+                || !Double.isFinite(ox) || !Double.isFinite(oy) || !Double.isFinite(oz)
+                || !Double.isFinite(ndx) || !Double.isFinite(ndy) || !Double.isFinite(ndz)) {
+                return Double.NaN;
+            }
+            double tNear = -1.0e300d;
+            double tFar = 1.0e300d;
+            if (ndx == 0.0d) {
+                if (!(ox >= worldMinX && ox <= worldMaxX)) return Double.NaN;
+            } else {
+                double inv = 1.0d / ndx;
+                double t0 = (worldMinX - ox) * inv;
+                double t1 = (worldMaxX - ox) * inv;
+                tNear = Math.max(tNear, Math.min(t0, t1));
+                tFar = Math.min(tFar, Math.max(t0, t1));
+            }
+            if (ndy == 0.0d) {
+                if (!(oy >= worldMinY && oy <= worldMaxY)) return Double.NaN;
+            } else {
+                double inv = 1.0d / ndy;
+                double t0 = (worldMinY - oy) * inv;
+                double t1 = (worldMaxY - oy) * inv;
+                tNear = Math.max(tNear, Math.min(t0, t1));
+                tFar = Math.min(tFar, Math.max(t0, t1));
+            }
+            if (ndz == 0.0d) {
+                if (!(oz >= worldMinZ && oz <= worldMaxZ)) return Double.NaN;
+            } else {
+                double inv = 1.0d / ndz;
+                double t0 = (worldMinZ - oz) * inv;
+                double t1 = (worldMaxZ - oz) * inv;
+                tNear = Math.max(tNear, Math.min(t0, t1));
+                tFar = Math.min(tFar, Math.max(t0, t1));
+            }
+            if (tNear > tFar || tFar < 0.0d || tNear > maxT) {
+                return Double.NaN;
+            }
+            return Math.max(0.0d, tNear);
         }
 
         /** Transforms world-space Minecraft {@code (yaw, pitch)} in degrees to source-local {@code [yaw, pitch]}. */
@@ -274,16 +426,417 @@ public final class Mc264PosedSpaceRegistry {
         }
     }
 
-    /** Dense flat posed-space table with {@code O(1)} empty fast-path skip. */
+    /** Fixed capacity of the bounded posed-space read-aliasing ring cache ({@code 16} entries). */
+    public static final int ALIAS_CAP = 16;
+    /** Expiration time-to-live in ticks for read-aliasing entries ({@code 20} ticks). */
+    public static final long ALIAS_TTL_TICKS = 20L;
+    /** Default source-region margin (in blocks) for 6-DOF audio and particle relay. */
+    public static final double AUDIO_PARTICLE_RELAY_MARGIN = 4.0d;
+
+    /** One cached read-aliasing entry mapping a world block coordinate to its source block. */
+    public static final class ReadAlias {
+        public final int worldDim;
+        public final int wx;
+        public final int wy;
+        public final int wz;
+        public final int spaceId;
+        public final int srcDim;
+        public final int sx;
+        public final int sy;
+        public final int sz;
+        public final long expiresTick;
+
+        ReadAlias(
+            int worldDim, int wx, int wy, int wz,
+            int spaceId, int srcDim, int sx, int sy, int sz,
+            long expiresTick
+        ) {
+            this.worldDim = worldDim;
+            this.wx = wx;
+            this.wy = wy;
+            this.wz = wz;
+            this.spaceId = spaceId;
+            this.srcDim = srcDim;
+            this.sx = sx;
+            this.sy = sy;
+            this.sz = sz;
+            this.expiresTick = expiresTick;
+        }
+    }
+
+    /** Result of a 6-DOF posed-space raycast in world and source coordinates. */
+    public static final class PosedRaycastHit {
+        public final int spaceId;
+        public final int srcDim;
+        public final int srcX;
+        public final int srcY;
+        public final int srcZ;
+        public final int srcFace;
+        public final int worldDim;
+        public final int wx;
+        public final int wy;
+        public final int wz;
+        public final int worldFace;
+        public final int stateId;
+        public final boolean isFluid;
+        public final boolean inside;
+        public final double hitX;
+        public final double hitY;
+        public final double hitZ;
+        public final double dist;
+
+        public PosedRaycastHit(
+            int spaceId, int srcDim, int srcX, int srcY, int srcZ, int srcFace,
+            int worldDim, int wx, int wy, int wz, int worldFace,
+            int stateId, boolean isFluid, boolean inside,
+            double hitX, double hitY, double hitZ, double dist
+        ) {
+            this.spaceId = spaceId;
+            this.srcDim = srcDim;
+            this.srcX = srcX;
+            this.srcY = srcY;
+            this.srcZ = srcZ;
+            this.srcFace = srcFace;
+            this.worldDim = worldDim;
+            this.wx = wx;
+            this.wy = wy;
+            this.wz = wz;
+            this.worldFace = worldFace;
+            this.stateId = stateId;
+            this.isFluid = isFluid;
+            this.inside = inside;
+            this.hitX = hitX;
+            this.hitY = hitY;
+            this.hitZ = hitZ;
+            this.dist = dist;
+        }
+    }
+
+    /** Pure block-state ID getter at source integer coordinates (returns {@code 0} for air). */
+    @FunctionalInterface
+    public interface IntBlockQuery {
+        int getStateId(int sx, int sy, int sz);
+    }
+
+    /** Client-only scene lookup hook installed by {@code Mc264BlockOpsClient} (null on dedicated servers). */
+    @FunctionalInterface
+    public interface ClientSceneVoxelLookup {
+        IntBlockQuery createQuery(int ownerSlot, int sceneId, PosedSpace sp);
+    }
+
+    /** Per-space narrow-phase ray clipper returning a hit with {@code dist <= maxWorldDist}, or {@code null}. */
+    @FunctionalInterface
+    public interface PosedSpaceClipper {
+        PosedRaycastHit clip(
+            PosedSpace sp,
+            double ox, double oy, double oz,
+            double ndx, double ndy, double ndz,
+            double maxWorldDist
+        );
+    }
+
+    /** Per-space downward heightmap sampler returning world top Y (or {@code Double.NaN} on miss). */
+    @FunctionalInterface
+    public interface PosedSpaceHeightSampler {
+        double sampleTopY(PosedSpace sp, double wx, double wz);
+    }
+
+    private static volatile ClientSceneVoxelLookup clientSceneVoxelLookup;
+
+    static void setClientSceneVoxelLookup(ClientSceneVoxelLookup lookup) {
+        clientSceneVoxelLookup = lookup;
+    }
+
+    static ClientSceneVoxelLookup clientSceneVoxelLookup() {
+        return clientSceneVoxelLookup;
+    }
+
+    /** Maps a non-zero normal vector to canonical cardinal face (0=DOWN..5=EAST), or 6 (NONE). */
+    public static int nearestCardinalFace(double nx, double ny, double nz) {
+        if (!Double.isFinite(nx) || !Double.isFinite(ny) || !Double.isFinite(nz)) {
+            return 6;
+        }
+        double ax = Math.abs(nx);
+        double ay = Math.abs(ny);
+        double az = Math.abs(nz);
+        if (ax == 0.0d && ay == 0.0d && az == 0.0d) {
+            return 6;
+        }
+        if (ay >= ax && ay >= az) {
+            return ny >= 0.0d ? 1 : 0;
+        }
+        if (az >= ax) {
+            return nz >= 0.0d ? 3 : 2;
+        }
+        return nx >= 0.0d ? 5 : 4;
+    }
+
+    /** Snaps world hit position slightly inward along {@code -normal(worldFace)} to integer block X. */
+    public static int snapWorldBlockX(double hitX, int worldFace) {
+        double nx = worldFace == 4 ? -1.0d : (worldFace == 5 ? 1.0d : 0.0d);
+        return (int) Math.floor(hitX - 1.0e-4d * nx);
+    }
+
+    /** Snaps world hit position slightly inward along {@code -normal(worldFace)} to integer block Y. */
+    public static int snapWorldBlockY(double hitY, int worldFace) {
+        double ny = worldFace == 0 ? -1.0d : (worldFace == 1 ? 1.0d : 0.0d);
+        return (int) Math.floor(hitY - 1.0e-4d * ny);
+    }
+
+    /** Snaps world hit position slightly inward along {@code -normal(worldFace)} to integer block Z. */
+    public static int snapWorldBlockZ(double hitZ, int worldFace) {
+        double nz = worldFace == 2 ? -1.0d : (worldFace == 3 ? 1.0d : 0.0d);
+        return (int) Math.floor(hitZ - 1.0e-4d * nz);
+    }
+
+    /** Dense flat posed-space table with {@code O(1)} empty fast-path skip and 16-entry read-alias ring. */
     public static final class Registry {
         private static final PosedSpace[] EMPTY = new PosedSpace[0];
         private final Object lock = new Object();
         private volatile PosedSpace[] snapshot = EMPTY;
         private volatile int activeSpaceCount;
         private int nextSpaceId = 1;
+        private final ReadAlias[] aliases = new ReadAlias[ALIAS_CAP];
+        private int aliasHead;
+        private volatile int aliasCount;
 
         public int activeSpaceCount() {
             return activeSpaceCount;
+        }
+
+        public int aliasCount() {
+            return aliasCount;
+        }
+
+        public void recordAlias(
+            long nowTick, int worldDim, int wx, int wy, int wz,
+            int spaceId, int srcDim, int sx, int sy, int sz
+        ) {
+            if (spaceId == 0 || activeSpaceCount == 0) {
+                return;
+            }
+            long exp = (nowTick > Long.MAX_VALUE - ALIAS_TTL_TICKS) ? Long.MAX_VALUE : (nowTick + ALIAS_TTL_TICKS);
+            ReadAlias next = new ReadAlias(worldDim, wx, wy, wz, spaceId, srcDim, sx, sy, sz, exp);
+            synchronized (lock) {
+                if (findById(spaceId) == null) {
+                    return;
+                }
+                int freeSlot = -1;
+                for (int i = 0; i < ALIAS_CAP; i++) {
+                    ReadAlias cur = aliases[i];
+                    if (cur == null) {
+                        if (freeSlot < 0) {
+                            freeSlot = i;
+                        }
+                        continue;
+                    }
+                    if (cur.worldDim == worldDim && cur.wx == wx && cur.wy == wy && cur.wz == wz) {
+                        aliases[i] = next;
+                        return;
+                    }
+                    if (nowTick >= cur.expiresTick) {
+                        aliases[i] = null;
+                        if (aliasCount > 0) {
+                            aliasCount--;
+                        }
+                        if (freeSlot < 0) {
+                            freeSlot = i;
+                        }
+                    }
+                }
+                int slot;
+                if (freeSlot >= 0) {
+                    slot = freeSlot;
+                    aliasCount++;
+                } else {
+                    slot = aliasHead & (ALIAS_CAP - 1);
+                    aliasHead = (slot + 1) & (ALIAS_CAP - 1);
+                }
+                aliases[slot] = next;
+            }
+        }
+
+        public ReadAlias lookupAlias(long nowTick, int worldDim, int wx, int wy, int wz) {
+            if (aliasCount == 0 || activeSpaceCount == 0) {
+                return null;
+            }
+            synchronized (lock) {
+                for (int i = 0; i < ALIAS_CAP; i++) {
+                    ReadAlias cur = aliases[i];
+                    if (cur != null && cur.worldDim == worldDim
+                        && cur.wx == wx && cur.wy == wy && cur.wz == wz) {
+                        if (nowTick < cur.expiresTick && findById(cur.spaceId) != null) {
+                            return cur;
+                        }
+                        aliases[i] = null;
+                        if (aliasCount > 0) {
+                            aliasCount--;
+                        }
+                        return null;
+                    }
+                }
+            }
+            return null;
+        }
+
+        public void invalidateAliasesForSrcBlock(int srcDim, int sx, int sy, int sz) {
+            if (aliasCount == 0) {
+                return;
+            }
+            synchronized (lock) {
+                for (int i = 0; i < ALIAS_CAP; i++) {
+                    ReadAlias cur = aliases[i];
+                    if (cur != null && cur.srcDim == srcDim && cur.sx == sx && cur.sy == sy && cur.sz == sz) {
+                        aliases[i] = null;
+                        if (aliasCount > 0) {
+                            aliasCount--;
+                        }
+                    }
+                }
+            }
+        }
+
+        public void invalidateAliasesForScene(int ownerSlot, int sceneId) {
+            if (aliasCount == 0 || sceneId == 0) {
+                return;
+            }
+            synchronized (lock) {
+                PosedSpace[] cur = snapshot;
+                for (int i = 0; i < cur.length; i++) {
+                    if (cur[i].ownerSlot == ownerSlot && cur[i].sceneId == sceneId) {
+                        invalidateAliasesForSpaceLocked(cur[i].spaceId);
+                    }
+                }
+            }
+        }
+
+        private void invalidateAliasesForSpaceLocked(int spaceId) {
+            if (aliasCount == 0 || spaceId == 0) {
+                return;
+            }
+            for (int i = 0; i < ALIAS_CAP; i++) {
+                ReadAlias cur = aliases[i];
+                if (cur != null && cur.spaceId == spaceId) {
+                    aliases[i] = null;
+                    if (aliasCount > 0) {
+                        aliasCount--;
+                    }
+                }
+            }
+        }
+
+        private void clearAliasesLocked() {
+            if (aliasCount > 0) {
+                Arrays.fill(aliases, null);
+                aliasCount = 0;
+            }
+            aliasHead = 0;
+        }
+
+        /**
+         * Finds a posed space with {@code POSED_SPACE_FLAG_AUDIO_PARTICLES} containing
+         * {@code (srcDim, x, y, z)}, preferring strict bounds before applying {@code margin}.
+         */
+        public PosedSpace findContainingForAudioParticles(int srcDim, double x, double y, double z, double margin) {
+            if (activeSpaceCount == 0) {
+                return null;
+            }
+            PosedSpace[] snap = snapshot;
+            PosedSpace marginMatch = null;
+            for (int i = 0; i < snap.length; i++) {
+                PosedSpace sp = snap[i];
+                if (sp.srcDim != srcDim || !sp.allowsAudioParticles()) {
+                    continue;
+                }
+                if (sp.containsPointInSrc(x, y, z, 0.0d)) {
+                    return sp;
+                }
+                if (marginMatch == null && margin > 0.0d && sp.containsPointInSrc(x, y, z, margin)) {
+                    marginMatch = sp;
+                }
+            }
+            return marginMatch;
+        }
+
+        /**
+         * Finds a posed space in {@code worldDim == clientDim} with {@code POSED_SPACE_FLAG_AUDIO_PARTICLES}
+         * containing {@code (x, y, z)} for client-side {@code CMD_SOUND} (both cross-dim and same-dim spaces).
+         */
+        public PosedSpace findContainingForClientSound(int clientDim, double x, double y, double z, double margin) {
+            if (activeSpaceCount == 0) {
+                return null;
+            }
+            PosedSpace[] snap = snapshot;
+            PosedSpace marginMatch = null;
+            for (int i = 0; i < snap.length; i++) {
+                PosedSpace sp = snap[i];
+                if (sp.worldDim != clientDim || !sp.allowsAudioParticles()) {
+                    continue;
+                }
+                if (sp.containsPointInSrc(x, y, z, 0.0d)) {
+                    return sp;
+                }
+                if (marginMatch == null && margin > 0.0d && sp.containsPointInSrc(x, y, z, margin)) {
+                    marginMatch = sp;
+                }
+            }
+            return marginMatch;
+        }
+
+        /**
+         * Finds a posed space matching {@code (short) sp.srcDim == targetDimShort}, {@code sp.worldDim == clientDim},
+         * and {@code POSED_SPACE_FLAG_AUDIO_PARTICLES} containing {@code (x, y, z)} for {@code CMD_PARTICLE_BATCH}.
+         */
+        public PosedSpace findContainingForClientParticleBatch(
+            short targetDimShort, int clientDim, double x, double y, double z, double margin
+        ) {
+            if (activeSpaceCount == 0) {
+                return null;
+            }
+            PosedSpace[] snap = snapshot;
+            PosedSpace marginMatch = null;
+            for (int i = 0; i < snap.length; i++) {
+                PosedSpace sp = snap[i];
+                if ((short) sp.srcDim != targetDimShort || sp.worldDim != clientDim || !sp.allowsAudioParticles()) {
+                    continue;
+                }
+                if (sp.containsPointInSrc(x, y, z, 0.0d)) {
+                    return sp;
+                }
+                if (marginMatch == null && margin > 0.0d && sp.containsPointInSrc(x, y, z, margin)) {
+                    marginMatch = sp;
+                }
+            }
+            return marginMatch;
+        }
+
+        /** Returns {@code true} if any space has {@code (short) sp.srcDim == targetDimShort && sp.worldDim == clientDim} with audio/particles flag. */
+        public boolean hasAudioParticleSpaceForClientBatch(short targetDimShort, int clientDim) {
+            if (activeSpaceCount == 0) {
+                return false;
+            }
+            PosedSpace[] snap = snapshot;
+            for (int i = 0; i < snap.length; i++) {
+                PosedSpace sp = snap[i];
+                if ((short) sp.srcDim == targetDimShort && sp.worldDim == clientDim && sp.allowsAudioParticles()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Returns {@code true} when at least one space overlaps source chunk {@code (dim, cx, cz)} with {@code VIRTUAL_TRACK}. */
+        public boolean hasVirtualTrackOverlap(int dim, int cx, int cz) {
+            if (activeSpaceCount == 0) {
+                return false;
+            }
+            PosedSpace[] snap = snapshot;
+            for (int i = 0; i < snap.length; i++) {
+                if (snap[i].overlapsSrcChunkForVirtualTrack(dim, cx, cz)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public PosedSpace findById(int spaceId) {
@@ -411,6 +964,7 @@ public final class Mc264PosedSpaceRegistry {
                 if (existingIdx >= 0) {
                     updated = cur.clone();
                     updated[existingIdx] = next;
+                    invalidateAliasesForSpaceLocked(targetId);
                 } else {
                     updated = Arrays.copyOf(cur, cur.length + 1);
                     updated[cur.length] = next;
@@ -454,6 +1008,7 @@ public final class Mc264PosedSpaceRegistry {
                         PosedSpace[] updated = cur.clone();
                         updated[i] = next;
                         snapshot = updated;
+                        invalidateAliasesForSpaceLocked(spaceId);
                         return next;
                     }
                 }
@@ -480,6 +1035,7 @@ public final class Mc264PosedSpaceRegistry {
                         }
                         snapshot = updated;
                         activeSpaceCount = updated.length;
+                        invalidateAliasesForSpaceLocked(spaceId);
                         return removed;
                     }
                 }
@@ -507,6 +1063,8 @@ public final class Mc264PosedSpaceRegistry {
                 for (int i = 0; i < cur.length; i++) {
                     if (cur[i].ownerSlot != ownerSlot) {
                         updated[w++] = cur[i];
+                    } else {
+                        invalidateAliasesForSpaceLocked(cur[i].spaceId);
                     }
                 }
                 snapshot = updated;
@@ -520,6 +1078,7 @@ public final class Mc264PosedSpaceRegistry {
                 snapshot = EMPTY;
                 activeSpaceCount = 0;
                 nextSpaceId = 1;
+                clearAliasesLocked();
             }
         }
 
@@ -571,6 +1130,379 @@ public final class Mc264PosedSpaceRegistry {
     static volatile Consumer<byte[]> testClientSyncSink;
 
     private Mc264PosedSpaceRegistry() {}
+
+    // -----------------------------------------------------------------------
+    // Pure 6-DOF Raycast, Heightmap, Audio & Particle Relay Helpers (Zero MC <clinit>)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Transforms a sound emission at {@code (dim, x, y, z)} through {@code reg} if it lies inside
+     * a space with {@code POSED_SPACE_FLAG_AUDIO_PARTICLES}. Writes relayed {@code (worldDim, wx, wy, wz)}
+     * into {@code outDim[0]} and {@code outPos3[0..2]} and returns {@code true}, else returns {@code false}.
+     */
+    public static boolean relaySound(
+        Registry reg, int dim, double x, double y, double z,
+        int[] outDim, double[] outPos3
+    ) {
+        if (reg == null || reg.activeSpaceCount() == 0
+            || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            return false;
+        }
+        PosedSpace sp = reg.findContainingForAudioParticles(dim, x, y, z, AUDIO_PARTICLE_RELAY_MARGIN);
+        if (sp == null) {
+            return false;
+        }
+        double wx = sp.srcToWorldX(x, y, z);
+        double wy = sp.srcToWorldY(x, y, z);
+        double wz = sp.srcToWorldZ(x, y, z);
+        if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz)) {
+            return false;
+        }
+        outDim[0] = sp.worldDim;
+        outPos3[0] = wx;
+        outPos3[1] = wy;
+        outPos3[2] = wz;
+        return true;
+    }
+
+    /**
+     * Transforms a client-side 3D sound at {@code (x, y, z)} if it lies inside a posed space
+     * in {@code reg} targeting {@code clientDim} with {@code POSED_SPACE_FLAG_AUDIO_PARTICLES}.
+     */
+    public static boolean relayClientSound(
+        Registry reg, int clientDim, double x, double y, double z,
+        double[] outPos3
+    ) {
+        if (reg == null || reg.activeSpaceCount() == 0
+            || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            return false;
+        }
+        PosedSpace sp = reg.findContainingForClientSound(clientDim, x, y, z, 0.0d);
+        if (sp == null) {
+            return false;
+        }
+        double wx = sp.srcToWorldX(x, y, z);
+        double wy = sp.srcToWorldY(x, y, z);
+        double wz = sp.srcToWorldZ(x, y, z);
+        if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz)) {
+            return false;
+        }
+        outPos3[0] = wx;
+        outPos3[1] = wy;
+        outPos3[2] = wz;
+        return true;
+    }
+
+    /**
+     * Transforms a particle emission at {@code (dim, x, y, z)} and delta/velocity {@code (dx, dy, dz)}
+     * through {@code reg} if it lies inside a space with {@code POSED_SPACE_FLAG_AUDIO_PARTICLES}.
+     * When {@code countU == 0}, {@code (dx, dy, dz)} is a directional velocity rotated by {@code R(q)};
+     * otherwise it is a spread box scaled and rotated into tight world-axis extents.
+     */
+    public static boolean relayParticle(
+        Registry reg, int dim, long countU,
+        double x, double y, double z,
+        double dx, double dy, double dz,
+        int[] outDim, double[] outPosAndDelta6
+    ) {
+        if (reg == null || reg.activeSpaceCount() == 0
+            || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+            || !Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)) {
+            return false;
+        }
+        PosedSpace sp = reg.findContainingForAudioParticles(dim, x, y, z, AUDIO_PARTICLE_RELAY_MARGIN);
+        if (sp == null) {
+            return false;
+        }
+        double wx = sp.srcToWorldX(x, y, z);
+        double wy = sp.srcToWorldY(x, y, z);
+        double wz = sp.srcToWorldZ(x, y, z);
+        double rdx;
+        double rdy;
+        double rdz;
+        if (countU == 0L) {
+            rdx = sp.rotateVecToWorldX(dx, dy, dz);
+            rdy = sp.rotateVecToWorldY(dx, dy, dz);
+            rdz = sp.rotateVecToWorldZ(dx, dy, dz);
+        } else {
+            double ax = Math.abs(dx);
+            double ay = Math.abs(dy);
+            double az = Math.abs(dz);
+            double s = sp.scale;
+            rdx = s * (Math.abs(sp.r00) * ax + Math.abs(sp.r01) * ay + Math.abs(sp.r02) * az);
+            rdy = s * (Math.abs(sp.r10) * ax + Math.abs(sp.r11) * ay + Math.abs(sp.r12) * az);
+            rdz = s * (Math.abs(sp.r20) * ax + Math.abs(sp.r21) * ay + Math.abs(sp.r22) * az);
+        }
+        if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz)
+            || !Double.isFinite(rdx) || !Double.isFinite(rdy) || !Double.isFinite(rdz)) {
+            return false;
+        }
+        outDim[0] = sp.worldDim;
+        outPosAndDelta6[0] = wx;
+        outPosAndDelta6[1] = wy;
+        outPosAndDelta6[2] = wz;
+        outPosAndDelta6[3] = rdx;
+        outPosAndDelta6[4] = rdy;
+        outPosAndDelta6[5] = rdz;
+        return true;
+    }
+
+    /**
+     * Multi-space broad-phase + narrow-phase raycast over all spaces in {@code reg} targeting
+     * {@code worldDim} with {@code POSED_SPACE_FLAG_RAYCAST}. O(1) skip when empty.
+     */
+    public static PosedRaycastHit raycastSpaces(
+        Registry reg, int worldDim,
+        double ox, double oy, double oz,
+        double ndx, double ndy, double ndz,
+        double maxDist,
+        PosedSpaceClipper clipper
+    ) {
+        if (reg == null || reg.activeSpaceCount() == 0 || clipper == null || !(maxDist > 0.0d)) {
+            return null;
+        }
+        PosedSpace[] snap = reg.snapshotAll();
+        double bestDist = maxDist;
+        PosedRaycastHit best = null;
+        for (int i = 0; i < snap.length; i++) {
+            PosedSpace sp = snap[i];
+            if (sp.worldDim != worldDim || !sp.allowsRaycast()) {
+                continue;
+            }
+            double tEntry = sp.rayAabbEntry(ox, oy, oz, ndx, ndy, ndz, bestDist);
+            if (Double.isNaN(tEntry) || (best != null && tEntry >= bestDist)) {
+                continue;
+            }
+            PosedRaycastHit hit = clipper.clip(sp, ox, oy, oz, ndx, ndy, ndz, bestDist);
+            if (hit != null && Double.isFinite(hit.dist) && hit.dist >= 0.0d
+                && (best == null ? hit.dist <= maxDist : hit.dist < bestDist)) {
+                bestDist = hit.dist;
+                best = hit;
+            }
+        }
+        return best;
+    }
+
+    /** Default aggregate DDA step budget across spaces per heightmap call ({@code 32_768}). */
+    public static final int HEIGHTMAP_AGGREGATE_STEP_BUDGET = 32_768;
+
+    /**
+     * Pure bounded full-voxel 3D DDA inside {@code sp}'s inclusive {@code [min, max]} block bounds.
+     * Transforms the world ray into {@code sp}'s source frame, traces against {@code query}, and
+     * maps the nearest hit back to {@code worldDim}. Zero Minecraft {@code <clinit>}.
+     */
+    public static PosedRaycastHit traceBoundedDda(
+        PosedSpace sp,
+        double ox, double oy, double oz,
+        double ndx, double ndy, double ndz,
+        double maxWorldDist,
+        IntBlockQuery query
+    ) {
+        return traceBoundedDda(sp, ox, oy, oz, ndx, ndy, ndz, maxWorldDist, query, null);
+    }
+
+    /**
+     * Pure bounded full-voxel 3D DDA inside {@code sp}'s inclusive {@code [min, max]} block bounds,
+     * optionally decrementing a shared aggregate {@code stepBudget[0]} across spaces.
+     */
+    public static PosedRaycastHit traceBoundedDda(
+        PosedSpace sp,
+        double ox, double oy, double oz,
+        double ndx, double ndy, double ndz,
+        double maxWorldDist,
+        IntBlockQuery query,
+        int[] stepBudget
+    ) {
+        if (sp == null || query == null || !(maxWorldDist > 0.0d) || !Double.isFinite(maxWorldDist)) {
+            return null;
+        }
+        if (stepBudget != null && stepBudget.length > 0 && stepBudget[0] <= 0) {
+            return null;
+        }
+        double sox = sp.worldToSrcX(ox, oy, oz);
+        double soy = sp.worldToSrcY(ox, oy, oz);
+        double soz = sp.worldToSrcZ(ox, oy, oz);
+        double sdx = sp.rotateVecToSrcX(ndx, ndy, ndz);
+        double sdy = sp.rotateVecToSrcY(ndx, ndy, ndz);
+        double sdz = sp.rotateVecToSrcZ(ndx, ndy, ndz);
+        if (!Double.isFinite(sox) || !Double.isFinite(soy) || !Double.isFinite(soz)
+            || !Double.isFinite(sdx) || !Double.isFinite(sdy) || !Double.isFinite(sdz)
+            || (sdx == 0.0d && sdy == 0.0d && sdz == 0.0d)) {
+            return null;
+        }
+        double maxSrc = maxWorldDist * sp.invScale;
+        if (!(maxSrc > 0.0d) || !Double.isFinite(maxSrc)) {
+            return null;
+        }
+        double bMinX = sp.minX, bMaxX = sp.maxX + 1.0d;
+        double bMinY = sp.minY, bMaxY = sp.maxY + 1.0d;
+        double bMinZ = sp.minZ, bMaxZ = sp.maxZ + 1.0d;
+        double tn = -1.0e300d, tf = 1.0e300d;
+        if (sdx == 0.0d) {
+            if (sox < bMinX || sox > bMaxX) return null;
+        } else {
+            double t0 = (bMinX - sox) / sdx, t1 = (bMaxX - sox) / sdx;
+            tn = Math.max(tn, Math.min(t0, t1));
+            tf = Math.min(tf, Math.max(t0, t1));
+        }
+        if (sdy == 0.0d) {
+            if (soy < bMinY || soy > bMaxY) return null;
+        } else {
+            double t0 = (bMinY - soy) / sdy, t1 = (bMaxY - soy) / sdy;
+            tn = Math.max(tn, Math.min(t0, t1));
+            tf = Math.min(tf, Math.max(t0, t1));
+        }
+        if (sdz == 0.0d) {
+            if (soz < bMinZ || soz > bMaxZ) return null;
+        } else {
+            double t0 = (bMinZ - soz) / sdz, t1 = (bMaxZ - soz) / sdz;
+            tn = Math.max(tn, Math.min(t0, t1));
+            tf = Math.min(tf, Math.max(t0, t1));
+        }
+        if (tn > tf || tf < 0.0d || tn > maxSrc) {
+            return null;
+        }
+        double tStart = Math.max(0.0d, tn);
+        double tEnd = Math.min(maxSrc, tf);
+        double rem = tEnd - tStart;
+        double sx0 = sox + sdx * tStart;
+        double sy0 = soy + sdy * tStart;
+        double sz0 = soz + sdz * tStart;
+
+        int bx = (int) Math.floor(sx0);
+        if (sdx < 0.0d && sx0 == (double) bx) bx--;
+        int by = (int) Math.floor(sy0);
+        if (sdy < 0.0d && sy0 == (double) by) by--;
+        int bz = (int) Math.floor(sz0);
+        if (sdz < 0.0d && sz0 == (double) bz) bz--;
+        if (bx < sp.minX && sdx > 0.0d && sx0 >= bMinX - 1.0e-9d) bx = sp.minX;
+        if (bx > sp.maxX && sdx < 0.0d && sx0 <= bMaxX + 1.0e-9d) bx = sp.maxX;
+        if (by < sp.minY && sdy > 0.0d && sy0 >= bMinY - 1.0e-9d) by = sp.minY;
+        if (by > sp.maxY && sdy < 0.0d && sy0 <= bMaxY + 1.0e-9d) by = sp.maxY;
+        if (bz < sp.minZ && sdz > 0.0d && sz0 >= bMinZ - 1.0e-9d) bz = sp.minZ;
+        if (bz > sp.maxZ && sdz < 0.0d && sz0 <= bMaxZ + 1.0e-9d) bz = sp.maxZ;
+
+        if (bx >= sp.minX && bx <= sp.maxX && by >= sp.minY && by <= sp.maxY && bz >= sp.minZ && bz <= sp.maxZ) {
+            int st0 = query.getStateId(bx, by, bz);
+            if (st0 != 0) {
+                double lox = sx0 - bx, loy = sy0 - by, loz = sz0 - bz;
+                int srcFace = 6;
+                if (lox <= 1.0e-9d && sdx > 0.0d) srcFace = 4;
+                else if (lox >= 1.0d - 1.0e-9d && sdx < 0.0d) srcFace = 5;
+                else if (loy <= 1.0e-9d && sdy > 0.0d) srcFace = 0;
+                else if (loy >= 1.0d - 1.0e-9d && sdy < 0.0d) srcFace = 1;
+                else if (loz <= 1.0e-9d && sdz > 0.0d) srcFace = 2;
+                else if (loz >= 1.0d - 1.0e-9d && sdz < 0.0d) srcFace = 3;
+                double tWorld = tStart * sp.scale;
+                double hx = ox + ndx * tWorld;
+                double hy = oy + ndy * tWorld;
+                double hz = oz + ndz * tWorld;
+                int wFace = sp.faceToWorld(srcFace);
+                return new PosedRaycastHit(
+                    sp.spaceId, sp.srcDim, bx, by, bz, srcFace,
+                    sp.worldDim, snapWorldBlockX(hx, wFace), snapWorldBlockY(hy, wFace), snapWorldBlockZ(hz, wFace),
+                    wFace, st0, false, srcFace == 6, hx, hy, hz, tWorld
+                );
+            }
+        }
+
+        int stepX = sdx > 0.0d ? 1 : (sdx < 0.0d ? -1 : 0);
+        int stepY = sdy > 0.0d ? 1 : (sdy < 0.0d ? -1 : 0);
+        int stepZ = sdz > 0.0d ? 1 : (sdz < 0.0d ? -1 : 0);
+        double tMaxX = stepX == 0 ? 1.0e300d : Math.max(0.0d, ((stepX > 0 ? bx + 1.0d : bx) - sx0) / sdx);
+        double tMaxY = stepY == 0 ? 1.0e300d : Math.max(0.0d, ((stepY > 0 ? by + 1.0d : by) - sy0) / sdy);
+        double tMaxZ = stepZ == 0 ? 1.0e300d : Math.max(0.0d, ((stepZ > 0 ? bz + 1.0d : bz) - sz0) / sdz);
+        int maxSteps = (int) Math.min(16384.0d, Math.ceil(rem * 3.0d) + 8.0d);
+        if (stepBudget != null && stepBudget.length > 0) {
+            maxSteps = Math.min(maxSteps, Math.max(0, stepBudget[0]));
+        }
+        for (int step = 0; step < maxSteps; step++) {
+            if (stepBudget != null && stepBudget.length > 0) {
+                stepBudget[0]--;
+            }
+            double t;
+            int srcFace;
+            if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+                t = tMaxX;
+                bx += stepX;
+                tMaxX = Math.max(0.0d, ((stepX > 0 ? bx + 1.0d : bx) - sx0) / sdx);
+                srcFace = stepX > 0 ? 4 : 5;
+            } else if (tMaxY <= tMaxZ) {
+                t = tMaxY;
+                by += stepY;
+                tMaxY = Math.max(0.0d, ((stepY > 0 ? by + 1.0d : by) - sy0) / sdy);
+                srcFace = stepY > 0 ? 0 : 1;
+            } else {
+                t = tMaxZ;
+                bz += stepZ;
+                tMaxZ = Math.max(0.0d, ((stepZ > 0 ? bz + 1.0d : bz) - sz0) / sdz);
+                srcFace = stepZ > 0 ? 2 : 3;
+            }
+            if (t > rem) {
+                return null;
+            }
+            if (bx >= sp.minX && bx <= sp.maxX && by >= sp.minY && by <= sp.maxY && bz >= sp.minZ && bz <= sp.maxZ) {
+                int st = query.getStateId(bx, by, bz);
+                if (st != 0) {
+                    double tWorld = (tStart + t) * sp.scale;
+                    double hx = ox + ndx * tWorld;
+                    double hy = oy + ndy * tWorld;
+                    double hz = oz + ndz * tWorld;
+                    int wFace = sp.faceToWorld(srcFace);
+                    return new PosedRaycastHit(
+                        sp.spaceId, sp.srcDim, bx, by, bz, srcFace,
+                        sp.worldDim, snapWorldBlockX(hx, wFace), snapWorldBlockY(hy, wFace), snapWorldBlockZ(hz, wFace),
+                        wFace, st, false, false, hx, hy, hz, tWorld
+                    );
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Folds posed spaces in {@code reg} targeting {@code worldDim} with {@code POSED_SPACE_FLAG_HEIGHTMAP}
+     * overlapping column {@code (wx, wz)} into {@code baseY}. Returns {@code outHas[0]} = whether a height
+     * is present, and the folded top Y. O(1) skip when empty.
+     */
+    public static int foldHeightmapSpaces(
+        Registry reg, int worldDim, int wx, int wz,
+        boolean hasBase, int baseY,
+        PosedSpaceHeightSampler sampler,
+        boolean[] outHas
+    ) {
+        outHas[0] = hasBase;
+        if (reg == null || reg.activeSpaceCount() == 0 || sampler == null) {
+            return baseY;
+        }
+        double cx = wx + 0.5d;
+        double cz = wz + 0.5d;
+        PosedSpace[] snap = reg.snapshotAll();
+        boolean has = hasBase;
+        int bestY = baseY;
+        for (int i = 0; i < snap.length; i++) {
+            PosedSpace sp = snap[i];
+            if (sp.worldDim != worldDim || !sp.allowsHeightmap()) {
+                continue;
+            }
+            if (has && sp.worldMaxY <= bestY) {
+                continue;
+            }
+            if (cx < sp.worldMinX || cx > sp.worldMaxX || cz < sp.worldMinZ || cz > sp.worldMaxZ) {
+                continue;
+            }
+            double topY = sampler.sampleTopY(sp, cx, cz);
+            if (Double.isFinite(topY)) {
+                int roofY = (int) Math.ceil(topY - 1.0e-6d);
+                if (!has || roofY > bestY) {
+                    bestY = roofY;
+                    has = true;
+                }
+            }
+        }
+        outHas[0] = has;
+        return bestY;
+    }
 
     static boolean boxesOverlap(
         int aMinX, int aMinY, int aMinZ, int aMaxX, int aMaxY, int aMaxZ,

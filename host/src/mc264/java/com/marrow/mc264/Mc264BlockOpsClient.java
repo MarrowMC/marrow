@@ -103,6 +103,7 @@ public final class Mc264BlockOpsClient {
 
     static void installLookup() {
         resetPickState();
+        Mc264PosedSpaceRegistry.setClientSceneVoxelLookup(Mc264BlockScene::createPosedVoxelQuery);
         Mc264BlockOps.setClientLookup(new Mc264BlockOps.ClientLookup() {
             @Override
             public Level levelForDim(int dim) {
