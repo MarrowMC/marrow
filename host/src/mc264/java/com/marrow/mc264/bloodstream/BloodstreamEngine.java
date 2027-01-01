@@ -170,6 +170,7 @@ public final class BloodstreamEngine implements AutoCloseable {
     private final BloodstreamNoise noise = new BloodstreamNoise();
     private final BloodstreamMaterialAtlas materialAtlas = new BloodstreamMaterialAtlas();
     private final BloodstreamVoxelLight voxelLight = new BloodstreamVoxelLight();
+    private final float[] heldPosScratch = new float[3];
     private final BloodstreamTargets targets = new BloodstreamTargets();
     private final BloodstreamPipelines pipelines = new BloodstreamPipelines();
     private final BloodstreamShadowPass shadowPass = new BloodstreamShadowPass();
@@ -274,6 +275,74 @@ public final class BloodstreamEngine implements AutoCloseable {
     private long dbgFrames;
     private long dbgTotalNs, dbgShadowNs, dbgTerrainNs, dbgRecordNs;
 
+    /** Vertical offset (in blocks) from the player's interpolated eye to the handheld light origin. */
+    public static final float HELD_EYE_Y_OFFSET = BloodstreamVoxelLight.HELD_EYE_Y_OFFSET;
+    /** Byte offset of {@code BsLights.heldLightPos} inside the 1,024-byte {@code std140} UBO. */
+    public static final int HELD_LIGHT_POS_UBO_OFFSET = BloodstreamVoxelLight.HELD_LIGHT_POS_OFFSET;
+
+    /**
+     * Raises the packed block-light component of {@code packedLightCoords} to at least
+     * {@code heldBlockLight} (clamped to {@code 0..15}) while preserving sky light and any
+     * already-higher block light. Returns {@code packedLightCoords} unchanged when
+     * {@code heldBlockLight <= 0}.
+     */
+    public static int boostLightCoords(int packedLightCoords, int heldBlockLight) {
+        if (heldBlockLight <= 0) {
+            return packedLightCoords;
+        }
+        int clamped = Math.min(15, heldBlockLight);
+        if (clamped <= net.minecraft.util.LightCoordsUtil.block(packedLightCoords)) {
+            return packedLightCoords;
+        }
+        return net.minecraft.util.LightCoordsUtil.withBlock(packedLightCoords, clamped);
+    }
+
+    /**
+     * Computes the camera-relative handheld light origin (slightly below the player's interpolated
+     * eye position) into {@code out3[0..2]}. Falls back to {@code (0, HELD_EYE_Y_OFFSET, 0)} if any
+     * component is non-finite.
+     */
+    public static void computeHeldLightRelPos(
+        double eyeX, double eyeY, double eyeZ,
+        double camX, double camY, double camZ,
+        float[] out3
+    ) {
+        float rx = (float) (eyeX - camX);
+        float ry = (float) ((eyeY + HELD_EYE_Y_OFFSET) - camY);
+        float rz = (float) (eyeZ - camZ);
+        if (!Float.isFinite(rx) || !Float.isFinite(ry) || !Float.isFinite(rz)) {
+            out3[0] = 0.0f;
+            out3[1] = HELD_EYE_Y_OFFSET;
+            out3[2] = 0.0f;
+            return;
+        }
+        out3[0] = rx;
+        out3[1] = ry;
+        out3[2] = rz;
+    }
+
+    /**
+     * Returns the {@code 0..15} block-light level emitted by {@code player}'s main-hand and
+     * off-hand items using the same emitter table as {@link BloodstreamVoxelLight}.
+     */
+    public static int heldBlockLightLevel(LocalPlayer player) {
+        return BloodstreamVoxelLight.heldBlockLightLevel(player);
+    }
+
+    /**
+     * Writes the 16-byte {@code BsLights.heldLightPos} trailer at {@link #HELD_LIGHT_POS_UBO_OFFSET}
+     * (little-endian), sanitizing non-finite coordinates to {@code (0, HELD_EYE_Y_OFFSET, 0)}.
+     */
+    public static void writeHeldLightPos(
+        ByteBuffer dst, float relX, float relY, float relZ, float heldIntensity
+    ) {
+        BloodstreamVoxelLight.writeHeldLightPos(dst, relX, relY, relZ, heldIntensity);
+    }
+
+    /** Returns the active {@code 0..15} handheld block-light level when native Bloodstream v2 is active. */
+    public int activeHeldBlockLight(LocalPlayer player) {
+        return isNativeActive() ? BloodstreamVoxelLight.heldBlockLightLevel(player) : 0;
+    }
     /** Fast volatile check used by render hooks (zero lock, zero allocation). */
     public boolean isActive() {
         return !unsupportedDepthFormat && ((active && !pipelines.isCompileFailed()) || (zipWanted && zipReady));
@@ -1210,7 +1279,18 @@ public final class BloodstreamEngine implements AutoCloseable {
         try (GpuBufferSlice.MappedView mv = tm.allocateGpuMapped(
                  BloodstreamVoxelLight.LIGHTS_UBO_BYTES, uboAlign, GpuBuffer.USAGE_UNIFORM)) {
             ByteBuffer bb = mv.data().order(ByteOrder.LITTLE_ENDIAN);
-            voxelLight.writeLightsUbo(bb, camX, camY, camZ, modLightCount, modScratch, st.fxColoredLight());
+            if (player != null) {
+                Vec3 eye = player.getEyePosition(pt);
+                computeHeldLightRelPos(eye.x, eye.y, eye.z, camX, camY, camZ, heldPosScratch);
+            } else {
+                heldPosScratch[0] = 0.0f;
+                heldPosScratch[1] = HELD_EYE_Y_OFFSET;
+                heldPosScratch[2] = 0.0f;
+            }
+            voxelLight.writeLightsUbo(
+                bb, camX, camY, camZ,
+                heldPosScratch[0], heldPosScratch[1], heldPosScratch[2],
+                modLightCount, modScratch, st.fxColoredLight());
             lightsUbo = mv.slice();
         }
 

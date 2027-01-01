@@ -47,6 +47,8 @@ final class BloodstreamVoxelLight implements AutoCloseable {
     static final int TEX_H = 256;
     static final int MAX_LIGHTS = 31;
     static final int LIGHTS_UBO_BYTES = 1024;
+    static final int HELD_LIGHT_POS_OFFSET = 1008;
+    static final float HELD_EYE_Y_OFFSET = -0.15f;
 
     private static final int VOL = SIZE_X * SIZE_Y * SIZE_Z; // 131,072
     private static final int VOL_MASK = VOL - 1;
@@ -647,16 +649,23 @@ final class BloodstreamVoxelLight implements AutoCloseable {
         double camX,
         double camY,
         double camZ,
+        float heldRelX,
+        float heldRelY,
+        float heldRelZ,
         int modLightCount,
         float[] modLights8,
         boolean includeBlockEmitters
     ) {
         int count = 0;
+        boolean heldFinite = Float.isFinite(heldRelX) && Float.isFinite(heldRelY) && Float.isFinite(heldRelZ);
+        float hx = heldFinite ? heldRelX : 0.0f;
+        float hy = heldFinite ? heldRelY : HELD_EYE_Y_OFFSET;
+        float hz = heldFinite ? heldRelZ : 0.0f;
 
-        // 1. Dynamic handheld light (placed slightly below camera eye for smooth first-person shading).
+        // 1. Dynamic handheld light centered slightly below the player's interpolated eye position.
         if (heldIntensity > 0.01f && count < MAX_LIGHTS) {
             float radius = 3.0f + heldIntensity * 12.0f;
-            putLight(dst, count++, 0.0f, -0.15f, 0.0f, radius, heldR, heldG, heldB, heldIntensity * 1.35f);
+            putLight(dst, count++, hx, hy, hz, radius, heldR, heldG, heldB, heldIntensity * 1.35f);
         }
 
         // 2. Up to 16 Marrow mod dynamic lights (already camera-relative).
@@ -722,11 +731,20 @@ final class BloodstreamVoxelLight implements AutoCloseable {
         dst.putInt(4, 0);
         dst.putInt(8, 0);
         dst.putInt(12, 0);
-        // Zero unused light slots and trailing 16-byte pad (1008..1023).
+        // Zero unused light slots (16..1007), then write heldLightPos trailer (1008..1023).
         int zeroStart = 16 + count * 32;
-        for (int off = zeroStart; off < LIGHTS_UBO_BYTES; off += 8) {
+        for (int off = zeroStart; off < HELD_LIGHT_POS_OFFSET; off += 8) {
             dst.putLong(off, 0L);
         }
+        writeHeldLightPos(dst, hx, hy, hz, heldIntensity);
+    }
+
+    static void writeHeldLightPos(ByteBuffer dst, float relX, float relY, float relZ, float intensity) {
+        boolean finite = Float.isFinite(relX) && Float.isFinite(relY) && Float.isFinite(relZ);
+        dst.putFloat(HELD_LIGHT_POS_OFFSET, finite ? relX : 0.0f);
+        dst.putFloat(HELD_LIGHT_POS_OFFSET + 4, finite ? relY : HELD_EYE_Y_OFFSET);
+        dst.putFloat(HELD_LIGHT_POS_OFFSET + 8, finite ? relZ : 0.0f);
+        dst.putFloat(HELD_LIGHT_POS_OFFSET + 12, (Float.isFinite(intensity) && intensity > 0.005f) ? 1.0f : 0.0f);
     }
 
     float[] modLightsScratch() {
@@ -803,6 +821,33 @@ final class BloodstreamVoxelLight implements AutoCloseable {
         else if (item == Items.GLOW_INK_SAC) { setHeld(out, 0.25f, 0.92f, 0.88f, 8); }
         else if (item == Items.PRISMARINE_CRYSTALS) { setHeld(out, 0.42f, 0.92f, 0.86f, 8); }
         else if (item == Items.SPECTRAL_ARROW) { setHeld(out, 1.00f, 0.88f, 0.38f, 7); }
+    }
+
+    static int heldBlockLightLevel(LocalPlayer player) {
+        if (player == null) {
+            return 0;
+        }
+        return Math.max(evalHeldStackLevel(player.getMainHandItem()), evalHeldStackLevel(player.getOffhandItem()));
+    }
+
+    private static int evalHeldStackLevel(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return 0;
+        }
+        Item item = stack.getItem();
+        if (item instanceof BlockItem bi) {
+            int em = bi.getBlock().defaultBlockState().getLightEmission();
+            if (em > 0) {
+                return Math.min(15, em);
+            }
+        }
+        if (item == Items.LAVA_BUCKET || item == Items.NETHER_STAR) return 15;
+        if (item == Items.BLAZE_ROD) return 12;
+        if (item == Items.GLOWSTONE_DUST || item == Items.FIRE_CHARGE || item == Items.GLOW_BERRIES) return 10;
+        if (item == Items.BLAZE_POWDER || item == Items.MAGMA_CREAM
+            || item == Items.GLOW_INK_SAC || item == Items.PRISMARINE_CRYSTALS) return 8;
+        if (item == Items.SPECTRAL_ARROW) return 7;
+        return 0;
     }
 
     private static void setHeld(float[] out, float r, float g, float b, int level) {

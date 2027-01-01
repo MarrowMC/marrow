@@ -329,7 +329,7 @@ if ($o0Offs -ne $optOffs) { throw "BsFrame -O member offsets diverged from -O0!"
 $o0LightsType = $o0Refl.types.PSObject.Properties[$o0Lights.type].Value
 $lMap = @{}
 foreach ($m in $o0LightsType.members) { $lMap[$m.name] = [int]$m.offset }
-if ($lMap["lightHeader"] -ne 0 -or $lMap["lights"] -ne 16 -or $lMap["_pad"] -ne 1008) {
+if ($lMap["lightHeader"] -ne 0 -or $lMap["lights"] -ne 16 -or $lMap["heldLightPos"] -ne 1008) {
     throw "BsLights member offset mismatch!"
 }
 

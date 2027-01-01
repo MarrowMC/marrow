@@ -216,7 +216,7 @@ struct BsLight {
 layout(set = 0, binding = BS_LIGHTS_BINDING, std140) uniform BsLights {
     uvec4 lightHeader;   // 0..15   (x = count 0..31)
     BsLight lights[31];  // 16..1007 (31 * 32 = 992 B)
-    vec4 _pad;           // 1008..1023 (total 1024 B)
+    vec4 heldLightPos;   // 1008..1023 (xyz = camera-relative player hand/eye pos, w = valid01; total 1024 B)
 } bsLights;
 #endif
 
