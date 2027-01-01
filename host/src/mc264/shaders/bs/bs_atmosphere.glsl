@@ -258,6 +258,14 @@ vec3 bsApplyAerialPerspective(
         hazeCol = mix(skyFogCol, vec3(0.76, 0.62, 1.05) * max(skyLum, 0.12), 0.32);
         hazeStart = 28.0;
         baseCoeff *= 0.48;
+    } else if (styleMode == STYLE_CANOPY) {
+        // Backlit, humid air separates successive rows of trees. Let the sky
+        // LUT supply the hue and suppress the added directional haze in rain.
+        float forward = bsSaturate(dot(rayDir, sunDir));
+        float sunlit = smoothstep(-0.03, 0.12, sunDir.y) * (1.0 - rain);
+        hazeStart = 3.0;
+        baseCoeff *= 1.2 + 1.5 * forward * forward * sunlit;
+        hazeCol = skyFogCol / (1.0 + 0.58 * skyLum);
     } else if (styleMode == STYLE_STORYBOOK) {
         // Blue-lavender distance over a crisp foreground.
         hazeCol = mix(skyFogCol, vec3(0.50, 0.66, 1.34) * max(skyLum, 0.10), 0.62);

@@ -20,6 +20,7 @@ layout(location = 4) flat out vec3 vGeoNormal;
 layout(location = 5) flat out vec4 vTangent;
 layout(location = 6) flat out vec4 vUvBounds;
 layout(location = 7) flat out vec4 vMatData;
+layout(location = 8) out vec3 vCanopy;
 
 void main() {
     BsTerrainVertex tv = bsDecodeTerrainFull(u1, BufferStartOffsets, gl_VertexIndex);
@@ -37,6 +38,7 @@ void main() {
 
     gl_Position = bs.viewProj * vec4(worldRel, 1.0);
     vUv = tv.uv;
+    vCanopy = bsCanopyCoord(matId, ChunkPosition, tv, length(worldRel));
     vTintAo = vec4(tv.tint * marrow_posed_tint().rgb, vanillaAo);
     vLight = tv.light;
     vWorldRel = worldRel;

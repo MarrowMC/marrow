@@ -91,6 +91,11 @@ void main() {
 
     int sliceCount = clamp(int(floor(bs.quality0.z + 0.5)), 1, 4);
     int stepsPerSide = clamp(int(floor(bs.quality0.w + 0.5)), 2, 10);
+    // Rotate a shorter sampling pattern across the history on fine leaf coverage.
+    if (spStyleMode() == STYLE_CANOPY && bsHasFlag(BSV2_FLAG_FX_TAA) && bs.ctrl.w == 1u) {
+        stepsPerSide = max(2, stepsPerSide - 2);
+        sliceCount = min(sliceCount, 2);
+    }
     if (linZ > 105.0) {
         sliceCount = 1;
         stepsPerSide = min(stepsPerSide, 2);

@@ -22,6 +22,7 @@ layout(push_constant) uniform ShadowPc {
 layout(location = 0) out vec2 vUv;
 layout(location = 1) out vec3 vTint;
 layout(location = 2) flat out uint vMatId;
+layout(location = 3) out vec3 vCanopy;
 
 void main() {
     BsTerrainVertex tv = bsDecodeTerrainFull(u1, BufferStartOffsets, gl_VertexIndex);
@@ -39,6 +40,7 @@ void main() {
     }
 
     vUv = tv.uv;
+    vCanopy = bsCanopyCoord(matId, ChunkPosition, tv, length(worldRel));
     vTint = tv.tint;
     vMatId = matId;
 }

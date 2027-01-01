@@ -119,6 +119,11 @@ test "shader_looks_extended_v2_fields_and_backcompat" {
     assert ls.style.style_mode == STYLE_STORYBOOK && ls.style.cloud_mode == CLOUD_VOXEL
     assert ls.params.sky_r == pack_params(45u32).sky_r
 
+    let canopy_j: str = "{\"schema\":1,\"id\":\"s\",\"kind\":\"look\",\"versions\":[{\"version\":\"0.0.1\",\"params\":{\"base_pack\":\"canopy\",\"style\":\"canopy\",\"cloud_mode\":\"voxel\"}}]}"
+    let .Ok { value: lc } = parse_shader_look_json(canopy_j) else { assert false; return }
+    assert lc.style.style_mode == STYLE_CANOPY && lc.style.cloud_mode == CLOUD_VOXEL
+    assert lc.params.sky_r == pack_params(46u32).sky_r
+
     // Switching from Look 500 (active_pack=1) to built-in 1 bumps pack_change_seq.
     let st: ShaderHostState = ShaderHostState.new()
     st.custom_looks.push(move l1)

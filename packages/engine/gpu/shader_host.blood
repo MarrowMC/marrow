@@ -715,7 +715,7 @@ pub fn select_pack(
     bs_bump_pack_seq(mut st)
 }
 
-/// Selects a built-in preset (`0..45` or ASCII case-insensitive slug), an installed custom Look
+/// Selects a built-in preset (`0..46` or ASCII case-insensitive slug), an installed custom Look
 /// (`500..627`), or a registered external `.zip` pack (`1000+`). Returns `false` if `raw` does not
 /// resolve to a valid selection, leaving `st` unchanged.
 pub fn select_pack_by_id_or_index(mut st: ShaderHostState, raw: str, instant: bool) -> bool {

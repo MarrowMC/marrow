@@ -224,12 +224,17 @@ void main() {
 
     if (isWater) {
         bool isHoriz = abs(rawGeoN.y) > 0.65;
+        bool lake = styleMode == STYLE_CANOPY && waterMode == WATER_REALISTIC;
         float waveAmp = spWaterWaveAmp();
         float pixelFootprintM = max(dist * 2.0 * bs.viewport.w / max(abs(bs.projMat[1][1]), 0.5), 0.005);
         int waveOct = (profile == 0u) ? 2 : ((profile == 1u) ? 4 : ((profile == 2u) ? 5 : 6));
 
         if (isHoriz) {
-            vec3 wn = evalWaterWaveNormal(u12, worldPosMod.xz, timeSec, waveAmp, pixelFootprintM, waterMode, waveOct);
+            // Short wind ripples on still water. Scale the pixel footprint too
+            // so distant reflections filter out subpixel waves.
+            float frequency = (lake && !isWaterFlow) ? 4.0 : 1.0;
+            vec3 wn = evalWaterWaveNormal(u12, worldPosMod.xz * frequency, timeSec, waveAmp,
+                                          pixelFootprintM * frequency, waterMode, waveOct);
             float rain = bsSaturate(bs.env0.x);
             float ripAmt = max(rain, (styleMode == STYLE_NEON_RAIN) ? 0.65 : 0.0);
             if (ripAmt > 0.02 && dist < 34.0 && skyLight > 0.5) {
@@ -331,7 +336,13 @@ void main() {
             vec3 sigma = (vec3(0.46, 0.135, 0.075) + (vec3(1.0) - wtNorm) * 0.16) / clarity;
             vec3 scatterCol = mix(vec3(0.008, 0.062, 0.105), wtNorm * 0.095, 0.42); // rich deep emerald-sapphire!
 
-            if (styleMode == STYLE_MIRAGE) {
+            if (lake) {
+                // Dissolved organics absorb blue, leaving a green transmission
+                // window. Convert view-space depth to distance down the ray.
+                optDepth *= length(vWorldRel - eyeWorldRel()) / max(surfLinZ, 0.01);
+                sigma = vec3(0.55, 0.27, 0.42) / clarity;
+                scatterCol = mix(vec3(0.027, 0.071, 0.045), wtNorm * 0.07, 0.15);
+            } else if (styleMode == STYLE_MIRAGE) {
                 // Rich deep oasis-teal contrasting against scorched golden cliffs!
                 sigma = vec3(0.62, 0.18, 0.11) / clarity;
                 scatterCol = vec3(0.010, 0.18, 0.22);
@@ -355,7 +366,9 @@ void main() {
 
             vec3 trans = exp(-sigma * optDepth);
             vec3 waterAmb = skyAmb * skyVis * 1.10 + lightIrr * (0.075 * skyVis) + localBl * 0.65;
-            if (waterMode == WATER_WOODBLOCK) {
+            if (lake) {
+                waterAmb = skyAmb * skyVis + lightIrr * (0.075 * skyVis * surfSh) + localBl * 0.65;
+            } else if (waterMode == WATER_WOODBLOCK) {
                 waterAmb = vec3(max(bsLuma(skyAmb), 0.25) * 1.55 + bsLuma(lightIrr) * 0.16) * max(skyVis, 0.25);
             } else if (styleMode == STYLE_NEON_RAIN) {
                 waterAmb = max(waterAmb, vec3(0.08, 0.22, 0.32) * skyVis);
@@ -372,7 +385,18 @@ void main() {
             // Glassy, mirror-like Fresnel reflection (sand, trees, hillside, clouds reflect cleanly!).
             float f0 = (waterMode == WATER_ICY) ? 0.045 : ((waterMode == WATER_REALISTIC) ? 0.032 : 0.025);
             float fPow = (waterMode == WATER_REALISTIC) ? 3.5 : ((waterMode == WATER_ICY) ? 3.1 : 4.2);
-            fresnel = f0 + (1.0 - f0) * pow(clamp(1.0 - nDotV, 0.0, 1.0), fPow);
+            if (lake && fluid == 0) {
+                // Unpolarized Fresnel for an air-to-water interface (n = 4/3).
+                const float eta = 0.75;
+                float cosT = sqrt(1.0 - eta * eta * (1.0 - nDotV * nDotV));
+                vec2 a = vec2(nDotV, cosT) * eta;
+                vec2 b = vec2(cosT, nDotV);
+                vec2 r = (a - b) / (a + b);
+                fresnel = 0.5 * dot(r, r);
+                f0 = 1.0 / 49.0;
+            } else {
+                fresnel = f0 + (1.0 - f0) * pow(clamp(1.0 - nDotV, 0.0, 1.0), fPow);
+            }
             if (styleMode == STYLE_NEON_RAIN || styleMode == STYLE_ASHEN_HOLLOW) fresnel = clamp(fresnel * 1.25 + 0.06, 0.0, 0.96);
             if (waterMode == WATER_WOODBLOCK) fresnel *= 0.20;
             if (waterMode == WATER_IRIDESCENT) fresnel = clamp(fresnel + 0.12, 0.0, 0.96);

@@ -10,7 +10,7 @@ Marrow's clean-room shaderpack compiler lives in `packages/core/glsl` (Tier 2, `
 
 | Component | Input format | Execution model | Current status |
 |---|---|---|---|
-| Bloodstream native shaders | `Off` (`0`), `30` classic presets (`1..30`), and `15` Signature Shaders (`31..45`) in `packages/engine/gpu/shader_presets.blood` and `shader_styles.blood` | Native 11-pass HDR `Renderpearl` SPIR-V pipeline driven by a `512 B` `BSV2` packet (instant swap, no recompile) | Live on `26.4.1` Vulkan and Apple M4 native Metal 3 (`Solstice` and `Flashline` captured and benchmarked) |
+| Bloodstream native shaders | `Off` (`0`), `30` classic presets (`1..30`), and `16` Signature Shaders (`31..46`, including `canopy`) in `packages/engine/gpu/shader_presets.blood` and `shader_styles.blood` | Native 11-pass HDR `Renderpearl` SPIR-V pipeline driven by a `512 B` `BSV2` packet (instant swap, no recompile) | Live on `26.4.1` Vulkan and Apple M4 native Metal 3 (`Solstice` and `Flashline` captured and benchmarked) |
 | glsl PassGraph compiler | Multi-pass `.zip` archives under `shaders/` (`shaders.properties`, `block.properties`, `.vsh`/`.fsh`/`.gsh`) | Full `#include` expansion, option scanning, stage fallback resolution, `program.*.enabled`, and `CompiledPassGraph` | Live in `packages/core/glsl` |
 | glsl Vulkan 450 & `BSZP` v1 | Paired VS/FS stages from `compat.blood` (`vulkan.blood`, `vulkan_terrain.blood`, `vulkan_bundle.blood`) | Packs `std140` UBOs, compacts `set = 0` samplers, lowers `sampler2DShadow` to 4-tap PCF, adds `UberGpuBuffer` vertex pulling, and serializes `BSZP` v1 | Live on `26.4.1` Vulkan and Apple M4 native Metal 3 (4 verified packs, fail-closed on unsupported packs) |
 

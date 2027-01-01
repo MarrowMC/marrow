@@ -46,6 +46,7 @@ void main() {
     }
 
     int skyMode = spSkyMode();
+    bool canopy = spStyleMode() == STYLE_CANOPY && skyMode == SKY_PHYSICAL;
     float rain = bsSaturate(bs.env0.x);
     float thunder = bsSaturate(bs.env0.y);
     float lightning = bsSaturate(bs.env0.w);
@@ -65,7 +66,12 @@ void main() {
     float ozoneScale = clamp(1.42 - warmth * 0.22, 0.70, 2.3);
     float mieG = mix(0.80, 0.66, rain);
 
-    if (skyMode == SKY_VIVID) {
+    if (canopy) {
+        // Humid air broadens the solar aureole while the zenith stays clear.
+        mieTurb += 0.42;
+        mieG = mix(0.74, 0.66, rain);
+        ozoneScale = 1.0;
+    } else if (skyMode == SKY_VIVID) {
         mieTurb *= 0.72;
         ozoneScale *= 1.25;
     } else if (skyMode == SKY_DESERT_DUST) {
@@ -156,8 +162,14 @@ void main() {
 
     // Subtle preset sky-tint coupling + deeper, richer photoreal azure zenith!
     vec3 skyBias = mix(vec3(1.0), skyNorm * vec3(0.92, 0.99, 1.12), 0.28 * (1.0 - horizBand * 0.5));
-    lum *= skyBias;
-    if (skyMode == SKY_PHYSICAL) {
+    if (canopy) {
+        // Preserve the integrated sky spectrum and limit the extra sunset tint.
+        lowSun *= 0.30;
+        twilight *= 0.40;
+    } else {
+        lum *= skyBias;
+    }
+    if (skyMode == SKY_PHYSICAL && !canopy) {
         vec3 zenDeep = mix(vec3(1.0), vec3(0.68, 0.88, 1.24), smoothstep(0.08, 0.68, elev01) * dayVis);
         lum *= zenDeep;
     }

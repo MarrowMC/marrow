@@ -1058,6 +1058,24 @@ public final class RenderpearlWorldBridgeTest {
         check(magic == 0x0723_0203, label + " has SPIR-V magic 0x07230203");
     }
 
+    private static void testCanopyMaterials() {
+        int litter = BloodstreamMaterialAtlas.classifySprite("block/leaf_litter");
+        int dirt = BloodstreamMaterialAtlas.classifySprite("block/dirt");
+        check((litter & 0xFFFFFF) == dirt && (litter >>> 24) == 255,
+            "leaf litter is distinct from flowers and soil");
+        check((BloodstreamMaterialAtlas.classifySprite("block/pink_petals") >>> 24) < 255,
+            "flower petals retain their own material");
+        int bark = BloodstreamMaterialAtlas.classifySprite("block/oak_log");
+        int wood = BloodstreamMaterialAtlas.classifySprite("block/stripped_oak_log");
+        check((bark & 0xFFFFFF) == wood, "bark preserves wood material, roughness and metal");
+        check((bark >>> 24) == 255, "log side carries bark");
+        for (String sprite : new String[]{"oak_log_top", "stripped_oak_log", "oak_planks", "campfire_log"}) {
+            int mat = BloodstreamMaterialAtlas.classifySprite("block/" + sprite);
+            check((mat & 255) == (wood & 255) && (mat >>> 24) == 0,
+                sprite + " has no bark");
+        }
+    }
+
     private static void testBloodstreamWaterAndGlassClassificationAndSpirv()
         throws IOException, InterruptedException {
         // #418: water_still, water_flow, and water_overlay must classify distinctly so only
@@ -6838,6 +6856,7 @@ public final class RenderpearlWorldBridgeTest {
         testLightPassVariantSelectionAndLifecycle();
         testLightShadersInvariantsAndCompile();
         testIssue2055LightVertexGlareBounds();
+        testCanopyMaterials();
         testBloodstreamWaterAndGlassClassificationAndSpirv();
         testTerrainBindingsBridgeAndDummies();
         testTerrainShaderHooksCompositionAndCompile();

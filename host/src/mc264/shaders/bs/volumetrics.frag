@@ -378,6 +378,7 @@ vec4 renderVolumetricClouds(
     t1 = min(t1, t0 + 1850.0);
 
     int steps = clamp(int(floor(bs.quality1.x + 0.5)), 6, 24);
+    if (styleMode == STYLE_CANOPY && bsHasFlag(BSV2_FLAG_FX_TAA)) steps = min(steps, 9);
     // Keep Borealis wispy so the aurora & stars dominate the night sky!
     float densMul = clamp(density, 0.20, 1.8);
     bool isNubisRich = (mode == CLOUD_NUBIS) && (styleMode != STYLE_BOREALIS);

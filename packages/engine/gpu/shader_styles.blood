@@ -30,8 +30,10 @@ pub const STYLE_PRISM: u32 = 10u32
 pub const STYLE_MIRAGE: u32 = 11u32
 /// Style mode: bright storybook winter with periwinkle shade and blue haze (Storybook).
 pub const STYLE_STORYBOOK: u32 = 12u32
-/// Total number of `STYLE_*` modes (`0..12`).
-pub const STYLE_COUNT: u32 = 13u32
+/// Style mode: woodland daylight with natural leaf and bark detail (Canopy).
+pub const STYLE_CANOPY: u32 = 13u32
+/// Total number of `STYLE_*` modes (`0..13`).
+pub const STYLE_COUNT: u32 = 14u32
 
 /// Cloud mode: clouds disabled.
 pub const CLOUD_OFF: u32 = 0u32
@@ -369,7 +371,7 @@ pub fn profile_spec(p: u8) -> QualityProfileSpec {
 /// packed directly into `BSV2` bytes `176..431` and copied into `BsFrameUbo.sp[0..15]`.
 @derive(Copy)
 pub struct StyleParams {
-    /// `sp0.x`: active `STYLE_*` mode (`0..12`).
+    /// `sp0.x`: active `STYLE_*` mode (`0..13`).
     pub style_mode: u32
     /// `sp0.y`: active `CLOUD_*` mode (`0..5`).
     pub cloud_mode: u32
@@ -1176,6 +1178,25 @@ priv fn signature_style(idx: u32) -> StyleParams {
         s.fog_mie_g = 0.72f32
         s.ambient_boost = 1.15f32
         s.gi_strength = 1.15f32
+    } else if idx == 46u32 {
+        s.style_mode = STYLE_CANOPY
+        s.cloud_mode = CLOUD_NUBIS
+        s.sky_mode = SKY_PHYSICAL
+        s.water_mode = WATER_REALISTIC
+        s.shadow_softness = 1.12f32
+        s.sss_strength = 0.85f32
+        s.sharpen = 0.12f32
+        s.water_wave_amp = 0.45f32
+        s.water_clarity = 0.85f32
+        s.water_foam = 0.0f32
+        s.water_caustics = 0.25f32
+        s.height_fog_density = 0.055f32
+        s.wind_strength = 0.42f32
+        s.sun_size = 0.25f32
+        s.moon_size = 0.25f32
+        s.cloud_coverage = 0.40f32
+        s.fog_mie_g = 0.72f32
+        s.gi_strength = 1.05f32
     }
     s
 }
@@ -1477,7 +1498,7 @@ priv fn legacy_style(idx: u32) -> StyleParams {
     s
 }
 
-/// Returns the curated `StyleParams` for built-in catalog entry `idx` (`0..45`)
+/// Returns the curated `StyleParams` for built-in catalog entry `idx` (`0..46`)
 /// with zero heap allocations. Preset `0` (`Off`) and out-of-range indices return neutral values.
 pub fn pack_style(idx: u32) -> StyleParams {
     if idx == 0u32 || idx >= PACK_COUNT {

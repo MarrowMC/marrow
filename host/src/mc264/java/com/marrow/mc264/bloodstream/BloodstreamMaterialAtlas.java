@@ -21,6 +21,7 @@ import net.minecraft.resources.Identifier;
  * on {@link TextureAtlas#upload} for {@link TextureAtlas#LOCATION_BLOCKS}.
  *
  * <p>Each texel packs {@code (materialId, baseRoughness, metallic, emissiveOrSss)} in {@code 0..255}.
+ * For wood and soil, Canopy reads 255 in the last byte as bark and leaf litter respectively.
  * CPU data is staged immediately in the upload hook (even before Bloodstream is first enabled) and
  * uploaded lazily on the next active render frame, rebuilding cleanly on {@code F3+T} reload.
  */
@@ -401,6 +402,9 @@ public final class BloodstreamMaterialAtlas implements AutoCloseable {
             if (n.equals("pink_petals") || n.equals("wildflowers")) {
                 return pack(MAT_DIRT_GRASS, 0.78f, 0.0f, 0.35f);
             }
+            if (n.equals("leaf_litter")) {
+                return pack(MAT_DIRT_GRASS, 0.90f, 0.0f, 1.0f);
+            }
             return pack(MAT_DIRT_GRASS, n.equals("farmland_moist") || n.equals("mud") ? 0.55f : 0.90f, 0.0f, 0.0f);
         }
 
@@ -553,7 +557,9 @@ public final class BloodstreamMaterialAtlas implements AutoCloseable {
             || n.equals("note_block") || n.equals("ladder") || n.startsWith("scaffolding")
             || n.contains("_door_") || n.endsWith("_trapdoor") || n.startsWith("chiseled_bookshelf")
             || n.equals("creaking_heart") || n.equals("creaking_heart_top")) {
-            return pack(MAT_WOOD, n.endsWith("_planks") ? 0.70f : 0.78f, 0.0f, 0.0f);
+            // Wood has no emission or subsurface term. Flag bark sides for Canopy.
+            boolean bark = n.endsWith("_log") && !n.startsWith("stripped_");
+            return pack(MAT_WOOD, n.endsWith("_planks") ? 0.70f : 0.78f, 0.0f, bark ? 1.0f : 0.0f);
         }
 
         // 23. Stone, cobble, deepslate, bricks, concrete, rock variants.

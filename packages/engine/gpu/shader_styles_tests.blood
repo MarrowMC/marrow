@@ -64,12 +64,12 @@ priv fn st_zero_alloc_style_scan() -> u32 {
     n
 }
 
-test "all 46 packs have unique ids, names, taglines, case-insensitive lookup, and distinct signature styles" {
+test "all 47 packs have unique ids, names, taglines, case-insensitive lookup, and distinct signature styles" {
     assert LEGACY_PACK_COUNT == 31u32
     assert SIGNATURE_PACK_START == 31u32
-    assert SIGNATURE_PACK_COUNT == 15u32
-    assert PACK_COUNT == 46u32
-    assert pack_count() == 46u32
+    assert SIGNATURE_PACK_COUNT == 16u32
+    assert PACK_COUNT == 47u32
+    assert pack_count() == 47u32
 
     let i: u32 = 0u32
     while i < PACK_COUNT {
@@ -103,7 +103,7 @@ test "all 46 packs have unique ids, names, taglines, case-insensitive lookup, an
     assert pack_index_by_id("FlashLine") == .Some(44u32)
     assert pack_index_by_id("") is .None
     assert pack_index_by_id("does-not-exist") is .None
-    assert !is_signature_pack(0u32) && !is_signature_pack(30u32) && !is_signature_pack(46u32)
+    assert !is_signature_pack(0u32) && !is_signature_pack(30u32) && !is_signature_pack(47u32)
     assert pack_tagline(31u32) == "Photoreal HDR"
     assert pack_tagline(44u32) == "Ultra-Fast Crisp"
     assert pack_tagline(99u32) == "Vanilla"
@@ -196,6 +196,10 @@ test "all 46 packs have unique ids, names, taglines, case-insensitive lookup, an
     let s45: StyleParams = pack_style(45u32)
     assert s45.style_mode == STYLE_STORYBOOK && s45.cloud_mode == CLOUD_VOXEL && s45.water_mode == WATER_STYLIZED
     assert st_near(s45.dof_focus_dist, 14.0f32, 1.0e-5f32) && st_near(s45.dof_aperture, 0.60f32, 1.0e-5f32)
+
+    let canopy: StyleParams = pack_style(46u32)
+    assert canopy.style_mode == STYLE_CANOPY && canopy.cloud_mode == CLOUD_NUBIS
+    assert canopy.sky_mode == SKY_PHYSICAL && canopy.water_mode == WATER_REALISTIC
 
     // Off is neutral, and legacy presets receive curated styles.
     let s0: StyleParams = pack_style(0u32)
@@ -414,12 +418,12 @@ test "v2 knobs, fx gates, reset_knobs, select_pack_by_id_or_index, and config ro
     assert st.profile == PROFILE_ARTERY
     assert select_pack_by_id_or_index(mut st, "solstice", true)
     assert st.active_pack == 31u32
-    assert select_pack_by_id_or_index(mut st, "45", true)
-    assert st.active_pack == 45u32
-    assert !select_pack_by_id_or_index(mut st, "46", true)
+    assert select_pack_by_id_or_index(mut st, "46", true)
+    assert st.active_pack == 46u32
+    assert !select_pack_by_id_or_index(mut st, "47", true)
     assert !select_pack_by_id_or_index(mut st, "500", true)
     assert !select_pack_by_id_or_index(mut st, "unknown-slug", true)
-    assert st.active_pack == 45u32
+    assert st.active_pack == 46u32
 
     // bs_step_transition_frame clamps dt to 0.25s.
     st.transition_mode = TRANS_WIPE

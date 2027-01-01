@@ -701,7 +701,15 @@ void main() {
     vec3 sssCol = vec3(0.0);
     float sssStr = spSssStrength();
     if (styleMode == STYLE_DIORAMA) sssStr *= 0.48;
-    if (sss > 0.01 && sssStr > 0.01 && bsLuma(lightIrr) > 0.002) {
+    if (styleMode == STYLE_CANOPY && isFoliage && dim == 0) {
+        // A thin leaf transmits the light incident on its reverse side.
+        // Use the actual colored penumbra so occluded leaves stay in shade.
+        float reverseCos = max(-dot(N, lightDir), 0.0);
+        float forward = bsSaturate(dot(V, -lightDir));
+        float phase = 0.12 + 0.36 * forward * forward * forward;
+        vec3 transmission = albedoLin * vec3(1.22, 1.03, 0.49);
+        sssCol = transmission * lightIrr * shadowRgb * (sss * sssStr * (0.045 + reverseCos * phase));
+    } else if (sss > 0.01 && sssStr > 0.01 && bsLuma(lightIrr) > 0.002) {
         float wrap = clamp((dot(N, lightDir) + 0.46) / 1.46, 0.0, 1.0);
         float back = pow(clamp(dot(V, -lightDir), 0.0, 1.0), isFoliage ? 3.2 : 4.5);
         vec3 sssTint = isFoliage ? (albedoLin * vec3(1.16, 1.28, 0.62))
@@ -748,6 +756,26 @@ void main() {
     } else if (dim == 2) {
         float flash = bsSaturate(bs.biomeWaterCol.w);
         skyAmb = mix(vec3(0.055, 0.036, 0.085), vec3(0.11, 0.072, 0.18), hemi) * (1.0 + flash * 1.8);
+    } else if (styleMode == STYLE_CANOPY) {
+        // Sample the sky away from the solar lobe. The LUT stores relative
+        // azimuth / pi and 0.5 + 0.5 * sqrt(sin(elevation)).
+        vec3 sky = textureLod(u10, vec2(0.50, 0.91), 0.0).rgb;
+        vec3 horizon = textureLod(u10, vec2(0.75, 0.75), 0.0).rgb;
+        vec3 diffuseSky = mix(sky, horizon, 0.38);
+        float day = smoothstep(-0.12, 0.16, sunDir.y);
+        diffuseSky = max(diffuseSky, vec3(0.045, 0.070, 0.130) * (1.0 - day));
+
+        // Estimate one diffuse bounce off the ground from horizontal
+        // irradiance. Under a canopy direct skylight falls off faster than
+        // scattered light. Both terms vanish underground.
+        vec3 ground = (diffuseSky + lightIrr * (BS_INV_PI * max(lightDir.y, 0.0)))
+                    * vec3(0.145, 0.165, 0.095);
+        float openSky = skyLight * skyLight;
+        float skyWeight = isFoliage ? mix(0.5, hemi, 0.55) : hemi;
+        float shadowScale = clamp(1.12 - 0.30 * ppShadowBoost(), 0.52, 1.12);
+        skyAmb = mix(ground * skyVis, diffuseSky * openSky, skyWeight)
+               * (shadowScale * spAmbientBoost());
+        skyAmb += vec3(0.011, 0.014, 0.022) * (0.65 + 0.35 * hemi);
     } else {
         vec3 skyUp = sampleSkyLut(u10, vec3(0.0, 0.88, 0.0), sunDir).rgb;
         vec3 skyN = sampleSkyLut(u10, safeNormalize(vec3(N.x, max(N.y, 0.08), N.z), vec3(0.0, 1.0, 0.0)), sunDir).rgb;

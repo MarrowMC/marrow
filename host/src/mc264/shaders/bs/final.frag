@@ -369,6 +369,15 @@ void main() {
         hdr *= mix(vec3(toe), vec3(1.0), clamp(hdr * 4.0, vec3(0.0), vec3(1.0)));
     }
 
+    if (styleMode == STYLE_CANOPY && bsDimension() == 0) {
+        // Reduce chroma before bright channels clip. Keep hue and luminance
+        // through the shoulder and preserve the selected tone curve.
+        float day = smoothstep(-0.06, 0.20, bs.sunDir.y);
+        float peak = max(hdr.r, max(hdr.g, hdr.b));
+        float shoulder = smoothstep(0.65, 3.2, peak);
+        hdr = mix(hdr, vec3(bsLuma(hdr)), day * (0.045 + 0.38 * shoulder));
+    }
+
     // 6 HDR tonemappers (linear HDR -> linear [0, 1]).
     vec3 lin = applyTonemap(hdr, ppTonemapMode());
     if (abs(gamma - 1.0) > 0.002) {

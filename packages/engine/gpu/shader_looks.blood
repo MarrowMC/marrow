@@ -7,7 +7,7 @@ namespace gpu
 // updates only the 1,792-byte std140 `BloodUbo` via `bs_effective_pack_params`.
 
 /// Offset added to a zero-based `custom_looks` index by `bs_active_pack_effective`
-/// (`500..627`), disjoint from built-in presets (`0..45`) and external `.zip` packs (`1000+`).
+/// (`500..627`), disjoint from built-in presets (`0..46`) and external `.zip` packs (`1000+`).
 pub const BS_LOOK_PACK_ID_BASE: u32 = 500u32
 
 /// Maximum number of custom Looks loaded from `<MARROW_HOME>/shaders/looks/`.
@@ -140,6 +140,8 @@ priv fn look_style_mode(c: std.json.Cursor, fallback: u32) -> u32 {
         STYLE_MIRAGE
     } else if eq_icase_lower(t, "storybook") {
         STYLE_STORYBOOK
+    } else if eq_icase_lower(t, "canopy") {
+        STYLE_CANOPY
     } else {
         fallback
     }

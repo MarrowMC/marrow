@@ -1,5 +1,6 @@
 #ifndef BS_TERRAIN_GLSL
 #define BS_TERRAIN_GLSL
+#include "bs_canopy.glsl"
 
 // Exact Minecraft 26.4.1 UberGpuBuffer terrain vertex pulling, jitter-free waving
 // foliage & water, CardinalLighting AO unbaking, and shared G-buffer material encoding.
@@ -196,6 +197,17 @@ BsTerrainVertex bsDecodeTerrainFull(usamplerBuffer vb, ivec2 offsets, int vertex
     return outV;
 }
 
+// Interpolate face coordinates and the procedural coverage weight in both passes.
+vec3 bsCanopyCoord(uint matId, ivec3 chunkPos, BsTerrainVertex tv, float dist) {
+    if (matId != MAT_LEAVES || spStyleMode() != STYLE_CANOPY
+        || tv.tint.g <= max(tv.tint.r, tv.tint.b)) return vec3(0.0);
+    vec3 p = vec3(chunkPos & ivec3(255)) + tv.localPos;
+    vec2 plane = abs(tv.geoNormal.y) > 0.5 ? p.xz
+               : abs(tv.geoNormal.x) > 0.5 ? p.zy : p.xy;
+    // Keep UVs continuous across the distance fade.
+    return vec3(plane, 1.0 - smoothstep(13.0, 25.0, dist));
+}
+
 // Periodic 256-block water surface vertical bob (shared by MAT_WATER and MAT_LILY_PAD).
 // All spatial frequencies are integer multiples of 2*PI/256 for zero wrap-boundary seam!
 float bsEvalWaterVertexBob(vec2 worldXzMod, float timeSec, float amp) {
@@ -252,7 +264,12 @@ vec3 bsEvalTerrainWave(
                  + 0.40 * sin(dot(wp, vec3(-59.0, 37.0, 67.0) * K) + t * 3.1);
         float sy = sin(dot(wp, vec3(43.0, 29.0, -37.0) * K) + t * 2.65) * 0.45;
         float amp = 0.028 * wind * stormMul * gust * distFade;
-        return vec3(sx, sy, sz) * amp;
+        vec3 wave = vec3(sx, sy, sz) * amp;
+        if (spStyleMode() == STYLE_CANOPY) {
+            // Match shared corners even at chunk boundaries.
+            wave += (canopyHash(mod(round(wp), 256.0)) - 0.5) * 0.67 * distFade;
+        }
+        return wave;
     }
 
     if (matId == MAT_PLANT_SHORT || matId == MAT_PLANT_TALL_BOT || matId == MAT_PLANT_TALL_TOP
@@ -316,6 +333,20 @@ float bsUnbakeCardinalAo(float brightness, vec3 geoNormal, uint matId) {
 }
 
 #ifdef BS_FRAGMENT_STAGE
+// Tile at 256 blocks so that wrapping the camera origin cannot move the bark.
+// Return the height and its horizontal slope for relief without extra taps.
+vec2 canopyGrain(vec2 p, vec2 scale) {
+    vec2 q = p * scale;
+    vec2 f = fract(q);
+    vec2 a = mod(floor(q), 256.0 * scale);
+    vec2 b = mod(a + 1.0, 256.0 * scale);
+    vec4 h = fract(vec4(a.x, b.x, a.x, b.x) * 0.1031 + vec4(a.y, a.y, b.y, b.y) * 0.1799);
+    h = fract(h * (h + 31.71) * 17.3);
+    vec2 s = f * f * (3.0 - 2.0 * f);
+    vec2 ends = mix(h.xy, h.zw, s.y);
+    return vec2(mix(ends.x, ends.y, s.x), (ends.y - ends.x) * 6.0 * f.x * (1.0 - f.x));
+}
+
 // Crisp pixel-art atlas sampling (matches MC 26.4.1 texture_sampling.glsl sampleNearest).
 // MUST be called in uniform control flow (uses dFdx/dFdy).
 vec4 bsSampleAtlasCrisp(sampler2D atlas, vec2 uv, vec2 pixelSize) {
@@ -466,7 +497,35 @@ void bsEncodeTerrainGbuf(
     // Pixel-locked Auto-PBR micro-normal & subtle roughness variation (zero atlas bleed!).
     float dist = length(worldRel);
     float pbrStr = spPbrStrength();
-    if (bsHasFlag(BSV2_FLAG_FX_PBR) && pbrStr > 0.01 && !foliage && dist < 48.0) {
+    if (matId == MAT_WOOD && emOrSss > 0.5 && spStyleMode() == STYLE_CANOPY && dist < 48.0) {
+        vec3 p = worldRel - bs.camOffset.xyz + vec3(bs.camBlockPos.xyz & ivec3(255));
+        // Follow the log axis even on fallen trunks. Project both horizontal
+        // coordinates so the grain meets on adjacent sides and stacked logs.
+        vec3 T = abs(tangent.xyz);
+        vec3 axis = abs(cross(n, T));
+        vec2 st = vec2(dot(p, T + abs(n)), dot(p, axis));
+        float side = fract(dot(p, T)) * 2.0 - 1.0;
+        float fade = 1.0 - smoothstep(25.0, 48.0, dist);
+        float detail = 1.0 - smoothstep(2.5, 8.0, dist);
+        float patchTone = canopyGrain(st, vec2(4.0, 3.0)).x;
+        st.x += 0.063 * patchTone;
+        vec2 plate = canopyGrain(st, vec2(14.0, 2.0));
+        st.x += 0.024 * plate.x;
+        vec2 ridge = canopyGrain(st, vec2(43.0, 8.0));
+        vec2 fibre = canopyGrain(st, vec2(132.0, 46.0));
+        float grain = ridge.x + 0.53 * (plate.x - 0.5) + 0.48 * (fibre.x - 0.5) * detail;
+        float fissure = 1.0 - smoothstep(0.04, 0.34, grain);
+
+        // Sample one species color per sprite, never the individual atlas pixels.
+        vec3 wood = textureLod(atlas, (uvBounds.xy + uvBounds.zw) * 0.5, 4.0).rgb;
+        vec3 bark = mix(vec3(0.32, 0.235, 0.175), vec3(0.49, 0.465, 0.415), patchTone);
+        bark = mix(bark, wood, 0.36) * (0.77 + 0.44 * grain - 0.38 * fissure);
+        albedoSrgb = mix(albedoSrgb, bsSaturate3(bark * tintAo.rgb), fade);
+        float slope = plate.y * 0.21 + ridge.y * 0.41 + fibre.y * detail * 0.24;
+        float curve = side * (0.77 + 0.23 * side * side);
+        n = safeNormalize(n + T * ((curve - slope) * fade), n);
+        rough = mix(rough, 0.83 + 0.11 * fissure, fade);
+    } else if (bsHasFlag(BSV2_FLAG_FX_PBR) && pbrStr > 0.01 && !foliage && dist < 48.0) {
         vec2 lo = uvBounds.xy + px * 0.5;
         vec2 hi = uvBounds.zw - px * 0.5;
         if (hi.x > lo.x && hi.y > lo.y) {
