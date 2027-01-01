@@ -66,8 +66,18 @@ public final class Mc264LazyDataFixerHooksTest {
                         check(calls(after, Mc264LazyDataFixerHooks.DATA_FIXERS) == 0
                             && calls(after, Mc264LazyDataFixerHooks.LAZY) == uses, "every use redirected in " + name);
                     }
-                    var errors = ClassFileHooker.verify(out, resolver);
+                    // Ignore pre-existing VerifyErrors from libraries omitted on the slim 18-JAR
+                    // compile-only MARROW_MC264_CP (for example joptsimple in client/main/Main).
+                    var baseline = new java.util.HashSet<String>();
+                    for (VerifyError e : ClassFileHooker.verify(raw, resolver)) {
+                        baseline.add(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*"));
+                    }
+                    var errors = ClassFileHooker.verify(out, resolver).stream()
+                        .filter(e -> !baseline.contains(String.valueOf(e.getMessage()).replaceAll(" @\\d+", " @*")))
+                        .toList();
                     check(errors.isEmpty(), name + " " + errors);
+                    check(Mc264LazyDataFixerHooks.patchClass(name, out, server, resolver) == null,
+                        "idempotent re-transform for " + name);
                     verified++;
                 }
                 check(!tx.hasPatchSetFailure(Mc264ClassTransformer.PATCH_SET_LAZY_DATA_FIXERS), "patch failure");

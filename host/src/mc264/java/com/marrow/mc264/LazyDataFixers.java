@@ -5,9 +5,12 @@ import com.mojang.datafixers.DataFixer;
 import com.mojang.datafixers.DataFixerBuilder;
 import com.mojang.datafixers.schemas.Schema;
 import com.mojang.serialization.Dynamic;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import net.minecraft.SharedConstants;
 import net.minecraft.nbt.NbtUtils;
 import net.minecraft.util.datafix.DataFixers;
@@ -22,7 +25,9 @@ import net.minecraft.world.level.storage.LevelStorageSource;
  * the building.
  */
 public final class LazyDataFixers {
-    private static final int CURRENT = SharedConstants.getCurrentVersion().dataVersion().version();
+    private static int currentVersion() {
+        return SharedConstants.getCurrentVersion().dataVersion().version();
+    }
 
     private static final DataFixer DATA = new DataFixer() {
         @Override
@@ -41,12 +46,17 @@ public final class LazyDataFixers {
         public DataFixer fixer() {
             return DATA;
         }
+
+        @Override
+        public CompletableFuture<?> optimize(Set<TypeReference> types, Executor executor) {
+            return CompletableFuture.completedFuture(null);
+        }
     };
 
     private static final FileFixerUpper FILES = new FileFixerUpper(RESULT, List.of(), 0) {
         @Override
         public boolean requiresFileFixing(int levelDataVersion) {
-            return levelDataVersion < CURRENT && DataFixers.getFileFixer().requiresFileFixing(levelDataVersion);
+            return levelDataVersion < currentVersion() && DataFixers.getFileFixer().requiresFileFixing(levelDataVersion);
         }
 
         /** The game calls this for every world it opens, and only stamps the version on a current one. */
@@ -57,6 +67,12 @@ public final class LazyDataFixers {
             return requiresFileFixing(NbtUtils.getDataVersion(levelData))
                 ? DataFixers.getFileFixer().fix(world, levelData, progress, toVersion)
                 : super.fix(world, levelData, progress, toVersion);
+        }
+
+        @Override
+        public void applyFileFixers(UpgradeProgress progress, int fromVersion, int toVersion, Path root)
+            throws IOException {
+            DataFixers.getFileFixer().applyFileFixers(progress, fromVersion, toVersion, root);
         }
     };
 

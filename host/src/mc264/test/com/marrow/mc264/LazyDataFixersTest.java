@@ -80,6 +80,15 @@ public final class LazyDataFixersTest {
     }
 
     public static void main(String[] args) throws Exception {
+        ClassLoader cl = LazyDataFixersTest.class.getClassLoader();
+        if (cl.getResource("org/slf4j/LoggerFactory.class") == null
+            || cl.getResource("com/mojang/logging/LogUtils.class") == null) {
+            System.out.println(
+                "[LazyDataFixersTest] SKIPPED: compile-only MARROW_MC264_CP "
+                    + "(set MARROW_MC264_RUNTIME_CP for runtime logging)"
+            );
+            return;
+        }
         String[] path = System.getProperty("java.class.path").split(Pattern.quote(File.pathSeparator));
         URL[] urls = new URL[path.length];
         for (int i = 0; i < path.length; i++) urls[i] = Path.of(path[i]).toUri().toURL();

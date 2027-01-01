@@ -45,6 +45,16 @@ public final class HeapWatchTest {
         check(HeapWatch.suggestMb(6144, 48_000) == 10_240, "6 GB");
         check(HeapWatch.suggestMb(6144, 16_384) == 8192, "half of the computer's memory at most");
         check(HeapWatch.suggestMb(8192, 16_384) == 0, "nothing left to give");
+        check(HeapWatch.suggestMb(0, 16_384) == 0 && HeapWatch.suggestMb(4096, 0) == 0, "non-positive inputs");
+        check(HeapWatch.suggestMb(Long.MAX_VALUE, Long.MAX_VALUE) == 0, "overflow-safe");
+        HeapWatch direct = new HeapWatch();
+        check(!direct.check(0, 0, 950, MAX), "zero elapsed is not busy");
+        check(!direct.check(5000, 5000, 950, 0), "zero maxBytes is not busy");
+        for (int i = 1; i <= HeapWatch.BUSY_CHECKS; i++) {
+            boolean got = direct.check(5000L + i * 5000L, 5000L + i * 5000L, 950, MAX);
+            check(got == (i == HeapWatch.BUSY_CHECKS), "direct check " + i);
+        }
+        check(!direct.check(100_000L, 100_000L, 950, MAX) && !direct.due(200_000L), "stays told after direct check");
         check(HeapWatch.advice(4096, 32_000)
             .equals("It may use 4 GB and all of it is full. Allow 6 GB in your launcher."), "advice");
         check(HeapWatch.advice(1536, 4096)

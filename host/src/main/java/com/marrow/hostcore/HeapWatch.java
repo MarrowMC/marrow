@@ -28,11 +28,20 @@ public final class HeapWatch {
      * the time spent collecting so far, and {@code keptBytes} is what the last collections left.
      */
     public boolean check(long nowMs, long collectingMs, long keptBytes, long maxBytes) {
-        boolean busy = collectingMs - collectedMs >= (nowMs - checkedMs) / 4 * 3 && keptBytes >= maxBytes / 4 * 3;
+        if (told) {
+            return false;
+        }
+        long elapsedMs = nowMs - checkedMs;
+        long deltaCollectedMs = collectingMs - collectedMs;
+        boolean busy = elapsedMs > 0
+            && maxBytes > 0
+            && deltaCollectedMs >= 0
+            && deltaCollectedMs >= elapsedMs / 4 * 3
+            && keptBytes >= maxBytes / 4 * 3;
         checkedMs = nowMs;
         collectedMs = collectingMs;
         busyChecks = busy ? busyChecks + 1 : 0;
-        told = busyChecks == BUSY_CHECKS;
+        told = busyChecks >= BUSY_CHECKS;
         return told;
     }
 
@@ -41,6 +50,9 @@ public final class HeapWatch {
      * Returns {@code 0} when the computer has no more to give.
      */
     public static long suggestMb(long maxMb, long ramMb) {
+        if (maxMb <= 0 || ramMb <= 0 || maxMb > Long.MAX_VALUE / 3) {
+            return 0;
+        }
         long wanted = Math.ceilDiv(maxMb * 3 / 2, STEP_MB) * STEP_MB;
         long most = ramMb / 2 / STEP_MB * STEP_MB;
         long suggested = Math.min(wanted, most);
