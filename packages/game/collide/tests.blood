@@ -64,10 +64,6 @@ priv fn st_player(x: f64, y: f64, z: f64) -> Aabb {
     Aabb.new(x - 0.3f64, y, z - 0.3f64, x + 0.3f64, y + 1.8f64, z + 0.3f64)
 }
 
-priv fn st_near(a: f64, b: f64) -> bool {
-    std.f64.abs(a - b) < 1.0e-9f64
-}
-
 priv fn st_walk(g: SectionStore, t: ShapeTable, y: f64, step: f32, ground: bool, mut m: MoveScratch) -> (f64, f64, f64) {
     // One block towards +X, with the pull of gravity a standing entity has.
     st_moved(move_with_step(st_player(2.5f64, y, 2.5f64), g, 0u32, t, 1.0f64, -0.0784f64, 0.0f64, step, ground, mut m))
@@ -82,7 +78,8 @@ test "walking into a slab steps up onto it" {
     assert x == 1.0f64 && y == 0.5f64 && z == 0.0f64
     // Without a step height the slab is a wall, 0.2 away.
     let (x2, y2, _) = st_walk(g, t, 0.0f64, 0.0f32, true, mut m)
-    assert st_near(x2, 0.2f64) && y2 == 0.0f64
+    std.test.assert_close("slab without step height x", x2, 0.2f64, 1.0e-9f64)
+    assert y2 == 0.0f64
 }
 
 test "a full block is too high to step onto, a tall step height clears it" {
@@ -91,7 +88,8 @@ test "a full block is too high to step onto, a tall step height clears it" {
     let m: MoveScratch = MoveScratch.new()
     st_set(mut g, 3i64, 0i64, 2i64, SHAPE_CUBE)
     let (x, y, _) = st_walk(g, t, 0.0f64, 0.6f32, true, mut m)
-    assert st_near(x, 0.2f64) && y == 0.0f64
+    std.test.assert_close("full block x", x, 0.2f64, 1.0e-9f64)
+    assert y == 0.0f64
     let (x2, y2, _) = st_walk(g, t, 0.0f64, 1.0f32, true, mut m)
     assert x2 == 1.0f64 && y2 == 1.0f64
 }
@@ -103,7 +101,8 @@ test "stairs stop at the first tread and are climbed one tread at a time" {
     st_set(mut g, 3i64, 0i64, 2i64, stairs)
     let (x, y, _) = st_walk(g, t, 0.0f64, 0.6f32, true, mut m)
     // Up half a block, then stopped by the riser at x = 3.5.
-    assert st_near(x, 0.7f64) && y == 0.5f64
+    std.test.assert_close("stairs first tread x", x, 0.7f64, 1.0e-9f64)
+    assert y == 0.5f64
 }
 
 test "a fence blocks from the block below, its narrow post lets you pass beside it" {
@@ -113,7 +112,7 @@ test "a fence blocks from the block below, its narrow post lets you pass beside 
     st_set(mut g, 3i64, 0i64, 2i64, fence)
     // Feet at 1.2 are above the fence's own block but below its 1.5 top.
     let (x, _, _) = st_walk(g, t, 1.2f64, 0.0f32, false, mut m)
-    assert st_near(x, 0.575f64)
+    std.test.assert_close("fence overhang x", x, 0.575f64, 1.0e-9f64)
     let beside: Aabb = st_player(2.5f64, 0.0f64, 1.9f64)
     assert st_moved(move_with_step(beside, g, 0u32, t, 1.0f64, 0.0f64, 0.0f64, 0.6f32, true, mut m)) == (1.0f64, 0.0f64, 0.0f64)
 }
@@ -124,10 +123,12 @@ test "no stepping in mid air, but landing counts as ground" {
     let m: MoveScratch = MoveScratch.new()
     st_set(mut g, 3i64, 0i64, 2i64, slab)
     let (x, y, _) = st_walk(g, t, 0.2f64, 0.6f32, false, mut m)
-    assert st_near(x, 0.2f64) && y == -0.0784f64
+    std.test.assert_close("mid-air slab x", x, 0.2f64, 1.0e-9f64)
+    assert y == -0.0784f64
     let falling: Aabb = st_player(2.5f64, 0.2f64, 2.5f64)
     let (fx, fy, _) = st_moved(move_with_step(falling, g, 0u32, t, 1.0f64, -1.0f64, 0.0f64, 0.6f32, false, mut m))
-    assert fx == 1.0f64 && st_near(fy, 0.3f64)
+    assert fx == 1.0f64
+    std.test.assert_close("landing step-up y", fy, 0.3f64, 1.0e-9f64)
 }
 
 test "a move it cannot answer is declined, a section it lacks is named" {

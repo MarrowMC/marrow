@@ -1,9 +1,5 @@
 namespace cmd
 
-priv fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
-    std.f64.abs(a - b) <= eps
-}
-
 priv fn build_sample_tree() -> CmdTree {
     let t: CmdTree = CmdTree.new()
 
@@ -128,7 +124,7 @@ test "nested commands parse to their handler with typed arguments" {
         _ => assert false,
     }
     match r1.args[1u64] {
-        ParsedArg.Double(v) => assert approx_eq(v, 10.5f64, 1.0e-12f64),
+        ParsedArg.Double(v) => std.test.assert_close("radiation amount", v, 10.5f64, 1.0e-12f64),
         _ => assert false,
     }
 
@@ -148,9 +144,12 @@ test "nested commands parse to their handler with typed arguments" {
     }
     match r2.args[1u64] {
         ParsedArg.Vec3(x, y, z) => {
-            assert x.relative && !x.local && approx_eq(x.val, 0.0f64, 1.0e-12f64)
-            assert y.relative && !y.local && approx_eq(y.val, 10.0f64, 1.0e-12f64)
-            assert !z.relative && z.local && approx_eq(z.val, -3.0f64, 1.0e-12f64)
+            assert x.relative && !x.local
+            std.test.assert_close("tp vec3 x", x.val, 0.0f64, 1.0e-12f64)
+            assert y.relative && !y.local
+            std.test.assert_close("tp vec3 y", y.val, 10.0f64, 1.0e-12f64)
+            assert !z.relative && z.local
+            std.test.assert_close("tp vec3 z", z.val, -3.0f64, 1.0e-12f64)
         },
         _ => assert false,
     }
@@ -306,9 +305,12 @@ test "each argument kind accepts its range and rejects what lies outside" {
     assert rsb.ok && rsb.handler_id == 500u32
     match rsb.args[0u64] {
         ParsedArg.BlockPos(x, y, z) => {
-            assert !x.relative && !x.local && approx_eq(x.val, -10.0f64, 1.0e-12f64)
-            assert y.relative && approx_eq(y.val, 5.0f64, 1.0e-12f64)
-            assert z.local && approx_eq(z.val, 2.0f64, 1.0e-12f64)
+            assert !x.relative && !x.local
+            std.test.assert_close("setblock x", x.val, -10.0f64, 1.0e-12f64)
+            assert y.relative
+            std.test.assert_close("setblock y", y.val, 5.0f64, 1.0e-12f64)
+            assert z.local
+            std.test.assert_close("setblock z", z.val, 2.0f64, 1.0e-12f64)
         },
         _ => assert false,
     }
@@ -321,9 +323,11 @@ test "each argument kind accepts its range and rejects what lies outside" {
     assert !rsb_dec.ok && rsb_dec.err_pos == 12u32
     // BlockPos rejects missing coords
     let rsb_one: ParseResult = parse(t, "/setblock 1", 2u8)
-    assert !rsb_one.ok && rsb_one.err_pos == 11u32 && rsb_one.err_msg.contains("incomplete")
+    assert !rsb_one.ok && rsb_one.err_pos == 11u32
+    std.test.assert_contains("setblock 1 error", rsb_one.err_msg, "incomplete")
     let rsb_inc: ParseResult = parse(t, "/setblock 1 2", 2u8)
-    assert !rsb_inc.ok && rsb_inc.err_pos == 13u32 && rsb_inc.err_msg.contains("incomplete")
+    assert !rsb_inc.ok && rsb_inc.err_pos == 13u32
+    std.test.assert_contains("setblock 1 2 error", rsb_inc.err_msg, "incomplete")
     // Vec3 rejects mixed prefix on one axis
     let rtp_mix: ParseResult = parse(t, "/tp @p ~^1 0 0", 2u8)
     assert !rtp_mix.ok && rtp_mix.err_pos == 7u32
@@ -352,12 +356,12 @@ test "selector filters are read into their fields" {
             assert s.limit == .Some(5u32)
             assert s.sort == "nearest"
             if s.min_dist is .Some(lo) {
-                assert approx_eq(lo, 2.5f64, 1.0e-12f64)
+                std.test.assert_close("rs1 min_dist", lo, 2.5f64, 1.0e-12f64)
             } else {
                 assert false
             }
             if s.max_dist is .Some(hi) {
-                assert approx_eq(hi, 10.0f64, 1.0e-12f64)
+                std.test.assert_close("rs1 max_dist", hi, 10.0f64, 1.0e-12f64)
             } else {
                 assert false
             }
@@ -372,12 +376,12 @@ test "selector filters are read into their fields" {
         ParsedArg.Selector(s) => {
             assert s.kind == SEL_RANDOM
             if s.min_dist is .Some(lo) {
-                assert approx_eq(lo, 7.0f64, 1.0e-12f64)
+                std.test.assert_close("rs2 min_dist", lo, 7.0f64, 1.0e-12f64)
             } else {
                 assert false
             }
             if s.max_dist is .Some(hi) {
-                assert approx_eq(hi, 7.0f64, 1.0e-12f64)
+                std.test.assert_close("rs2 max_dist", hi, 7.0f64, 1.0e-12f64)
             } else {
                 assert false
             }
@@ -392,7 +396,7 @@ test "selector filters are read into their fields" {
             assert s.type_filter == "!player"
             assert s.min_dist.is_none()
             if s.max_dist is .Some(hi) {
-                assert approx_eq(hi, 15.5f64, 1.0e-12f64)
+                std.test.assert_close("rs3 max_dist", hi, 15.5f64, 1.0e-12f64)
             } else {
                 assert false
             }
@@ -405,7 +409,7 @@ test "selector filters are read into their fields" {
     match rs4.args[0u64] {
         ParsedArg.Selector(s) => {
             if s.min_dist is .Some(lo) {
-                assert approx_eq(lo, 3.0f64, 1.0e-12f64)
+                std.test.assert_close("rs4 min_dist", lo, 3.0f64, 1.0e-12f64)
             } else {
                 assert false
             }
@@ -494,7 +498,7 @@ test "parser backtracks between argument types and the tree refuses bad edges" {
     assert r.ok && r.handler_id == 2u32
     assert r.args.len() == 1u64
     match r.args[0u64] {
-        ParsedArg.Double(v) => assert approx_eq(v, 10.0f64, 1.0e-12f64),
+        ParsedArg.Double(v) => std.test.assert_close("backtrack double", v, 10.0f64, 1.0e-12f64),
         _ => assert false,
     }
 

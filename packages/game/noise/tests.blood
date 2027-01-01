@@ -1,9 +1,5 @@
 namespace noise
 
-priv fn approx_f64(a: f64, b: f64, eps: f64) -> bool {
-    std.f64.abs(a - b) <= eps
-}
-
 test "xoroshiro128pp_seed_derivation_and_determinism" {
     // Verify SplitMix64 matches mix_stafford_13 sequence.
     let sm: SplitMix64 = SplitMix64.from_seed(12345u64)
@@ -198,7 +194,7 @@ test "noise_fields_finiteness_determinism_and_bounds" {
     assert wf_pos != wf_neg
 
     // NormalNoise expected value_factor for 4 active octaves (span = 3 -> 4/3).
-    assert approx_f64(n1.value_factor, 4.0f64 / 3.0f64, 1.0e-12f64)
+    std.test.assert_close("n1.value_factor", n1.value_factor, 4.0f64 / 3.0f64, 1.0e-12f64)
 
     // Empty / all-zero / >16 octave edge cases.
     let empty_amps: [f64; 0] = []
@@ -270,16 +266,16 @@ test "octave noise is the weighted sum of its octaves and normal noise averages 
             + 0.5f64 * o.octaves[1u64].sample2(x, z) / 3.0f64
         let solid: f64 = o.octaves[0u64].sample3(x * 0.5f64, y * 0.5f64, z * 0.5f64) * 2.0f64 / 3.0f64
             + 0.5f64 * o.octaves[1u64].sample3(x, y, z) / 3.0f64
-        assert approx_f64(o.sample2(x, z), flat, 1.0e-12f64)
-        assert approx_f64(o.sample3(x, y, z), solid, 1.0e-12f64)
+        std.test.assert_close("octave sample2", o.sample2(x, z), flat, 1.0e-12f64)
+        std.test.assert_close("octave sample3", o.sample3(x, y, z), solid, 1.0e-12f64)
         largest = std.f64.max(largest, std.f64.abs(flat))
 
         // The factor for two active octaves is (1/6) / (0.1 * (1 + 1/2)).
         let k: f64 = 1.0181268882175227f64
         let blend2: f64 = (n.first.sample2(x, z) + n.second.sample2(x * k, z * k)) / 0.9f64
         let blend3: f64 = (n.first.sample3(x, y, z) + n.second.sample3(x * k, y * k, z * k)) / 0.9f64
-        assert approx_f64(n.sample2(x, z), blend2, 1.0e-12f64)
-        assert approx_f64(n.sample3(x, y, z), blend3, 1.0e-12f64)
+        std.test.assert_close("normal sample2", n.sample2(x, z), blend2, 1.0e-12f64)
+        std.test.assert_close("normal sample3", n.sample3(x, y, z), blend3, 1.0e-12f64)
     }
     assert largest > 0.1f64
 }
@@ -287,7 +283,7 @@ test "octave noise is the weighted sum of its octaves and normal noise averages 
 test "simplex noise is zero on its lattice points and has no jumps" {
     let s: Simplex2D = Simplex2D.from_seed(91u64)
     // Its offsets place a lattice point here.
-    assert approx_f64(s.sample2(-s.xo, -s.zo), 0.0f64, 1.0e-12f64)
+    std.test.assert_close("simplex lattice zero", s.sample2(-s.xo, -s.zo), 0.0f64, 1.0e-12f64)
     let largest: f64 = 0.0f64
     let previous: f64 = s.sample2(0.0f64, 0.0f64)
     for i in 1i32..4000i32 {
@@ -310,24 +306,24 @@ test "cubic_spline_interpolation_and_clamping" {
     sp.add_knot(0.0f64, 0.25f64, 1.5f64)
 
     // Constant clamping outside endpoints.
-    assert approx_f64(sp.eval(-100.0f64), -0.5f64, 1.0e-12f64)
-    assert approx_f64(sp.eval(-1.0f64), -0.5f64, 1.0e-12f64)
-    assert approx_f64(sp.eval(1.0f64), 2.0f64, 1.0e-12f64)
-    assert approx_f64(sp.eval(100.0f64), 2.0f64, 1.0e-12f64)
+    std.test.assert_close("spline clamp low", sp.eval(-100.0f64), -0.5f64, 1.0e-12f64)
+    std.test.assert_close("spline left knot", sp.eval(-1.0f64), -0.5f64, 1.0e-12f64)
+    std.test.assert_close("spline right knot", sp.eval(1.0f64), 2.0f64, 1.0e-12f64)
+    std.test.assert_close("spline clamp high", sp.eval(100.0f64), 2.0f64, 1.0e-12f64)
 
     // Exact interpolation at interior knot.
-    assert approx_f64(sp.eval(0.0f64), 0.25f64, 1.0e-12f64)
+    std.test.assert_close("spline interior knot", sp.eval(0.0f64), 0.25f64, 1.0e-12f64)
 
     // Numerical derivative check at interior knot (0.0 -> deriv 1.5).
     let eps: f64 = 1.0e-6f64
     let slope: f64 = (sp.eval(eps) - sp.eval(-eps)) / (2.0f64 * eps)
-    assert approx_f64(slope, 1.5f64, 1.0e-5f64)
+    std.test.assert_close("spline interior slope", slope, 1.5f64, 1.0e-5f64)
 
     // Exact linear segment when derivatives match chord slope.
     let lin: CubicSpline = CubicSpline.new()
     lin.add_knot(2.0f64, 4.0f64, 3.0f64)
     lin.add_knot(6.0f64, 16.0f64, 3.0f64)
-    assert approx_f64(lin.eval(3.5f64), 8.5f64, 1.0e-12f64)
+    std.test.assert_close("linear spline", lin.eval(3.5f64), 8.5f64, 1.0e-12f64)
 }
 
 test "density_graph_overworld_terrain_slice" {
@@ -406,12 +402,12 @@ test "density_graph_unary_and_binary_ops" {
     let scratch: [f64; 16] = [0.0f64; 16]
 
     let _ = g.eval_point(0.0f64, 0.0f64, 0.0f64, mut scratch)
-    assert approx_f64(scratch[sq.to_u64()], 4.0f64, 1.0e-12f64)
-    assert approx_f64(scratch[cu.to_u64()], -8.0f64, 1.0e-12f64)
-    assert approx_f64(scratch[hn.to_u64()], -1.0f64, 1.0e-12f64)
-    assert approx_f64(scratch[qn.to_u64()], -0.5f64, 1.0e-12f64)
-    assert approx_f64(scratch[mx.to_u64()], 4.0f64, 1.0e-12f64)
-    assert approx_f64(scratch[ip.to_u64()], 1.0f64, 1.0e-12f64)
+    std.test.assert_close("op_square", scratch[sq.to_u64()], 4.0f64, 1.0e-12f64)
+    std.test.assert_close("op_cube", scratch[cu.to_u64()], -8.0f64, 1.0e-12f64)
+    std.test.assert_close("op_half_neg", scratch[hn.to_u64()], -1.0f64, 1.0e-12f64)
+    std.test.assert_close("op_quarter_neg", scratch[qn.to_u64()], -0.5f64, 1.0e-12f64)
+    std.test.assert_close("op_max", scratch[mx.to_u64()], 4.0f64, 1.0e-12f64)
+    std.test.assert_close("op_interpolate", scratch[ip.to_u64()], 1.0f64, 1.0e-12f64)
 
     // Undersized scratch returns 0.0 safely.
     let tiny: [f64; 2] = [0.0f64; 2]
@@ -776,9 +772,9 @@ test "noise_determinism_at_canonical_marrow_seed_and_nonfinite_coords" {
     let p_other: PerlinNoise = PerlinNoise.from_seed(seed ^ 1u64)
     let s_other: Simplex2D = Simplex2D.from_seed(seed ^ 1u64)
     let n_other: NormalNoise = NormalNoise.from_seed(seed ^ 1u64, -5i32, amps)
-    assert p1.sample2(13.25f64, -7.75f64).to_bits() != p_other.sample2(13.25f64, -7.75f64).to_bits()
-    assert s1.sample2(13.25f64, -7.75f64).to_bits() != s_other.sample2(13.25f64, -7.75f64).to_bits()
-    assert n1.sample3(13.25f64, 5.5f64, -7.75f64).to_bits() != n_other.sample3(13.25f64, 5.5f64, -7.75f64).to_bits()
+    std.test.assert_ne("p1 vs p_other sample2 bits", p1.sample2(13.25f64, -7.75f64).to_bits(), p_other.sample2(13.25f64, -7.75f64).to_bits())
+    std.test.assert_ne("s1 vs s_other sample2 bits", s1.sample2(13.25f64, -7.75f64).to_bits(), s_other.sample2(13.25f64, -7.75f64).to_bits())
+    std.test.assert_ne("n1 vs n_other sample3 bits", n1.sample3(13.25f64, 5.5f64, -7.75f64).to_bits(), n_other.sample3(13.25f64, 5.5f64, -7.75f64).to_bits())
 
     // Perlin periodicity preserved across WRAP_PERIOD (2^25 = 131072 * 256).
     let base_p: f64 = p1.sample2(1.5f64, -2.5f64)
@@ -945,23 +941,23 @@ test "density_graph_cycle_rejection_and_nan_inf_clamping" {
     assert std.f64.is_finite(scratch[n_sq.to_u64()])
     assert std.f64.is_finite(scratch[n_cu.to_u64()])
     assert scratch[n_cl_nan.to_u64()] == 0.0f64
-    assert approx_f64(scratch[n_cl_lo.to_u64()], 1.0f64, 1.0e-12f64)
-    assert approx_f64(scratch[n_cl_inf.to_u64()], 3.0f64, 1.0e-12f64)
+    std.test.assert_close("clamp lo", scratch[n_cl_lo.to_u64()], 1.0f64, 1.0e-12f64)
+    std.test.assert_close("clamp inf", scratch[n_cl_inf.to_u64()], 3.0f64, 1.0e-12f64)
     assert std.f64.is_finite(scratch[n_cl_unb.to_u64()])
-    assert approx_f64(scratch[n_sqz_p.to_u64()], 0.5f64 - 1.0f64 / 24.0f64, 1.0e-12f64)
-    assert approx_f64(scratch[n_sqz_n.to_u64()], -0.5f64 + 1.0f64 / 24.0f64, 1.0e-12f64)
-    assert approx_f64(scratch[n_yg_wide.to_u64()], 0.0f64, 1.0e-12f64)
-    assert approx_f64(scratch[n_yg_nan.to_u64()], 2.0f64, 1.0e-12f64)
+    std.test.assert_close("squeeze +", scratch[n_sqz_p.to_u64()], 0.5f64 - 1.0f64 / 24.0f64, 1.0e-12f64)
+    std.test.assert_close("squeeze -", scratch[n_sqz_n.to_u64()], -0.5f64 + 1.0f64 / 24.0f64, 1.0e-12f64)
+    std.test.assert_close("ygrad wide", scratch[n_yg_wide.to_u64()], 0.0f64, 1.0e-12f64)
+    std.test.assert_close("ygrad nan", scratch[n_yg_nan.to_u64()], 2.0f64, 1.0e-12f64)
     assert std.f64.is_finite(scratch[n_interp.to_u64()])
-    assert approx_f64(scratch[n_sp.to_u64()], 0.5f64, 1.0e-12f64)
+    std.test.assert_close("spline node", scratch[n_sp.to_u64()], 0.5f64, 1.0e-12f64)
 
     // Wide YGrad endpoints at y = +1e308, -1e308, +Inf, -Inf, NaN.
     gn.set_root(n_yg_wide)
-    assert approx_f64(gn.eval_point(0.0f64, 1.0e308f64, 0.0f64, mut scratch), 10.0f64, 1.0e-12f64)
-    assert approx_f64(gn.eval_point(0.0f64, -1.0e308f64, 0.0f64, mut scratch), -10.0f64, 1.0e-12f64)
-    assert approx_f64(gn.eval_point(0.0f64, pinf, 0.0f64, mut scratch), 10.0f64, 1.0e-12f64)
-    assert approx_f64(gn.eval_point(0.0f64, ninf, 0.0f64, mut scratch), -10.0f64, 1.0e-12f64)
-    assert approx_f64(gn.eval_point(0.0f64, nan, 0.0f64, mut scratch), -10.0f64, 1.0e-12f64)
+    std.test.assert_close("ygrad +1e308", gn.eval_point(0.0f64, 1.0e308f64, 0.0f64, mut scratch), 10.0f64, 1.0e-12f64)
+    std.test.assert_close("ygrad -1e308", gn.eval_point(0.0f64, -1.0e308f64, 0.0f64, mut scratch), -10.0f64, 1.0e-12f64)
+    std.test.assert_close("ygrad +inf", gn.eval_point(0.0f64, pinf, 0.0f64, mut scratch), 10.0f64, 1.0e-12f64)
+    std.test.assert_close("ygrad -inf", gn.eval_point(0.0f64, ninf, 0.0f64, mut scratch), -10.0f64, 1.0e-12f64)
+    std.test.assert_close("ygrad nan", gn.eval_point(0.0f64, nan, 0.0f64, mut scratch), -10.0f64, 1.0e-12f64)
 }
 
 priv fn fuzz_pick_f64(mut rng: SplitMix64) -> f64 {
@@ -1050,7 +1046,7 @@ test "fuzz_256_noise_fields_rng_and_extreme_coords" {
     let zr: Xoroshiro128pp = Xoroshiro128pp { lo: 0u64, hi: 0u64 }
     let zb: i32 = zr.next_i32_bound(3i32)
     assert zb >= 0i32 && zb < 3i32
-    assert (zr.lo | zr.hi) != 0u64
+    std.test.assert_ne("zero-seed state non-zero", zr.lo | zr.hi, 0u64)
     assert zr.next_i32_bound(imin) == 0i32
     assert zr.next_i32_bound(0i32) == 0i32
     assert zr.next_i32_bound(1i32) == 0i32
