@@ -469,24 +469,33 @@ void bsEncodeTerrainGbuf(
     if (bsHasFlag(BSV2_FLAG_FX_PBR) && pbrStr > 0.01 && !foliage && dist < 48.0) {
         vec2 lo = uvBounds.xy + px * 0.5;
         vec2 hi = uvBounds.zw - px * 0.5;
-        if (hi.x > lo.x && hi.y > lo.y) {
+        if (px.x > 1e-7 && px.y > 1e-7 && hi.x > lo.x && hi.y > lo.y) {
             float fade = (1.0 - smoothstep(20.0, 48.0, dist)) * clamp(pbrStr, 0.0, 1.8);
-            // Snap to the center of the current 16x16 texel for crisp pixel-locked bevels.
+            // Snap to the center of the current texel and use symmetric central differences so
+            // random 0/90/180/270 UV rotations never inject a +hC * (T + B) contrast bias (#4187).
             vec2 texelCenter = (floor(uv / px) + 0.5) * px;
-            vec2 uvC = clamp(texelCenter, lo, hi);
             vec2 uvR = clamp(texelCenter + vec2(px.x, 0.0), lo, hi);
+            vec2 uvL = clamp(texelCenter - vec2(px.x, 0.0), lo, hi);
             vec2 uvU = clamp(texelCenter + vec2(0.0, px.y), lo, hi);
-            float hC = bsLuma(textureLod(atlas, uvC, 0.0).rgb);
-            float hR = bsLuma(textureLod(atlas, uvR, 0.0).rgb);
-            float hU = bsLuma(textureLod(atlas, uvU, 0.0).rgb);
+            vec2 uvD = clamp(texelCenter - vec2(0.0, px.y), lo, hi);
+            float hC = bsLuma(tex.rgb);
+            vec4 sR = textureLod(atlas, uvR, 0.0);
+            vec4 sL = textureLod(atlas, uvL, 0.0);
+            vec4 sU = textureLod(atlas, uvU, 0.0);
+            vec4 sD = textureLod(atlas, uvD, 0.0);
+            float hR = (isCutout && sR.a < 0.5) ? hC : bsLuma(sR.rgb);
+            float hL = (isCutout && sL.a < 0.5) ? hC : bsLuma(sL.rgb);
+            float hU = (isCutout && sU.a < 0.5) ? hC : bsLuma(sU.rgb);
+            float hD = (isCutout && sD.a < 0.5) ? hC : bsLuma(sD.rgb);
 
             float bumpScale = (matId == MAT_POLISHED || matId == MAT_CRYSTAL || matId == MAT_ICE) ? 0.38
                             : ((matId == MAT_METAL || matId == MAT_GOLD_COPPER) ? 0.55 : 0.78);
-            float dX = clamp(hR - hC, -0.45, 0.45) * bumpScale * fade;
-            float dY = clamp(hU - hC, -0.45, 0.45) * bumpScale * fade;
+            float dX = clamp(0.5 * (hR - hL), -0.45, 0.45) * bumpScale * fade;
+            float dY = clamp(0.5 * (hU - hD), -0.45, 0.45) * bumpScale * fade;
 
             vec3 T = safeNormalize(tangent.xyz, vec3(1.0, 0.0, 0.0));
-            vec3 B = cross(n, T) * tangent.w;
+            float bSign = (isCutout && !frontFacing) ? -tangent.w : tangent.w;
+            vec3 B = cross(n, T) * bSign;
             n = safeNormalize(n - T * dX - B * dY, n);
 
             // Subtle per-texel roughness modulation (brighter raised grains slightly smoother).
