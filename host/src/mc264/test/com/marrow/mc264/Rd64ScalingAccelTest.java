@@ -1,6 +1,14 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.HostAbi;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.io.InputStream;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.instruction.BranchInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
 
 /**
  * Slim-classpath unit tests for RD-64 CPU scaling invariants (#4200):
@@ -168,10 +176,63 @@ public final class Rd64ScalingAccelTest {
         }
     }
 
-    public static void main(String[] args) {
+    private static void assertChunkSectionReadsGuarded(String resource, String expectedMethod, String expectedCall)
+        throws Exception {
+        ClassLoader cl = Rd64ScalingAccelTest.class.getClassLoader();
+        byte[] bytes;
+        try (InputStream in = cl.getResourceAsStream(resource)) {
+            check(in != null, resource + " readable");
+            bytes = in.readAllBytes();
+        }
+        ClassModel cm = ClassFile.of().parse(bytes);
+        String coldOwner = "com/marrow/mc264/ColdChunkStore";
+        String lcOwner = "net/minecraft/world/level/chunk/LevelChunk";
+        String caOwner = "net/minecraft/world/level/chunk/ChunkAccess";
+        boolean sawExpected = false;
+        for (MethodModel mm : cm.methods()) {
+            if (mm.code().isEmpty()) {
+                continue;
+            }
+            String mn = mm.methodName().stringValue();
+            boolean sawSpilled = false;
+            boolean sawBranchAfterSpilled = false;
+            for (CodeElement el : mm.code().get()) {
+                if (el instanceof InvokeInstruction inv) {
+                    String owner = inv.owner().asInternalName();
+                    String name = inv.name().stringValue();
+                    if (coldOwner.equals(owner) && "isSpilled".equals(name)) {
+                        sawSpilled = true;
+                        sawBranchAfterSpilled = false;
+                    } else if ((lcOwner.equals(owner) || caOwner.equals(owner))
+                        && ("getSection".equals(name) || "getSections".equals(name))) {
+                        check(sawSpilled && sawBranchAfterSpilled,
+                            resource + "#" + mn + " must guard " + name + " with ColdChunkStore.isSpilled");
+                        if (expectedMethod.equals(mn) && expectedCall.equals(name)) {
+                            sawExpected = true;
+                        }
+                    }
+                } else if (sawSpilled && el instanceof BranchInstruction) {
+                    sawBranchAfterSpilled = true;
+                }
+            }
+        }
+        check(sawExpected, resource + "#" + expectedMethod + " calls guarded " + expectedCall);
+    }
+
+    private static void testColdSpillOcclusionGuards() throws Exception {
+        check(HostAbi.ABI_SCHEMA_HASH == 0x115DB6A9205AF6A3L, "ABI_SCHEMA_HASH preserved");
+        check(!ColdChunkStore.isSpilled(null), "ColdChunkStore.isSpilled(null) is false");
+        assertChunkSectionReadsGuarded(
+            "com/marrow/mc264/RenderpearlTerrainAccel.class", "isChunkSectionAllOpaque", "getSection");
+        assertChunkSectionReadsGuarded(
+            "com/marrow/mc264/ClientArrivalAccel.class", "resolveOcclusionMesh", "getSections");
+    }
+
+    public static void main(String[] args) throws Exception {
         testLazyDirtyVisIndexPolicy();
         testMacroColumnFrustumAndSnapshotSkip();
         testServerStateBlockEntityScaling();
+        testColdSpillOcclusionGuards();
         System.out.println("Rd64ScalingAccelTest OK (" + checks + " checks)");
     }
 }
