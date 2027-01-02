@@ -96,6 +96,7 @@ gh pr create --repo MarrowMC/marrow \
 
 ## Common local checks
 
+- `blood pkg fetch` (run once after cloning or updating Blood before `blood test` or `blood build`)
 - `marrow check . --strict-wiring` (package DAG and wiring)
 - `marrow docs --verify` (doc code blocks and links)
 - `marrow abi-gen --check` (when touching `packages/core/wire/sdk_schema.blood` or `abi_schema.blood`)

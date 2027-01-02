@@ -1531,7 +1531,9 @@ pub fn install_sdk_packages(from_root: str, dest_dir: str) -> Result<SdkInstallS
 /// The default install (`full == false`) includes `sdk_stage_rel_dirs()`, `kits/vanilla`
 /// (`kit_vanilla`), `sdk_mod_extra_seed_names(false)`, and their transitive workspace
 /// dependencies. When `full` is `true`, also copies `kits/studio` (`kit_studio`),
-/// `sdk_mod_extra_seed_names(true)`, and their transitive dependencies.
+/// `sdk_mod_extra_seed_names(true)`, their transitive dependencies, and, when
+/// `package.lock` is a regular file in `from_root`, a filtered `package.lock`
+/// keeping only `LockedDep` entries reachable from the installed members.
 pub fn install_sdk_packages_with_opts(
     from_root: str,
     dest_dir: str,
@@ -1587,6 +1589,29 @@ pub fn install_sdk_packages_with_opts(
     if !write_workspace_blood(dest_dir, rels) {
         return .Err("failed to write SDK workspace.blood in '${dest_dir}'")
     }
+    if full {
+        let src_lock: str = pjoin(abs_from, "package.lock")
+        if sdk_is_regular_file(src_lock) {
+            let lock_src: str = match fs_read_text(src_lock) {
+                .Some(v) => move v,
+                .None => return .Err("failed to read SDK file '${src_lock}'"),
+            }
+            let ext_deps: Vec<str> = sdk_collect_external_dep_names(abs_from, rels)
+            match sdk_filter_package_lock(lock_src, ext_deps) {
+                .Ok(.Some(filtered)) => {
+                    let dst_lock: str = pjoin(dest_dir, "package.lock")
+                    let flen: u64 = filtered.len()
+                    if !fs_write_text(dst_lock, filtered) {
+                        return .Err("failed to write SDK file '${dst_lock}'")
+                    }
+                    file_count += 1u64
+                    total_bytes += flen
+                },
+                .Ok(.None) => {},
+                .Err(msg) => return .Err("failed to filter SDK lockfile '${src_lock}': ${msg}"),
+            }
+        }
+    }
 
     let abi_hash: u64 = wire.compute_abi_schema_hash(wire.canonical_abi_schema())
     let abi_hash_hex: str = wire.format_abi_hash_hex(abi_hash)
@@ -1608,6 +1633,347 @@ pub fn install_sdk_packages_with_opts(
         abi_schema_hash: move abi_hash_hex
         full: full
     })
+}
+
+priv struct SdkLockedDepEntry {
+    priv name: str
+    priv deps: Vec<str>
+    priv raw: str
+}
+
+priv fn sdk_skip_field_value(src: str, mut pos: u64) {
+    let n: u64 = src.len()
+    if pos >= n { return }
+    let c: u8 = src.byte(pos)
+    if c == '"' {
+        let _ = pkg_read_str(src, mut pos)
+        return
+    }
+    if c == '{' {
+        pkg_skip_balanced(src, mut pos, '{', '}')
+        return
+    }
+    if c == '[' {
+        pkg_skip_balanced(src, mut pos, '[', ']')
+        return
+    }
+    if c == '(' {
+        pkg_skip_balanced(src, mut pos, '(', ')')
+        return
+    }
+    while pos < n {
+        let tc: u8 = src.byte(pos)
+        if tc == ' ' || tc == '\t' || tc == '\r' || tc == '\n' || tc == ',' || tc == '}' || tc == ']' {
+            break
+        }
+        if tc == '{' || tc == '[' || tc == '(' { break }
+        if tc == '/' && pos + 1u64 < n && src.byte(pos + 1u64) == '/' { break }
+        pos += 1u64
+    }
+    let look: u64 = pos
+    while look < n && (src.byte(look) == ' ' || src.byte(look) == '\t') {
+        look += 1u64
+    }
+    if look < n {
+        let lc: u8 = src.byte(look)
+        if lc == '{' {
+            pos = look
+            pkg_skip_balanced(src, mut pos, '{', '}')
+        } else if lc == '(' {
+            pos = look
+            pkg_skip_balanced(src, mut pos, '(', ')')
+        }
+    }
+}
+
+priv fn sdk_parse_external_dep_name(src: str, mut pos: u64) -> str {
+    let n: u64 = src.len()
+    if pos >= n || src.byte(pos) != '{' { return "" }
+    pos += 1u64
+    let dep_name: str = ""
+    let is_external: bool = false
+    while pos < n {
+        pkg_skip_trivia(src, mut pos)
+        if pos >= n { break }
+        if src.byte(pos) == '}' {
+            pos += 1u64
+            break
+        }
+        let key: str = pkg_read_ident(src, mut pos)
+        if key.len() == 0u64 {
+            pos += 1u64
+            continue
+        }
+        pkg_skip_trivia(src, mut pos)
+        if pos < n && src.byte(pos) == ':' {
+            pos += 1u64
+            pkg_skip_trivia(src, mut pos)
+            if pos >= n { break }
+            let val_at: u64 = pos
+            if key == "name" && src.byte(pos) == '"' {
+                dep_name = pkg_read_str(src, mut pos)
+            } else {
+                sdk_skip_field_value(src, mut pos)
+                if key == "git" {
+                    is_external = true
+                } else if key == "source" && pkg_source_path(src[val_at..pos]).len() == 0u64 {
+                    is_external = true
+                }
+            }
+        }
+        pkg_skip_trivia(src, mut pos)
+        if pos < n && src.byte(pos) == ',' { pos += 1u64 }
+    }
+    if is_external { dep_name } else { "" }
+}
+
+priv fn sdk_collect_pkg_external_deps(src: str, mut out: Vec<str>) {
+    let n: u64 = src.len()
+    let pos: u64 = 0u64
+    if n >= 3u64 && src.byte(0u64) == 0xEFu8 && src.byte(1u64) == 0xBBu8 && src.byte(2u64) == 0xBFu8 {
+        pos = 3u64
+    }
+    pkg_skip_trivia(src, mut pos)
+    if pkg_read_ident(src, mut pos) != "Package" { return }
+    pkg_skip_trivia(src, mut pos)
+    if pos >= n || src.byte(pos) != '{' { return }
+    pos += 1u64
+    while pos < n {
+        pkg_skip_trivia(src, mut pos)
+        if pos >= n || src.byte(pos) == '}' { break }
+        let key: str = pkg_read_ident(src, mut pos)
+        if key.len() == 0u64 {
+            pos += 1u64
+            continue
+        }
+        pkg_skip_trivia(src, mut pos)
+        if pos < n && src.byte(pos) == ':' {
+            pos += 1u64
+            pkg_skip_trivia(src, mut pos)
+            if pos >= n { break }
+            if (key == "deps" || key == "test_deps") && src.byte(pos) == '[' {
+                pos += 1u64
+                while pos < n {
+                    pkg_skip_trivia(src, mut pos)
+                    if pos >= n { break }
+                    let dc: u8 = src.byte(pos)
+                    if dc == ']' {
+                        pos += 1u64
+                        break
+                    } else if dc == '"' {
+                        let _ = pkg_read_str(src, mut pos)
+                    } else {
+                        let _ty: str = pkg_read_ident(src, mut pos)
+                        pkg_skip_trivia(src, mut pos)
+                        if pos < n && src.byte(pos) == '{' {
+                            let d: str = sdk_parse_external_dep_name(src, mut pos)
+                            if d.len() > 0u64 && !str_vec_contains(out, d) {
+                                out.push(move d)
+                            }
+                        } else if pos < n {
+                            pos += 1u64
+                        }
+                    }
+                    pkg_skip_trivia(src, mut pos)
+                    if pos < n && src.byte(pos) == ',' { pos += 1u64 }
+                }
+            } else {
+                sdk_skip_field_value(src, mut pos)
+            }
+        }
+        pkg_skip_trivia(src, mut pos)
+        if pos < n && src.byte(pos) == ',' { pos += 1u64 }
+    }
+}
+
+priv fn sdk_collect_external_dep_names(abs_from: str, rels: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let ext: Vec<str> = Vec.new<str>()
+    let i: u64 = 0u64
+    while i < rels.len() {
+        let mpath: str = pjoin(pjoin(abs_from, rels[i]), "package.blood")
+        if fs_read_text(mpath) is .Some(psrc) {
+            sdk_collect_pkg_external_deps(psrc, mut ext)
+        }
+        i += 1u64
+    }
+    ext
+}
+
+// Blood 0.0.30 rejects orphaned LockedDep entries with non-empty caps (such as
+// cli-only `log`) when the owning package is excluded from the installed SDK,
+// so keep only entries transitively reachable from the installed members.
+priv fn sdk_filter_package_lock(lock_src: str, direct_deps: Vec<str>) -> Result<Option<str>, str> {
+    let n: u64 = lock_src.len()
+    let pos: u64 = 0u64
+    if n >= 3u64 && lock_src.byte(0u64) == 0xEFu8 && lock_src.byte(1u64) == 0xBBu8 && lock_src.byte(2u64) == 0xBFu8 {
+        pos = 3u64
+    }
+    pkg_skip_trivia(lock_src, mut pos)
+    if pkg_read_ident(lock_src, mut pos) != "Lock" {
+        return .Err("expected top-level Lock")
+    }
+    pkg_skip_trivia(lock_src, mut pos)
+    if pos >= n || lock_src.byte(pos) != '{' {
+        return .Err("expected '{' after Lock")
+    }
+    pos += 1u64
+    let entries: Vec<SdkLockedDepEntry> = Vec.new<SdkLockedDepEntry>()
+    let saw_deps: bool = false
+    let closed_lock: bool = false
+    while pos < n {
+        pkg_skip_trivia(lock_src, mut pos)
+        if pos >= n { break }
+        if lock_src.byte(pos) == '}' {
+            pos += 1u64
+            closed_lock = true
+            break
+        }
+        let key: str = pkg_read_ident(lock_src, mut pos)
+        if key != "deps" || saw_deps {
+            return .Err("unsupported or duplicate Lock field '${key}'")
+        }
+        saw_deps = true
+        pkg_skip_trivia(lock_src, mut pos)
+        if pos >= n || lock_src.byte(pos) != ':' {
+            return .Err("expected ':' after Lock.deps")
+        }
+        pos += 1u64
+        pkg_skip_trivia(lock_src, mut pos)
+        if pos >= n || lock_src.byte(pos) != '[' {
+            return .Err("expected '[' for Lock.deps")
+        }
+        pos += 1u64
+        let closed_list: bool = false
+        while pos < n {
+            pkg_skip_trivia(lock_src, mut pos)
+            if pos >= n { break }
+            if lock_src.byte(pos) == ']' {
+                pos += 1u64
+                closed_list = true
+                break
+            }
+            let entry_start: u64 = pos
+            let ty: str = pkg_read_ident(lock_src, mut pos)
+            if ty != "LockedDep" {
+                return .Err("expected LockedDep entry in Lock.deps")
+            }
+            pkg_skip_trivia(lock_src, mut pos)
+            if pos >= n || lock_src.byte(pos) != '{' {
+                return .Err("expected '{' after LockedDep")
+            }
+            pos += 1u64
+            let dep_name: str = ""
+            let dep_edges: Vec<str> = Vec.new<str>()
+            let closed_entry: bool = false
+            while pos < n {
+                pkg_skip_trivia(lock_src, mut pos)
+                if pos >= n { break }
+                if lock_src.byte(pos) == '}' {
+                    pos += 1u64
+                    closed_entry = true
+                    break
+                }
+                let fkey: str = pkg_read_ident(lock_src, mut pos)
+                if fkey.len() == 0u64 {
+                    return .Err("expected field name inside LockedDep")
+                }
+                pkg_skip_trivia(lock_src, mut pos)
+                if pos >= n || lock_src.byte(pos) != ':' {
+                    return .Err("expected ':' after LockedDep.${fkey}")
+                }
+                pos += 1u64
+                pkg_skip_trivia(lock_src, mut pos)
+                if pos >= n { break }
+                if fkey == "name" && lock_src.byte(pos) == '"' {
+                    dep_name = pkg_read_str(lock_src, mut pos)
+                } else if fkey == "deps" && lock_src.byte(pos) == '[' {
+                    pos += 1u64
+                    let closed_edges: bool = false
+                    while pos < n {
+                        pkg_skip_trivia(lock_src, mut pos)
+                        if pos >= n { break }
+                        if lock_src.byte(pos) == ']' {
+                            pos += 1u64
+                            closed_edges = true
+                            break
+                        }
+                        if lock_src.byte(pos) != '"' {
+                            return .Err("expected string in LockedDep.deps")
+                        }
+                        let edge: str = pkg_read_str(lock_src, mut pos)
+                        if edge.len() > 0u64 { dep_edges.push(move edge) }
+                        pkg_skip_trivia(lock_src, mut pos)
+                        if pos < n && lock_src.byte(pos) == ',' { pos += 1u64 }
+                    }
+                    if !closed_edges {
+                        return .Err("unterminated LockedDep.deps")
+                    }
+                } else {
+                    sdk_skip_field_value(lock_src, mut pos)
+                }
+                pkg_skip_trivia(lock_src, mut pos)
+                if pos < n && lock_src.byte(pos) == ',' { pos += 1u64 }
+            }
+            if !closed_entry || dep_name.len() == 0u64 {
+                return .Err("unterminated or unnamed LockedDep entry")
+            }
+            let raw: str = lock_src[entry_start..pos].clone()
+            entries.push(SdkLockedDepEntry { name: move dep_name, deps: move dep_edges, raw: move raw })
+            pkg_skip_trivia(lock_src, mut pos)
+            if pos < n && lock_src.byte(pos) == ',' { pos += 1u64 }
+        }
+        if !closed_list {
+            return .Err("unterminated Lock.deps")
+        }
+        pkg_skip_trivia(lock_src, mut pos)
+        if pos < n && lock_src.byte(pos) == ',' { pos += 1u64 }
+    }
+    if !closed_lock {
+        return .Err("unterminated Lock")
+    }
+    let needed: Map<str, bool> = Map.new<str, bool>()
+    let si: u64 = 0u64
+    while si < direct_deps.len() {
+        needed.insert(direct_deps[si].clone(), true)
+        si += 1u64
+    }
+    let changed: bool = true
+    while changed {
+        changed = false
+        let ei: u64 = 0u64
+        while ei < entries.len() {
+            if needed.lookup(entries[ei].name) is .Some(_) {
+                let di: u64 = 0u64
+                while di < entries[ei].deps.len() {
+                    let edge: str = entries[ei].deps[di]
+                    if needed.lookup(edge) is .None {
+                        needed.insert(edge.clone(), true)
+                        changed = true
+                    }
+                    di += 1u64
+                }
+            }
+            ei += 1u64
+        }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("Lock {\n  deps: [\n")
+    let kept: u64 = 0u64
+    let ki: u64 = 0u64
+    while ki < entries.len() {
+        if needed.lookup(entries[ki].name) is .Some(_) {
+            out.push_str("    ")
+            out.push_str(entries[ki].raw)
+            out.push_str("\n")
+            kept += 1u64
+        }
+        ki += 1u64
+    }
+    if kept == 0u64 {
+        return .Ok(.None)
+    }
+    out.push_str("  ]\n}\n")
+    .Ok(.Some(bytes_to_str_lossy(out)))
 }
 
 priv fn sdk_collect_install_rels(abs_from: str, full: bool) -> Result<Vec<str>, str> needs { std.sys.Fs } {
@@ -2978,7 +3344,7 @@ test "cli_sdk_install_full_and_resolve_priority" {
 
         assert fs_write_text(
             pjoin(repo, "kits/studio/package.blood"),
-            "Package { name: \"kit_studio\" caps: [] unloaded: [\"kits/studio/marrow.blood\"] deps: [Dep { name: \"ui\", caps: [] }] }\n",
+            "Package { name: \"kit_studio\" caps: [] unloaded: [\"kits/studio/marrow.blood\"] deps: [Dep { name: \"ui\", caps: [] }] test_deps: [Dep { name: \"ext_top\", source: .Blood }] }\n",
         )
         assert fs_write_text(pjoin(repo, "kits/studio/lib.blood"), "namespace kit_studio\n")
         assert fs_write_text(pjoin(repo, "kits/studio/marrow.blood"), "Kit { id: \"marrow/kits/studio\" }\n")
@@ -3007,6 +3373,8 @@ test "cli_sdk_install_full_and_resolve_priority" {
             let _ = parity_test_capture_take(cap)
 
             assert write_workspace_blood(repo, ws_members)
+            let sample_lock: str = "Lock {\n  deps: [\n    LockedDep {\n      name: \"ext_leaf\"\n      version: \"0.1.0\"\n    }\n    LockedDep {\n      name: \"ext_top\"\n      version: \"0.1.0\"\n      deps: [\"ext_leaf\"]\n    }\n    LockedDep {\n      name: \"unused_log\"\n      version: \"0.1.0\"\n      caps: [.Stdio]\n    }\n  ]\n}\n"
+            assert fs_write_text(pjoin(repo, "package.lock"), sample_lock)
             let rc: u8 = cmd_sdk([
                 "sdk", "install", "--full",
                 "--from", repo.clone(),
@@ -3036,6 +3404,15 @@ test "cli_sdk_install_full_and_resolve_priority" {
         assert !fs_exists(pjoin(full_dest, "packages/engine/ui/build/stale.o"))
         assert !fs_exists(pjoin(full_dest, "packages/engine/ui/target/stale.o"))
         assert !fs_exists(pjoin(full_dest, "packages/extra/unused/package.blood"))
+        let full_lock_txt: str = fs_read_text(pjoin(full_dest, "package.lock")) ?? ""
+        assert full_lock_txt.contains("name: \"ext_top\"")
+        assert full_lock_txt.contains("name: \"ext_leaf\"")
+        assert !full_lock_txt.contains("unused_log")
+        assert sdk_filter_package_lock("Lock { deps: [", ["ext_top"]) is .Err { .. }
+        assert sdk_filter_package_lock("Lock { deps: [] }\n", ["ext_top"]) is .Ok(.None)
+        let def_lock_dest: str = pjoin(base, "installed-default-no-lock")
+        assert install_sdk_packages_with_opts(repo, def_lock_dest, false) is .Ok { .. }
+        assert !fs_exists(pjoin(def_lock_dest, "package.lock"))
         let mtxt: str = fs_read_text(pjoin(full_dest, "sdk_manifest.json")) ?? ""
         assert mtxt.contains("\"full\": true")
         assert mtxt.contains("\"package_count\": 19")
@@ -3151,6 +3528,7 @@ test "cli_sdk_install_real_workspace_and_full_extras" {
         }
         assert !def_sum.full
         assert def_sum.package_count >= 44u64
+        assert !fs_exists(pjoin(def_dest, "package.lock"))
         let def_ws: str = fs_read_text(pjoin(def_dest, "workspace.blood")) ?? ""
         let expected_def_rels: Vec<str> = [
             "packages/sdk",
@@ -3232,6 +3610,13 @@ test "cli_sdk_install_real_workspace_and_full_extras" {
         }
         assert full_sum.full
         assert full_sum.package_count == def_sum.package_count + full_only_rels.len()
+        if sdk_is_regular_file(pjoin(ws_root, "package.lock")) {
+            let real_lock: str = fs_read_text(pjoin(full_dest, "package.lock")) ?? ""
+            assert real_lock.contains("name: \"jsonrpc\"")
+            assert real_lock.contains("name: \"verify\"")
+            assert !real_lock.contains("name: \"log\"")
+            assert !real_lock.contains("name: \"mcp\"")
+        }
         let full_ws: str = fs_read_text(pjoin(full_dest, "workspace.blood")) ?? ""
         let fci: u64 = 0u64
         while fci < full_only_rels.len() {
