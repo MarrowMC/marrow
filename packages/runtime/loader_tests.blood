@@ -1069,7 +1069,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_POSED_SPACE_RENDER_POSE) == abi_vtable.SVC_BIT_GPU
         assert required_cap_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_WRI_SET_POSE_MODE) == abi_vtable.SVC_BIT_GPU
         assert required_cap_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_RENDER_SPACE_ID) == abi_vtable.SVC_BIT_GPU
-        assert required_cap_for_op(abi_vtable.SVC_GPU, 0x0686u32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_BLOCK_SCENE_BLOCK_EVENT) == abi_vtable.SVC_BIT_GPU
+        assert required_cap_for_op(abi_vtable.SVC_GPU, 0x0687u32) == 0u64
 
         // Contiguous WorldRead opcodes through OP_WR_BLOCK_PLACEMENT_STATE (0x075A) and bounds check at 0x075B.
         let wr_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_WORLD_READ)
