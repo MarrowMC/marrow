@@ -46,6 +46,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -101,12 +102,15 @@ import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.util.ProblemReporter;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.RenderShape;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.BlockEntityTicker;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.minecraft.world.level.block.entity.EnchantingTableBlockEntity;
 import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.block.state.BlockState;
@@ -220,7 +224,30 @@ final class Mc264BlockScene {
     private static boolean warnedGrayscaleFail;
     private static boolean warnedScreenshotFail;
     private static boolean warnedUiBeFail;
+    private static boolean warnedBeTickFail;
+    private static boolean warnedBeEventFail;
     private static int uiBeDrawnThisFrame;
+    private static long clientTickCounter;
+    private static volatile boolean sceneLevelCachePopulated;
+    /** Duration (in client ticks) an event-triggered scene keeps ticking even without an active posed draw. */
+    private static final long EVENT_TICK_GRACE_TICKS = 200L;
+
+    /** Acquires the cached {@link Mc264SceneLevel} lazily so pure unit tests never trigger {@code Level.<clinit>}. */
+    static Mc264SceneLevel acquireSceneLevel(ClientLevel level) {
+        if (level == null) {
+            return null;
+        }
+        sceneLevelCachePopulated = true;
+        return Mc264SceneLevel.forClientLevel(level);
+    }
+
+    /** Clears the cached {@link Mc264SceneLevel} only if it was ever populated. */
+    static void clearSceneLevelCacheIfPopulated() {
+        if (sceneLevelCachePopulated) {
+            sceneLevelCachePopulated = false;
+            Mc264SceneLevel.clearCache();
+        }
+    }
 
     /** Safety bound in case a GPU backend drops a fenced screenshot task without invoking the callback. */
     static final long SCREENSHOT_IN_FLIGHT_TIMEOUT_NS = 30_000_000_000L;
@@ -791,10 +818,13 @@ final class Mc264BlockScene {
         SceneBeSnapshot cachedBeSnapshot;
         HolderGetter.Provider cachedBeRegs;
         long cachedBeRev = -1L;
+        long cachedBeSceneRev = -1L;
         boolean cachedBeHasHome;
         int cachedBeHomeX;
         int cachedBeHomeY;
         int cachedBeHomeZ;
+        long lastTickedClientTick;
+        long eventTickUntilClientTick;
         BlockStateModelSet bakedModelSet;
         FluidStateModelSet bakedFluidSet;
         ClientLevel bakedLevel;
@@ -1388,6 +1418,9 @@ final class Mc264BlockScene {
             HolderGetter.Provider regs = mc.level != null ? mc.level.registryAccess() : null;
             return syncBlockSceneBlockEntity(regs, in, inLen, out, outCap);
         }
+        if (op == ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_EVENT) {
+            return syncBlockSceneBlockEvent(mc, in, inLen, out, outCap);
+        }
         if (op == ClientVfxCodec.SYNC_OP_UI_BLOCK_SCENE) {
             Object scr = mc.gui != null ? mc.gui.screen() : null;
             return syncUiBlockScene(MarrowScreen.isInstance(scr) ? scr : null, in, inLen, out, outCap, System.nanoTime());
@@ -1406,11 +1439,12 @@ final class Mc264BlockScene {
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED -> Mc264PosedBlockScene.syncDrawPosed(null, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME -> syncBlockSceneHome(in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY -> syncBlockSceneBlockEntity(null, in, inLen, out, outCap);
+            case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_EVENT -> syncBlockSceneBlockEvent(null, in, inLen, out, outCap);
             default -> -1;
         };
     }
 
-    /** One non-ticking block entity entry inside a {@link RetainedScene}. */
+    /** One block entity entry inside a {@link RetainedScene}. */
     static final class SceneBeEntry {
         final short x;
         final short y;
@@ -1421,6 +1455,9 @@ final class Mc264BlockScene {
         CompoundTag nbt;
         BlockEntity cachedBe;
         HolderGetter.Provider cachedRegs;
+        BlockEntityTicker<?> cachedTicker;
+        int cachedTickerStateId = Integer.MIN_VALUE;
+        boolean tickerResolved;
 
         SceneBeEntry(short x, short y, short z, int stateId, BlockState state, BlockEntityType<?> type, BlockEntity be) {
             this.x = x;
@@ -1431,13 +1468,29 @@ final class Mc264BlockScene {
             this.type = type;
             this.cachedBe = be;
         }
+
+        void invalidateTicker() {
+            this.cachedTicker = null;
+            this.cachedTickerStateId = Integer.MIN_VALUE;
+            this.tickerResolved = false;
+        }
     }
 
-    /** Immutable per-frame snapshot item for rendering one scene block entity. */
-    record SceneBeItem(short x, short y, short z, BlockEntityType<?> type, BlockEntity be) {}
+    /** Immutable per-frame snapshot item for rendering or ticking one scene block entity. */
+    record SceneBeItem(short x, short y, short z, BlockEntityType<?> type, BlockEntity be, SceneBeEntry entry) {}
 
-    /** Immutable per-frame snapshot of a scene's block entities and baking home. */
-    record SceneBeSnapshot(boolean hasHome, int homeX, int homeY, int homeZ, SceneBeItem[] entries) {}
+    /** Immutable per-frame snapshot of a scene's block entities, baking home, and frozen scene view. */
+    record SceneBeSnapshot(
+        boolean hasHome,
+        int homeX,
+        int homeY,
+        int homeZ,
+        boolean hasBounds,
+        int maxY,
+        Long2ObjectOpenHashMap<SceneSection> frozenSections,
+        Long2ObjectOpenHashMap<SceneBeEntry> beMap,
+        SceneBeItem[] entries
+    ) {}
 
     /**
      * Strictly parses uncompressed named-root binary NBT ({@code 1..=65_536} bytes) with a bounded
@@ -1463,6 +1516,11 @@ final class Mc264BlockScene {
         } catch (IOException | RuntimeException e) {
             return null;
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void setSceneBeBlockState(BlockEntity be, BlockState state) {
+        be.setBlockState(state);
     }
 
     private static BlockEntity createFreshSceneBe(int x, int y, int z, BlockState state) {
@@ -1519,14 +1577,19 @@ final class Mc264BlockScene {
             return;
         }
         if (prev != null && prev.type == fresh.getType()) {
-            // Same BlockEntityType: preserve stored NBT and refresh block state lazily on next snapshot.
+            // Same BlockEntityType: update BlockState in place when cached so live animation state survives.
             prev.stateId = newStateId;
             prev.state = state;
-            if (prev.nbt == null) {
+            prev.invalidateTicker();
+            if (prev.cachedBe != null) {
+                try {
+                    setSceneBeBlockState(prev.cachedBe, state);
+                } catch (RuntimeException ignored) {
+                    prev.cachedBe = prev.nbt == null ? fresh : null;
+                    prev.cachedRegs = null;
+                }
+            } else if (prev.nbt == null) {
                 prev.cachedBe = fresh;
-                prev.cachedRegs = null;
-            } else {
-                prev.cachedBe = null;
                 prev.cachedRegs = null;
             }
         } else {
@@ -1594,8 +1657,18 @@ final class Mc264BlockScene {
                     if (old != null && old.type == fresh.getType()) {
                         old.stateId = sid;
                         old.state = state;
-                        old.cachedBe = old.nbt == null ? fresh : null;
-                        old.cachedRegs = null;
+                        old.invalidateTicker();
+                        if (old.cachedBe != null) {
+                            try {
+                                setSceneBeBlockState(old.cachedBe, state);
+                            } catch (RuntimeException ignored) {
+                                old.cachedBe = old.nbt == null ? fresh : null;
+                                old.cachedRegs = null;
+                            }
+                        } else if (old.nbt == null) {
+                            old.cachedBe = fresh;
+                            old.cachedRegs = null;
+                        }
                         next.put(pk, old);
                     } else {
                         next.put(pk, new SceneBeEntry(x, y, z, sid, state, fresh.getType(), fresh));
@@ -1633,8 +1706,18 @@ final class Mc264BlockScene {
                 if (old != null && old.type == fresh.getType()) {
                     old.stateId = sid;
                     old.state = state;
-                    old.cachedBe = old.nbt == null ? fresh : null;
-                    old.cachedRegs = null;
+                    old.invalidateTicker();
+                    if (old.cachedBe != null) {
+                        try {
+                            setSceneBeBlockState(old.cachedBe, state);
+                        } catch (RuntimeException ignored) {
+                            old.cachedBe = old.nbt == null ? fresh : null;
+                            old.cachedRegs = null;
+                        }
+                    } else if (old.nbt == null) {
+                        old.cachedBe = fresh;
+                        old.cachedRegs = null;
+                    }
                     next.put(pk, old);
                 } else {
                     next.put(pk, new SceneBeEntry(x, y, z, sid, state, fresh.getType(), fresh));
@@ -1772,6 +1855,7 @@ final class Mc264BlockScene {
             }
             if (sc.cachedBeSnapshot != null
                 && sc.cachedBeRev == sc.beRevision
+                && sc.cachedBeSceneRev == sc.revision
                 && sc.cachedBeRegs == registries
                 && sc.cachedBeHasHome == sc.hasHome
                 && sc.cachedBeHomeX == sc.homeX
@@ -1796,15 +1880,22 @@ final class Mc264BlockScene {
                         e.cachedRegs = registries;
                     }
                     e.cachedBe = fresh;
+                    e.invalidateTicker();
                     be = fresh;
                 }
-                out[n++] = new SceneBeItem(e.x, e.y, e.z, e.type, be);
+                out[n++] = new SceneBeItem(e.x, e.y, e.z, e.type, be, e);
             }
             if (n == 0) return null;
-            SceneBeSnapshot snap = new SceneBeSnapshot(sc.hasHome, sc.homeX, sc.homeY, sc.homeZ,
+            Long2ObjectOpenHashMap<SceneSection> frozenSections = sc.freezeSectionSnapshot();
+            Long2ObjectOpenHashMap<SceneBeEntry> beMapCopy = sc.blockEntities.clone();
+            SceneBeSnapshot snap = new SceneBeSnapshot(
+                sc.hasHome, sc.homeX, sc.homeY, sc.homeZ,
+                sc.hasBounds, sc.maxY,
+                frozenSections, beMapCopy,
                 n == out.length ? out : Arrays.copyOf(out, n));
             sc.cachedBeSnapshot = snap;
             sc.cachedBeRev = sc.beRevision;
+            sc.cachedBeSceneRev = sc.revision;
             sc.cachedBeRegs = registries;
             sc.cachedBeHasHome = sc.hasHome;
             sc.cachedBeHomeX = sc.homeX;
@@ -1822,10 +1913,12 @@ final class Mc264BlockScene {
                 sc.blockEntities = null;
                 sc.beIndexBuilt = false;
                 sc.totalBeCount = 0;
+                sc.eventTickUntilClientTick = 0L;
                 sc.invalidateBeSnapshot();
                 sc.beRevision++;
             }
         }
+        clearSceneLevelCacheIfPopulated();
     }
 
     // in: slot:u32@0, scene_id:u32@4, x:i32@8, y:i32@12, z:i32@16, nbt:u8[0..=65536]@20
@@ -1896,14 +1989,385 @@ final class Mc264BlockScene {
             if (sc.blockEntities == null) {
                 sc.blockEntities = new Long2ObjectOpenHashMap<>();
             }
-            SceneBeEntry entry = new SceneBeEntry((short) x, (short) y, (short) z, sid, state, fresh.getType(), fresh);
-            entry.nbt = parsed;
-            entry.cachedRegs = parsed != null ? registries : null;
-            sc.blockEntities.put(posKey, entry);
+            SceneBeEntry prev = sc.blockEntities.get(posKey);
+            if (parsed != null && prev != null && prev.cachedBe != null && prev.type == fresh.getType()) {
+                // Keep live cached BlockEntity in place so client-side animation state survives NBT syncs.
+                prev.stateId = sid;
+                prev.state = state;
+                try {
+                    setSceneBeBlockState(prev.cachedBe, state);
+                } catch (RuntimeException ignored) {
+                    // Best-effort state sync before loading components.
+                }
+                if (registries != null) {
+                    try {
+                        ValueInput vi = TagValueInput.create(ProblemReporter.DISCARDING, registries, parsed);
+                        prev.cachedBe.loadWithComponents(vi);
+                    } catch (RuntimeException e) {
+                        prev.cachedBe = fresh;
+                        prev.invalidateTicker();
+                    }
+                    prev.cachedRegs = registries;
+                } else {
+                    prev.cachedRegs = null;
+                }
+                prev.nbt = parsed;
+            } else {
+                SceneBeEntry entry = new SceneBeEntry((short) x, (short) y, (short) z, sid, state, fresh.getType(), fresh);
+                entry.nbt = parsed;
+                entry.cachedRegs = parsed != null ? registries : null;
+                sc.blockEntities.put(posKey, entry);
+            }
             sc.totalBeCount = sc.blockEntities.size();
             sc.invalidateBeSnapshot();
             sc.beRevision++;
             return replyBool(out, outCap, true);
+        }
+    }
+
+    // in: slot:u32@0, scene_id:u32@4, x:i32@8, y:i32@12, z:i32@16, b0:i32@20, b1:i32@24 (28 B)
+    static int syncBlockSceneBlockEvent(Minecraft mc, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientVfxCodec.BLOCK_SCENE_BE_EVENT_SYNC_BYTES || out == null || outCap < 1) {
+            return -1;
+        }
+        int slot = HostCallCodec.getLe32(in, 0);
+        int sceneId = HostCallCodec.getLe32(in, 4);
+        int x = HostCallCodec.getLe32(in, 8);
+        int y = HostCallCodec.getLe32(in, 12);
+        int z = HostCallCodec.getLe32(in, 16);
+        int b0 = HostCallCodec.getLe32(in, 20);
+        int b1 = HostCallCodec.getLe32(in, 24);
+        ClientLevel clientLevel = mc != null ? mc.level : null;
+        Mc264SceneLevel sceneLevel = clientLevel != null ? acquireSceneLevel(clientLevel) : null;
+        HolderGetter.Provider regs = clientLevel != null ? clientLevel.registryAccess() : null;
+        boolean ok = triggerSceneBlockEvent(sceneLevel, regs, slot, sceneId, x, y, z, -1, b0, b1, null);
+        return replyBool(out, outCap, ok);
+    }
+
+    /**
+     * Client-thread entry point for automatic {@code posed_space} {@code ClientboundBlockEventPacket}
+     * relay (both integrated singleplayer and multiplayer {@code MBS1_POSED_SPACE_BLOCK_EVENT}).
+     */
+    static boolean onPosedSpaceBlockEvent(
+        Minecraft mc,
+        int ownerSlot,
+        int spaceId,
+        int srcX,
+        int srcY,
+        int srcZ,
+        int blockId,
+        int b0,
+        int b1
+    ) {
+        if (ownerSlot < 0 || spaceId == 0) {
+            return false;
+        }
+        Mc264PosedSpaceRegistry.PosedSpace sp = Mc264PosedSpaceRegistry.CLIENT.findById(spaceId);
+        if (sp == null || sp.ownerSlot != ownerSlot || sp.sceneId == 0) {
+            return false;
+        }
+        int[] off = Mc264PosedBlockScene.resolveSceneSrcOriginOffset(ownerSlot, sp.sceneId, sp);
+        long lx = (long) srcX - (long) off[0];
+        long ly = (long) srcY - (long) off[1];
+        long lz = (long) srcZ - (long) off[2];
+        if (lx < Short.MIN_VALUE || lx > Short.MAX_VALUE
+            || ly < Short.MIN_VALUE || ly > Short.MAX_VALUE
+            || lz < Short.MIN_VALUE || lz > Short.MAX_VALUE) {
+            return false;
+        }
+        ClientLevel clientLevel = mc != null ? mc.level : null;
+        Mc264SceneLevel sceneLevel = clientLevel != null ? acquireSceneLevel(clientLevel) : null;
+        HolderGetter.Provider regs = clientLevel != null ? clientLevel.registryAccess() : null;
+        return triggerSceneBlockEvent(
+            sceneLevel, regs, ownerSlot, sp.sceneId,
+            (int) lx, (int) ly, (int) lz, blockId, b0, b1, null);
+    }
+
+    /**
+     * Triggers {@link BlockEntity#triggerEvent(int, int)} on the cached scene block entity at
+     * scene-local {@code (x, y, z)} without holding {@link #LOCK}. When {@code expectedBlockId >= 0},
+     * verifies that the scene block matches {@code BuiltInRegistries.BLOCK.byId(expectedBlockId)}.
+     */
+    static boolean triggerSceneBlockEvent(
+        Mc264SceneLevel sceneLevel,
+        HolderGetter.Provider registries,
+        int slot,
+        int sceneId,
+        int x,
+        int y,
+        int z,
+        int expectedBlockId,
+        int b0,
+        int b1,
+        Mc264PosedBlockScene.ResolvedPose poseOverride
+    ) {
+        if (slot < 0 || sceneId == 0
+            || x < Short.MIN_VALUE || x > Short.MAX_VALUE
+            || y < Short.MIN_VALUE || y > Short.MAX_VALUE
+            || z < Short.MIN_VALUE || z > Short.MAX_VALUE) {
+            return false;
+        }
+        final BlockEntity targetBe;
+        final Long2ObjectOpenHashMap<SceneSection> frozenSections;
+        final Long2ObjectOpenHashMap<SceneBeEntry> beMapCopy;
+        final boolean hasBounds;
+        final int maxY;
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null || sc.count == 0) {
+                return false;
+            }
+            int sid = sc.getStateId(x, y, z);
+            if (sid <= 0) {
+                return false;
+            }
+            if (!sc.beIndexBuilt) {
+                ensureBlockEntitiesBuiltLocked(sc);
+            }
+            if (sc.blockEntities == null) {
+                return false;
+            }
+            SceneBeEntry e = sc.blockEntities.get(packLocalPos(x, y, z));
+            if (e == null || e.state == null) {
+                return false;
+            }
+            if (expectedBlockId >= 0) {
+                Block expected = BuiltInRegistries.BLOCK.byId(expectedBlockId);
+                if (expected == null || e.state.getBlock() != expected) {
+                    return false;
+                }
+            }
+            BlockEntity be = e.cachedBe;
+            if (be == null || (e.nbt != null && registries != null && e.cachedRegs != registries)) {
+                BlockEntity fresh = createFreshSceneBe(e.x, e.y, e.z, e.state);
+                if (fresh == null) {
+                    return false;
+                }
+                if (e.nbt != null && registries != null) {
+                    try {
+                        ValueInput vi = TagValueInput.create(ProblemReporter.DISCARDING, registries, e.nbt);
+                        fresh.loadWithComponents(vi);
+                    } catch (RuntimeException ignored) {
+                        // Keep freshly placed default if a registry-dependent tag fails to decode.
+                    }
+                    e.cachedRegs = registries;
+                }
+                e.cachedBe = fresh;
+                e.invalidateTicker();
+                sc.invalidateBeSnapshot();
+                sc.beRevision++;
+                be = fresh;
+            }
+            targetBe = be;
+            frozenSections = sc.freezeSectionSnapshot();
+            beMapCopy = sc.blockEntities.clone();
+            hasBounds = sc.hasBounds;
+            maxY = sc.maxY;
+            sc.eventTickUntilClientTick = clientTickCounter + EVENT_TICK_GRACE_TICKS;
+        }
+        Mc264PosedBlockScene.ResolvedPose pose = poseOverride != null
+            ? poseOverride
+            : Mc264PosedBlockScene.findTickablePose(slot, sceneId);
+        if (sceneLevel != null) {
+            sceneLevel.bind(frozenSections, beMapCopy, hasBounds, maxY, pose);
+        }
+        try {
+            if (sceneLevel != null && targetBe.getLevel() != sceneLevel) {
+                targetBe.setLevel(sceneLevel);
+            }
+            return targetBe.triggerEvent(b0, b1);
+        } catch (RuntimeException ex) {
+            if (!warnedBeEventFail) {
+                warnedBeEventFail = true;
+                System.err.println("[Marrow] WARN: SCENE_BE_EVENT_FAIL: " + ex);
+            }
+            return false;
+        } finally {
+            if (sceneLevel != null) {
+                sceneLevel.clearBinding();
+            }
+        }
+    }
+
+    /**
+     * Ticks client-side {@link BlockEntityTicker} instances for all active posed block scenes (and
+     * any scenes with recent {@code block_scene_block_event} activity) once per unpaused client tick.
+     * Bounded by {@link ClientVfxCodec#BLOCK_SCENE_BE_MAX_TICKS_PER_TICK}.
+     */
+    static void tickActiveBlockEntities(Minecraft mc) {
+        if (mc == null || mc.level == null) {
+            clearSceneLevelCacheIfPopulated();
+            return;
+        }
+        if (mc.isPaused()) {
+            return;
+        }
+        ClientLevel level = mc.level;
+        if (!level.tickRateManager().runsNormally()) {
+            return;
+        }
+        long tickId = ++clientTickCounter;
+        List<Mc264PosedBlockScene.ResolvedPose> poses = Mc264PosedBlockScene.snapshotTickablePoses();
+        ArrayList<Long> eventOnlyKeys = null;
+        synchronized (LOCK) {
+            if (!SCENES.isEmpty()) {
+                for (RetainedScene sc : SCENES.values()) {
+                    if (sc.eventTickUntilClientTick >= tickId && sc.count > 0) {
+                        if (eventOnlyKeys == null) {
+                            eventOnlyKeys = new ArrayList<>();
+                        }
+                        eventOnlyKeys.add(sceneKey(sc.slot, sc.sceneId));
+                    }
+                }
+            }
+        }
+        if (poses.isEmpty() && eventOnlyKeys == null) {
+            return;
+        }
+        Mc264SceneLevel sceneLevel = acquireSceneLevel(level);
+        if (sceneLevel == null) {
+            return;
+        }
+        HolderGetter.Provider regs = level.registryAccess();
+        int dim = Mc264Adapter.dimensionId(level);
+        boolean anyHidden = Mc264HiddenBlocks.hasAnyHidden();
+        BlockPos.MutableBlockPos mpos = anyHidden ? new BlockPos.MutableBlockPos() : null;
+        int budget = ClientVfxCodec.BLOCK_SCENE_BE_MAX_TICKS_PER_TICK;
+        for (int i = 0; i < poses.size() && budget > 0; i++) {
+            Mc264PosedBlockScene.ResolvedPose pose = poses.get(i);
+            budget = tickOneSceneBlockEntities(
+                sceneLevel, level, regs, dim, anyHidden, mpos,
+                pose.slot(), pose.sceneId(), pose, tickId, budget);
+        }
+        if (eventOnlyKeys != null && budget > 0) {
+            for (int i = 0; i < eventOnlyKeys.size() && budget > 0; i++) {
+                long sk = eventOnlyKeys.get(i);
+                int slot = (int) (sk >>> 32);
+                int sceneId = (int) sk;
+                budget = tickOneSceneBlockEntities(
+                    sceneLevel, level, regs, dim, anyHidden, mpos,
+                    slot, sceneId, null, tickId, budget);
+            }
+        }
+    }
+
+    /** Headless unit-test entry point to tick one scene's block entities against a test {@link Mc264SceneLevel}. */
+    static int tickSceneBlockEntitiesForTest(
+        Mc264SceneLevel sceneLevel,
+        HolderGetter.Provider regs,
+        int slot,
+        int sceneId,
+        Mc264PosedBlockScene.ResolvedPose pose
+    ) {
+        if (sceneLevel == null) {
+            return 0;
+        }
+        long tickId = ++clientTickCounter;
+        int start = ClientVfxCodec.BLOCK_SCENE_BE_MAX_TICKS_PER_TICK;
+        int remaining = tickOneSceneBlockEntities(
+            sceneLevel, null, regs, 0, false, null, slot, sceneId, pose, tickId, start);
+        return start - remaining;
+    }
+
+    private static int tickOneSceneBlockEntities(
+        Mc264SceneLevel sceneLevel,
+        ClientLevel liveLevel,
+        HolderGetter.Provider regs,
+        int dim,
+        boolean anyHidden,
+        BlockPos.MutableBlockPos mpos,
+        int slot,
+        int sceneId,
+        Mc264PosedBlockScene.ResolvedPose pose,
+        long tickId,
+        int budget
+    ) {
+        if (budget <= 0) {
+            return 0;
+        }
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
+            if (sc == null || sc.count == 0 || sc.lastTickedClientTick == tickId) {
+                return budget;
+            }
+            sc.lastTickedClientTick = tickId;
+        }
+        SceneBeSnapshot snap = snapshotBlockEntities(slot, sceneId, regs);
+        if (snap == null || snap.entries().length == 0) {
+            return budget;
+        }
+        boolean canReuseLive = anyHidden && snap.hasHome() && liveLevel != null && mpos != null;
+        sceneLevel.bind(snap.frozenSections(), snap.beMap(), snap.hasBounds(), snap.maxY(), pose);
+        try {
+            SceneBeItem[] entries = snap.entries();
+            for (int i = 0; i < entries.length && budget > 0; i++) {
+                SceneBeItem item = entries[i];
+                if (item == null || item.be() == null) {
+                    continue;
+                }
+                if (canReuseLive) {
+                    int hx = snap.homeX() + item.x();
+                    int hy = snap.homeY() + item.y();
+                    int hz = snap.homeZ() + item.z();
+                    if (Mc264HiddenBlocks.isHiddenBySlot(slot, dim, hx, hy, hz)) {
+                        BlockEntity live = liveLevel.getBlockEntity(mpos.set(hx, hy, hz));
+                        if (live != null && !live.isRemoved() && live.getType() == item.type()) {
+                            // Live ClientLevel BE is already ticking and reused during render.
+                            continue;
+                        }
+                    }
+                }
+                if (tickSingleSceneBe(sceneLevel, item.entry(), item.be())) {
+                    budget--;
+                }
+            }
+        } finally {
+            sceneLevel.clearBinding();
+        }
+        return budget;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends BlockEntity> boolean tickSingleSceneBe(
+        Mc264SceneLevel sceneLevel,
+        SceneBeEntry entry,
+        BlockEntity rawBe
+    ) {
+        if (entry == null || rawBe == null || entry.state == null) {
+            return false;
+        }
+        if (rawBe.getLevel() != sceneLevel) {
+            rawBe.setLevel(sceneLevel);
+        }
+        BlockEntityTicker<T> ticker;
+        if (entry.tickerResolved && entry.cachedTickerStateId == entry.stateId) {
+            ticker = (BlockEntityTicker<T>) entry.cachedTicker;
+        } else {
+            ticker = entry.state.getTicker(sceneLevel, (BlockEntityType<T>) rawBe.getType());
+            entry.cachedTicker = ticker;
+            entry.cachedTickerStateId = entry.stateId;
+            entry.tickerResolved = true;
+        }
+        if (ticker == null) {
+            return false;
+        }
+        try {
+            ticker.tick(sceneLevel, rawBe.getBlockPos(), entry.state, (T) rawBe);
+            if (rawBe instanceof EnchantingTableBlockEntity et && sceneLevel.hasActivePose()) {
+                Player nearest = sceneLevel.consumeLastNearestPlayer();
+                if (nearest != null) {
+                    et.tRot = sceneLevel.worldToLocalYaw(
+                        nearest.getX(), nearest.getY(), nearest.getZ(),
+                        entry.x + 0.5, entry.y + 0.5, entry.z + 0.5);
+                }
+            }
+            return true;
+        } catch (RuntimeException ex) {
+            if (!warnedBeTickFail) {
+                warnedBeTickFail = true;
+                System.err.println("[Marrow] WARN: SCENE_BE_TICK_FAIL: " + ex);
+            }
+            return false;
         }
     }
 
@@ -2901,7 +3365,10 @@ final class Mc264BlockScene {
             warnedGrayscaleFail = false;
             warnedScreenshotFail = false;
             warnedUiBeFail = false;
+            warnedBeTickFail = false;
+            warnedBeEventFail = false;
             uiBeDrawnThisFrame = 0;
+            clientTickCounter = 0L;
             screenEpoch++;
             pendingScreenshot = null;
             lastGestureScreen = null;
@@ -2914,6 +3381,7 @@ final class Mc264BlockScene {
         }
         Mc264PosedBlockScene.reset();
         Mc264ClientBlockCollider.reset();
+        clearSceneLevelCacheIfPopulated();
         drainPendingClose();
     }
 

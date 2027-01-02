@@ -2264,6 +2264,20 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
+    /**
+     * Client-thread bridge for posed-space {@code ClientboundBlockEventPacket} relay so server
+     * classes ({@link Mc264PosedSpaceRegistry}, {@link Mc264ServerPolicy}) never import client types.
+     */
+    void dispatchLocalPosedSpaceBlockEvent(
+        int ownerSlot, int spaceId, int srcX, int srcY, int srcZ, int blockId, int b0, int b1
+    ) {
+        if (this.client == null) {
+            return;
+        }
+        runOnClientThread(() -> Mc264BlockScene.onPosedSpaceBlockEvent(
+            this.client, ownerSlot, spaceId, srcX, srcY, srcZ, blockId, b0, b1));
+    }
+
     boolean isScreenMouseHookActive() {
         return (runtime.activeHooksMask() & HostAbi.HOOK_SCREEN_MOUSE) != 0L;
     }
@@ -10342,6 +10356,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         Mc264BlockCollider.beginClientTick();
         Mc264ClientParticles.onClientTick();
+        Mc264BlockScene.tickActiveBlockEntities(mc);
         Mc264HeldItemTint.onClientTick(mc);
         Mc264SlotTint.onClientTick(mc);
         Mc264ClientVoices.onClientTick(mc);

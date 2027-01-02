@@ -5853,6 +5853,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_block_scene_block_entity_locked(mut st.block_scene, slot, scene_id, x, y, z, nbt)
         })
     }
+    fn block_scene_block_event(scene_id: u32, x: i32, y: i32, z: i32, b0: i32, b1: i32) -> bool {
+        if scene_id == 0u32 { return false }
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_block_scene_block_event_locked(mut st.block_scene, slot, scene_id, x, y, z, b0, b1)
+        })
+    }
     fn block_scene_free(scene_id: u32) -> bool {
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return false }

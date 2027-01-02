@@ -1464,7 +1464,8 @@ public final class Mc264ClientParticles {
             case ClientVfxCodec.SYNC_OP_SET_HOTBAR_SELECTION_OFFSET -> Mc264ScreenOffset.handleSyncSetHotbarSelectionOffset(mc, in, inLen, out, outCap);
             case ClientVfxCodec.SYNC_OP_BLOCK_SCENE_DRAW_POSED,
                  ClientVfxCodec.SYNC_OP_BLOCK_SCENE_HOME,
-                 ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY -> Mc264BlockScene.handleSyncCall(mc, op, in, inLen, out, outCap);
+                 ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_ENTITY,
+                 ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_EVENT -> Mc264BlockScene.handleSyncCall(mc, op, in, inLen, out, outCap);
             default -> -1;
         };
     }

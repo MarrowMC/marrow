@@ -1979,6 +1979,9 @@ public final class Mc264CollisionPolicy {
             case HostCallCodec.MBS1_POSED_SPACE_FREE -> {
                 return Mc264PosedSpaceRegistry.applyRemoteFreeFrame(ad, data);
             }
+            case HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT -> {
+                return Mc264PosedSpaceRegistry.applyRemoteBlockEventFrame(ad, data);
+            }
             case HostCallCodec.MBS1_BLOCK_DATA_SET -> {
                 return Mc264BlockData.applyRemoteSetFrame(data);
             }

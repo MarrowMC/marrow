@@ -737,7 +737,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, max_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 1084u32
+        assert total_ops == 1085u32
+        assert required_cap_for_op(abi_vtable.SVC_GPU, marrow.OP_GPU_BLOCK_SCENE_BLOCK_EVENT) == abi_vtable.SVC_BIT_GPU
         assert marrow.op_count_for_service(abi_vtable.SVC_INPUT_WRITE) == 23u32
         let adm_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_ADMIN)
         assert required_cap_for_op(abi_vtable.SVC_ADMIN, marrow.OP_ADMIN_WORLD_BACKUP_START) == adm_bit

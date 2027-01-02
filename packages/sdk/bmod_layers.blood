@@ -6483,6 +6483,19 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_BLOCK_ENTITY, buf.view_of())
     }
+    fn block_scene_block_event(scene_id: u32, x: i32, y: i32, z: i32, b0: i32, b1: i32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || scene_id == 0u32 {
+            return false
+        }
+        let req: [u8; 24] = [0u8; 24]
+        wire.put_u32_le(mut req, 0u64, scene_id)
+        wire.put_i32_le(mut req, 4u64, x)
+        wire.put_i32_le(mut req, 8u64, y)
+        wire.put_i32_le(mut req, 12u64, z)
+        wire.put_i32_le(mut req, 16u64, b0)
+        wire.put_i32_le(mut req, 20u64, b1)
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_BLOCK_SCENE_BLOCK_EVENT, req)
+    }
     fn block_scene_free(scene_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return false }
         let req: [u8; 4] = [0u8; 4]

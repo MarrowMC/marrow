@@ -1389,6 +1389,10 @@ public final class HostCallCodec {
     public static final int MBS1_BLOCK_DATA_BATCH_HDR_BYTES = 12;
     /** Per-entry header byte size inside {@link #MBS1_BLOCK_DATA_BATCH} ({@code 40 B} before payload). */
     public static final int MBS1_BLOCK_DATA_BATCH_ENTRY_HDR_BYTES = 40;
+    /** S2C frame relaying a {@code ClientboundBlockEventPacket} inside a registered posed space ({@code 8 B} header + {@code slot:u32, space_id:u32, sx/sy/sz:i32, block_id:i32, b0:i32, b1:i32} = {@code 40 B}). */
+    public static final int MBS1_POSED_SPACE_BLOCK_EVENT = 28;
+    /** Exact wire byte size of {@link #MBS1_POSED_SPACE_BLOCK_EVENT}. */
+    public static final int MBS1_POSED_SPACE_BLOCK_EVENT_BYTES = 40;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

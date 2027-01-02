@@ -2156,6 +2156,150 @@ public final class Mc264PosedSpaceRegistry {
         return b;
     }
 
+    static byte[] encodeMbs1BlockEvent(
+        int ownerSlot, int spaceId, int srcX, int srcY, int srcZ, int blockId, int b0, int b1
+    ) {
+        byte[] b = new byte[HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT_BYTES];
+        writeMbs1Header(b, HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT);
+        HostCallCodec.putLe32(b, 8, ownerSlot);
+        HostCallCodec.putLe32(b, 12, spaceId);
+        HostCallCodec.putLe32(b, 16, srcX);
+        HostCallCodec.putLe32(b, 20, srcY);
+        HostCallCodec.putLe32(b, 24, srcZ);
+        HostCallCodec.putLe32(b, 28, blockId);
+        HostCallCodec.putLe32(b, 32, b0);
+        HostCallCodec.putLe32(b, 36, b1);
+        return b;
+    }
+
+    /** Pure decoder for {@link HostCallCodec#MBS1_POSED_SPACE_BLOCK_EVENT} (8 ints into {@code out8}). */
+    static boolean decodeMbs1BlockEvent(byte[] data, int[] out8) {
+        if (data == null || data.length != HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT_BYTES
+            || out8 == null || out8.length < 8) {
+            return false;
+        }
+        int ownerSlot = HostCallCodec.getLe32(data, 8);
+        int spaceId = HostCallCodec.getLe32(data, 12);
+        if (ownerSlot < 0 || spaceId == 0) {
+            return false;
+        }
+        out8[0] = ownerSlot;
+        out8[1] = spaceId;
+        out8[2] = HostCallCodec.getLe32(data, 16);
+        out8[3] = HostCallCodec.getLe32(data, 20);
+        out8[4] = HostCallCodec.getLe32(data, 24);
+        out8[5] = HostCallCodec.getLe32(data, 28);
+        out8[6] = HostCallCodec.getLe32(data, 32);
+        out8[7] = HostCallCodec.getLe32(data, 36);
+        return true;
+    }
+
+    static boolean applyRemoteBlockEventFrame(Mc264Adapter ad, byte[] data) {
+        int[] f = new int[8];
+        if (!decodeMbs1BlockEvent(data, f)) {
+            return false;
+        }
+        if (ad == null) {
+            return false;
+        }
+        ad.dispatchLocalPosedSpaceBlockEvent(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
+        return true;
+    }
+
+    /**
+     * Relays a server-side {@code ClientboundBlockEventPacket} to clients viewing any registered
+     * posed space containing {@code (dimKey, pos)} with a linked {@code sceneId != 0}.
+     * Dedicated-server safe: never touches client classes directly.
+     */
+    static void relayBlockEvent(
+        net.minecraft.server.players.PlayerList playerList,
+        net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimKey,
+        double baseRadius,
+        net.minecraft.network.protocol.game.ClientboundBlockEventPacket pkt
+    ) {
+        if (timelineRewindInProgress || playerList == null || dimKey == null || pkt == null) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return;
+        }
+        MinecraftServer srv = playerList.getServer();
+        if (srv == null) {
+            return;
+        }
+        ServerLevel srcLevel = srv.getLevel(dimKey);
+        if (srcLevel == null) {
+            return;
+        }
+        int srcDim = Mc264Adapter.dimensionId(srcLevel);
+        net.minecraft.core.BlockPos pos = pkt.getPos();
+        if (pos == null) {
+            return;
+        }
+        int bx = pos.getX();
+        int by = pos.getY();
+        int bz = pos.getZ();
+        PosedSpace[] snap = SERVER.snapshotAll();
+        if (snap.length == 0) {
+            return;
+        }
+        int blockId = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getId(pkt.getBlock());
+        int b0 = pkt.getB0();
+        int b1 = pkt.getB1();
+        double radBase = Double.isFinite(baseRadius) && baseRadius > 0.0d ? baseRadius : 64.0d;
+        boolean dedicated = ad.runtime().isDedicatedServer();
+        List<ServerPlayer> players = playerList.getPlayers();
+        for (int i = 0; i < snap.length; i++) {
+            PosedSpace sp = snap[i];
+            if (sp.srcDim != srcDim || sp.sceneId == 0
+                || bx < sp.minX || bx > sp.maxX
+                || by < sp.minY || by > sp.maxY
+                || bz < sp.minZ || bz > sp.maxZ) {
+                continue;
+            }
+            double wx = sp.srcToWorldX(bx + 0.5d, by + 0.5d, bz + 0.5d);
+            double wy = sp.srcToWorldY(bx + 0.5d, by + 0.5d, bz + 0.5d);
+            double wz = sp.srcToWorldZ(bx + 0.5d, by + 0.5d, bz + 0.5d);
+            if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz)) {
+                continue;
+            }
+            double r = radBase * Math.max(1.0d, (double) sp.scale);
+            double rSq = r * r;
+            ServerLevel worldLevel = ad.levelForDim(sp.worldDim);
+            if (worldLevel == null) {
+                continue;
+            }
+            ClientboundCustomPayloadPacket netPkt = null;
+            for (int pi = 0; pi < players.size(); pi++) {
+                ServerPlayer player = players.get(pi);
+                if (player == null || player.level() != worldLevel) {
+                    continue;
+                }
+                double dx = player.getX() - wx;
+                double dy = player.getY() - wy;
+                double dz = player.getZ() - wz;
+                if (dx * dx + dy * dy + dz * dz >= rSq) {
+                    continue;
+                }
+                if (!dedicated && srv.isSingleplayerOwner(player.nameAndId())) {
+                    ad.dispatchLocalPosedSpaceBlockEvent(sp.ownerSlot, sp.spaceId, bx, by, bz, blockId, b0, b1);
+                    continue;
+                }
+                if (player.connection == null) {
+                    continue;
+                }
+                if (netPkt == null) {
+                    byte[] frame = encodeMbs1BlockEvent(sp.ownerSlot, sp.spaceId, bx, by, bz, blockId, b0, b1);
+                    netPkt = new ClientboundCustomPayloadPacket(
+                        new MarrowPayload(MarrowPayload.typeFor(HostCallCodec.CHANNEL_BLOCK_SYNC), frame)
+                    );
+                }
+                player.connection.send(netPkt);
+            }
+        }
+    }
+
     static boolean applyRemoteUpsertFrame(byte[] data) {
         return applyRemoteUpsertFrame(null, data);
     }
