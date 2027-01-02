@@ -620,16 +620,13 @@ public final class HostCoreRingTest {
             checkEq(rt1.rings().serverCmd.address(), f1.getLong(HostAbi.HF_SERVER_CMD_RING_ADDR), "rt1 sc");
             checkEq(rt1.rings().diag.address(), f1.getLong(HostAbi.HF_DIAG_RING_ADDR), "rt1 dg");
 
-            MarrowBridge.eventRingAddr = 0x4444L;
-            MarrowBridge.cmdRingAddr = 0x5555L;
             rt1.installIntoBridge();
-            checkEq(0L, MarrowBridge.eventRingAddr, "bridge legacy eventRingAddr cleared");
-            checkEq(0L, MarrowBridge.cmdRingAddr, "bridge legacy cmdRingAddr cleared");
-            checkEq(rt1.rings().clientEvent.address(), MarrowBridge.clientEventRingAddr, "bridge clientEventRingAddr");
-            checkEq(rt1.rings().serverEvent.address(), MarrowBridge.serverEventRingAddr, "bridge serverEventRingAddr");
-            checkEq(rt1.rings().clientCmd.address(), MarrowBridge.clientCmdRingAddr, "bridge clientCmdRingAddr");
-            checkEq(rt1.rings().serverCmd.address(), MarrowBridge.serverCmdRingAddr, "bridge serverCmdRingAddr");
-            checkEq(rt1.rings().diag.address(), MarrowBridge.diagRingAddr, "bridge diagRingAddr");
+            MarrowBridge.SharedAddresses addrs = MarrowBridge.addresses();
+            checkEq(rt1.rings().clientEvent.address(), addrs.clientEventRing(), "bridge clientEventRing");
+            checkEq(rt1.rings().serverEvent.address(), addrs.serverEventRing(), "bridge serverEventRing");
+            checkEq(rt1.rings().clientCmd.address(), addrs.clientCmdRing(), "bridge clientCmdRing");
+            checkEq(rt1.rings().serverCmd.address(), addrs.serverCmdRing(), "bridge serverCmdRing");
+            checkEq(rt1.rings().diag.address(), addrs.diagRing(), "bridge diagRing");
 
             OffHeapRegion ring1 = rt1.initChunkIngestRing(4096L);
             checkEq(ring1.address(), rt1.chunkIngestRingAddress(), "rt1 chunkIngestRingAddress");
@@ -813,35 +810,18 @@ public final class HostCoreRingTest {
 
     private static void testMarrowBridgeSmoke() {
         MarrowBridge.resetErrorsForTest();
-        check(MarrowBridge.isInteractCancelled(MarrowBridge.OUT_CANCEL_EVENT), "OUT_CANCEL_EVENT");
-        check(MarrowBridge.isInteractCancelled(MarrowBridge.OUT_CANCEL_INTERACT), "OUT_CANCEL_INTERACT");
-        check(!MarrowBridge.isInteractCancelled(0), "not cancelled");
 
-        final AtomicReference<String> seenHook = new AtomicReference<String>();
-        MarrowBridge.errorSink = new MarrowBridge.ErrorSink() {
-            @Override
-            public void onHookError(String hook, Throwable error) {
-                seenHook.set(hook);
-            }
-        };
-        MarrowBridge.activeHooksMask = 1L << 16;
-        MarrowBridge.hooks17 = new MarrowBridge.Hooks17() {
-            @Override public void onReloadResources(Object rm, Object pl) {}
-            @Override public void onRegisterBlocks(ClassLoader cl) {}
-            @Override public void onRegisterItems(ClassLoader cl) {}
-            @Override public void onWorldPre(Object er, float pt) {
-                throw new RuntimeException("expected-test-boom");
-            }
-            @Override public void onFogColor(Object er, int rgba) {}
-            @Override public void onBeforeDisplayCreate() {}
-            @Override public void onChunkLoad(Object chunk) {}
-            @Override public void onChunkUnload(Object chunk) {}
-        };
-        MarrowBridge.onWorldPre(null, 0.5f);
+        final AtomicReference<String> seenHook = new AtomicReference<>();
+        MarrowBridge.setErrorSink((hook, error) -> seenHook.set(hook));
+        MarrowBridge.setPackSourceWrapper(sources -> {
+            throw new RuntimeException("expected-test-boom");
+        });
+        Object[] input = new Object[] { "vanilla" };
+        check(MarrowBridge.wrapPackSources(input, 0) == input, "throwing wrapPackSources returns input");
         checkEq(1L, MarrowBridge.errorCount(), "bridge errorCount incremented");
-        checkEq("onWorldPre", seenHook.get(), "bridge errorSink notified");
-        MarrowBridge.hooks17 = null;
-        MarrowBridge.errorSink = null;
+        checkEq("wrapPackSources", seenHook.get(), "bridge errorSink notified");
+        MarrowBridge.setPackSourceWrapper(null);
+        MarrowBridge.setErrorSink(null);
         MarrowBridge.activeHooksMask = 0L;
         MarrowBridge.resetErrorsForTest();
     }

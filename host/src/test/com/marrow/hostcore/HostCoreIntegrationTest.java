@@ -690,19 +690,23 @@ public final class HostCoreIntegrationTest {
         rt.installIntoBridge();
         rt.init();
 
-        checkEq(rt.hostFrame().address(), MarrowBridge.frameAddr, "bridge frameAddr");
-        checkEq(rt.rings().serverCmd.address(), MarrowBridge.serverCmdRingAddr, "bridge serverCmdRingAddr");
+        MarrowBridge.SharedAddresses addrs = MarrowBridge.addresses();
+        checkEq(rt.hostFrame().address(), addrs.frame(), "bridge frameAddr");
+        checkEq(rt.rings().serverCmd.address(), addrs.serverCmdRing(), "bridge serverCmdRingAddr");
         checkEq(backend.hooksMask, MarrowBridge.activeHooksMask, "bridge activeHooksMask");
 
-        MarrowBridge.onTick(null, HostAbi.MC_26_1_2);
-        MarrowBridge.onServerTick(null);
-        checkEq(1L, rt.clientTickCount(), "bridge onTick routed");
-        checkEq(1L, rt.serverTickCount(), "bridge onServerTick routed");
+        Object[] sentinel = new Object[] { "vanilla" };
+        Object[] wrapped = new Object[] { "vanilla", "marrow" };
+        rt.setPackSourceWrapper(in -> in == sentinel ? wrapped : in);
+        check(MarrowBridge.wrapPackSources(sentinel, HostAbi.MC_26_4_1) == wrapped,
+            "bridge wrapPackSources routed through runtime packSourceWrapper");
 
         rt.shutdown();
         rt.shutdown(); // idempotent
         checkEq(1, backend.shutdownCalls.get(), "shutdown called once");
-        check(MarrowBridge.dispatcher == null, "bridge dispatcher cleared");
+        check(MarrowBridge.packSourceWrapper() == null, "bridge packSourceWrapper cleared");
+        check(MarrowBridge.errorSink() == null, "bridge errorSink cleared");
+        check(MarrowBridge.SharedAddresses.EMPTY.equals(MarrowBridge.addresses()), "bridge addresses cleared");
         checkEq(0L, MarrowBridge.activeHooksMask, "bridge mask cleared");
     }
 
@@ -2563,310 +2567,107 @@ public final class HostCoreIntegrationTest {
         checkEq(2, changes.get(), "listener fires for existing and newly created ports");
     }
 
-    private static class NoOpBridgeDispatcher implements MarrowBridge.Dispatcher {
-        @Override public int onHook(long hookBit) { return 0; }
-        @Override public void onInit(Object mc, int versionTag) {}
-        @Override public void onTick(Object mc, int versionTag) {}
-        @Override public void onShutdown(Object mc) {}
-        @Override public void onResize(Object target, int w, int h) {}
-        @Override public void onFrameBegin(Object mc) {}
-        @Override public void onFrameEnd(Object mc) {}
-        @Override public void onWorldPost(Object target, Object mv, Object proj, int versionTag) {}
-        @Override public void onHud(Object target, float partialTick, int versionTag) {}
-        @Override public void onServerTick(Object server) {}
-        @Override public void onPlayerJoin(Object player) {}
-        @Override public void onPlayerLeave(Object player) {}
-        @Override public void onNetC2S(Object packet) {}
-    }
-
     private static void testMarrowBridgeAdditiveTrampolines() {
         final long prevMask = MarrowBridge.activeHooksMask;
-        final MarrowBridge.Dispatcher prevDispatcher = MarrowBridge.dispatcher;
-        final MarrowBridge.ErrorSink prevErrorSink = MarrowBridge.errorSink;
-        final boolean prevDisableOldLighting = MarrowBridge.isShaderDisableOldLighting();
-
-        final Object src = new Object();
-        final Object victim = new Object();
-        final Object level = new Object();
-        final Object dmgSrc = new Object();
-        final Object handler = new Object();
-        final Object pkt = new Object();
+        final MarrowBridge.SharedAddresses prevAddrs = MarrowBridge.addresses();
+        final java.util.function.UnaryOperator<Object[]> prevWrapper = MarrowBridge.packSourceWrapper();
+        final MarrowBridge.ErrorSink prevErrorSink = MarrowBridge.errorSink();
+        final int prevExcl = MarrowBridge.rightExclusionX();
 
         try {
             MarrowBridge.resetErrorsForTest();
 
-            // 1. Canonical hook bit parity with HostAbi.
-            checkEq(HostAbi.HOOK_COMBAT_DAMAGE, MarrowBridge.HOOK_COMBAT_DAMAGE_BIT,
-                "HOOK_COMBAT_DAMAGE_BIT matches HostAbi");
-            checkEq(1L << 34, MarrowBridge.HOOK_COMBAT_DAMAGE_BIT,
-                "HOOK_COMBAT_DAMAGE_BIT equals bit 34");
-            checkEq(HostAbi.HOOK_COMMAND_EXEC, MarrowBridge.HOOK_COMMAND_EXEC_BIT,
-                "HOOK_COMMAND_EXEC_BIT matches HostAbi");
-            checkEq(1L << 39, MarrowBridge.HOOK_COMMAND_EXEC_BIT,
-                "HOOK_COMMAND_EXEC_BIT equals bit 39");
+            // 1. Atomic SharedAddresses publication and reset.
+            MarrowBridge.SharedAddresses snap = new MarrowBridge.SharedAddresses(1L, 2L, 3L, 4L, 5L, 6L, 7L);
+            MarrowBridge.publishAddresses(snap);
+            check(snap.equals(MarrowBridge.addresses()), "publishAddresses stores exact snapshot");
+            MarrowBridge.publishAddresses(null);
+            check(MarrowBridge.SharedAddresses.EMPTY.equals(MarrowBridge.addresses()), "null snapshot maps to EMPTY");
+            MarrowBridge.publishAddresses(snap);
+            MarrowBridge.clearAddresses();
+            check(MarrowBridge.SharedAddresses.EMPTY.equals(MarrowBridge.addresses()), "clearAddresses resets to EMPTY");
 
-            // 2. Null-dispatcher fast path with bits set.
-            MarrowBridge.dispatcher = null;
-            MarrowBridge.activeHooksMask = MarrowBridge.HOOK_COMMAND_EXEC_BIT
-                | MarrowBridge.HOOK_COMBAT_DAMAGE_BIT
-                | HostAbi.HOOK_NET_C2S
-                | HostAbi.HOOK_NET_S2C;
-            check(!MarrowBridge.onCommandExecVeto(src, "/ping"), "null dispatcher onCommandExecVeto -> false");
-            check(!MarrowBridge.onCombatDamage(victim, dmgSrc, 4.0f), "null dispatcher onCombatDamage -> false");
-            check(!MarrowBridge.onCombatDamageServer(victim, level, dmgSrc, 6.0f),
-                "null dispatcher onCombatDamageServer -> false");
-            MarrowBridge.onCustomPayloadC2sWithHandler(handler, pkt);
-            MarrowBridge.onCustomPayloadS2c17(handler, pkt);
-            checkEq(0L, MarrowBridge.errorCount(), "null dispatcher trampolines emit zero errors");
+            // 2. Null-wrapper fast path and direct UnaryOperator wrapping.
+            Object[] orig = new Object[] { "a" };
+            Object[] next = new Object[] { "a", "b" };
+            MarrowBridge.setPackSourceWrapper(null);
+            check(MarrowBridge.wrapPackSources(orig, 0) == orig, "null wrapper returns original array");
+            java.util.function.UnaryOperator<Object[]> w1 = in -> next;
+            java.util.function.UnaryOperator<Object[]> w2 = in -> null;
+            MarrowBridge.setPackSourceWrapper(w1);
+            check(MarrowBridge.wrapPackSources(orig, 0) == next, "installed wrapper transforms array");
+            MarrowBridge.setPackSourceWrapper(w2);
+            MarrowBridge.clearPackSourceWrapperIf(w1);
+            check(MarrowBridge.packSourceWrapper() == w2, "clearPackSourceWrapperIf preserves newer owner");
+            check(MarrowBridge.wrapPackSources(orig, 0) == orig, "null wrapper result falls back to original array");
+            MarrowBridge.clearPackSourceWrapperIf(w2);
+            check(MarrowBridge.packSourceWrapper() == null, "clearPackSourceWrapperIf clears matching owner");
 
-            // 3. Mask gating for command-exec (bit 39) and combat-damage (bit 34).
-            final AtomicInteger cmdCalls = new AtomicInteger();
-            final AtomicInteger dmgCalls = new AtomicInteger();
-            final AtomicInteger dmgSrvCalls = new AtomicInteger();
-            MarrowBridge.dispatcher = new NoOpBridgeDispatcher() {
-                @Override public boolean onCommandExecVeto(Object s, String c) {
-                    cmdCalls.incrementAndGet();
-                    return true;
-                }
-                @Override public boolean onCombatDamage(Object v, Object ds, float amt) {
-                    dmgCalls.incrementAndGet();
-                    return true;
-                }
-                @Override public boolean onCombatDamageServer(Object v, Object lvl, Object ds, float amt) {
-                    dmgSrvCalls.incrementAndGet();
-                    return true;
-                }
+            // 3. Error isolation for non-fatal exceptions and fatal VirtualMachineError rethrow.
+            final AtomicReference<String> seenHook = new AtomicReference<>();
+            final AtomicReference<Throwable> seenErr = new AtomicReference<>();
+            MarrowBridge.ErrorSink sink1 = (hook, err) -> {
+                seenHook.set(hook);
+                seenErr.set(err);
             };
-            MarrowBridge.activeHooksMask = 0L;
-            check(!MarrowBridge.onCommandExecVeto(src, "/ping"), "mask 0 skips onCommandExecVeto");
-            check(!MarrowBridge.onCombatDamage(victim, dmgSrc, 1.0f), "mask 0 skips onCombatDamage");
-            check(!MarrowBridge.onCombatDamageServer(victim, level, dmgSrc, 2.0f),
-                "mask 0 skips onCombatDamageServer");
-            MarrowBridge.activeHooksMask = ~MarrowBridge.HOOK_COMMAND_EXEC_BIT;
-            check(!MarrowBridge.onCommandExecVeto(src, "/ping"), "only bit 39 enables onCommandExecVeto");
-            MarrowBridge.activeHooksMask = ~MarrowBridge.HOOK_COMBAT_DAMAGE_BIT;
-            check(!MarrowBridge.onCombatDamage(victim, dmgSrc, 1.0f), "only bit 34 enables onCombatDamage");
-            check(!MarrowBridge.onCombatDamageServer(victim, level, dmgSrc, 2.0f),
-                "only bit 34 enables onCombatDamageServer");
-            checkEq(0, cmdCalls.get(), "gated onCommandExecVeto never called dispatcher");
-            checkEq(0, dmgCalls.get(), "gated onCombatDamage never called dispatcher");
-            checkEq(0, dmgSrvCalls.get(), "gated onCombatDamageServer never called dispatcher");
+            MarrowBridge.ErrorSink sink2 = (hook, err) -> {};
+            MarrowBridge.setErrorSink(sink1);
+            MarrowBridge.clearErrorSinkIf(sink2);
+            check(MarrowBridge.errorSink() == sink1, "clearErrorSinkIf preserves active sink");
 
-            // 4. Default and veto returns for onCommandExecVeto.
-            final AtomicReference<Object> seenCmdSrc = new AtomicReference<Object>();
-            final AtomicReference<String> seenCmd = new AtomicReference<String>();
-            final AtomicInteger seenCmdTag = new AtomicInteger(-1);
-            MarrowBridge.dispatcher = new NoOpBridgeDispatcher() {
-                @Override public void onCommandExec(Object s, String c, int tag) {
-                    seenCmdSrc.set(s);
-                    seenCmd.set(c);
-                    seenCmdTag.set(tag);
-                }
-            };
-            MarrowBridge.activeHooksMask = MarrowBridge.HOOK_COMMAND_EXEC_BIT;
-            check(!MarrowBridge.onCommandExecVeto(src, "/marrow status"),
-                "default onCommandExecVeto returns false");
-            check(seenCmdSrc.get() == src, "default onCommandExecVeto forwarded source");
-            checkEq("/marrow status", seenCmd.get(), "default onCommandExecVeto forwarded command");
-            checkEq(0, seenCmdTag.get(), "default onCommandExecVeto forwarded tag 0");
-            MarrowBridge.onCommandExec(src, "/marrow ping", HostAbi.MC_1_21_1);
-            checkEq(HostAbi.MC_1_21_1, seenCmdTag.get(), "existing onCommandExec signature preserved");
+            RuntimeException boom = new IllegalStateException("expected-pack-wrap-boom");
+            MarrowBridge.setPackSourceWrapper(in -> { throw boom; });
+            check(MarrowBridge.wrapPackSources(orig, 0) == orig, "non-fatal wrapper throw falls back to original array");
+            checkEq(1L, MarrowBridge.errorCount(), "non-fatal wrapper throw increments errorCount");
+            check(MarrowBridge.lastError() == boom, "lastError records thrown exception");
+            checkEq("wrapPackSources", seenHook.get(), "errorSink notified with hook name");
+            check(seenErr.get() == boom, "errorSink notified with exact throwable");
 
-            seenCmdSrc.set(null);
-            seenCmd.set(null);
-            MarrowBridge.dispatcher = new NoOpBridgeDispatcher() {
-                @Override public boolean onCommandExecVeto(Object s, String c) {
-                    seenCmdSrc.set(s);
-                    seenCmd.set(c);
-                    return true;
+            for (VirtualMachineError fatal : new VirtualMachineError[] {
+                new OutOfMemoryError("synthetic-oom"),
+                new StackOverflowError("synthetic-so")
+            }) {
+                MarrowBridge.setPackSourceWrapper(in -> { throw fatal; });
+                Throwable caught = null;
+                try {
+                    MarrowBridge.wrapPackSources(orig, 0);
+                } catch (Throwable t) {
+                    caught = t;
                 }
-            };
-            check(MarrowBridge.onCommandExecVeto(src, "/marrow veto"),
-                "overridden onCommandExecVeto returns true");
-            check(seenCmdSrc.get() == src, "overridden onCommandExecVeto received source");
-            checkEq("/marrow veto", seenCmd.get(), "overridden onCommandExecVeto received command");
-
-            // 5. Default delegation and override for onCombatDamage / onCombatDamageServer.
-            MarrowBridge.dispatcher = new NoOpBridgeDispatcher();
-            MarrowBridge.activeHooksMask = MarrowBridge.HOOK_COMBAT_DAMAGE_BIT;
-            check(!MarrowBridge.onCombatDamage(victim, dmgSrc, 2.0f), "default onCombatDamage returns false");
-            check(!MarrowBridge.onCombatDamageServer(victim, level, dmgSrc, 3.0f),
-                "default onCombatDamageServer returns false");
-
-            final AtomicReference<Object> seenVictim = new AtomicReference<Object>();
-            final AtomicReference<Object> seenLevel = new AtomicReference<Object>();
-            final AtomicReference<Object> seenDmgSrc = new AtomicReference<Object>();
-            final float[] seenAmt = new float[1];
-            MarrowBridge.dispatcher = new NoOpBridgeDispatcher() {
-                @Override public boolean onCombatDamage(Object v, Object ds, float amt) {
-                    seenVictim.set(v);
-                    seenDmgSrc.set(ds);
-                    seenAmt[0] = amt;
-                    return true;
-                }
-            };
-            check(MarrowBridge.onCombatDamage(victim, dmgSrc, 3.5f), "onCombatDamage returns true");
-            check(seenVictim.get() == victim && seenDmgSrc.get() == dmgSrc, "onCombatDamage forwarded args");
-            checkEq(3.5d, seenAmt[0], "onCombatDamage forwarded amount");
-            seenVictim.set(null);
-            seenDmgSrc.set(null);
-            seenAmt[0] = 0.0f;
-            check(MarrowBridge.onCombatDamageServer(victim, level, dmgSrc, 7.25f),
-                "default onCombatDamageServer delegates to onCombatDamage");
-            check(seenVictim.get() == victim && seenDmgSrc.get() == dmgSrc,
-                "default onCombatDamageServer forwarded victim and source");
-            checkEq(7.25d, seenAmt[0], "default onCombatDamageServer forwarded amount");
-
-            seenVictim.set(null);
-            seenLevel.set(null);
-            seenDmgSrc.set(null);
-            seenAmt[0] = 0.0f;
-            MarrowBridge.dispatcher = new NoOpBridgeDispatcher() {
-                @Override public boolean onCombatDamageServer(Object v, Object lvl, Object ds, float amt) {
-                    seenVictim.set(v);
-                    seenLevel.set(lvl);
-                    seenDmgSrc.set(ds);
-                    seenAmt[0] = amt;
-                    return true;
-                }
-            };
-            check(!MarrowBridge.onCombatDamage(victim, dmgSrc, 1.5f),
-                "onCombatDamage stays false when only server overload overridden");
-            check(MarrowBridge.onCombatDamageServer(victim, level, dmgSrc, 9.0f),
-                "overridden onCombatDamageServer returns true");
-            check(seenVictim.get() == victim && seenLevel.get() == level && seenDmgSrc.get() == dmgSrc,
-                "overridden onCombatDamageServer forwarded all refs");
-            checkEq(9.0d, seenAmt[0], "overridden onCombatDamageServer forwarded amount");
-
-            // 6. Custom payload forwarding (1.7.10 C17 handler-preserving and S3F client payload).
-            final AtomicInteger legacyNetCalls = new AtomicInteger();
-            final AtomicReference<Object> seenNetPkt = new AtomicReference<Object>();
-            final AtomicReference<Object> seenC2sHandler = new AtomicReference<Object>();
-            final AtomicReference<Object> seenC2sPkt = new AtomicReference<Object>();
-            final AtomicReference<Object> seenS2cHandler = new AtomicReference<Object>();
-            final AtomicReference<Object> seenS2cPkt = new AtomicReference<Object>();
-            MarrowBridge.activeHooksMask = 0L;
-            MarrowBridge.dispatcher = new NoOpBridgeDispatcher() {
-                @Override public void onNetC2S(Object packet) {
-                    legacyNetCalls.incrementAndGet();
-                    seenNetPkt.set(packet);
-                }
-            };
-            MarrowBridge.onCustomPayloadC2sWithHandler(handler, pkt);
-            checkEq(1, legacyNetCalls.get(), "default onCustomPayloadC2sWithHandler forwards to onNetC2S");
-            check(seenNetPkt.get() == pkt, "default onCustomPayloadC2sWithHandler forwards exact packet");
-            MarrowBridge.onCustomPayloadS2c17(handler, pkt);
-            checkEq(0L, MarrowBridge.errorCount(), "default onCustomPayloadS2c17 is a clean no-op");
-
-            legacyNetCalls.set(0);
-            MarrowBridge.dispatcher = new NoOpBridgeDispatcher() {
-                @Override public void onNetC2S(Object packet) {
-                    legacyNetCalls.incrementAndGet();
-                }
-                @Override public void onCustomPayloadC2sWithHandler(Object h, Object p) {
-                    seenC2sHandler.set(h);
-                    seenC2sPkt.set(p);
-                }
-                @Override public void onCustomPayloadS2c17(Object h, Object p) {
-                    seenS2cHandler.set(h);
-                    seenS2cPkt.set(p);
-                }
-            };
-            MarrowBridge.onCustomPayloadC2sWithHandler(handler, pkt);
-            MarrowBridge.onCustomPayloadS2c17(handler, pkt);
-            checkEq(0, legacyNetCalls.get(), "overridden onCustomPayloadC2sWithHandler skips 1-arg onNetC2S");
-            check(seenC2sHandler.get() == handler && seenC2sPkt.get() == pkt,
-                "overridden onCustomPayloadC2sWithHandler forwarded handler and packet");
-            check(seenS2cHandler.get() == handler && seenS2cPkt.get() == pkt,
-                "overridden onCustomPayloadS2c17 forwarded handler and packet");
-
-            // 7. Non-fatal error routing plus VirtualMachineError and ThreadDeath propagation.
-            final List<String> errHooks = new ArrayList<String>();
-            final Throwable[] toThrow = new Throwable[1];
-            MarrowBridge.errorSink = new MarrowBridge.ErrorSink() {
-                @Override public void onHookError(String hook, Throwable error) {
-                    errHooks.add(hook);
-                }
-            };
-            MarrowBridge.activeHooksMask = MarrowBridge.HOOK_COMMAND_EXEC_BIT
-                | MarrowBridge.HOOK_COMBAT_DAMAGE_BIT;
-            MarrowBridge.dispatcher = new NoOpBridgeDispatcher() {
-                private void failNow() {
-                    Throwable t = toThrow[0];
-                    if (t instanceof RuntimeException) {
-                        throw (RuntimeException) t;
-                    }
-                    throw (Error) t;
-                }
-                @Override public boolean onCommandExecVeto(Object s, String c) { failNow(); return true; }
-                @Override public boolean onCombatDamage(Object v, Object ds, float amt) { failNow(); return true; }
-                @Override public boolean onCombatDamageServer(Object v, Object lvl, Object ds, float amt) {
-                    failNow();
-                    return true;
-                }
-                @Override public void onCustomPayloadC2sWithHandler(Object h, Object p) { failNow(); }
-                @Override public void onCustomPayloadS2c17(Object h, Object p) { failNow(); }
-            };
-
-            final RuntimeException boomRt = new IllegalStateException("synthetic-hook-failure");
-            toThrow[0] = boomRt;
-            check(!MarrowBridge.onCommandExecVeto(src, "/boom"), "onCommandExecVeto returns false on error");
-            check(!MarrowBridge.onCombatDamage(victim, dmgSrc, 1.0f), "onCombatDamage returns false on error");
-            check(!MarrowBridge.onCombatDamageServer(victim, level, dmgSrc, 1.0f),
-                "onCombatDamageServer returns false on error");
-            MarrowBridge.onCustomPayloadC2sWithHandler(handler, pkt);
-            MarrowBridge.onCustomPayloadS2c17(handler, pkt);
-            checkEq(5L, MarrowBridge.errorCount(), "5 non-fatal errors counted");
-            checkEq(Arrays.asList(
-                "onCommandExecVeto",
-                "onCombatDamage",
-                "onCombatDamageServer",
-                "onCustomPayloadC2sWithHandler",
-                "onCustomPayloadS2c17"
-            ), errHooks, "all 5 hook names routed to errorSink");
-            check(MarrowBridge.lastError() == boomRt, "lastError captured latest RuntimeException");
-
-            final Throwable[] fatalErrors = new Throwable[] {
-                new InternalError("synthetic-vme")
-            };
-            for (int f = 0; f < fatalErrors.length; f++) {
-                final Throwable fatal = fatalErrors[f];
-                toThrow[0] = fatal;
-                for (int i = 0; i < 5; i++) {
-                    Throwable caught = null;
-                    try {
-                        switch (i) {
-                            case 0: MarrowBridge.onCommandExecVeto(src, "/fatal"); break;
-                            case 1: MarrowBridge.onCombatDamage(victim, dmgSrc, 1.0f); break;
-                            case 2: MarrowBridge.onCombatDamageServer(victim, level, dmgSrc, 1.0f); break;
-                            case 3: MarrowBridge.onCustomPayloadC2sWithHandler(handler, pkt); break;
-                            default: MarrowBridge.onCustomPayloadS2c17(handler, pkt); break;
-                        }
-                    } catch (Throwable t) {
-                        caught = t;
-                    }
-                    check(caught == fatal,
-                        "trampoline " + i + " rethrew exact " + fatal.getClass().getSimpleName());
-                }
+                check(caught == fatal, "wrapPackSources rethrew exact " + fatal.getClass().getSimpleName());
             }
-            checkEq(10L, MarrowBridge.errorCount(), "fatal errors reported to errorSink before rethrow");
+            checkEq(3L, MarrowBridge.errorCount(), "fatal errors reported to errorSink before rethrow");
 
-            // 8. oldLighting bypass fast-path flag toggle and reset.
-            check(!prevDisableOldLighting, "shaderDisableOldLighting defaults to false");
-            MarrowBridge.setShaderDisableOldLighting(true);
-            check(MarrowBridge.isShaderDisableOldLighting(), "shaderDisableOldLighting toggled true");
-            MarrowBridge.setShaderDisableOldLighting(false);
-            check(!MarrowBridge.isShaderDisableOldLighting(), "shaderDisableOldLighting toggled false");
-            MarrowBridge.setShaderDisableOldLighting(true);
+            // 4. Right-exclusion clamping invariants.
+            MarrowBridge.setRightExclusionX(0);
+            checkEq(640, MarrowBridge.clampTooltipScreenWidth(640), "disabled rightExclusionX leaves tooltip width");
+            checkEq(640, MarrowBridge.clampToastRightX(640), "disabled rightExclusionX leaves toast width");
+            MarrowBridge.setRightExclusionX(480);
+            checkEq(474, MarrowBridge.clampTooltipScreenWidth(640), "tooltip width clamped to excl - 6");
+            checkEq(474, MarrowBridge.clampToastRightX(640), "toast width clamped to excl - 6");
+            MarrowBridge.setRightExclusionX(169);
+            checkEq(163, MarrowBridge.clampTooltipScreenWidth(640), "tooltip allows 163px");
+            checkEq(640, MarrowBridge.clampToastRightX(640), "toast refuses clamping below 164px");
+
+            // 5. Headless SDL3 UTF-8 ByteBuffer decoding preserves buffer position and limit.
+            byte[] utf8 = new byte[] { 'h', 'i', 0, 'x' };
+            java.nio.ByteBuffer buf = java.nio.ByteBuffer.wrap(utf8);
+            buf.position(0).limit(utf8.length);
+            MarrowBridge.setHeadlessClipboardText(buf);
+            checkEq(0, buf.position(), "ByteBuffer position preserved");
+            checkEq(utf8.length, buf.limit(), "ByteBuffer limit preserved");
+            checkEq("hi", MarrowBridge.getHeadlessClipboardText(), "NUL-terminated UTF-8 decoded");
+            check(MarrowBridge.hasHeadlessClipboardText(), "clipboard non-empty");
+            MarrowBridge.clearHeadlessClipboardData();
+            check(!MarrowBridge.hasHeadlessClipboardText(), "clipboard cleared");
         } finally {
             MarrowBridge.activeHooksMask = prevMask;
-            MarrowBridge.dispatcher = prevDispatcher;
-            MarrowBridge.errorSink = prevErrorSink;
-            MarrowBridge.setShaderDisableOldLighting(prevDisableOldLighting);
+            MarrowBridge.publishAddresses(prevAddrs);
+            MarrowBridge.setPackSourceWrapper(prevWrapper);
+            MarrowBridge.setErrorSink(prevErrorSink);
+            MarrowBridge.setRightExclusionX(prevExcl);
             MarrowBridge.resetErrorsForTest();
         }
-        check(!MarrowBridge.isShaderDisableOldLighting(),
-            "shaderDisableOldLighting restored to false in finally");
     }
 
     private static final String[] MC_1710_VERIFY_LIBS = {

@@ -21,7 +21,6 @@ import java.lang.constant.MethodTypeDesc;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.instrument.UnmodifiableClassException;
-import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -459,72 +458,44 @@ public final class HostCoreAgent {
             return null;
         }
         ClassFile cf = headlessClassFile(loader);
-        ClassModel model = cf.parse(classfileBuffer);
         ClassDesc cdBridge = ClassDesc.ofInternalName(BRIDGE_INTERNAL_NAME);
-        boolean[] matchedGet = { false };
-        boolean[] matchedSet = { false };
-        byte[] out = cf.transformClass(model, new ClassTransform() {
-            @Override
-            public void accept(ClassBuilder cb, ClassElement ce) {
-                if (ce instanceof MethodModel mm && mm.code().isPresent()) {
-                    String name = mm.methodName().stringValue();
-                    String desc = mm.methodType().stringValue();
-                    if ("SDL_SetClipboardText".equals(name)
-                        && ("(Ljava/nio/ByteBuffer;)Z".equals(desc)
-                            || "(Ljava/lang/CharSequence;)Z".equals(desc))) {
-                        matchedSet[0] = true;
+        boolean[] matched = { false, false };
+        byte[] out = cf.transformClass(cf.parse(classfileBuffer), (cb, ce) -> {
+            if (ce instanceof MethodModel mm && mm.code().isPresent()) {
+                String name = mm.methodName().stringValue();
+                String desc = mm.methodType().stringValue();
+                Consumer<CodeBuilder> replacement = switch (name + desc) {
+                    case "SDL_SetClipboardText(Ljava/nio/ByteBuffer;)Z",
+                         "SDL_SetClipboardText(Ljava/lang/CharSequence;)Z" -> {
+                        matched[1] = true;
                         MethodTypeDesc mtd = MethodTypeDesc.ofDescriptor(desc);
-                        cb.transformMethod(mm, replaceCode(code -> {
-                            code.aload(0);
-                            code.invokestatic(cdBridge, "setHeadlessClipboardText", mtd);
-                            code.ireturn();
-                        }));
-                        return;
+                        yield code -> code.aload(0).invokestatic(cdBridge, "setHeadlessClipboardText", mtd).ireturn();
                     }
-                    if ("SDL_GetClipboardText".equals(name) && "()Ljava/lang/String;".equals(desc)) {
-                        matchedGet[0] = true;
+                    case "SDL_GetClipboardText()Ljava/lang/String;" -> {
+                        matched[0] = true;
                         MethodTypeDesc mtd = MethodTypeDesc.ofDescriptor(desc);
-                        cb.transformMethod(mm, replaceCode(code -> {
-                            code.invokestatic(cdBridge, "getHeadlessClipboardText", mtd);
-                            code.areturn();
-                        }));
-                        return;
+                        yield code -> code.invokestatic(cdBridge, "getHeadlessClipboardText", mtd).areturn();
                     }
-                    if ("SDL_HasClipboardText".equals(name) && "()Z".equals(desc)) {
+                    case "SDL_HasClipboardText()Z" -> {
                         MethodTypeDesc mtd = MethodTypeDesc.ofDescriptor(desc);
-                        cb.transformMethod(mm, replaceCode(code -> {
-                            code.invokestatic(cdBridge, "hasHeadlessClipboardText", mtd);
-                            code.ireturn();
-                        }));
-                        return;
+                        yield code -> code.invokestatic(cdBridge, "hasHeadlessClipboardText", mtd).ireturn();
                     }
-                    if ("SDL_ClearClipboardData".equals(name) && "()Z".equals(desc)) {
+                    case "SDL_ClearClipboardData()Z" -> {
                         MethodTypeDesc mtd = MethodTypeDesc.ofDescriptor(desc);
-                        cb.transformMethod(mm, replaceCode(code -> {
-                            code.invokestatic(cdBridge, "clearHeadlessClipboardData", mtd);
-                            code.ireturn();
-                        }));
-                        return;
+                        yield code -> code.invokestatic(cdBridge, "clearHeadlessClipboardData", mtd).ireturn();
                     }
-                    if ("nSDL_SetClipboardText".equals(name) && "(J)Z".equals(desc)) {
-                        cb.transformMethod(mm, replaceCode(code -> {
-                            code.iconst_1();
-                            code.ireturn();
-                        }));
-                        return;
-                    }
-                    if ("nSDL_GetClipboardText".equals(name) && "()J".equals(desc)) {
-                        cb.transformMethod(mm, replaceCode(code -> {
-                            code.lconst_0();
-                            code.lreturn();
-                        }));
-                        return;
-                    }
+                    case "nSDL_SetClipboardText(J)Z" -> code -> code.iconst_1().ireturn();
+                    case "nSDL_GetClipboardText()J" -> code -> code.lconst_0().lreturn();
+                    default -> null;
+                };
+                if (replacement != null) {
+                    cb.transformMethod(mm, replaceCode(replacement));
+                    return;
                 }
-                cb.with(ce);
             }
+            cb.with(ce);
         });
-        return (matchedGet[0] && matchedSet[0]) ? out : null;
+        return (matched[0] && matched[1]) ? out : null;
     }
 
     /**
@@ -544,38 +515,31 @@ public final class HostCoreAgent {
             return null;
         }
         ClassFile cf = headlessClassFile(loader);
-        ClassModel model = cf.parse(classfileBuffer);
         ClassDesc cdBridge = ClassDesc.ofInternalName(BRIDGE_INTERNAL_NAME);
         boolean[] matched = { false };
-        byte[] out = cf.transformClass(model, new ClassTransform() {
-            @Override
-            public void accept(ClassBuilder cb, ClassElement ce) {
-                if (ce instanceof MethodModel mm && mm.code().isPresent()) {
-                    String name = mm.methodName().stringValue();
-                    String desc = mm.methodType().stringValue();
-                    if ("SDL_OpenURL".equals(name)
-                        && ("(Ljava/lang/CharSequence;)Z".equals(desc)
-                            || "(Ljava/nio/ByteBuffer;)Z".equals(desc))) {
+        byte[] out = cf.transformClass(cf.parse(classfileBuffer), (cb, ce) -> {
+            if (ce instanceof MethodModel mm && mm.code().isPresent()) {
+                String name = mm.methodName().stringValue();
+                String desc = mm.methodType().stringValue();
+                Consumer<CodeBuilder> replacement = switch (name + desc) {
+                    case "SDL_OpenURL(Ljava/lang/CharSequence;)Z",
+                         "SDL_OpenURL(Ljava/nio/ByteBuffer;)Z" -> {
                         matched[0] = true;
                         MethodTypeDesc mtd = MethodTypeDesc.ofDescriptor(desc);
-                        cb.transformMethod(mm, replaceCode(code -> {
-                            code.aload(0);
-                            code.invokestatic(cdBridge, "suppressHeadlessOpenUrl", mtd);
-                            code.ireturn();
-                        }));
-                        return;
+                        yield code -> code.aload(0).invokestatic(cdBridge, "suppressHeadlessOpenUrl", mtd).ireturn();
                     }
-                    if ("nSDL_OpenURL".equals(name) && "(J)Z".equals(desc)) {
+                    case "nSDL_OpenURL(J)Z" -> {
                         matched[0] = true;
-                        cb.transformMethod(mm, replaceCode(code -> {
-                            code.iconst_1();
-                            code.ireturn();
-                        }));
-                        return;
+                        yield code -> code.iconst_1().ireturn();
                     }
+                    default -> null;
+                };
+                if (replacement != null) {
+                    cb.transformMethod(mm, replaceCode(replacement));
+                    return;
                 }
-                cb.with(ce);
             }
+            cb.with(ce);
         });
         return matched[0] ? out : null;
     }
@@ -1872,12 +1836,6 @@ public final class HostCoreAgent {
         private static volatile ClassFileTransformer activeAdapterTransformer;
         private static volatile ClassFileTransformer activeDefaultAttributesTransformer;
         private static volatile ClassFileTransformer activeBundleTransformer;
-        private static volatile com.marrow.bridge.MarrowBridge.DefaultAttributesWrapper activeDefaultAttributesWrapper;
-        private static volatile com.marrow.bridge.MarrowBridge.DefaultAttributesWrapper activePreviousDefaultAttributesWrapper;
-        private static volatile com.marrow.bridge.MarrowBridge.CustomPayloadCodecMapWrapper activeCustomPayloadCodecMapWrapper;
-        private static volatile com.marrow.bridge.MarrowBridge.CustomPayloadCodecMapWrapper activePreviousCustomPayloadCodecMapWrapper;
-        private static volatile com.marrow.bridge.MarrowBridge.KeybindHook activeKeybindHook;
-        private static volatile com.marrow.bridge.MarrowBridge.KeybindHook activePreviousKeybindHook;
         private static volatile Object activeAdapter;
         private static volatile Runnable activeShutdownTask;
         private static volatile ExitHook activeShutdownHook;
@@ -2043,12 +2001,6 @@ public final class HostCoreAgent {
             CoreClassTransformer registeredCoreTx = null;
             ClassFileTransformer registeredDefaultAttrsTx = null;
             ClassFileTransformer registeredBundleTx = null;
-            com.marrow.bridge.MarrowBridge.DefaultAttributesWrapper installedDefaultAttrsWrapper = null;
-            com.marrow.bridge.MarrowBridge.DefaultAttributesWrapper previousDefaultAttrsWrapper = null;
-            com.marrow.bridge.MarrowBridge.CustomPayloadCodecMapWrapper installedCodecMapWrapper = null;
-            com.marrow.bridge.MarrowBridge.CustomPayloadCodecMapWrapper previousCodecMapWrapper = null;
-            com.marrow.bridge.MarrowBridge.KeybindHook installedKeybindHook = null;
-            com.marrow.bridge.MarrowBridge.KeybindHook previousKeybindHook = null;
             Runnable adapterCleanup = null;
             try {
             String strictProp = option("marrow.abi.strict", parsedArgs, "abi_strict");
@@ -2202,29 +2154,26 @@ public final class HostCoreAgent {
 
             final Runnable cleanupRef = adapterCleanup;
             final AtomicBoolean cleaned = new AtomicBoolean();
-            final Runnable shutdownTask = new Runnable() {
-                @Override
-                public void run() {
-                    if (!cleaned.compareAndSet(false, true)) {
-                        return;
-                    }
-                    if (cleanupRef != null) {
-                        try {
-                            cleanupRef.run();
-                        } catch (Throwable t) {
-                            System.err.println("[Marrow] Adapter shutdown cleanup failed: " + t);
-                            if (t instanceof VirtualMachineError) {
-                                throw (VirtualMachineError) t;
-                            }
-                        }
-                    }
+            final Runnable shutdownTask = () -> {
+                if (!cleaned.compareAndSet(false, true)) {
+                    return;
+                }
+                if (cleanupRef != null) {
                     try {
-                        rtRef.shutdown();
+                        cleanupRef.run();
                     } catch (Throwable t) {
-                        System.err.println("[Marrow] Shutdown hook failed: " + t);
-                        if (t instanceof VirtualMachineError) {
-                            throw (VirtualMachineError) t;
+                        System.err.println("[Marrow] Adapter shutdown cleanup failed: " + t);
+                        if (t instanceof VirtualMachineError err) {
+                            throw err;
                         }
+                    }
+                }
+                try {
+                    rtRef.shutdown();
+                } catch (Throwable t) {
+                    System.err.println("[Marrow] Shutdown hook failed: " + t);
+                    if (t instanceof VirtualMachineError err) {
+                        throw err;
                     }
                 }
             };
@@ -2234,22 +2183,13 @@ public final class HostCoreAgent {
             activeAdapterTransformer = adapterTransformer;
             activeDefaultAttributesTransformer = registeredDefaultAttrsTx;
             activeBundleTransformer = registeredBundleTx;
-            activeDefaultAttributesWrapper = installedDefaultAttrsWrapper;
-            activePreviousDefaultAttributesWrapper = previousDefaultAttrsWrapper;
-            activeCustomPayloadCodecMapWrapper = installedCodecMapWrapper;
-            activePreviousCustomPayloadCodecMapWrapper = previousCodecMapWrapper;
-            activeKeybindHook = installedKeybindHook;
-            activePreviousKeybindHook = previousKeybindHook;
             activeAdapter = adapter;
             activeShutdownTask = shutdownTask;
             activeInstrumentation = inst;
 
-            ExitHook shutdownHook = new ExitHook(new Runnable() {
-                @Override
-                public void run() {
-                    shutdownTask.run();
-                    clearActiveIfMatching(rtRef);
-                }
+            ExitHook shutdownHook = new ExitHook(() -> {
+                shutdownTask.run();
+                clearActiveIfMatching(rtRef);
             });
             try {
                 Runtime.getRuntime().addShutdownHook(shutdownHook);
@@ -2268,13 +2208,6 @@ public final class HostCoreAgent {
                     removeTransformerSafely(inst, registeredCoreTx);
                     removeTransformerSafely(inst, registeredDefaultAttrsTx);
                     removeTransformerSafely(inst, registeredBundleTx);
-                    restoreDefaultAttributesWrapperIfOwned(
-                        installedDefaultAttrsWrapper, previousDefaultAttrsWrapper
-                    );
-                    restoreCustomPayloadCodecMapWrapperIfOwned(
-                        installedCodecMapWrapper, previousCodecMapWrapper
-                    );
-                    restoreKeybindHookIfOwned(installedKeybindHook, previousKeybindHook);
                     if (adapterCleanup != null) {
                         try {
                             adapterCleanup.run();
@@ -2297,40 +2230,6 @@ public final class HostCoreAgent {
             }
         }
 
-        private static void restoreDefaultAttributesWrapperIfOwned(
-            com.marrow.bridge.MarrowBridge.DefaultAttributesWrapper installed,
-            com.marrow.bridge.MarrowBridge.DefaultAttributesWrapper previous
-        ) {
-            if (installed != null
-                    && installed != previous
-                    && com.marrow.bridge.MarrowBridge.defaultAttributesWrapper == installed) {
-                // Defer the wrapper write while any deferred entity registration is in flight.
-                com.marrow.bridge.MarrowBridge.setDefaultAttributesWrapper(previous);
-            }
-        }
-
-        private static void restoreKeybindHookIfOwned(
-            com.marrow.bridge.MarrowBridge.KeybindHook installed,
-            com.marrow.bridge.MarrowBridge.KeybindHook previous
-        ) {
-            if (installed != null
-                    && installed != previous
-                    && com.marrow.bridge.MarrowBridge.keybindHook == installed) {
-                com.marrow.bridge.MarrowBridge.setKeybindHook(previous);
-            }
-        }
-
-        private static void restoreCustomPayloadCodecMapWrapperIfOwned(
-            com.marrow.bridge.MarrowBridge.CustomPayloadCodecMapWrapper installed,
-            com.marrow.bridge.MarrowBridge.CustomPayloadCodecMapWrapper previous
-        ) {
-            if (installed != null
-                    && installed != previous
-                    && com.marrow.bridge.MarrowBridge.customPayloadCodecMapWrapper == installed) {
-                com.marrow.bridge.MarrowBridge.setCustomPayloadCodecMapWrapper(previous);
-            }
-        }
-
         private static void removeTransformerSafely(Instrumentation inst, ClassFileTransformer tx) {
             if (inst == null || tx == null) {
                 return;
@@ -2339,67 +2238,9 @@ public final class HostCoreAgent {
                 inst.removeTransformer(tx);
             } catch (Throwable t) {
                 System.err.println("[Marrow] Removing transformer after failed install threw: " + t);
-                if (t instanceof VirtualMachineError) {
-                    throw (VirtualMachineError) t;
+                if (t instanceof VirtualMachineError err) {
+                    throw err;
                 }
-            }
-        }
-
-        private static void detachOwnedCallbacks(Object adapter) {
-            if (adapter == null) {
-                return;
-            }
-            if (isOwnedByAdapter(com.marrow.bridge.MarrowBridge.dispatcher, adapter)) {
-                com.marrow.bridge.MarrowBridge.dispatcher = null;
-            }
-            if (isOwnedByAdapter(com.marrow.bridge.MarrowBridge.extraDispatcher, adapter)) {
-                com.marrow.bridge.MarrowBridge.setExtraDispatcher(null);
-            }
-            if (isOwnedByAdapter(com.marrow.bridge.MarrowBridge.bridge26, adapter)) {
-                com.marrow.bridge.MarrowBridge.setBridge26(null);
-            }
-            if (isOwnedByAdapter(com.marrow.bridge.MarrowBridge.hooks17, adapter)) {
-                com.marrow.bridge.MarrowBridge.hooks17 = null;
-            }
-            if (isOwnedByAdapter(com.marrow.bridge.MarrowBridge.errorSink, adapter)) {
-                com.marrow.bridge.MarrowBridge.errorSink = null;
-            }
-            com.marrow.bridge.MarrowBridge.ChunkEntityHook21 chunkHook =
-                com.marrow.bridge.MarrowBridge.chunkEntityHook21;
-            if (isOwnedByAdapter(chunkHook, adapter)) {
-                com.marrow.bridge.MarrowBridge.clearChunkEntityHook21If(chunkHook);
-            }
-        }
-
-        private static Object readStaticField(Class<?> owner, String name) {
-            try {
-                Field f = owner.getDeclaredField(name);
-                f.setAccessible(true);
-                return f.get(null);
-            } catch (ReflectiveOperationException e) {
-                System.err.println("[Marrow] Failed reading " + owner.getSimpleName() + "." + name + ": " + e);
-                return null;
-            }
-        }
-
-        private static boolean isOwnedByAdapter(Object callback, Object adapter) {
-            if (callback == null || adapter == null) {
-                return false;
-            }
-            if (callback == adapter) {
-                return true;
-            }
-            Class<?> cbClass = callback.getClass();
-            if (cbClass.getEnclosingClass() != adapter.getClass()) {
-                return false;
-            }
-            try {
-                Field outer = cbClass.getDeclaredField("this$0");
-                outer.setAccessible(true);
-                return outer.get(callback) == adapter;
-            } catch (ReflectiveOperationException e) {
-                System.err.println("[Marrow] Failed inspecting callback owner for " + cbClass.getName() + ": " + e);
-                return false;
             }
         }
 
@@ -2410,12 +2251,6 @@ public final class HostCoreAgent {
                 activeAdapterTransformer = null;
                 activeDefaultAttributesTransformer = null;
                 activeBundleTransformer = null;
-                activeDefaultAttributesWrapper = null;
-                activePreviousDefaultAttributesWrapper = null;
-                activeCustomPayloadCodecMapWrapper = null;
-                activePreviousCustomPayloadCodecMapWrapper = null;
-                activeKeybindHook = null;
-                activePreviousKeybindHook = null;
                 activeAdapter = null;
                 activeShutdownTask = null;
                 activeShutdownHook = null;
@@ -2611,27 +2446,11 @@ public final class HostCoreAgent {
             CoreClassTransformer coreTx = activeTransformer;
             ClassFileTransformer defaultAttrsTx = activeDefaultAttributesTransformer;
             ClassFileTransformer bundleTx = activeBundleTransformer;
-            com.marrow.bridge.MarrowBridge.DefaultAttributesWrapper installedWrapper =
-                activeDefaultAttributesWrapper;
-            com.marrow.bridge.MarrowBridge.DefaultAttributesWrapper previousWrapper =
-                activePreviousDefaultAttributesWrapper;
-            com.marrow.bridge.MarrowBridge.CustomPayloadCodecMapWrapper installedCodecWrapper =
-                activeCustomPayloadCodecMapWrapper;
-            com.marrow.bridge.MarrowBridge.CustomPayloadCodecMapWrapper previousCodecWrapper =
-                activePreviousCustomPayloadCodecMapWrapper;
-            com.marrow.bridge.MarrowBridge.KeybindHook installedKbHook = activeKeybindHook;
-            com.marrow.bridge.MarrowBridge.KeybindHook previousKbHook = activePreviousKeybindHook;
             activeRuntime = null;
             activeTransformer = null;
             activeAdapterTransformer = null;
             activeDefaultAttributesTransformer = null;
             activeBundleTransformer = null;
-            activeDefaultAttributesWrapper = null;
-            activePreviousDefaultAttributesWrapper = null;
-            activeCustomPayloadCodecMapWrapper = null;
-            activePreviousCustomPayloadCodecMapWrapper = null;
-            activeKeybindHook = null;
-            activePreviousKeybindHook = null;
             activeAdapter = null;
             activeShutdownTask = null;
             activeShutdownHook = null;
@@ -2657,9 +2476,6 @@ public final class HostCoreAgent {
                     inst.removeTransformer(bundleTx);
                 }
             }
-            restoreDefaultAttributesWrapperIfOwned(installedWrapper, previousWrapper);
-            restoreCustomPayloadCodecMapWrapperIfOwned(installedCodecWrapper, previousCodecWrapper);
-            restoreKeybindHookIfOwned(installedKbHook, previousKbHook);
             if (task != null) {
                 task.run();
             }

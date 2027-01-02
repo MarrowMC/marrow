@@ -5362,10 +5362,6 @@ public final class Mc264HooksTest {
                     continue;
                 }
                 String stripped = stripCommentsAndStrings(Files.readString(p, StandardCharsets.UTF_8), true);
-                if ("HostCoreRuntime.java".equals(fileName)) {
-                    // Exclude legacy MarrowBridge.Hooks17/Dispatcher sink; 26.4.1 uses Mc264Adapter directly.
-                    stripped = removeBraceBlock(stripped, "private static final class BridgeAdapter");
-                }
                 java.util.regex.Matcher dm = javaDispatch.matcher(stripped);
                 while (dm.find()) {
                     Integer bit = hookByName.get(dm.group(1));
@@ -7492,7 +7488,7 @@ public final class Mc264HooksTest {
             map.put(binary, patched);
         }
 
-        int prevExcl = MarrowBridge.rightExclusionX;
+        int prevExcl = MarrowBridge.rightExclusionX();
         int expectedMix = (((360 * 31 + 400) * 31 + 100) * 31 + 120) * 31 + 24;
         int[][] cases = {
             { 0, 640 },
@@ -7559,7 +7555,7 @@ public final class Mc264HooksTest {
         });
         map.put("com.marrow.test.RealDefaultTooltipCaller", caller);
 
-        int prevExcl = MarrowBridge.rightExclusionX;
+        int prevExcl = MarrowBridge.rightExclusionX();
         try {
             ClassLoader cl = new ByteMapClassLoader(map, Mc264HooksTest.class.getClassLoader());
             TooltipClampProbe probe = instantiateTooltipProbe(cl, "com.marrow.test.RealDefaultTooltipCaller");
@@ -7680,7 +7676,7 @@ public final class Mc264HooksTest {
             "synthetic ToastManager.extractRenderState filters guiWidth() through clampToastRightX");
         map.put(tmBin, patched);
 
-        int prevExcl = MarrowBridge.rightExclusionX;
+        int prevExcl = MarrowBridge.rightExclusionX();
         int[][] cases = {
             { 640, 0, 640 },
             { 640, -5, 640 },

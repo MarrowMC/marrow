@@ -1,6 +1,5 @@
 package com.marrow.hostcore;
 
-import com.marrow.bridge.MarrowBridge;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
