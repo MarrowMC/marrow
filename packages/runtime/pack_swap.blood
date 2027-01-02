@@ -2764,7 +2764,15 @@ priv fn rt_pack_swap_commit_with(
     while li < plan.slots.len() {
         if !plan.slots[li].data_only && plan.slots[li].has_host_bmod {
             let slot_u: u32 = plan.slots[li].slot
-            if cache_dir.len() == 0u64 {
+            if rt_should_skip_clot_bmod_for_server(core, slot_u) {
+                let _skip: i32 = rt_load_clot_bmod_slot_with_dyn(
+                    mut core,
+                    slot_u,
+                    cache_dir,
+                    core.frame_addr,
+                    plan.slots[li].allowed_svc_mask,
+                )
+            } else if cache_dir.len() == 0u64 {
                 if first_err == CTL_OK {
                     first_err = PACK_SWAP_ERR_LOAD
                     first_err_msg = "cannot extract .bmod for slot ${slot_u}: game_dir is empty"

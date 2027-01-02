@@ -742,6 +742,47 @@ pub fn rt_build_merged_mcmd_bytes(core: RuntimeCore) -> Vec<u8> needs { sys.SysC
     manifest.encode_mcmd_v1(merged.commands.view_of())
 }
 
+/// Reads and decodes the `MCAT` v1 subtable from one mounted `.clot` slot, or `.None` when absent or invalid.
+priv fn rt_read_clot_slot_mcat(core: RuntimeCore, clot_slot: u32) -> Option<manifest.McatTable> needs { sys.SysC } {
+    if clot_slot >= MAX_MMAP_SLOTS {
+        return .None
+    }
+    let cidx: u64 = clot_slot.to_u64()
+    let addr: u64 = core.clot_addrs[cidx]
+    let clen: u64 = core.clot_lens[cidx]
+    let gen: u64 = core.clot_gens[cidx]
+    if addr == 0u64 || clen < CLOT_HEADER_AND_DIR {
+        return .None
+    }
+    let raw_opt: Option<Vec<u8>> = if gen != 0u64 {
+        let probe: [u8; 0] = []
+        let sz: i64 = clot_copy_bin_subtable_slot_mmap(clot_slot, gen, clen, wire.FOURCC_MCAT, mut probe)
+        if sz >= 16i64 && sz.to_u64() <= manifest.CATALOG_MAX_BYTES {
+            let buf: Vec<u8> = Vec.filled<u8>(sz.to_u64(), 0u8)
+            let got: i64 = clot_copy_bin_subtable_slot_mmap(clot_slot, gen, clen, wire.FOURCC_MCAT, mut buf.view_of_mut())
+            if got == sz { .Some(move buf) } else { .None }
+        } else {
+            .None
+        }
+    } else {
+        match clot_locate_bin_subtable(addr, clen, wire.FOURCC_MCAT) {
+            .Some((src, dlen)) => if dlen >= 16u64 && dlen <= manifest.CATALOG_MAX_BYTES {
+                let buf: Vec<u8> = Vec.filled<u8>(dlen, 0u8)
+                sys.SysC.msys_mem_copy(src, mut buf.view_of_mut())
+                .Some(move buf)
+            } else {
+                .None
+            },
+            .None => .None,
+        }
+    }
+    let .Some(raw) = raw_opt else { return .None }
+    match manifest.decode_mcat_v1(raw.view_of()) {
+        .Ok(tbl) => .Some(move tbl),
+        .Err(_) => .None,
+    }
+}
+
 /// Reads and merges `MCAT` v1 subtables across all mounted `.clot` slots into `b.screen_meta.mcat`.
 pub fn rt_sync_clot_mcat(core: RuntimeCore, mut b: HostBridge) needs { sys.SysC } {
     let merged: manifest.McatTable = manifest.McatTable {
@@ -750,51 +791,21 @@ pub fn rt_sync_clot_mcat(core: RuntimeCore, mut b: HostBridge) needs { sys.SysC 
     }
     let cs: u32 = 0u32
     while cs < MAX_MMAP_SLOTS {
-        let cidx: u64 = cs.to_u64()
-        let addr: u64 = core.clot_addrs[cidx]
-        let clen: u64 = core.clot_lens[cidx]
-        let gen: u64 = core.clot_gens[cidx]
-        if addr != 0u64 && clen >= CLOT_HEADER_AND_DIR {
-            let raw_opt: Option<Vec<u8>> = if gen != 0u64 {
-                let probe: [u8; 0] = []
-                let sz: i64 = clot_copy_bin_subtable_slot_mmap(cs, gen, clen, wire.FOURCC_MCAT, mut probe)
-                if sz >= 16i64 && sz.to_u64() <= manifest.CATALOG_MAX_BYTES {
-                    let buf: Vec<u8> = Vec.filled<u8>(sz.to_u64(), 0u8)
-                    let got: i64 = clot_copy_bin_subtable_slot_mmap(cs, gen, clen, wire.FOURCC_MCAT, mut buf.view_of_mut())
-                    if got == sz { .Some(move buf) } else { .None }
-                } else {
-                    .None
-                }
+        if rt_read_clot_slot_mcat(core, cs) is .Some(tbl) {
+            let origin: manifest.CatalogOrigin = if cs == 0u32 {
+                manifest.CatalogOrigin.Pack
             } else {
-                match clot_locate_bin_subtable(addr, clen, wire.FOURCC_MCAT) {
-                    .Some((src, dlen)) => if dlen >= 16u64 && dlen <= manifest.CATALOG_MAX_BYTES {
-                        let buf: Vec<u8> = Vec.filled<u8>(dlen, 0u8)
-                        sys.SysC.msys_mem_copy(src, mut buf.view_of_mut())
-                        .Some(move buf)
-                    } else {
-                        .None
-                    },
-                    .None => .None,
-                }
+                manifest.CatalogOrigin.Sideloaded
             }
-            if raw_opt is .Some(raw) {
-                if manifest.decode_mcat_v1(raw.view_of()) is .Ok(tbl) {
-                    let origin: manifest.CatalogOrigin = if cs == 0u32 {
-                        manifest.CatalogOrigin.Pack
-                    } else {
-                        manifest.CatalogOrigin.Sideloaded
-                    }
-                    let ri: u64 = 0u64
-                    while ri < tbl.records.len() {
-                        tbl.records[ri].origin = origin
-                        if cs != 0u32 {
-                            tbl.records[ri].badges_mask = tbl.records[ri].badges_mask | manifest.CATALOG_BADGE_SIDELOADED
-                        }
-                        ri += 1u64
-                    }
-                    manifest.merge_mcat_into(mut merged, tbl)
+            let ri: u64 = 0u64
+            while ri < tbl.records.len() {
+                tbl.records[ri].origin = origin
+                if cs != 0u32 {
+                    tbl.records[ri].badges_mask = tbl.records[ri].badges_mask | manifest.CATALOG_BADGE_SIDELOADED
                 }
+                ri += 1u64
             }
+            manifest.merge_mcat_into(mut merged, tbl)
         }
         cs += 1u32
     }
