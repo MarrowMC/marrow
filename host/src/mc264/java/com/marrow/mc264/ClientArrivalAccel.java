@@ -386,12 +386,13 @@ public final class ClientArrivalAccel {
             // between inRange() and getIndex() during background scheduleFullUpdate().
             return mesh;
         }
-        if (chunk == null) {
+        // Skip cold-spilled chunks so Worker-Main never faults mmap sections during occlusion updates.
+        if (chunk == null || ColdChunkStore.isSpilled(chunk)) {
             return mesh;
         }
         int secIdx = chunk.getSectionIndexFromSectionY(cy);
         LevelChunkSection[] sections = chunk.getSections();
-        if (secIdx < 0 || secIdx >= sections.length) {
+        if (sections == null || secIdx < 0 || secIdx >= sections.length) {
             return mesh;
         }
         LevelChunkSection chunkSection = sections[secIdx];

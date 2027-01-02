@@ -2546,7 +2546,8 @@ public final class RenderpearlTerrainAccel {
             return false;
         }
         LevelChunk chunk = level.getChunkSource().getChunk(sx, sz, ChunkStatus.FULL, false);
-        if (chunk == null) {
+        // Bail conservatively on cold-spilled chunks so sw_occ never faults mmap sections on the Render thread.
+        if (chunk == null || ColdChunkStore.isSpilled(chunk)) {
             return false;
         }
         LevelChunkSection sec = chunk.getSection(sy - minSy);
