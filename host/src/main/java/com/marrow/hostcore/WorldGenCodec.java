@@ -276,7 +276,8 @@ public final class WorldGenCodec {
     public static final int DIM_WG_JSON_NOISE_SETTINGS = 0;
     public static final int DIM_WG_JSON_BIOME_SOURCE = 1;
     public static final int DIM_WG_JSON_MATERIAL_RULE = 2;
-    public static final int DIM_WG_JSON_KIND_MAX = 2;
+    public static final int DIM_WG_JSON_BIOME_REGIONS = 3;
+    public static final int DIM_WG_JSON_KIND_MAX = 3;
     public static final int DIM_WG_JSON_REQ_BYTES = 16;
     public static final int DIM_WG_JSON_RESP_HDR_BYTES = 8;
     public static final int DIM_WG_JSON_MAX_CHUNK_BYTES = 4088;

@@ -2753,8 +2753,10 @@ pub const DIM_WG_JSON_NOISE_SETTINGS: u8 = 0u8
 pub const DIM_WG_JSON_BIOME_SOURCE: u8 = 1u8
 /// `Data.dimension_worldgen_json` kind: resolved `MaterialRule.DIRECT_CODEC` (noise-based dimensions only).
 pub const DIM_WG_JSON_MATERIAL_RULE: u8 = 2u8
+/// `Data.dimension_worldgen_json` kind: active config-resolved, biome-tag-expanded `biome_regions.json` plan (`schema_version: 1`, sorted keys, quantized `long` climate coordinates; `-1` when no plan applies).
+pub const DIM_WG_JSON_BIOME_REGIONS: u8 = 3u8
 /// Highest valid `DIM_WG_JSON_*` kind ordinal.
-pub const DIM_WG_JSON_KIND_MAX: u8 = 2u8
+pub const DIM_WG_JSON_KIND_MAX: u8 = 3u8
 /// Request byte size for `Data.dimension_worldgen_json` (`dim:i32@0, kind:u8@4, pad[3], offset:u32@8, want:u32@12`).
 pub const DIM_WG_JSON_REQ_BYTES: u64 = 16u64
 /// Response header byte size for `Data.dimension_worldgen_json` (`total_len:i32@0, copied:u32@4`).

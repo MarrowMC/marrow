@@ -11609,12 +11609,15 @@ pub shareable service Data {
     fn dimension_worldgen_info(dim: i32) -> Option<DimensionWorldgenInfo>
     /// Probe-then-read UTF-8 JSON export of dimension `dim`'s live worldgen descriptor encoded with
     /// `RegistryOps.create(JsonOps.INSTANCE, registryAccess)` (capped at `DIM_WG_JSON_MAX_TOTAL_BYTES` =
-    /// 4 MiB, cached per `(ServerLevel, dim, kind)` until server stop). `kind` selects
-    /// `DIM_WG_JSON_NOISE_SETTINGS` (`0`, `NoiseGeneratorSettings.DIRECT_CODEC`),
-    /// `DIM_WG_JSON_BIOME_SOURCE` (`1`, `BiomeSource.CODEC`), or `DIM_WG_JSON_MATERIAL_RULE` (`2`,
-    /// resolved `MaterialRule.DIRECT_CODEC`). Copies up to `min(out.len(), max(0, total - offset))`
-    /// bytes into `out` (pass an empty `out` at `offset = 0` to probe) and returns the total UTF-8 byte
-    /// length, or `-1` on unknown dimension, invalid `kind`, non-noise generator for kinds `0`/`2`,
+    /// 4 MiB, cached per `(ServerLevel, dim, kind)` until biome-region rebuild/reset or server stop).
+    /// `kind` selects `DIM_WG_JSON_NOISE_SETTINGS` (`0`, `NoiseGeneratorSettings.DIRECT_CODEC`),
+    /// `DIM_WG_JSON_BIOME_SOURCE` (`1`, `BiomeSource.CODEC`), `DIM_WG_JSON_MATERIAL_RULE` (`2`,
+    /// resolved `MaterialRule.DIRECT_CODEC`), or `DIM_WG_JSON_BIOME_REGIONS` (`3`, the active
+    /// config-resolved, biome-tag-expanded `biome_regions.json` plan with `schema_version: 1`, sorted
+    /// keys, and quantized `long` climate coordinates; no raw `.bcfg` keys or values). Copies up to
+    /// `min(out.len(), max(0, total - offset))` bytes into `out` (pass an empty `out` at `offset = 0` to
+    /// probe) and returns the total UTF-8 byte length, or `-1` on unknown dimension, invalid `kind`,
+    /// non-noise generator for kinds `0`/`2`, no active biome-region plan for kind `3`,
     /// encode error, or oversized output. Server-only (`SVC_ERR_DENIED` on client-only hooks and
     /// `remote_session`). Configure in `SimHost` via `sim_set_dimension_worldgen_json`.
     fn dimension_worldgen_json(dim: i32, kind: u8, offset: u32, mut out: [u8]) -> i64

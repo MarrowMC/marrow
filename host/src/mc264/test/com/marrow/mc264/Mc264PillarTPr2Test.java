@@ -4174,8 +4174,10 @@ public final class Mc264PillarTPr2Test {
         check(Mc264StagedChunkGen.syncDimWorldgenInfo(null, null, new byte[3], 3, out, 37) == -1, "i1695: info bad len");
         check(Mc264StagedChunkGen.syncDimWorldgenInfo(null, null, new byte[4], 4, out, 37) == 37 && out[0] == 0, "i1695: info null ad -> not found");
         byte[] jreq = new byte[16];
+        jreq[4] = 4;
+        check(Mc264StagedChunkGen.syncDimWorldgenJson(null, null, jreq, 16, out, 64) == -1, "i4209: json bad kind 4");
         jreq[4] = 3;
-        check(Mc264StagedChunkGen.syncDimWorldgenJson(null, null, jreq, 16, out, 64) == -1, "i1695: json bad kind");
+        check(Mc264StagedChunkGen.syncDimWorldgenJson(null, null, jreq, 16, out, 64) == 8 && PlayerOpsCodec.le32(out, 0) == -1, "i4209: json kind 3 null ad -> -1");
         jreq[4] = 0;
         check(Mc264StagedChunkGen.syncDimWorldgenJson(null, null, jreq, 16, out, 64) == 8 && PlayerOpsCodec.le32(out, 0) == -1, "i1695: json null ad -> -1");
 
@@ -4275,6 +4277,11 @@ public final class Mc264PillarTPr2Test {
                 regAccess, WorldGenCodec.DIM_WG_JSON_BIOME_SOURCE);
             check(bsBytes != null && new String(bsBytes, java.nio.charset.StandardCharsets.UTF_8).contains("minecraft:plains"),
                 "i1695-rt: encodeDimWorldgenJson biome_source");
+            byte[] brBytes = Mc264StagedChunkGen.encodeDimWorldgenJson(
+                new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(
+                    new net.minecraft.world.level.biome.FixedBiomeSource(pRef), owSettings),
+                regAccess, WorldGenCodec.DIM_WG_JSON_BIOME_REGIONS);
+            check(brBytes == null, "i4209-rt: encodeDimWorldgenJson biome_regions null when no plan");
         }
     }
 
