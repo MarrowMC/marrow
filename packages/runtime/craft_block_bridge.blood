@@ -481,6 +481,71 @@ priv fn rt_handle_host_block_event(
     out_flags | flush_bridge_outputs(mut core, frame_addr)
 }
 
+// Concurrent MRT_DOMAIN_SERVER variant of `rt_handle_host_block_event`: releases `SLOT_CORE` and
+// `g_mrt_lock` across `LoaderDyn.call` via `rt_dispatch_dyn_ext_boxed`. `bev_active` is parked in
+// `DomainCallCtx` so overlapping client/audio domains never observe the in-flight server event.
+priv fn rt_handle_host_block_event_boxed(
+    ch: u64,
+    domain: u32,
+    frame_addr: u64,
+) -> u32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock, LoaderDyn } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 { return 0u32 }
+    let mbox_addr: u64 = {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        b_sl[0u64].craft_block.block_event_mailbox_addr
+    }
+    if mbox_addr == 0u64 { return 0u32 }
+    let raw: [u8; 104] = [0u8; 104]
+    sys.SysC.msys_mem_copy(mbox_addr, mut raw)
+    if wire.get_u32_le(raw, 0u64) != BEV1_MAGIC || wire.get_u32_le(raw, 4u64) != BEV1_VERSION {
+        return 0u32
+    }
+    let .Some(ev) = marrow.decode_block_hook_event(raw[BEV1_EVENT_OFF..104u64]) else {
+        return 0u32
+    }
+    {
+        let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+        defer rt_box_put<RuntimeCore>(ch, move core_bx)
+        let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+        sync_bridge_from_core(mut core_sl[0u64], true, false, frame_addr)
+    }
+    {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        b_sl[0u64].craft_block.bev_active = true
+        b_sl[0u64].craft_block.bev_cur = ev
+        b_sl[0u64].craft_block.bev_replied = false
+        b_sl[0u64].craft_block.bev_reply = marrow.BlockEventReply { flags: 0u32, damage: 0u32, shrink: 0u32 }
+    }
+    let out_flags: u32 = rt_dispatch_dyn_ext_boxed(ch, domain, frame_addr, wire.EXT_HOOK_ID_BLOCK_EVENT, wire.EXT_HOOK_BLOCK_EVENT)
+    let (replied, rep): (bool, marrow.BlockEventReply) = {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let rp: bool = b_sl[0u64].craft_block.bev_replied
+        let rv: marrow.BlockEventReply = b_sl[0u64].craft_block.bev_reply
+        b_sl[0u64].craft_block.bev_active = false
+        b_sl[0u64].craft_block.bev_replied = false
+        (rp, rv)
+    }
+    let rbuf: [u8; 16] = [0u8; 16]
+    if replied {
+        wire.put_u32_le(mut rbuf, 0u64, rep.flags)
+        wire.put_u32_le(mut rbuf, 4u64, rep.damage)
+        wire.put_u32_le(mut rbuf, 8u64, rep.shrink)
+        wire.put_u32_le(mut rbuf, 12u64, 1u32)
+    }
+    sys.SysC.msys_mem_write(mbox_addr + BEV1_REPLY_OFF, rbuf)
+    let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+    defer rt_box_put<RuntimeCore>(ch, move core_bx)
+    let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+    out_flags | flush_bridge_outputs(mut core_sl[0u64], frame_addr)
+}
+
 priv fn rtw_match_crafting(
     b: HostBridge,
     dim: i32,
