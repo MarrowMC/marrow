@@ -416,6 +416,9 @@ public final class RenderpearlTerrainAccel {
     private static SectionUpdateTracker lastDirtyTracker;
     private static long lastDirtyEpoch = -1L;
     private static long lastDirtyVisEpoch = -1L;
+    private static ObjectArrayList<SectionRenderDispatcher.RenderSection> lastDirtyVisRef;
+    private static int lastDirtyVisSize = -1;
+    static long statDirtyVisIndexBuilds;
     private static SectionRenderDispatcher.RenderSection[] deferredDirty =
         new SectionRenderDispatcher.RenderSection[64];
     private static int deferredDirtyCount;
@@ -450,6 +453,19 @@ public final class RenderpearlTerrainAccel {
     static final int NEIGHBOR_READY_MAX_STAMP = (1 << 19) - 1;
     private static final long[] neighborReadyTable = new long[NEIGHBOR_READY_SLOTS];
     static int neighborReadyStamp;
+
+    // Single-pass 4x4-chunk (64x64-block) macro-column frustum classification cache.
+    // Each 64-bit slot packs [key(44) | stamp(18) | state(2)] in a 32 KiB L1-friendly array.
+    static final int MACRO_COL_SLOTS = 4096;
+    private static final int MACRO_COL_SLOT_MASK = MACRO_COL_SLOTS - 1;
+    static final int MACRO_COL_MAX_STAMP = (1 << 18) - 1;
+    static final int MACRO_COL_OUTSIDE = 1;
+    static final int MACRO_COL_INSIDE = 2;
+    static final int MACRO_COL_PARTIAL = 3;
+    private static final int MACRO_COL_MIN_VIS = 256;
+    private static final int MACRO_COL_COORD_LIMIT = 130_000_000;
+    private static final float MACRO_COL_SEC_PAD = 1.5f;
+    private static final float MACRO_COL_BOX_PAD = 2.0f;
 
     static {
         dirtyVisIndex.defaultReturnValue(-1);
@@ -844,6 +860,8 @@ public final class RenderpearlTerrainAccel {
         lastDirtyTracker = null;
         lastDirtyEpoch = -1L;
         lastDirtyVisEpoch = -1L;
+        lastDirtyVisRef = null;
+        lastDirtyVisSize = -1;
         lastResortVisEpoch = -1L;
         lastResortMeshEpoch = -1L;
         resortVisitedSinceChange = 0;
@@ -1724,6 +1742,8 @@ public final class RenderpearlTerrainAccel {
             }
         }
         st.cachedVisEpoch = visEpoch;
+        st.cachedVisSnapEpoch = visEpoch;
+        st.cachedVisSnapRef = visList;
         return true;
     }
 
@@ -1911,7 +1931,9 @@ public final class RenderpearlTerrainAccel {
             int candCount = st.curCandCount;
             if (candCount > 0) {
                 Arrays.fill(st.candMeta, 0, candCount, null);
-                Arrays.fill(st.candSec, 0, candCount, null);
+                if (st.curAnyFading) {
+                    Arrays.fill(st.candSec, 0, candCount, null);
+                }
             }
         } finally {
             dispatcher.unlock();
@@ -1927,7 +1949,19 @@ public final class RenderpearlTerrainAccel {
         Object[] visElems = visList.elements();
         st.curVisited = visSize;
         st.ensureCandidateCapacity(visSize);
-        st.snapshotVisibleSections(visElems, visSize);
+        st.snapshotVisibleSectionsIfChanged(visList, visElems, visSize, st.curVisEpoch);
+        if (st.curUseFrustum && visSize >= MACRO_COL_MIN_VIS) {
+            Minecraft mc = Minecraft.getInstance();
+            ClientLevel lvl = mc != null ? mc.level : null;
+            if (lvl != null) {
+                int minY = lvl.getMinY();
+                st.beginMacroColPass(minY, minY + lvl.getHeight());
+            } else {
+                st.curMacroFrustum = false;
+            }
+        } else {
+            st.curMacroFrustum = false;
+        }
         boolean useSwOcc = st.curUseSwOcc;
         for (int i = 0; i < visSize; i++) {
             SectionRenderDispatcher.RenderSection sec =
@@ -1976,8 +2010,25 @@ public final class RenderpearlTerrainAccel {
         float bMaxX = relX + meta.maxX;
         float bMaxY = relY + meta.maxY;
         float bMaxZ = relZ + meta.maxZ;
-        if (st.curUseFrustum && isFrustumCulled(st, bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ)) {
-            return;
+        if (st.curUseFrustum) {
+            if (st.curMacroFrustum
+                && meta.minX >= -MACRO_COL_SEC_PAD && meta.maxX <= 16.0f + MACRO_COL_SEC_PAD
+                && meta.minZ >= -MACRO_COL_SEC_PAD && meta.maxZ <= 16.0f + MACRO_COL_SEC_PAD
+                && oy + meta.minY >= st.curMacroSecMinY && oy + meta.maxY <= st.curMacroSecMaxY
+                && ox >= -MACRO_COL_COORD_LIMIT && ox <= MACRO_COL_COORD_LIMIT
+                && oz >= -MACRO_COL_COORD_LIMIT && oz <= MACRO_COL_COORD_LIMIT) {
+                int mc = classifyMacroColumn(st, ox, oz);
+                if (mc == MACRO_COL_OUTSIDE) {
+                    st.curFrustumCulled++;
+                    return;
+                }
+                if (mc == MACRO_COL_PARTIAL
+                    && isFrustumCulled(st, bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ)) {
+                    return;
+                }
+            } else if (isFrustumCulled(st, bMinX, bMinY, bMinZ, bMaxX, bMaxY, bMaxZ)) {
+                return;
+            }
         }
         if (st.curUseFogCull) {
             float lim = st.curFogInnerBox;
@@ -1989,6 +2040,74 @@ public final class RenderpearlTerrainAccel {
             }
         }
         recordCandidate(st, sec, meta, ox, oy, oz, relX, relY, relZ);
+    }
+
+    /**
+     * Classifies the {@code 4x4}-chunk ({@code 64x64}-block) macro-column containing {@code (ox, oz)}
+     * against {@code st.frustumPlanes} using a single-pass, zero-allocation direct-mapped cache.
+     *
+     * <p>Returns {@link #MACRO_COL_OUTSIDE}, {@link #MACRO_COL_INSIDE}, or {@link #MACRO_COL_PARTIAL}.
+     * On {@link #MACRO_COL_OUTSIDE}, {@code st.curMinCullSlack} and {@code st.curNearFarCulled} are
+     * updated conservatively from the enclosing macro-column box on the first miss.
+     */
+    static int classifyMacroColumn(DrawState st, int ox, int oz) {
+        int mx = ox & ~63;
+        int mz = oz & ~63;
+        long key44 = (((long) (mx >> 6) & 0x3FFFFFL) << 22) | ((long) (mz >> 6) & 0x3FFFFFL);
+        long tag = (key44 << 20) | ((long) st.macroColStamp << 2);
+        int h = (int) (key44 ^ (key44 >>> 22)) * 0x9E3779B9;
+        int slot = (h ^ (h >>> 16)) & MACRO_COL_SLOT_MASK;
+        long entry = st.macroColTable[slot];
+        if ((entry & ~3L) == tag) {
+            return (int) (entry & 3L);
+        }
+        float minX = (float) (mx - st.curCamX) - MACRO_COL_BOX_PAD;
+        float maxX = (float) ((mx + 64) - st.curCamX) + MACRO_COL_BOX_PAD;
+        float minY = st.curMacroRelMinY;
+        float maxY = st.curMacroRelMaxY;
+        float minZ = (float) (mz - st.curCamZ) - MACRO_COL_BOX_PAD;
+        float maxZ = (float) ((mz + 64) - st.curCamZ) + MACRO_COL_BOX_PAD;
+        int state = classifyAabbAgainstFrustum(
+            st.frustumPlanes, st.curPadFrustum ? 16 : 24,
+            minX, minY, minZ, maxX, maxY, maxZ, st);
+        st.macroColTable[slot] = tag | state;
+        return state;
+    }
+
+    /**
+     * Pure AABB-vs-frustum 3-way classifier. Updates {@code st.curMinCullSlack} and
+     * {@code st.curNearFarCulled} conservatively when returning {@link #MACRO_COL_OUTSIDE}.
+     */
+    static int classifyAabbAgainstFrustum(
+        float[] planes, int limit,
+        float minX, float minY, float minZ,
+        float maxX, float maxY, float maxZ,
+        DrawState st
+    ) {
+        boolean allInside = true;
+        for (int off = 0; off < limit; off += 4) {
+            float a = planes[off], b = planes[off + 1], c = planes[off + 2], d = planes[off + 3];
+            float px, nx;
+            if (a >= 0.0f) { px = maxX; nx = minX; } else { px = minX; nx = maxX; }
+            float py, ny;
+            if (b >= 0.0f) { py = maxY; ny = minY; } else { py = minY; ny = maxY; }
+            float pz, nz;
+            if (c >= 0.0f) { pz = maxZ; nz = minZ; } else { pz = minZ; nz = maxZ; }
+            float pDist = a * px + b * py + c * pz + d;
+            if (pDist < 0.0f) {
+                if (st != null) {
+                    st.curMinCullSlack = Math.min(st.curMinCullSlack, -pDist);
+                    if (off >= 16) {
+                        st.curNearFarCulled = true;
+                    }
+                }
+                return MACRO_COL_OUTSIDE;
+            }
+            if (allInside && (a * nx + b * ny + c * nz + d) < 0.0f) {
+                allInside = false;
+            }
+        }
+        return allInside ? MACRO_COL_INSIDE : MACRO_COL_PARTIAL;
     }
 
     private static boolean isFrustumCulled(
@@ -2077,7 +2196,9 @@ public final class RenderpearlTerrainAccel {
         int ci = st.curCandCount++;
         st.candMeta[ci] = meta;
         st.curAnyAnimated |= meta.animatedSprites != null;
-        st.candSec[ci] = fading ? sec : null;
+        if (fading) {
+            st.candSec[ci] = sec;
+        }
         st.candOx[ci] = ox;
         st.candOy[ci] = oy;
         st.candOz[ci] = oz;
@@ -2517,7 +2638,7 @@ public final class RenderpearlTerrainAccel {
         if (vis < 1.0f) {
             st.recordFading(infoIdx, st.candSec[ci]);
         }
-        GroupBuilder gb = st.findOrAddOpaqueGroup(ord, lm.vertexBuffer);
+        GroupBuilder gb = st.findOrAddOpaqueGroup(ord, lm.vertexBuffer, lm.vbHash);
         int drawn = emitBucketRuns(st, gb, bd, visMask, infoIdx, ox, oy, oz);
         st.curQuadsDrawn += drawn;
         st.curQuadsCulled += (fc - drawn);
@@ -2722,8 +2843,10 @@ public final class RenderpearlTerrainAccel {
             st.recordFading(infoIdx, st.candSec[ci]);
         }
         boolean custom = lm.hasCustomIndexBuffer;
-        GroupBuilder gb = st.findOrAddGroup(
-            ord, lm.vertexBuffer, custom ? lm.indexBuffer : null, custom ? lm.indexType : null, contiguous);
+        GroupBuilder gb = (!custom && !contiguous && ord < LAYER_TRANSLUCENT)
+            ? st.findOrAddOpaqueGroup(ord, lm.vertexBuffer, lm.vbHash)
+            : st.findOrAddGroup(
+                ord, lm.vertexBuffer, custom ? lm.indexBuffer : null, custom ? lm.indexType : null, contiguous);
         gb.addCmd(lm.indexCount, 1, custom ? lm.firstIndex : 0, 0, infoIdx);
         if (!custom) {
             st.curMaxIndices = Math.max(st.curMaxIndices, lm.indexCount);
@@ -3306,14 +3429,19 @@ public final class RenderpearlTerrainAccel {
         de = dirtyEpochScratch[0];
         ObjectArrayList<SectionRenderDispatcher.RenderSection> vis = levelRenderer.visibleSections();
         List<SectionUpdateRenderState> out = levelRenderState.sectionUpdateRenderStates;
+        int visSize = vis.size();
+        boolean sameVis = ve == lastDirtyVisEpoch && vis == lastDirtyVisRef && visSize == lastDirtyVisSize;
+        boolean indexValid = dirtyVisIndexEpoch == ve && vis == dirtyVisIndexRef && visSize == dirtyVisIndexSize;
+        int mode = chooseDirtyExtractMode(
+            drained, deferredDirtyCount, tracker == lastDirtyTracker, sameVis, indexValid, visSize);
         boolean handled = false;
-        if (drained >= 0
-            && deferredDirtyCount == 0
-            && tracker == lastDirtyTracker
-            && ve == lastDirtyVisEpoch
-            && dirtyVisIndexEpoch == ve
-            && vis == dirtyVisIndexRef
-            && vis.size() == dirtyVisIndexSize) {
+        if (mode == DIRTY_MODE_SKIP) {
+            statDirtyScansSkipped++;
+            handled = true;
+        } else if (mode == DIRTY_MODE_INCREMENTAL) {
+            handled = extractChangedDirty(tracker, level, vis, drained, out);
+        } else if (mode == DIRTY_MODE_BUILD_AND_INCREMENTAL) {
+            buildDirtyVisIndex(vis, ve);
             handled = extractChangedDirty(tracker, level, vis, drained, out);
         }
         if (!handled) {
@@ -3322,7 +3450,62 @@ public final class RenderpearlTerrainAccel {
         lastDirtyTracker = tracker;
         lastDirtyEpoch = de;
         lastDirtyVisEpoch = ve;
+        lastDirtyVisRef = vis;
+        lastDirtyVisSize = visSize;
         return true;
+    }
+
+    static final int DIRTY_MODE_SKIP = 0;
+    static final int DIRTY_MODE_INCREMENTAL = 1;
+    static final int DIRTY_MODE_BUILD_AND_INCREMENTAL = 2;
+    static final int DIRTY_MODE_FULL = 3;
+
+    /**
+     * Selects the dirty-section extraction strategy without eagerly rebuilding
+     * {@link #dirtyVisIndex} on {@code visibleSectionsEpoch} bumps. The index is built lazily only
+     * on the first non-empty incremental batch after {@code visibleSections} stays stable.
+     */
+    static int chooseDirtyExtractMode(
+        int drained, int deferredCount, boolean sameTracker, boolean sameVis,
+        boolean indexValid, int visSize
+    ) {
+        if (drained < 0 || deferredCount != 0 || !sameTracker || !sameVis) {
+            return DIRTY_MODE_FULL;
+        }
+        if (drained == 0) {
+            return DIRTY_MODE_SKIP;
+        }
+        if (indexValid) {
+            return DIRTY_MODE_INCREMENTAL;
+        }
+        return visSize <= MAX_DIRTY_VIS_INDEX ? DIRTY_MODE_BUILD_AND_INCREMENTAL : DIRTY_MODE_FULL;
+    }
+
+    static void invalidateDirtyVisIndex(boolean clearMap) {
+        if (clearMap && !dirtyVisIndex.isEmpty()) {
+            dirtyVisIndex.clear();
+        }
+        dirtyVisIndexEpoch = -1L;
+        dirtyVisIndexRef = null;
+        dirtyVisIndexSize = -1;
+    }
+
+    private static void buildDirtyVisIndex(
+        ObjectArrayList<SectionRenderDispatcher.RenderSection> vis, long ve
+    ) {
+        int n = vis.size();
+        Object[] elems = vis.elements();
+        dirtyVisIndex.clear();
+        for (int i = 0; i < n; i++) {
+            SectionRenderDispatcher.RenderSection sec = (SectionRenderDispatcher.RenderSection) elems[i];
+            if (sec != null) {
+                dirtyVisIndex.put(sec.getSectionNode(), i);
+            }
+        }
+        dirtyVisIndexEpoch = ve;
+        dirtyVisIndexRef = vis;
+        dirtyVisIndexSize = n;
+        statDirtyVisIndexBuilds++;
     }
 
     /**
@@ -3469,27 +3652,18 @@ public final class RenderpearlTerrainAccel {
         clearDeferredDirty();
         int n = vis.size();
         Object[] elems = vis.elements();
-        boolean rebuildIdx = n <= MAX_DIRTY_VIS_INDEX
-            && (dirtyVisIndexEpoch != ve || dirtyVisIndexRef != vis || dirtyVisIndexSize != n);
-        if (rebuildIdx) {
-            dirtyVisIndex.clear();
-            dirtyVisIndexEpoch = ve;
-            dirtyVisIndexRef = vis;
-            dirtyVisIndexSize = n;
-        } else if (n > MAX_DIRTY_VIS_INDEX) {
-            dirtyVisIndex.clear();
-            dirtyVisIndexEpoch = -1L;
-            dirtyVisIndexRef = null;
-            dirtyVisIndexSize = -1;
+        // Invalidate stale index metadata in O(1); dirtyVisIndex is populated lazily only after
+        // visibleSectionsEpoch stays stable and a non-empty incremental dirty batch arrives (#4200).
+        if (n > MAX_DIRTY_VIS_INDEX) {
+            invalidateDirtyVisIndex(true);
+        } else if (dirtyVisIndexEpoch != ve || dirtyVisIndexRef != vis || dirtyVisIndexSize != n) {
+            invalidateDirtyVisIndex(false);
         }
         RenderRegionCache cache = null;
         int nrStamp = 0;
         for (int i = 0; i < n; i++) {
             SectionRenderDispatcher.RenderSection sec = (SectionRenderDispatcher.RenderSection) elems[i];
             long node = sec.getSectionNode();
-            if (rebuildIdx) {
-                dirtyVisIndex.put(node, i);
-            }
             SectionUpdateTracker.SectionDirtyState ds = tracker.getDirtyState(node);
             if (ds == null || !ds.isDirty()) {
                 continue;
@@ -6572,6 +6746,7 @@ public final class RenderpearlTerrainAccel {
         final BucketData buckets;
         final boolean compactFace16;
         GpuBuffer vertexBuffer;
+        int vbHash;
         int vertexTexelOffset;
         int bakedTexelOffset;
         GpuBuffer indexBuffer;
@@ -6588,7 +6763,9 @@ public final class RenderpearlTerrainAccel {
         }
 
         void updateReady() {
-            this.ready = vertexBuffer != null && (!hasCustomIndexBuffer || indexBuffer != null);
+            GpuBuffer vb = this.vertexBuffer;
+            this.vbHash = vb != null ? DrawState.opaqueGroupHash(vb) : 0;
+            this.ready = vb != null && (!hasCustomIndexBuffer || indexBuffer != null);
         }
     }
 
@@ -8893,6 +9070,15 @@ public final class RenderpearlTerrainAccel {
         int staticPaddedFrames;
         Object[] cachedVisSecs = new Object[1024];
         int cachedVisSize;
+        long cachedVisSnapEpoch = -1L;
+        Object cachedVisSnapRef;
+        final long[] macroColTable = new long[MACRO_COL_SLOTS];
+        int macroColStamp;
+        boolean curMacroFrustum;
+        float curMacroSecMinY;
+        float curMacroSecMaxY;
+        float curMacroRelMinY;
+        float curMacroRelMaxY;
         final Matrix4f cachedModelView = new Matrix4f();
         int cachedTexW = -1;
         int cachedTexH = -1;
@@ -9004,6 +9190,30 @@ public final class RenderpearlTerrainAccel {
             emptyOccCount++;
         }
 
+        void beginMacroColPass(int levelMinY, int levelMaxY) {
+            int s = macroColStamp + 1;
+            if (s > MACRO_COL_MAX_STAMP) {
+                Arrays.fill(macroColTable, 0L);
+                s = 1;
+            }
+            macroColStamp = s;
+            curMacroSecMinY = levelMinY - MACRO_COL_SEC_PAD;
+            curMacroSecMaxY = levelMaxY + MACRO_COL_SEC_PAD;
+            curMacroRelMinY = (float) (levelMinY - curCamY) - MACRO_COL_BOX_PAD;
+            curMacroRelMaxY = (float) (levelMaxY - curCamY) + MACRO_COL_BOX_PAD;
+            curMacroFrustum = true;
+        }
+
+        boolean snapshotVisibleSectionsIfChanged(Object listRef, Object[] elems, int n, long visEpoch) {
+            if (cachedVisSnapEpoch == visEpoch && cachedVisSnapRef == listRef && cachedVisSize == n) {
+                return false;
+            }
+            snapshotVisibleSections(elems, n);
+            cachedVisSnapEpoch = visEpoch;
+            cachedVisSnapRef = listRef;
+            return true;
+        }
+
         void snapshotVisibleSections(Object[] elems, int n) {
             if (n > cachedVisSecs.length) {
                 cachedVisSecs = new Object[Math.max(n, cachedVisSecs.length << 1)];
@@ -9014,6 +9224,10 @@ public final class RenderpearlTerrainAccel {
                 System.arraycopy(elems, 0, cachedVisSecs, 0, n);
             }
             cachedVisSize = n;
+            if (elems == null) {
+                cachedVisSnapEpoch = -1L;
+                cachedVisSnapRef = null;
+            }
         }
 
         void ensureCandidateCapacity(int n) {
@@ -9206,13 +9420,18 @@ public final class RenderpearlTerrainAccel {
             }
         }
 
-        private static int opaqueGroupHash(GpuBuffer vb) {
+        static int opaqueGroupHash(GpuBuffer vb) {
             int h = System.identityHashCode(vb) * 0x9E3779B9;
             return h ^ (h >>> 16);
         }
 
         /** O(1) fast path for bucketed SOLID/CUTOUT layers (no custom index buffer). */
         GroupBuilder findOrAddOpaqueGroup(int ord, GpuBuffer vb) {
+            return findOrAddOpaqueGroup(ord, vb, opaqueGroupHash(vb));
+        }
+
+        /** O(1) fast path reusing the precomputed {@link LayerMeta#vbHash}. */
+        GroupBuilder findOrAddOpaqueGroup(int ord, GpuBuffer vb, int hash) {
             GroupBuilder last = ord == LAYER_SOLID ? lastSolidGroup : lastCutoutGroup;
             if (last != null && last.vb == vb && last.ib == null) {
                 return last;
@@ -9221,7 +9440,7 @@ public final class RenderpearlTerrainAccel {
             GpuBuffer[] keys = opaqueGrpKeys[ord];
             int[] stamps = opaqueGrpStamps[ord];
             int mask = keys.length - 1;
-            int slot = opaqueGroupHash(vb) & mask;
+            int slot = hash & mask;
             while (stamps[slot] == stamp) {
                 if (keys[slot] == vb) {
                     GroupBuilder found = opaqueGrpVals[ord][slot];
@@ -9236,7 +9455,7 @@ public final class RenderpearlTerrainAccel {
                 keys = opaqueGrpKeys[ord];
                 stamps = opaqueGrpStamps[ord];
                 mask = keys.length - 1;
-                slot = opaqueGroupHash(vb) & mask;
+                slot = hash & mask;
                 while (stamps[slot] == stamp) {
                     slot = (slot + 1) & mask;
                 }
@@ -9565,6 +9784,11 @@ public final class RenderpearlTerrainAccel {
                 Arrays.fill(cachedVisSecs, 0, cachedVisSize, null);
                 cachedVisSize = 0;
             }
+            cachedVisSnapEpoch = -1L;
+            cachedVisSnapRef = null;
+            curMacroFrustum = false;
+            Arrays.fill(macroColTable, 0L);
+            macroColStamp = 0;
             cachedDrawMap = null;
             cachedSectionInfoSlice = null;
             cachedResult = null;
