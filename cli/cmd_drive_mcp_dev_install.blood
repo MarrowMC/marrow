@@ -6023,13 +6023,15 @@ priv enum McpDialect {
     V2024_11_05,
     V2025_06_18,
     V2025_11_25,
+    V2026_07_28,
 }
 
 priv fn mcp_dialect_version(d: McpDialect) -> str {
     match d {
         .V2024_11_05 => "2024-11-05",
-        .V2025_06_18 => "2025-06-18",
-        .V2025_11_25 => "2025-11-25",
+        .V2025_06_18 => mcp.Version.to_str(mcp.Version.V2025_06_18),
+        .V2025_11_25 => mcp.Version.to_str(mcp.Version.V2025_11_25),
+        .V2026_07_28 => mcp.Version.to_str(mcp.Version.V2026_07_28),
     }
 }
 
@@ -6084,20 +6086,25 @@ priv fn mcp_negotiate_dialect(params_json: str) -> McpDialect {
     let .Some(v) = req_ver else {
         return .V2024_11_05
     }
-    if v == "2025-11-25" {
-        .V2025_11_25
-    } else if v == "2025-06-18" {
-        .V2025_06_18
-    } else if mcp_is_iso_date(v) {
-        if mcp_iso_date_ge(v, "2025-11-25") {
-            .V2025_11_25
-        } else if mcp_iso_date_ge(v, "2025-06-18") {
-            .V2025_06_18
+    match mcp.Version.parse(v) {
+        .Some(mv) => match mv {
+            .V2025_06_18 => .V2025_06_18,
+            .V2025_11_25 => .V2025_11_25,
+            .V2026_07_28 => .V2026_07_28,
+        },
+        .None => if mcp_is_iso_date(v) {
+            if mcp_iso_date_ge(v, "2026-07-28") {
+                .V2026_07_28
+            } else if mcp_iso_date_ge(v, "2025-11-25") {
+                .V2025_11_25
+            } else if mcp_iso_date_ge(v, "2025-06-18") {
+                .V2025_06_18
+            } else {
+                .V2024_11_05
+            }
         } else {
             .V2024_11_05
-        }
-    } else {
-        .V2024_11_05
+        },
     }
 }
 
@@ -7755,7 +7762,7 @@ priv fn mcp_dispatch_line_with_opts(line: str, game_dir: str, mut dialect: McpDi
 
 priv const MCP_USAGE: str = "usage: marrow mcp [--game-dir <dir>] [--sdk <dir>] [--read-only] [--project <dir>] [--project-out <dir>] [--allow-project-test] [--tools <all|project>]"
 
-priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC } {
+priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, sys.SysC, std.Log } {
     let game_dir: str = ""
     let game_dir_set: bool = false
     let sdk_dir: str = ""
@@ -7840,26 +7847,23 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         },
     }
     proj_state.project_only = tools_profile == "project"
+    std.Log.info("mcp.start", [
+        std.log.Field.Str("tools_profile", tools_profile),
+        std.log.Field.Bool("read_only", read_only),
+    ])
     let dialect: McpDialect = .V2024_11_05
     let res_cache: McpResourceCache = mcp_resource_cache_new(sdk_dir)
-    let pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    let framer: mcp.LineFramer = try {
+        mcp.LineFramer.new(mcp.DEFAULT_MAX_MESSAGE_BYTES)?
+    } catch {
+        e => {
+            err_line("error: failed to initialize MCP line framer: ${e.message}")
+            return 2u8
+        },
+    }
+    let line_buf: std.bytes.Bytes = std.bytes.Bytes.new()
     let chunk: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
-        // Drain every complete newline-delimited JSON-RPC frame currently buffered.
-        loop {
-            let nl: Option<u64> = std.bytes.find_byte_opt(pending.view_of(), 10u8)
-            match nl {
-                .Some(pos) => {
-                    let line: str = std.text.from_utf8_lossy(pending.view_of()[0u64..pos])
-                    pending.consume(pos + 1u64)
-                    match mcp_dispatch_line_full(line, game_dir, mut dialect, mut res_cache, read_only, mut proj_state) {
-                        .Some(resp) => out_line(resp),
-                        .None => (),
-                    }
-                },
-                .None => break,
-            }
-        }
         chunk.clear()
         let got: u64 = try {
             std.sys.Stdio.read_in(mut chunk)?
@@ -7867,16 +7871,44 @@ priv fn cmd_mcp(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             std.sys.IoError { .. } => break,
         }
         if got == 0u64 {
-            if pending.len() > 0u64 {
-                let tail: str = bytes_to_str_lossy(pending)
-                match mcp_dispatch_line_full(tail, game_dir, mut dialect, mut res_cache, read_only, mut proj_state) {
-                    .Some(resp) => out_line(resp),
-                    .None => (),
-                }
+            match framer.finish_into(mut line_buf) {
+                .Line => {
+                    let tail: str = bytes_to_str_lossy(line_buf)
+                    match mcp_dispatch_line_full(tail, game_dir, mut dialect, mut res_cache, read_only, mut proj_state) {
+                        .Some(resp) => out_line(resp),
+                        .None => (),
+                    }
+                },
+                .TooLong => {
+                    std.Log.warn("mcp.frame_too_long", [std.log.Field.Uint("max_bytes", framer.max_line_bytes())])
+                    out_line(http.format_rpc_error(http.RpcId.Null, http.RPC_ERR_INVALID_REQUEST, "MCP message exceeds maximum line size", ""))
+                },
+                .Empty => (),
             }
             break
         }
-        pending.push_bytes(chunk.view_of())
+        let raw: [u8] = chunk.view_of()
+        let off: u64 = 0u64
+        while off < raw.len() {
+            match framer.feed(raw[off..raw.len()], mut line_buf) {
+                .Line { consumed } => {
+                    let line: str = std.text.from_utf8_lossy(line_buf.view_of())
+                    line_buf.clear()
+                    off += consumed
+                    match mcp_dispatch_line_full(line, game_dir, mut dialect, mut res_cache, read_only, mut proj_state) {
+                        .Some(resp) => out_line(resp),
+                        .None => (),
+                    }
+                },
+                .TooLong { consumed } => {
+                    line_buf.clear()
+                    off += consumed
+                    std.Log.warn("mcp.frame_too_long", [std.log.Field.Uint("max_bytes", framer.max_line_bytes())])
+                    out_line(http.format_rpc_error(http.RpcId.Null, http.RPC_ERR_INVALID_REQUEST, "MCP message exceeds maximum line size", ""))
+                },
+                .NeedMore => break,
+            }
+        }
     }
     0u8
 }
@@ -9668,6 +9700,7 @@ test "cli_issue_65_drive_mcp_and_dev_ergonomics" {
         std.sys.SystemProcess,
         sys.SysC,
         std.os.Libc,
+        std.Log.Null,
         InstallCaptureStdio(out_cap, err_cap),
     } {
         assert cmd_mcp(["mcp", "--help"]) == 0u8
@@ -10954,6 +10987,7 @@ test "drive_events_and_mcp_mc_events_args_schema_and_offline" {
         std.sys.Clock.Live,
         std.sys.SystemProcess,
         sys.SysC,
+        std.Log.Null,
         InstallCaptureStdio(out_cap, err_cap),
     } {
         assert cmd_drive(["drive", "events", "--help"]) == 0u8
@@ -11177,6 +11211,7 @@ test "cli_issue_2351_drive_bench_and_mcp_frame_windows" {
         std.sys.Clock.Live,
         std.sys.SystemProcess,
         sys.SysC,
+        std.Log.Null,
         InstallCaptureStdio(out_cap, err_cap),
     } {
         assert cmd_drive(["drive", "bench", "--help"]) == 0u8
@@ -11626,6 +11661,7 @@ test "cli_issue_2375_mcp_read_only_observer_mode" {
         std.sys.Clock.Live,
         std.sys.SystemProcess,
         sys.SysC,
+        std.Log.Null,
         InstallCaptureStdio(out_cap, err_cap),
     } {
         assert cmd_mcp(["mcp", "--help"]) == 0u8

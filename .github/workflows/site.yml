@@ -232,6 +232,9 @@ jobs:
           export BLOOD_TOOLCHAIN=local
           export BLOOD_TOOLCHAIN_AUTO=0
           export NO_COLOR=1
+          if [ -f package.lock ]; then
+            "$BLOOD_BIN" --no-color pkg fetch
+          fi
           "$BLOOD_BIN" --no-color --db "$RUNNER_TEMP/blood-db" build cli.main --opt=2 -o "$RUNNER_TEMP/bin/marrow"
           chmod +x "$RUNNER_TEMP/bin/marrow"
           echo "MARROW_BLOOD=$BLOOD_BIN" >> "$GITHUB_ENV"

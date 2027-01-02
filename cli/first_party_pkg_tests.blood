@@ -1,0 +1,119 @@
+namespace cli
+
+// Unit and property tests for Blood first-party packages adopted by `cli`
+// (`pkg/mcp`, `pkg/jsonrpc`, `pkg/log`, and `pkg/verify`).
+
+priv fn fpp_feed_lines_chunked(data: [u8], max_line: u64, chunk_sz: u64) -> (Vec<str>, u64) {
+    let framer: mcp.LineFramer = try {
+        mcp.LineFramer.new(max_line)?
+    } catch {
+        _ => return (Vec.new<str>(), 0u64),
+    }
+    let line_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let lines: Vec<str> = Vec.new<str>()
+    let too_long: u64 = 0u64
+    let step: u64 = if chunk_sz == 0u64 { data.len() } else { chunk_sz }
+    let pos: u64 = 0u64
+    while pos < data.len() {
+        let rem: u64 = data.len() - pos
+        let take: u64 = if rem < step { rem } else { step }
+        let chunk: [u8] = data[pos..(pos + take)]
+        let off: u64 = 0u64
+        while off < chunk.len() {
+            match framer.feed(chunk[off..chunk.len()], mut line_buf) {
+                .Line { consumed } => {
+                    lines.push(std.text.from_utf8_lossy(line_buf.view_of()))
+                    line_buf.clear()
+                    off += consumed
+                },
+                .TooLong { consumed } => {
+                    line_buf.clear()
+                    off += consumed
+                    too_long += 1u64
+                },
+                .NeedMore => break,
+            }
+        }
+        pos += take
+    }
+    match framer.finish_into(mut line_buf) {
+        .Line => lines.push(bytes_to_str_lossy(line_buf)),
+        .TooLong => too_long += 1u64,
+        .Empty => (),
+    }
+    (move lines, too_long)
+}
+
+test "mcp_dialect_negotiates_2026_07_28_via_pkg_mcp" {
+    let d: McpDialect = .V2024_11_05
+    let init_2026: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2026-07-28\"}}"
+    let reply_opt: Option<Option<str>> = mcp_handle_protocol_with_opts(init_2026, mut d, false)
+    assert d == .V2026_07_28
+    assert mcp_dialect_version(d) == "2026-07-28"
+    assert mcp_dialect_supports_structured(d)
+    match reply_opt {
+        .Some(.Some(resp)) => assert resp.contains("\"protocolVersion\":\"2026-07-28\""),
+        _ => assert false,
+    }
+}
+
+test "mcp_line_framer_rejects_oversized_frame_and_recovers" {
+    let stream: str = "short\n0123456789abcdef0123456789\nafter\n"
+    let (lines, over) = fpp_feed_lines_chunked(stream, 16u64, 3u64)
+    assert over == 1u64
+    assert lines.len() == 2u64
+    assert lines[0u64] == "short"
+    assert lines[1u64] == "after"
+}
+
+test "verify_property_mcp_line_framer_chunk_invariance" {
+    verify.property(
+        verify.TrialOptions { seed: 0x6D6172726F77_0021u64, trials: 96u64, name: "mcp_line_framer_chunks" },
+        { (mut t: std.Tape) -> bool =>
+            let count: u64 = t.pick(5u64) + 1u64
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            let i: u64 = 0u64
+            while i < count {
+                b.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+                b.push_u64(i)
+                b.push_str(",\"method\":\"ping\"}")
+                if i + 1u64 < count || t.pick(2u64) == 0u64 {
+                    b.push_byte('\n')
+                }
+                i += 1u64
+            }
+            let raw: [u8] = b.view_of()
+            let chunk_sz: u64 = t.pick(11u64) + 1u64
+            let (all_lines, all_over) = fpp_feed_lines_chunked(raw, 4096u64, 0u64)
+            let (split_lines, split_over) = fpp_feed_lines_chunked(raw, 4096u64, chunk_sz)
+            if all_over != 0u64 || split_over != 0u64 || all_lines.len() != split_lines.len() {
+                return false
+            }
+            let j: u64 = 0u64
+            while j < all_lines.len() {
+                if all_lines[j] != split_lines[j] {
+                    return false
+                }
+                j += 1u64
+            }
+            true
+        },
+    )
+}
+
+test "pkg_log_ring_and_filter_capture_structured_cli_events" {
+    let ring: log.Ring.Buffer = log.Ring.Buffer.new(32u64)
+    provide {
+        std.sys.Clock.Live,
+        std.Log.Null,
+        log.Ring(ring),
+        log.Filter.By(log.Filter.Spec.parse("warn")),
+    } {
+        std.Log.info("suppressed.info", [std.log.Field.Str("k", "v")])
+        std.Log.warn("mcp.frame_too_long", [std.log.Field.Uint("max_bytes", 16777216u64)])
+    }
+    let recs: Vec<std.log.Record> = ring.drain()
+    assert recs.len() == 1u64
+    assert recs[0u64].msg == "mcp.frame_too_long"
+    ring.close()
+}

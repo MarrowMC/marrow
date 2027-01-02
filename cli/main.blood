@@ -16,7 +16,24 @@ pub fn main() -> u8 {
         sys.SysC,
         std.os.Libc,
     } {
-        run_cli()
+        match std.sys.Env.var("MARROW_LOG") {
+            .Some(spec_raw) => if spec_raw.len() > 0u64 {
+                provide {
+                    std.Log.Null,
+                    log.Stderr(log.Stderr.Config { format: .Auto, min_level: .Trace }),
+                    log.Filter.By(log.Filter.Spec.parse(spec_raw)),
+                } {
+                    run_cli()
+                }
+            } else {
+                provide { std.Log.Null } {
+                    run_cli()
+                }
+            },
+            .None => provide { std.Log.Null } {
+                run_cli()
+            },
+        }
     }
 }
 
@@ -146,6 +163,7 @@ priv fn run_cli() -> u8 needs {
     std.tasks.Tasks,
     sys.SysC,
     std.os.Libc,
+    std.Log,
 } {
     let args: Vec<str> = std.os.args()
     if args.len() == 0u64 {
