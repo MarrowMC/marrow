@@ -64,6 +64,7 @@ pub fn rt_is_ww_automation_op(op: u32) -> bool {
         || op == marrow.OP_WW_ANGER_PIGLINS
         || op == marrow.OP_WW_SYNTHETIC_PLAYER_ACT_LATER
         || op == marrow.OP_WW_SYNTHETIC_PLAYER_ACT_TAKE
+        || op == marrow.OP_WW_ENTITY_TELEPORT_VEL
 }
 
 priv fn rtw_block_tool_check_for(b: HostBridge, item_hash: u64, meta_id: u32, state_id: u32) -> u32 needs { sys.SysC } {
@@ -451,6 +452,65 @@ priv fn rtw_entity_teleport(
     ai.EntityId { bits: wire.get_u64_le(out, 0u64) }
 }
 
+priv fn rtw_entity_teleport_vel(
+    mut b: HostBridge,
+    entity: ai.EntityId,
+    dim: i32,
+    pos: marrow.Vec3d,
+    vel: marrow.Vec3d,
+    yaw: f32,
+    pitch: f32,
+    flags: u32,
+) -> ai.EntityId needs { sys.SysC } {
+    if !marrow.entity_teleport_vel_args_valid(entity, pos, vel, yaw, pitch, flags) {
+        return ai.ENTITY_NULL
+    }
+    if b.host_sync_call_fn == 0u64 {
+        if rt_bridge_uses_live_world(b) { return ai.ENTITY_NULL }
+        let clamped_vel: marrow.Vec3d = marrow.clamp_entity_tp_vel(vel)
+        let pi: u64 = 0u64
+        while pi < b.sim.players.len() {
+            if b.sim.players[pi].entity_id.bits == entity.bits {
+                return ai.ENTITY_NULL
+            }
+            pi += 1u64
+        }
+        b.sim.automation.teleport_vel_calls.push(marrow.SimEntityTeleportVelCall {
+            entity,
+            dim,
+            pos,
+            vel: clamped_vel,
+            yaw,
+            pitch,
+            flags,
+        })
+        let _ok_vel: bool = ai.EntityWorld.set_vel(
+            mut b.sim.entities,
+            entity,
+            clamped_vel.x.to_f32(),
+            clamped_vel.y.to_f32(),
+            clamped_vel.z.to_f32(),
+        )
+        return entity
+    }
+    if !rt_host_sync_mut_allowed(b) { return ai.ENTITY_NULL }
+    let req: [u8; 72] = [0u8; 72]
+    wire.put_u64_le(mut req, 0u64, entity.bits)
+    wire.put_i32_le(mut req, 8u64, dim)
+    wire.put_u32_le(mut req, 12u64, flags)
+    wire.put_f64_le(mut req, 16u64, pos.x)
+    wire.put_f64_le(mut req, 24u64, pos.y)
+    wire.put_f64_le(mut req, 32u64, pos.z)
+    wire.put_f32_le(mut req, 40u64, yaw)
+    wire.put_f32_le(mut req, 44u64, pitch)
+    wire.put_f64_le(mut req, 48u64, vel.x)
+    wire.put_f64_le(mut req, 56u64, vel.y)
+    wire.put_f64_le(mut req, 64u64, vel.z)
+    let out: [u8; 8] = [0u8; 8]
+    if rt_host_sync_call_mut(b, HC_ENTITY_TELEPORT, req, mut out) != 8i32 { return ai.ENTITY_NULL }
+    ai.EntityId { bits: wire.get_u64_le(out, 0u64) }
+}
+
 priv fn rtw_fluid_pickup_block(
     mut b: HostBridge,
     dim: i32,
@@ -761,6 +821,26 @@ pub fn rt_dispatch_ww_automation_raw(
             ai.EntityId { bits: wire.get_u64_le(req, 0u64) },
             wire.get_i32_le(req, 8u64),
             marrow.Vec3d { x: wire.get_f64_le(req, 16u64), y: wire.get_f64_le(req, 24u64), z: wire.get_f64_le(req, 32u64) },
+            wire.get_f32_le(req, 40u64),
+            wire.get_f32_le(req, 44u64),
+            wire.get_u32_le(req, 12u64),
+        )
+        let out: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut out, 0u64, eid.bits)
+        sys.SysC.msys_mem_write(out_ptr, out)
+        return 8i32
+    }
+    if op == marrow.OP_WW_ENTITY_TELEPORT_VEL {
+        if out_cap < 8u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+        if in_len != 72u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+        let req: [u8; 72] = [0u8; 72]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let eid: ai.EntityId = rtw_entity_teleport_vel(
+            mut b_sl[0u64],
+            ai.EntityId { bits: wire.get_u64_le(req, 0u64) },
+            wire.get_i32_le(req, 8u64),
+            marrow.Vec3d { x: wire.get_f64_le(req, 16u64), y: wire.get_f64_le(req, 24u64), z: wire.get_f64_le(req, 32u64) },
+            marrow.Vec3d { x: wire.get_f64_le(req, 48u64), y: wire.get_f64_le(req, 56u64), z: wire.get_f64_le(req, 64u64) },
             wire.get_f32_le(req, 40u64),
             wire.get_f32_le(req, 44u64),
             wire.get_u32_le(req, 12u64),

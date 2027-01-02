@@ -10685,8 +10685,22 @@ pub shareable service WorldWrite {
     /// (for ore XP and infested-block spawns, honoring Silk Touch on `tool_meta_id`). Server-only.
     fn block_spawn_after_break(dim: i32, x: i32, y: i32, z: i32, state_id: u32, tool_item_hash: u64, tool_meta_id: u32, drop_xp: bool) -> bool
     /// Teleports a live non-player entity (same- or cross-dimension) via `Entity.teleport(TeleportTransition)`,
-    /// resetting fall distance. Returns the resulting live `ai.EntityId` or `ai.ENTITY_NULL`. Server-only.
+    /// resetting fall distance and immediately upserting the resulting entity into the live entity
+    /// mirror so `WorldRead.entity_get` and `WorldWrite.entity_set_velocity` see it on the same tick.
+    /// Returns the resulting live `ai.EntityId` or `ai.ENTITY_NULL`. Server-only.
     fn entity_teleport(entity: ai.EntityId, dim: i32, pos: Vec3d, yaw: f32, pitch: f32, flags: u32) -> ai.EntityId
+    /// Teleports a live non-player entity (same- or cross-dimension) via `Entity.teleport(TeleportTransition)`
+    /// with an explicit target velocity `vel` (blocks/tick), passing `vel` directly into the
+    /// `TeleportTransition` so the entity and its initial `ClientboundAddEntityPacket` carry the
+    /// exact velocity on frame 0 with no zero-velocity flash.
+    ///
+    /// Rejects non-finite coordinates, velocity, yaw, or pitch, non-zero `flags` (reserved), null
+    /// entity IDs, players, removed entities, missing/unloaded dimensions, and cancelled
+    /// `on_entity_teleport` hooks. Each finite velocity axis is clamped to
+    /// `[-ENTITY_TP_MAX_VEL, ENTITY_TP_MAX_VEL]` (`[-16.0, 16.0]`) and `pitch` to `[-90.0, 90.0]`.
+    /// Immediately upserts the resulting entity into the live entity mirror and returns the
+    /// resulting live `ai.EntityId` or `ai.ENTITY_NULL`. Server-only.
+    fn entity_teleport_vel(entity: ai.EntityId, dim: i32, pos: Vec3d, vel: Vec3d, yaw: f32, pitch: f32, flags: u32) -> ai.EntityId
     /// Picks up a source fluid (or non-fluid `BucketPickup` such as powder snow) at `(dim, x, y, z)`
     /// via `BucketPickup.pickupBlock` (dry-run when `simulate` is `true`). Server-only.
     fn fluid_pickup_block(dim: i32, x: i32, y: i32, z: i32, simulate: bool) -> Option<FluidPickupResult>

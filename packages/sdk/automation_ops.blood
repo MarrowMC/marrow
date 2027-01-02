@@ -98,8 +98,51 @@ pub const DMG_EX_MAX_LOOTING: u8 = 10u8
 
 /// `WorldWrite.entity_teleport` flag bit 0: preserve the entity's current velocity instead of zeroing it.
 pub const ENTITY_TP_KEEP_VELOCITY: u32 = 1u32 << 0u32
-/// Bitmask of all valid `ENTITY_TP_*` flags.
+/// Bitmask of all valid `ENTITY_TP_*` flags for `WorldWrite.entity_teleport`.
 pub const ENTITY_TP_FLAGS_MASK: u32 = ENTITY_TP_KEEP_VELOCITY
+/// Fixed little-endian wire size of a `WorldWrite.entity_teleport` request (`48` bytes).
+pub const ENTITY_TP_REQ_BYTES: u64 = 48u64
+/// Fixed little-endian wire size of a `WorldWrite.entity_teleport_vel` request (`72` bytes).
+pub const ENTITY_TP_VEL_REQ_BYTES: u64 = 72u64
+/// Maximum per-axis target velocity magnitude in blocks per tick for `WorldWrite.entity_teleport_vel` (`16.0`).
+pub const ENTITY_TP_MAX_VEL: f64 = 16.0f64
+/// Bitmask of all valid flags for `WorldWrite.entity_teleport_vel` (reserved; must be `0`).
+pub const ENTITY_TP_VEL_FLAGS_MASK: u32 = 0u32
+
+/// Clamps one `WorldWrite.entity_teleport_vel` velocity component to `[-ENTITY_TP_MAX_VEL, ENTITY_TP_MAX_VEL]`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_entity_tp_vel_axis(v: f64) -> f64 {
+    if v < -ENTITY_TP_MAX_VEL { return -ENTITY_TP_MAX_VEL }
+    if v > ENTITY_TP_MAX_VEL { return ENTITY_TP_MAX_VEL }
+    v
+}
+
+/// Clamps each axis of `vel` to `[-ENTITY_TP_MAX_VEL, ENTITY_TP_MAX_VEL]`.
+@budget(max_heap_allocs: 0)
+pub fn clamp_entity_tp_vel(vel: Vec3d) -> Vec3d {
+    Vec3d {
+        x: clamp_entity_tp_vel_axis(vel.x),
+        y: clamp_entity_tp_vel_axis(vel.y),
+        z: clamp_entity_tp_vel_axis(vel.z),
+    }
+}
+
+/// Returns `true` when `WorldWrite.entity_teleport_vel` arguments are structurally valid and finite.
+@budget(max_heap_allocs: 0)
+pub fn entity_teleport_vel_args_valid(
+    entity: ai.EntityId,
+    pos: Vec3d,
+    vel: Vec3d,
+    yaw: f32,
+    pitch: f32,
+    flags: u32,
+) -> bool {
+    entity.bits != 0u64
+        && (flags & (~ENTITY_TP_VEL_FLAGS_MASK)) == 0u32
+        && pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite()
+        && vel.x.is_finite() && vel.y.is_finite() && vel.z.is_finite()
+        && yaw.is_finite() && pitch.is_finite()
+}
 
 /// `WorldWrite.entity_set_carrier` flag bit 0: add per-tick platform displacement instead of locking
 /// the rider's exact position, letting riders walk freely horizontally on the moving platform.
@@ -784,6 +827,25 @@ pub struct SimEntityTeleportCall {
     pub flags: u32
 }
 
+/// Recorded `WorldWrite.entity_teleport_vel` call in `SimHost`.
+@derive(Copy)
+pub struct SimEntityTeleportVelCall {
+    /// Teleported entity.
+    pub entity: ai.EntityId
+    /// Destination dimension ID.
+    pub dim: i32
+    /// Destination position.
+    pub pos: Vec3d
+    /// Clamped destination velocity (blocks/tick).
+    pub vel: Vec3d
+    /// Destination yaw.
+    pub yaw: f32
+    /// Destination pitch.
+    pub pitch: f32
+    /// Reserved flags (must be `0`).
+    pub flags: u32
+}
+
 /// Recorded `WorldWrite.block_spawn_after_break` call in `SimHost`.
 @derive(Copy, Eq)
 pub struct SimSpawnAfterBreakCall {
@@ -867,6 +929,8 @@ pub struct SimAutomationState {
     pub damage_ex_calls: Vec<SimDamageExCall>
     /// Recorded `entity_teleport` calls.
     pub teleport_calls: Vec<SimEntityTeleportCall>
+    /// Recorded `entity_teleport_vel` calls.
+    pub teleport_vel_calls: Vec<SimEntityTeleportVelCall>
     /// Recorded `block_spawn_after_break` calls.
     pub spawn_after_break_calls: Vec<SimSpawnAfterBreakCall>
     /// Programmed `fluid_hash -> state_id` table for `WorldRead.fluid_to_block` and fluid ops.
@@ -907,6 +971,7 @@ pub fn sim_automation_state_new() -> SimAutomationState {
         synth_depth: 0u32,
         damage_ex_calls: Vec.new<SimDamageExCall>(),
         teleport_calls: Vec.new<SimEntityTeleportCall>(),
+        teleport_vel_calls: Vec.new<SimEntityTeleportVelCall>(),
         spawn_after_break_calls: Vec.new<SimSpawnAfterBreakCall>(),
         fluid_blocks: Vec.new<(u64, u32)>(),
         fluid_buckets: Vec.new<(u64, u64)>(),

@@ -14904,6 +14904,40 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             entity
         })
     }
+    fn entity_teleport_vel(entity: ai.EntityId, dim: i32, pos: Vec3d, vel: Vec3d, yaw: f32, pitch: f32, flags: u32) -> ai.EntityId {
+        if !entity_teleport_vel_args_valid(entity, pos, vel, yaw, pitch, flags) {
+            return ai.ENTITY_NULL
+        }
+        let clamped_vel: Vec3d = clamp_entity_tp_vel(vel)
+        std.sync.Shared.with_mutex<SimState, ai.EntityId>(s, |mut st: SimState| -> ai.EntityId {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return ai.ENTITY_NULL }
+            let resolved: ai.EntityId = sim_resolve_entity_locked(st, entity)
+            let pi: u64 = 0u64
+            while pi < st.players.len() {
+                if st.players[pi].entity_id.bits == resolved.bits {
+                    return ai.ENTITY_NULL
+                }
+                pi += 1u64
+            }
+            st.automation.teleport_vel_calls.push(SimEntityTeleportVelCall {
+                entity: resolved,
+                dim,
+                pos,
+                vel: clamped_vel,
+                yaw,
+                pitch,
+                flags,
+            })
+            let _ok_vel: bool = ai.EntityWorld.set_vel(
+                mut st.entities,
+                resolved,
+                clamped_vel.x.to_f32(),
+                clamped_vel.y.to_f32(),
+                clamped_vel.z.to_f32(),
+            )
+            resolved
+        })
+    }
     fn fluid_pickup_block(dim: i32, x: i32, y: i32, z: i32, simulate: bool) -> Option<FluidPickupResult> {
         std.sync.Shared.with_mutex<SimState, Option<FluidPickupResult>>(s, |mut st: SimState| -> Option<FluidPickupResult> {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return .None }

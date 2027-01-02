@@ -987,3 +987,62 @@ test "issue_4013_synthetic_player_act_later_and_take_sim_and_codec" {
     }
     std.sync.Shared.release_mutex<SimState>(move s)
 }
+
+test "entity_teleport_vel_sim_clamping_and_validation" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    let player_eid: ai.EntityId = sim_add_player(s, 1u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+    let nan64: f64 = std.f64.from_bits(0x7FF8_0000_0000_0000u64)
+    let inf64: f64 = std.f64.from_bits(0x7FF0_0000_0000_0000u64)
+    let ninf64: f64 = std.f64.from_bits(0xFFF0_0000_0000_0000u64)
+    let nan32: f32 = std.f32.from_bits(0x7FC0_0000u32)
+    let pos: Vec3d = Vec3d { x: 10.5f64, y: 70.0f64, z: -4.25f64 }
+    let vel_ok: Vec3d = Vec3d { x: 1.5f64, y: 0.25f64, z: -2.0f64 }
+    let vel_big: Vec3d = Vec3d { x: 25.0f64, y: -30.0f64, z: 3.5f64 }
+
+    provide { SimHost(s) } {
+        let mob: ai.EntityId = WorldWrite.spawn_entity(
+            1u32,
+            0i32,
+            Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 },
+            0.3f32,
+            0.5f32,
+            10.0f32,
+        )
+        assert mob.bits != 0u64
+        // Happy path updates entity velocity and records call.
+        let out_id: ai.EntityId = WorldWrite.entity_teleport_vel(mob, 0i32, pos, vel_ok, 90.0f32, -15.0f32, 0u32)
+        assert out_id.bits == mob.bits
+
+        // Out-of-bounds finite velocity is clamped to [-ENTITY_TP_MAX_VEL, ENTITY_TP_MAX_VEL].
+        let out_clamp: ai.EntityId = WorldWrite.entity_teleport_vel(
+            ai.EntityId { bits: 99u64 },
+            -1i32,
+            pos,
+            vel_big,
+            0.0f32,
+            0.0f32,
+            0u32,
+        )
+        assert out_clamp.bits == 99u64
+
+        // Reject null entity, player entity, non-zero flags, and non-finite pos/vel/yaw/pitch.
+        assert WorldWrite.entity_teleport_vel(ai.ENTITY_NULL, 0i32, pos, vel_ok, 0.0f32, 0.0f32, 0u32).bits == 0u64
+        assert WorldWrite.entity_teleport_vel(player_eid, 0i32, pos, vel_ok, 0.0f32, 0.0f32, 0u32).bits == 0u64
+        assert WorldWrite.entity_teleport_vel(mob, 0i32, pos, vel_ok, 0.0f32, 0.0f32, ENTITY_TP_KEEP_VELOCITY).bits == 0u64
+        assert WorldWrite.entity_teleport_vel(mob, 0i32, pos, Vec3d { x: nan64, y: 0.0f64, z: 0.0f64 }, 0.0f32, 0.0f32, 0u32).bits == 0u64
+        assert WorldWrite.entity_teleport_vel(mob, 0i32, pos, Vec3d { x: 0.0f64, y: inf64, z: 0.0f64 }, 0.0f32, 0.0f32, 0u32).bits == 0u64
+        assert WorldWrite.entity_teleport_vel(mob, 0i32, pos, Vec3d { x: 0.0f64, y: 0.0f64, z: ninf64 }, 0.0f32, 0.0f32, 0u32).bits == 0u64
+        assert WorldWrite.entity_teleport_vel(mob, 0i32, Vec3d { x: nan64, y: 64.0f64, z: 0.0f64 }, vel_ok, 0.0f32, 0.0f32, 0u32).bits == 0u64
+        assert WorldWrite.entity_teleport_vel(mob, 0i32, pos, vel_ok, nan32, 0.0f32, 0u32).bits == 0u64
+        assert WorldWrite.entity_teleport_vel(mob, 0i32, pos, vel_ok, 0.0f32, nan32, 0u32).bits == 0u64
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.automation.teleport_vel_calls.len() == 2u64
+        let c0: SimEntityTeleportVelCall = st.automation.teleport_vel_calls[0u64]
+        assert c0.vel.x == 1.5f64 && c0.vel.y == 0.25f64 && c0.vel.z == -2.0f64
+        let c1: SimEntityTeleportVelCall = st.automation.teleport_vel_calls[1u64]
+        assert c1.vel.x == ENTITY_TP_MAX_VEL && c1.vel.y == -ENTITY_TP_MAX_VEL && c1.vel.z == 3.5f64
+    })
+}
