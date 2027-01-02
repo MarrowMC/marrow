@@ -914,16 +914,17 @@ public final class Mc264IndustryOps {
      * only while {@link #syncEntityShear} is actively shearing with {@code capture_drops = true}.
      */
     public static boolean onServerLevelAddFreshEntity(Entity entity) {
-        if (!capturingShearDrops || !(entity instanceof ItemEntity ie)) {
-            return false;
+        if (capturingShearDrops && entity instanceof ItemEntity ie) {
+            List<ItemStack> sink = SHEAR_CAPTURE.get();
+            if (sink != null) {
+                ItemStack st = ie.getItem();
+                if (st != null && !st.isEmpty()) {
+                    sink.add(st.copy());
+                }
+                return true;
+            }
         }
-        List<ItemStack> sink = SHEAR_CAPTURE.get();
-        if (sink == null) return false;
-        ItemStack st = ie.getItem();
-        if (st != null && !st.isEmpty()) {
-            sink.add(st.copy());
-        }
-        return true;
+        return Mc264ProxiedBlockActs.maybeRedirectProxiedDrop(entity);
     }
 
     /** {@code PistonStructureResolver.isSticky(BlockState)} tailFilterReturn ({@code MBLX_HI_STICKY_SLIME}). */

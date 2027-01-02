@@ -6912,7 +6912,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn player_pos(player_id: u32) -> Vec3d {
         std.sync.Shared.with_mutex<SimState, Vec3d>(s, |mut st: SimState| -> Vec3d {
             if find_player_idx(st, player_id) is .Some(i) {
-                st.players[i].pos
+                let p: Vec3d = st.players[i].pos
+                if sim_posed_space_alias_player_locked(
+                    st, player_id, st.players[i].dim, p, st.players[i].yaw, st.players[i].pitch
+                ) is .Some((_, ap, _, _)) {
+                    return ap
+                }
+                p
             } else if player_id == LOCAL_PLAYER_ID {
                 st.pos
             } else {
@@ -6923,7 +6929,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn player_dim(player_id: u32) -> i32 {
         std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
             if find_player_idx(st, player_id) is .Some(i) {
-                st.players[i].dim
+                let d: i32 = st.players[i].dim
+                if sim_posed_space_alias_player_locked(
+                    st, player_id, d, st.players[i].pos, st.players[i].yaw, st.players[i].pitch
+                ) is .Some((ad, _, _, _)) {
+                    return ad
+                }
+                d
             } else if player_id == LOCAL_PLAYER_ID {
                 st.dim
             } else {
@@ -6956,7 +6968,13 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn player_pose(player_id: u32) -> Option<(Vec3d, f32, f32)> {
         std.sync.Shared.with_mutex<SimState, Option<(Vec3d, f32, f32)>>(s, |mut st: SimState| -> Option<(Vec3d, f32, f32)> {
             let .Some(i) = find_player_idx(st, player_id) else { return .None }
-            .Some((st.players[i].pos, st.players[i].yaw, st.players[i].pitch))
+            let p: Vec3d = st.players[i].pos
+            let yaw: f32 = st.players[i].yaw
+            let pitch: f32 = st.players[i].pitch
+            if sim_posed_space_alias_player_locked(st, player_id, st.players[i].dim, p, yaw, pitch) is .Some((_, ap, ay, api)) {
+                return .Some((ap, ay, api))
+            }
+            .Some((p, yaw, pitch))
         })
     }
     fn player_uuid(player_id: u32) -> Option<(u64, u64)> {
@@ -8779,6 +8797,21 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
     fn entity_pick_radius(entity: ai.EntityId) -> Option<f32> {
         std.sync.Shared.with_mutex<SimState, Option<f32>>(s, |mut st: SimState| -> Option<f32> {
             sim_entity_pick_radius_locked(st, entity)
+        })
+    }
+    fn posed_space_at(dim: i32, x: i32, y: i32, z: i32) -> u32 {
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            sim_posed_space_at_locked(st, dim, x, y, z)
+        })
+    }
+    fn posed_space_src_to_world(space_id: u32, x: f64, y: f64, z: f64) -> Option<Vec3d> {
+        std.sync.Shared.with_mutex<SimState, Option<Vec3d>>(s, |mut st: SimState| -> Option<Vec3d> {
+            sim_posed_space_src_to_world_locked(st, space_id, x, y, z)
+        })
+    }
+    fn posed_space_world_to_src(space_id: u32, x: f64, y: f64, z: f64) -> Option<Vec3d> {
+        std.sync.Shared.with_mutex<SimState, Option<Vec3d>>(s, |mut st: SimState| -> Option<Vec3d> {
+            sim_posed_space_world_to_src_locked(st, space_id, x, y, z)
         })
     }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
@@ -14373,6 +14406,137 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 return false
             }
             sim_player_toss_locked(mut st, player_id, stack)
+        })
+    }
+    fn posed_space_upsert(desc: PosedSpaceDesc) -> u32 {
+        std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return 0u32
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_posed_space_upsert_locked(mut st, slot, desc)
+        })
+    }
+    fn posed_space_update_pose(space_id: u32, pose: PosedSpacePose) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_posed_space_update_pose_locked(mut st, slot, space_id, pose)
+        })
+    }
+    fn posed_space_free(space_id: u32) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return false
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_posed_space_free_locked(mut st, slot, space_id)
+        })
+    }
+    fn player_act_block_proxied(req: ProxiedBlockActReq) -> ProxiedActSubmit {
+        std.sync.Shared.with_mutex<SimState, ProxiedActSubmit>(s, |mut st: SimState| -> ProxiedActSubmit {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_player_act_block_proxied_locked(mut st, slot, req)
+        })
+    }
+    fn player_act_block_proxied_take(ticket: u32) -> ProxiedActResult {
+        std.sync.Shared.with_mutex<SimState, ProxiedActResult>(s, |mut st: SimState| -> ProxiedActResult {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return proxied_act_result_empty(PROXIED_STATUS_DENIED)
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_player_act_block_proxied_take_locked(mut st, slot, ticket)
+        })
+    }
+    fn player_use_block_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> ProxiedActSubmit {
+        std.sync.Shared.with_mutex<SimState, ProxiedActSubmit>(s, |mut st: SimState| -> ProxiedActSubmit {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_player_act_block_proxied_locked(mut st, slot, ProxiedBlockActReq {
+                space_id, player_id, x, y, z,
+                kind: PROXIED_ACT_USE_BLOCK, face, item_slot: PROXIED_SLOT_HAND, flags,
+                hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+            })
+        })
+    }
+    fn player_place_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> ProxiedActSubmit {
+        std.sync.Shared.with_mutex<SimState, ProxiedActSubmit>(s, |mut st: SimState| -> ProxiedActSubmit {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_player_act_block_proxied_locked(mut st, slot, ProxiedBlockActReq {
+                space_id, player_id, x, y, z,
+                kind: PROXIED_ACT_PLACE_BLOCK, face, item_slot: PROXIED_SLOT_HAND, flags,
+                hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+            })
+        })
+    }
+    fn player_break_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        flags: u32,
+    ) -> ProxiedActSubmit {
+        std.sync.Shared.with_mutex<SimState, ProxiedActSubmit>(s, |mut st: SimState| -> ProxiedActSubmit {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_player_act_block_proxied_locked(mut st, slot, ProxiedBlockActReq {
+                space_id, player_id, x, y, z,
+                kind: PROXIED_ACT_BREAK_BLOCK, face: prim.FACE_UP, item_slot: PROXIED_SLOT_HAND, flags,
+                hit_uv: [0.5f32, 0.5f32, 0.5f32], local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+            })
+        })
+    }
+    fn player_attack_block_proxied(
+        space_id: u32,
+        player_id: u32,
+        x: i32,
+        y: i32,
+        z: i32,
+        face: u8,
+        hit_uv: [f32; 3],
+        flags: u32,
+    ) -> ProxiedActSubmit {
+        std.sync.Shared.with_mutex<SimState, ProxiedActSubmit>(s, |mut st: SimState| -> ProxiedActSubmit {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+            }
+            let slot: u32 = st.active_mod_slot.to_u32()
+            sim_player_act_block_proxied_locked(mut st, slot, ProxiedBlockActReq {
+                space_id, player_id, x, y, z,
+                kind: PROXIED_ACT_ATTACK_BLOCK, face, item_slot: PROXIED_SLOT_HAND, flags,
+                hit_uv, local_yaw: std.f32.NAN, local_pitch: std.f32.NAN,
+            })
         })
     }
     fn furnace_award_experience(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {

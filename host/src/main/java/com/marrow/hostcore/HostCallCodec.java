@@ -1365,6 +1365,18 @@ public final class HostCallCodec {
     public static final int MBS1_BLOCK_PICK_ITEM_SET = 21;
     /** Exact wire byte size of {@link #MBS1_BLOCK_PICK_ITEM_SET} ({@code 8} B header + {@code slot:u32, dim:i32, posLong:i64, itemHash:u64}). */
     public static final int MBS1_BLOCK_PICK_ITEM_SET_BYTES = 32;
+    /** S2C frame syncing a registered posed coordinate space ({@code 8 B} header + {@code slot:u32} + {@code 112 B} desc = {@code 124 B}). */
+    public static final int MBS1_POSED_SPACE_UPSERT = 22;
+    /** Exact wire byte size of {@link #MBS1_POSED_SPACE_UPSERT}. */
+    public static final int MBS1_POSED_SPACE_UPSERT_BYTES = 124;
+    /** S2C frame syncing a dynamic pose update for a registered posed space ({@code 8 B} header + {@code slot:u32} + {@code space_id:u32} + {@code 48 B} pose = {@code 64 B}). */
+    public static final int MBS1_POSED_SPACE_POSE = 23;
+    /** Exact wire byte size of {@link #MBS1_POSED_SPACE_POSE}. */
+    public static final int MBS1_POSED_SPACE_POSE_BYTES = 64;
+    /** S2C frame removing a registered posed space on the client ({@code 8 B} header + {@code slot:u32} + {@code space_id:u32} = {@code 16 B}). */
+    public static final int MBS1_POSED_SPACE_FREE = 24;
+    /** Exact wire byte size of {@link #MBS1_POSED_SPACE_FREE}. */
+    public static final int MBS1_POSED_SPACE_FREE_BYTES = 16;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

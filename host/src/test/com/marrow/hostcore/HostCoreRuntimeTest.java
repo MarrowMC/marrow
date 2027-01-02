@@ -160,6 +160,7 @@ public final class HostCoreRuntimeTest {
             testIssue3965NativeStatusMarker(tmp);
             testIssue3981AccelStatusMarker(tmp);
             testIssue4062CommandSuggestDispatchAndReplyScope(tmp);
+            testPosedSpaceAndProxiedActorMailbox(tmp);
             System.out.println("[HostCoreRuntimeTest] PASS (" + passed + " checks)");
         } finally {
             deleteRecursive(tmp);
@@ -23584,7 +23585,7 @@ public final class HostCoreRuntimeTest {
         checkEq(0x3142_424D, HostCoreRuntime.BLOCK_BREAK_COMMITTED_MAGIC, "i1420: MBB1 magic");
         checkEq(1, HostCoreRuntime.BLOCK_BREAK_COMMITTED_VERSION, "i1420: MBB1 version");
         checkEq(64, HostCoreRuntime.BLOCK_BREAK_COMMITTED_BYTES, "i1420: MBB1 bytes");
-        checkEq(15, HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAGS_MASK, "i1420: flags mask");
+        checkEq(31, HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAGS_MASK, "i1420: flags mask");
         final long word = HostCoreRuntime.EXT_HOOK_DISPATCH_TAG | HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED;
         final long bbcBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED);
         final long sleepBit = HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_PLAYER_SLEEP);
@@ -23640,7 +23641,7 @@ public final class HostCoreRuntimeTest {
                     checkEq(0L, df.getLong(base + 56L), "i1420: rsv1");
                     checkEq(0x5500_0000_0000_0008L, df.getLong(base + 64L), "i1420: past 64 B untouched");
                     if (n == 1) {
-                        checkEq(15, df.getInt(base + 8L), "i1420: player flags masked");
+                        checkEq(31, df.getInt(base + 8L), "i1420: player flags masked");
                         checkEq(-1, df.getInt(base + 12L), "i1420: dim");
                         checkEq(-17, df.getInt(base + 16L), "i1420: x");
                         checkEq(64, df.getInt(base + 20L), "i1420: y");
@@ -26515,6 +26516,54 @@ public final class HostCoreRuntimeTest {
             check(rt.init(0L), "i4062: init");
             check(rt.dispatchCommandSuggest("dyson", "dyson", "sphere", "sp", false, 7, 4) == null,
                 "i4062: unsubscribed returns null");
+        } finally {
+            rt.shutdown();
+            b.shutdown();
+        }
+    }
+
+    private static void testPosedSpaceAndProxiedActorMailbox(Path tmp) throws IOException {
+        checkEq(1 << 22, WorldEventGate.EV_FLAG_PROXIED, "posed: EV_FLAG_PROXIED == 1<<22");
+        checkEq(1 << 4, HostCoreRuntime.BLOCK_BREAK_COMMITTED_FLAG_PROXIED, "posed: BBC proxied bit");
+        checkEq(992, ServerPolicyCodec.SYNC_OP_POSED_SPACE_UPSERT, "posed: upsert 992");
+        checkEq(993, ServerPolicyCodec.SYNC_OP_POSED_SPACE_UPDATE_POSE, "posed: update_pose 993");
+        checkEq(994, ServerPolicyCodec.SYNC_OP_POSED_SPACE_FREE, "posed: free 994");
+        checkEq(995, ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED, "posed: act 995");
+        checkEq(996, ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE, "posed: take 996");
+
+        MockBackend b = new MockBackend();
+        HostCoreRuntime rt = new HostCoreRuntime(
+            b, Files.createDirectories(tmp.resolve("posed-rt")), HostAbi.MC_26_4_1, true, false, false
+        );
+        try {
+            check(rt.init(0L), "posed: init");
+            check(!rt.isInProxiedAction(), "posed: initially not in proxied action");
+            checkEq(0, rt.proxiedActionDepth(), "posed: initial depth 0");
+
+            HostCoreRuntime.ProxiedActorSnapshot snap = rt.pushProxiedActor(42, 7, 99, 90.0f, -15.0f, true);
+            try {
+                int insideDepth = rt.runAtProxiedActionDepth(2, () -> {
+                    check(rt.isInProxiedAction(), "posed: in proxied action inside runAtProxiedActionDepth");
+                    return rt.proxiedActionDepth();
+                });
+                checkEq(2, insideDepth, "posed: depth scoped to 2");
+                checkEq(0, rt.proxiedActionDepth(), "posed: depth restored after runAtProxiedActionDepth");
+                check(!rt.isInProxiedAction(), "posed: not in proxied action outside runAtProxiedActionDepth");
+
+                OffHeapRegion reg = rt.proxiedActorMailboxRegion();
+                check(reg != null && reg.address() != 0L, "posed: mailbox allocated");
+                checkEq(1, reg.getInt(0L), "posed: active == 1");
+                checkEq(42, reg.getInt(4L), "posed: playerId == 42");
+                checkEq(7, reg.getInt(8L), "posed: spaceId == 7");
+                checkEq(99, reg.getInt(12L), "posed: srcDim == 99");
+                checkEq(1, reg.getInt(24L), "posed: hasLocalLook == 1");
+            } finally {
+                rt.popProxiedActor(snap);
+            }
+            check(!rt.isInProxiedAction(), "posed: not in proxied action after pop");
+            OffHeapRegion regAfter = rt.proxiedActorMailboxRegion();
+            check(regAfter != null, "posed: mailbox retained after pop");
+            checkEq(0, regAfter.getInt(0L), "posed: active == 0 after pop");
         } finally {
             rt.shutdown();
             b.shutdown();

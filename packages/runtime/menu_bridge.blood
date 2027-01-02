@@ -279,6 +279,14 @@ pub fn rt_menu_close_local(mut b: HostBridge) {
 /// Returns the number of dropped actions.
 pub fn rt_menu_actions_drop_slot(mut b: HostBridge, slot: u32) -> u32 {
     rt_open_menu_clear_slot(mut b.open_menus, slot)
+    rt_posed_space_clear_slot(mut b.posed_spaces, slot)
+    rt_posed_space_clear_slot(mut b.client_posed_spaces, slot)
+    marrow.sim_posed_spaces_clear_slot_locked(mut b.sim, slot)
+    if b.proxied_actor_override.active
+        && rt_posed_space_find(b.posed_spaces, b.proxied_actor_override.space_id) is .None
+        && rt_posed_space_find(b.client_posed_spaces, b.proxied_actor_override.space_id) is .None {
+        b.proxied_actor_override = rt_proxied_actor_scope_empty()
+    }
     let v_dropped: u32 = 0u32
     if b.menu.virt.pending.len() > 0u64 {
         let vw: u64 = 0u64

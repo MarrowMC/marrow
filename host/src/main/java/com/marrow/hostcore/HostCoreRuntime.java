@@ -442,6 +442,22 @@ public final class HostCoreRuntime {
     /** Native config key carrying {@code "<addr>:<len>"} of the reusable 16-byte {@code EventHit} mailbox region. */
     public static final String CFG_EVENT_HIT_REGION = "marrow.event_hit_region";
 
+    /** Native config key carrying {@code "<addr>:<len>"} of the reusable 32-byte {@code ProxiedActorScope} mailbox region. */
+    public static final String CFG_PROXIED_ACTOR_REGION = "marrow.proxied_actor_region";
+
+    /** Host-only binary control key mirroring client posed-space sync frames into {@code HostBridge.client_posed_spaces}. */
+    public static final String CTL_POSED_SPACE_CLIENT_SYNC = "marrow.ctl.posed_space.client_sync";
+    /** {@link #CTL_POSED_SPACE_CLIENT_SYNC} op: upsert ({@code 1 + 4 + 112 = 117} bytes). */
+    public static final byte POSED_SPACE_CLIENT_SYNC_UPSERT = 1;
+    /** {@link #CTL_POSED_SPACE_CLIENT_SYNC} op: update pose ({@code 1 + 4 + 4 + 48 = 57} bytes). */
+    public static final byte POSED_SPACE_CLIENT_SYNC_POSE = 2;
+    /** {@link #CTL_POSED_SPACE_CLIENT_SYNC} op: free ({@code 1 + 4 + 4 = 9} bytes). */
+    public static final byte POSED_SPACE_CLIENT_SYNC_FREE = 3;
+    /** {@link #CTL_POSED_SPACE_CLIENT_SYNC} op: clear owner slot ({@code 1 + 4 = 5} bytes). */
+    public static final byte POSED_SPACE_CLIENT_SYNC_CLEAR_SLOT = 4;
+    /** {@link #CTL_POSED_SPACE_CLIENT_SYNC} op: clear all client posed spaces ({@code 1} byte). */
+    public static final byte POSED_SPACE_CLIENT_SYNC_CLEAR_ALL = 5;
+
     /** Native config key carrying {@code "<addr>:<len>"} of the reusable 16 KiB {@code MLM1} v1 loot-modify mailbox region. */
     public static final String CFG_LOOT_MAILBOX_REGION = "marrow.loot_mailbox_region";
 
@@ -1047,10 +1063,13 @@ public final class HostCoreRuntime {
     public static final int BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST = 1 << 2;
     /** {@code MBB1} flag bit 3: break originated from {@code WorldWrite.player_break_block_later}. */
     public static final int BLOCK_BREAK_COMMITTED_FLAG_QUEUED = 1 << 3;
+    /** {@code MBB1} flag bit 4: break originated from a deferred proxied real-player block action. */
+    public static final int BLOCK_BREAK_COMMITTED_FLAG_PROXIED = 1 << 4;
     /** Bitmask of all valid {@code MBB1} {@code flags} bits. */
     public static final int BLOCK_BREAK_COMMITTED_FLAGS_MASK =
         BLOCK_BREAK_COMMITTED_FLAG_PLAYER | BLOCK_BREAK_COMMITTED_FLAG_CREATIVE
-            | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST | BLOCK_BREAK_COMMITTED_FLAG_QUEUED;
+            | BLOCK_BREAK_COMMITTED_FLAG_CAN_HARVEST | BLOCK_BREAK_COMMITTED_FLAG_QUEUED
+            | BLOCK_BREAK_COMMITTED_FLAG_PROXIED;
     /** 1-based extended hook ID for server-side {@code .ItemLost} ({@code on_item_lost}). */
     public static final int EXT_HOOK_ID_ITEM_LOST = 29;
     /** Little-endian {@code "MIL1"} magic for {@code .ItemLost} mailbox payloads (80 B). */
@@ -1893,6 +1912,7 @@ public final class HostCoreRuntime {
     // rt_apply_vanilla_tags_mtag_region copies synchronously into an owned Vec<u8> inside setConfig.
     private final RetainedRegion vanillaTagsRegion = new RetainedRegion(CFG_VANILLA_TAGS_MTAG_REGION, "VANILLA_TAGS_MTAG", true);
     private final RetainedRegion eventHitRegion = new RetainedRegion(CFG_EVENT_HIT_REGION, "EVENT_HIT");
+    private final RetainedRegion proxiedActorRegion = new RetainedRegion(CFG_PROXIED_ACTOR_REGION, "PROXIED_ACTOR");
     private final RetainedRegion lootMailboxRegion = new RetainedRegion(CFG_LOOT_MAILBOX_REGION, "LOOT_MAILBOX");
     private final RetainedRegion portIoRegion = new RetainedRegion(CFG_PORT_IO_REGION, "PORT_IO");
     private final RetainedRegion craftEvalRegion = new RetainedRegion(CFG_CRAFT_EVAL_REGION, "CRAFT_EVAL");
@@ -1909,6 +1929,8 @@ public final class HostCoreRuntime {
     private final ThreadLocal<int[]> deferredPostDispatchGuard = ThreadLocal.withInitial(() -> new int[1]);
     private final ThreadLocal<int[]> playerUseBlockDepth = ThreadLocal.withInitial(() -> new int[1]);
     private final ThreadLocal<int[]> syntheticActionDepth = ThreadLocal.withInitial(() -> new int[1]);
+    private final ThreadLocal<int[]> proxiedActionDepth = ThreadLocal.withInitial(() -> new int[1]);
+    private final ThreadLocal<ProxiedActorSnapshot> pendingProxiedActor = new ThreadLocal<>();
     // rt_apply_block_appearance_region, rt_apply_biome_tints_region, and
     // rt_apply_client_recipes_region copy synchronously into owned native Vec<u8> buffers inside
     // setConfig and never retain the raw address, so superseded/cleared regions close immediately.
@@ -2815,6 +2837,8 @@ public final class HostCoreRuntime {
     static final int EV_MOD_CAN_HARVEST = 1 << 7;
     /** EventRecord.mods bit 8 (after EV_MOD_CAN_HARVEST) for queued player_break_block_later EV_BLOCK_BREAK. */
     static final int EV_MOD_QUEUED = 1 << 8;
+    /** EventRecord.mods bit 9 (after EV_MOD_QUEUED) for deferred proxied real-player block events. */
+    static final int EV_MOD_PROXIED = 1 << 9;
 
     private static final Object OLD_LIGHTING_LOCK = new Object();
     private static int oldLightingDisableOwners;
@@ -3007,6 +3031,10 @@ public final class HostCoreRuntime {
                 if (eventKind == HostAbi.EV_BLOCK_BREAK && (eventFlags & WorldEventGate.EV_FLAG_QUEUED) != 0) {
                     interactFlags |= WorldEventGate.EV_FLAG_QUEUED;
                     mods |= EV_MOD_QUEUED;
+                }
+                if ((eventFlags & WorldEventGate.EV_FLAG_PROXIED) != 0 || isInProxiedAction()) {
+                    interactFlags |= WorldEventGate.EV_FLAG_PROXIED;
+                    mods |= EV_MOD_PROXIED;
                 }
             }
             int lo = (int) blockPos64;
@@ -9110,6 +9138,8 @@ public final class HostCoreRuntime {
         deferredPostDispatch.get().clear();
         playerUseBlockDepth.get()[0] = 0;
         syntheticActionDepth.get()[0] = 0;
+        proxiedActionDepth.get()[0] = 0;
+        pendingProxiedActor.remove();
         registeredNetChannels.clear();
         pendingItemActionSnapshot.remove();
         this.lastNativeShaderSyncFrame = Long.MIN_VALUE;
@@ -9176,6 +9206,7 @@ public final class HostCoreRuntime {
         blockExtraRegion.clearOnShutdown();
         vanillaTagsRegion.clearOnShutdown();
         eventHitRegion.clearOnShutdown();
+        proxiedActorRegion.clearOnShutdown();
         lootMailboxRegion.clearOnShutdown();
         portIoRegion.clearOnShutdown();
         craftEvalRegion.clearOnShutdown();
@@ -11406,6 +11437,7 @@ public final class HostCoreRuntime {
         int flags = (sneaking ? WorldEventGate.EV_FLAG_SNEAKING : 0)
             | (safeHand != 0 ? WorldEventGate.EV_FLAG_OFFHAND : 0)
             | (extraFlags & WorldEventGate.EV_FLAG_CREATIVE)
+            | (((extraFlags & WorldEventGate.EV_FLAG_PROXIED) != 0 || isInProxiedAction()) ? WorldEventGate.EV_FLAG_PROXIED : 0)
             | WorldEventGate.EV_FLAG_COMMITTED
             | (stackMetaId != ComponentInternBridge.META_ID_EMPTY ? BLOCK_INTERACT_COMMITTED_FLAG_ITEM_META : 0)
             | ((stateMeta & 0x0FFF) << BLOCK_INTERACT_COMMITTED_STATE_META_SHIFT);
@@ -14369,7 +14401,8 @@ public final class HostCoreRuntime {
         int interactFlags = EV_FLAG_ENTITY_INTERACT
             | (sneaking ? WorldEventGate.EV_FLAG_SNEAKING : 0)
             | ((handOrdinal & 1) != 0 ? WorldEventGate.EV_FLAG_OFFHAND : 0)
-            | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0);
+            | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0)
+            | (isInProxiedAction() ? WorldEventGate.EV_FLAG_PROXIED : 0);
         int out;
         synchronized (serverEventDispatchLock()) {
             OffHeapRegion frame = acquireServerEventFrameLocked();
@@ -14873,7 +14906,8 @@ public final class HostCoreRuntime {
             | ((handOrdinal & 1) != 0 ? WorldEventGate.EV_FLAG_OFFHAND : 0)
             | (creative ? WorldEventGate.EV_FLAG_CREATIVE : 0)
             | (extraFlags & WorldEventGate.EV_FLAG_USE_FIRST)
-            | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0);
+            | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0)
+            | (isInProxiedAction() ? WorldEventGate.EV_FLAG_PROXIED : 0);
         int metaId = resolveHeldStackMeta(heldStack);
         long pos64 = inAir ? 0L : WorldEventGate.packBlockPos(x, y, z);
         int clampedFace = (!inAir && face >= 0 && face <= 5) ? face : -1;
@@ -14977,7 +15011,8 @@ public final class HostCoreRuntime {
             | (sneaking ? WorldEventGate.EV_FLAG_SNEAKING : 0)
             | ((handOrdinal & 1) != 0 ? WorldEventGate.EV_FLAG_OFFHAND : 0)
             | (creative ? WorldEventGate.EV_FLAG_CREATIVE : 0)
-            | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0);
+            | (isInSyntheticAction() ? WorldEventGate.EV_FLAG_SYNTHETIC : 0)
+            | (isInProxiedAction() ? WorldEventGate.EV_FLAG_PROXIED : 0);
         int safeMeta = metaId == ComponentInternBridge.META_ID_INVALID
             ? ComponentInternBridge.META_ID_EMPTY : metaId;
         int out;
@@ -15363,7 +15398,7 @@ public final class HostCoreRuntime {
             return;
         }
         int clampedFace = (face >= 0 && face <= 5) ? face : -1;
-        int clampedFlags = interactFlags & (WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE | EV_FLAG_ITEM_USE_MASK | WorldEventGate.EV_FLAG_USE_FIRST | WorldEventGate.EV_FLAG_SYNTHETIC);
+        int clampedFlags = interactFlags & (WorldEventGate.EV_FLAG_SNEAKING | WorldEventGate.EV_FLAG_OFFHAND | WorldEventGate.EV_FLAG_CREATIVE | EV_FLAG_ITEM_USE_MASK | WorldEventGate.EV_FLAG_USE_FIRST | WorldEventGate.EV_FLAG_SYNTHETIC | WorldEventGate.EV_FLAG_PROXIED);
         pendingItemActionSnapshot.set(new ItemActionSnapshot(
             actorId, itemHash, pos64, clampedFace, clampedFlags, Math.max(0, count), metaId, targetBlockHash
         ));
@@ -20414,7 +20449,7 @@ public final class HostCoreRuntime {
      * is suppressed once within {@code 0..1} ticks (inside Minecraft's 4-tick {@code rightClickDelay}).
      */
     public void recordHandledItemUseOn(int playerId, int handOrdinal, long gameTime) {
-        if (isInSyntheticAction()) return;
+        if (isInSyntheticAction() || isInProxiedAction()) return;
         putUseOnLatch(playerId, handOrdinal & 1, gameTime);
     }
 
@@ -20424,7 +20459,7 @@ public final class HostCoreRuntime {
      * {@code useItem} packet is suppressed once.
      */
     public void recordSuppressedOffhandUse(int playerId, long gameTime) {
-        if (isInSyntheticAction()) return;
+        if (isInSyntheticAction() || isInProxiedAction()) return;
         putUseOnLatch(playerId, USE_ON_SLOT_OFFHAND_USE_ON, gameTime);
         putUseOnLatch(playerId, USE_ON_SLOT_OFFHAND_USE_ITEM, gameTime);
     }
@@ -25753,6 +25788,150 @@ public final class HostCoreRuntime {
         } finally {
             slot[0] = prev;
         }
+    }
+
+    /** Thread-local snapshot of an active deferred proxied real-player actor scope synced to Blood. */
+    public record ProxiedActorSnapshot(
+        int playerId,
+        int spaceId,
+        int srcDim,
+        float localYaw,
+        float localPitch,
+        boolean hasLocalLook
+    ) {}
+
+    /** Returns the calling thread's active deferred proxied-action depth ({@code 0} outside proxied execution). */
+    public int proxiedActionDepth() {
+        return proxiedActionDepth.get()[0];
+    }
+
+    /** Returns {@code true} while the calling thread is executing a deferred proxied real-player action. */
+    public boolean isInProxiedAction() {
+        return proxiedActionDepth.get()[0] > 0;
+    }
+
+    /** Returns the 32 B {@code ProxiedActorScope} off-heap mailbox region, or {@code null} if unallocated. */
+    OffHeapRegion proxiedActorMailboxRegion() {
+        return proxiedActorRegion.current();
+    }
+
+    /**
+     * Runs {@code action} with the calling thread's proxied-action depth set to {@code depth}
+     * ({@code 1..ServerPolicyCodec.PROXIED_ACT_MAX_DEPTH}), tagging block/item dispatches with
+     * {@link WorldEventGate#EV_FLAG_PROXIED} and restoring the previous depth in {@code finally}.
+     */
+    public <T> T runAtProxiedActionDepth(int depth, java.util.function.Supplier<T> action) {
+        if (action == null || depth < 1 || depth > ServerPolicyCodec.PROXIED_ACT_MAX_DEPTH) {
+            return null;
+        }
+        int[] slot = proxiedActionDepth.get();
+        int prev = slot[0];
+        slot[0] = depth;
+        try {
+            return action.get();
+        } finally {
+            slot[0] = prev;
+        }
+    }
+
+    private synchronized OffHeapRegion ensureProxiedActorRegion() {
+        if (shutdownDone) {
+            return null;
+        }
+        OffHeapRegion existing = proxiedActorRegion.current();
+        if (existing != null) {
+            return existing;
+        }
+        if (!proxiedActorRegion.publish(
+            new byte[ServerPolicyCodec.PROXIED_ACTOR_MAILBOX_BYTES],
+            ServerPolicyCodec.PROXIED_ACTOR_MAILBOX_BYTES,
+            ServerPolicyCodec.PROXIED_ACTOR_MAILBOX_BYTES
+        )) {
+            return null;
+        }
+        return proxiedActorRegion.current();
+    }
+
+    private synchronized void writeProxiedActorMailbox(ProxiedActorSnapshot snap) {
+        if (shutdownDone) {
+            return;
+        }
+        OffHeapRegion reg = snap != null ? ensureProxiedActorRegion() : proxiedActorRegion.current();
+        if (reg == null) {
+            return;
+        }
+        synchronized (eventContextLock) {
+            // Clear active flag and release before mutating or zeroing payload bytes so any
+            // concurrent reader observes either inactive or a fully consistent snapshot.
+            reg.putInt(0L, 0);
+            backend.releaseFence();
+            if (snap != null) {
+                reg.putInt(4L, snap.playerId());
+                reg.putInt(8L, snap.spaceId());
+                reg.putInt(12L, snap.srcDim());
+                reg.putFloat(16L, snap.hasLocalLook() ? snap.localYaw() : 0.0f);
+                reg.putFloat(20L, snap.hasLocalLook() ? snap.localPitch() : 0.0f);
+                reg.putInt(24L, snap.hasLocalLook() ? 1 : 0);
+                reg.putInt(28L, 0);
+                backend.releaseFence();
+                reg.putInt(0L, 1);
+                backend.releaseFence();
+            } else {
+                reg.putInt(4L, 0);
+                reg.putInt(8L, 0);
+                reg.putInt(12L, 0);
+                reg.putInt(16L, 0);
+                reg.putInt(20L, 0);
+                reg.putInt(24L, 0);
+                reg.putInt(28L, 0);
+                backend.releaseFence();
+            }
+        }
+    }
+
+    /**
+     * Stages a {@link ProxiedActorSnapshot} on the calling thread and mirrors it into the 32 B
+     * {@value #CFG_PROXIED_ACTOR_REGION} off-heap mailbox for Blood {@code HostBridge}.
+     */
+    public ProxiedActorSnapshot pushProxiedActor(
+        int playerId,
+        int spaceId,
+        int srcDim,
+        float localYaw,
+        float localPitch,
+        boolean hasLocalLook
+    ) {
+        ProxiedActorSnapshot prev = pendingProxiedActor.get();
+        ProxiedActorSnapshot next = new ProxiedActorSnapshot(
+            playerId, spaceId, srcDim, localYaw, localPitch, hasLocalLook
+        );
+        pendingProxiedActor.set(next);
+        writeProxiedActorMailbox(next);
+        return prev;
+    }
+
+    /** Restores the prior {@link ProxiedActorSnapshot} returned by {@link #pushProxiedActor}. */
+    public void popProxiedActor(ProxiedActorSnapshot prev) {
+        if (prev == null) {
+            pendingProxiedActor.remove();
+        } else {
+            pendingProxiedActor.set(prev);
+        }
+        writeProxiedActorMailbox(prev);
+    }
+
+    /**
+     * Mirrors a client-side posed-space sync frame into native {@code HostBridge.client_posed_spaces}
+     * via {@value #CTL_POSED_SPACE_CLIENT_SYNC}. No-op on dedicated servers or when unbound.
+     */
+    public int syncClientPosedSpace(byte[] payload) {
+        if (dedicatedServer || payload == null || payload.length == 0) {
+            return 0;
+        }
+        if (shutdownDone || !backend.isBound()) {
+            return -1;
+        }
+        return backend.setConfigBytes(0L, CTL_POSED_SPACE_CLIENT_SYNC, payload);
     }
 
     /** Queues {@code task} to run on the calling thread immediately after the active {@code dispatchIfActive} returns. */

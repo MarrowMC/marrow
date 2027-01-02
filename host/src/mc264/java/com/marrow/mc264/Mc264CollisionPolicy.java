@@ -282,6 +282,8 @@ public final class Mc264CollisionPolicy {
         Mc264EnchantRules.reset();
         Mc264WeaponAmmoRules.reset();
         Mc264ServerPolicy.reset();
+        Mc264PosedSpaceRegistry.clearAll();
+        Mc264ProxiedBlockActs.clearAll();
         Mc264Projectiles.resetWatches();
         Mc264PickupAnvil.reset();
         resetRemoteClient();
@@ -315,6 +317,7 @@ public final class Mc264CollisionPolicy {
         Mc264LargeContainers.clearPendingOpens();
         Mc264WorldOps.resetRemoteItemDefaults();
         Mc264ServerPolicy.resetRemoteClient();
+        Mc264PosedSpaceRegistry.clearRemoteClient(Mc264Adapter.activeAdapter());
     }
 
     static int handleHostCall(Mc264Adapter ad, int op, byte[] in, int inLen, byte[] out, int outCap) {
@@ -826,6 +829,10 @@ public final class Mc264CollisionPolicy {
             changed = true;
         }
         Mc264ServerPolicy.clearSlot(ad, slot);
+        if (Mc264PosedSpaceRegistry.clearSlot(slot)) {
+            changed = true;
+        }
+        Mc264ProxiedBlockActs.clearSlot(slot);
         Mc264Projectiles.clearWatchSlot(slot);
         Mc264DetachedContainers.clearSlot(ad, slot);
         Mc264RecipeFilter.clearSlot(slot);
@@ -1642,6 +1649,7 @@ public final class Mc264CollisionPolicy {
         Mc264ServerPolicy.syncSprintBlockedToPlayer(player);
         Mc264ServerPolicy.syncBlockPickItemsToPlayer(player);
         Mc264ServerPolicy.syncBoatFrictionToPlayer(player);
+        Mc264PosedSpaceRegistry.syncAllToPlayer(player);
         List<Mc264BlockLifecycle.FlagOverrideSnapshot> fos = Mc264BlockLifecycle.snapshotFlagOverrides();
         for (int i = 0; i < fos.size(); i++) {
             Mc264BlockLifecycle.FlagOverrideSnapshot f = fos.get(i);
@@ -1790,6 +1798,7 @@ public final class Mc264CollisionPolicy {
                 Mc264DynamicShapes.clearRemoteBySlot(slot);
                 Mc264EntityCarrier.clearRemoteBySlot(slot);
                 Mc264ServerPolicy.clearRemoteBlockPickItemsForSlot(slot);
+                Mc264PosedSpaceRegistry.clearRemoteBySlot(ad, slot);
                 return true;
             }
             case HostCallCodec.MBS1_POLICY_SET -> {
@@ -1955,6 +1964,15 @@ public final class Mc264CollisionPolicy {
             }
             case HostCallCodec.MBS1_BLOCK_TYPE_INSIDE_EFFECT_SET -> {
                 return applyRemoteInsideEffectFrame(ad, data);
+            }
+            case HostCallCodec.MBS1_POSED_SPACE_UPSERT -> {
+                return Mc264PosedSpaceRegistry.applyRemoteUpsertFrame(ad, data);
+            }
+            case HostCallCodec.MBS1_POSED_SPACE_POSE -> {
+                return Mc264PosedSpaceRegistry.applyRemotePoseFrame(ad, data);
+            }
+            case HostCallCodec.MBS1_POSED_SPACE_FREE -> {
+                return Mc264PosedSpaceRegistry.applyRemoteFreeFrame(ad, data);
             }
             default -> {
                 return false;

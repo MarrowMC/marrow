@@ -1011,6 +1011,123 @@ public final class ServerPolicyCodec {
     public static final int DIMENSION_SUN_ANGLE_RESP_BYTES = 8;
     /** {@code WorldWrite.player_toss} (server-only, mutating; {@code 20 B} -> {@code 1 B} bool). */
     public static final int SYNC_OP_PLAYER_TOSS = 981;
+    /** {@code WorldWrite.posed_space_upsert} (server-only, mutating; {@code 116 B} -> {@code 4 B} space_id). */
+    public static final int SYNC_OP_POSED_SPACE_UPSERT = 992;
+    /** {@code WorldWrite.posed_space_update_pose} (server-only, mutating; {@code 56 B} -> {@code 1 B} ok). */
+    public static final int SYNC_OP_POSED_SPACE_UPDATE_POSE = 993;
+    /** {@code WorldWrite.posed_space_free} (server-only, mutating; {@code 8 B} -> {@code 1 B} ok). */
+    public static final int SYNC_OP_POSED_SPACE_FREE = 994;
+    /** {@code WorldWrite.player_act_block_proxied} (server-only, mutating; {@code 52 B} -> {@code 8 B} submit). */
+    public static final int SYNC_OP_PLAYER_ACT_BLOCK_PROXIED = 995;
+    /** {@code WorldWrite.player_act_block_proxied_take} (server-only, mutating; {@code 8 B} -> {@code 20 B} result). */
+    public static final int SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE = 996;
+
+    /** Fixed wire byte size of {@code PosedSpaceDesc} ({@code 112 B}). */
+    public static final int POSED_SPACE_DESC_BYTES = 112;
+    /** Fixed wire byte size of {@code PosedSpacePose} ({@code 48 B}). */
+    public static final int POSED_SPACE_POSE_BYTES = 48;
+    /** Host-call request byte size for {@link #SYNC_OP_POSED_SPACE_UPSERT} ({@code owner_slot:u32 + 112 B}). */
+    public static final int POSED_SPACE_UPSERT_HC_REQ_BYTES = 116;
+    /** Host-call response byte size for {@link #SYNC_OP_POSED_SPACE_UPSERT} ({@code space_id:u32}). */
+    public static final int POSED_SPACE_UPSERT_RESP_BYTES = 4;
+    /** Host-call request byte size for {@link #SYNC_OP_POSED_SPACE_UPDATE_POSE} ({@code owner_slot:u32 + space_id:u32 + 48 B}). */
+    public static final int POSED_SPACE_UPDATE_HC_REQ_BYTES = 56;
+    /** Host-call request byte size for {@link #SYNC_OP_POSED_SPACE_FREE} ({@code owner_slot:u32 + space_id:u32}). */
+    public static final int POSED_SPACE_FREE_HC_REQ_BYTES = 8;
+    /** Host-call response byte size for {@link #SYNC_OP_POSED_SPACE_UPDATE_POSE} and {@link #SYNC_OP_POSED_SPACE_FREE}. */
+    public static final int POSED_SPACE_BOOL_RESP_BYTES = 1;
+    /** Maximum active posed spaces per source dimension ({@code 256}). */
+    public static final int POSED_SPACE_MAX_PER_DIM = 256;
+    /** Maximum active posed spaces per owning mod slot ({@code 128}). */
+    public static final int POSED_SPACE_MAX_PER_SLOT = 128;
+    /** Maximum active posed spaces across all dimensions ({@code 1024}). */
+    public static final int POSED_SPACE_MAX_TOTAL = 1024;
+    /** Maximum inclusive block span along any single axis ({@code 4096}). */
+    public static final int POSED_SPACE_MAX_SPAN = 4096;
+    /** Minimum uniform scale accepted by a posed space ({@code 0.05}). */
+    public static final float POSED_SPACE_MIN_SCALE = 0.05f;
+    /** Maximum uniform scale accepted by a posed space ({@code 256.0}). */
+    public static final float POSED_SPACE_MAX_SCALE = 256.0f;
+    /** Maximum allowed {@code |lenSq(rot) - 1.0|} for a posed space unit quaternion ({@code 0.01}). */
+    public static final double POSED_SPACE_QUAT_EPS = 0.01d;
+    /** Maximum absolute horizontal block/origin coordinate accepted by a posed space ({@code 30_000_000}). */
+    public static final int POSED_SPACE_MAX_XZ = 30_000_000;
+    /** Maximum absolute vertical block/origin coordinate accepted by a posed space ({@code 20_000_000}). */
+    public static final int POSED_SPACE_MAX_Y = 20_000_000;
+    /** {@code PosedSpaceDesc.flags} bit 0: open-menu reach aliasing. */
+    public static final int POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH = 1 << 0;
+    /** {@code PosedSpaceDesc.flags} bit 1: allow non-owning mod slots to submit proxied actions. */
+    public static final int POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS = 1 << 1;
+    /** Bitmask of all defined {@code POSED_SPACE_FLAG_*} bits ({@code 0x03}; reserved bits rejected). */
+    public static final int POSED_SPACE_FLAGS_MASK =
+        POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH | POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS;
+
+    /** Fixed wire byte size of {@code ProxiedBlockActReq} ({@code 48 B}). */
+    public static final int PROXIED_ACT_REQ_BYTES = 48;
+    /** Host-call request byte size for {@link #SYNC_OP_PLAYER_ACT_BLOCK_PROXIED} ({@code owner_slot:u32 + 48 B}). */
+    public static final int PROXIED_ACT_HC_REQ_BYTES = 52;
+    /** Response byte size for {@link #SYNC_OP_PLAYER_ACT_BLOCK_PROXIED} ({@code ticket:u32, status:u8, pad[3]}). */
+    public static final int PROXIED_ACT_SUBMIT_BYTES = 8;
+    /** Host-call request byte size for {@link #SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE} ({@code owner_slot:u32 + ticket:u32}). */
+    public static final int PROXIED_ACT_TAKE_HC_REQ_BYTES = 8;
+    /** Response byte size for {@link #SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE} ({@code 20 B}). */
+    public static final int PROXIED_ACT_RESULT_BYTES = 20;
+    /** Exact byte size of the reusable {@code ProxiedActorScope} off-heap mailbox ({@code 32 B}). */
+    public static final int PROXIED_ACTOR_MAILBOX_BYTES = 32;
+    public static final int PROXIED_ACT_USE_BLOCK = 1;
+    public static final int PROXIED_ACT_PLACE_BLOCK = 2;
+    public static final int PROXIED_ACT_BREAK_BLOCK = 3;
+    public static final int PROXIED_ACT_ATTACK_BLOCK = 4;
+    public static final int PROXIED_FLAG_SNEAKING = 1 << 0;
+    public static final int PROXIED_FLAG_USE_LIVE_SNEAK = 1 << 1;
+    public static final int PROXIED_FLAG_OFFHAND = 1 << 2;
+    public static final int PROXIED_FLAG_INSIDE = 1 << 3;
+    public static final int PROXIED_FLAG_SKIP_ITEM_USE = 1 << 4;
+    public static final int PROXIED_FLAG_SUPPRESS_DROPS = 1 << 5;
+    public static final int PROXIED_FLAGS_MASK = 0x3F;
+    public static final int PROXIED_SLOT_HAND = 0xFFFF;
+    public static final int PROXIED_STATUS_PENDING = 0;
+    public static final int PROXIED_STATUS_CONSUMED = 1;
+    public static final int PROXIED_STATUS_PASS = 2;
+    public static final int PROXIED_STATUS_CANCELLED = 3;
+    public static final int PROXIED_STATUS_DENIED = 4;
+    public static final int PROXIED_STATUS_QUEUE_FULL = 5;
+    public static final int PROXIED_STATUS_INVALID = 6;
+    public static final int PROXIED_ACT_MAX_PENDING = 64;
+    public static final int PROXIED_ACT_MAX_PENDING_PER_SLOT = 16;
+    public static final int PROXIED_ACT_MAX_PER_DRAIN = 16;
+    public static final int PROXIED_ACT_MAX_DEPTH = 4;
+    public static final int PROXIED_ACT_MAX_COMPLETED = 256;
+    public static final int PROXIED_ACT_MAX_COMPLETED_PER_SLOT = 64;
+    public static final int PROXIED_ACT_RESULT_TTL_TICKS = 40;
+    public static final double PROXIED_REACH_SLOP = 1.5d;
+
+    /** Returns {@code true} when {@code (qx, qy, qz, qw)} is finite and within {@link #POSED_SPACE_QUAT_EPS} of unit length. */
+    public static boolean isValidPosedSpaceQuat(float qx, float qy, float qz, float qw) {
+        if (!Float.isFinite(qx) || !Float.isFinite(qy) || !Float.isFinite(qz) || !Float.isFinite(qw)) {
+            return false;
+        }
+        double lenSq = (double) qx * qx + (double) qy * qy + (double) qz * qz + (double) qw * qw;
+        return Math.abs(lenSq - 1.0d) <= POSED_SPACE_QUAT_EPS;
+    }
+
+    /** Returns {@code true} when {@code (ox, oy, oz, qx, qy, qz, qw, scale)} satisfies posed-space pose bounds. */
+    public static boolean isValidPosedSpacePose(
+        double ox, double oy, double oz,
+        float qx, float qy, float qz, float qw,
+        float scale
+    ) {
+        return Double.isFinite(ox) && Math.abs(ox) <= POSED_SPACE_MAX_XZ
+            && Double.isFinite(oy) && Math.abs(oy) <= POSED_SPACE_MAX_Y
+            && Double.isFinite(oz) && Math.abs(oz) <= POSED_SPACE_MAX_XZ
+            && Float.isFinite(scale) && scale >= POSED_SPACE_MIN_SCALE && scale <= POSED_SPACE_MAX_SCALE
+            && isValidPosedSpaceQuat(qx, qy, qz, qw);
+    }
+
+    /** Returns {@code true} when {@code itemSlot} is {@link #PROXIED_SLOT_HAND}, {@code 0..=35}, or {@code 40}. */
+    public static boolean isValidProxiedItemSlot(int itemSlot) {
+        return itemSlot == PROXIED_SLOT_HAND || (itemSlot >= 0 && itemSlot <= 35) || itemSlot == 40;
+    }
     /** Exact request byte size for {@link #SYNC_OP_PLAYER_TOSS} ({@code player_id:u32, count:u32, item_hash:u64, meta_id:u32}). */
     public static final int PLAYER_TOSS_REQ_BYTES = 20;
     /** Exact response byte size for {@link #SYNC_OP_PLAYER_TOSS} ({@code ok:u8}). */

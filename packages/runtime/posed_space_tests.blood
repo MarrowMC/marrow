@@ -1,0 +1,453 @@
+namespace runtime
+
+// Unit tests for runtime posed space bridge, Behavior 2A scoped player aliasing
+// (both ProxiedActorScope and RtOpenMenuTable non-unit scale reach + dim-change guard),
+// off-heap CFG_PROXIED_ACTOR_REGION mailbox, vtable dispatch, and slot/reset cleanup.
+
+priv fn rt_ps_abs(v: f64) -> f64 {
+    if v < 0.0f64 { -v } else { v }
+}
+
+priv fn rt_ps_near(a: f64, b: f64, eps: f64) -> bool {
+    rt_ps_abs(a - b) <= eps
+}
+
+priv fn rt_ps_sample_desc(
+    space_id: u32,
+    flags: u32,
+    src_dim: i32,
+    world_dim: i32,
+    scale: f32,
+    rot: [f32; 4],
+) -> marrow.PosedSpaceDesc {
+    marrow.PosedSpaceDesc {
+        space_id,
+        flags,
+        src_dim,
+        world_dim,
+        min_pos: [0i32, 0i32, 0i32],
+        max_pos: [15i32, 15i32, 15i32],
+        src_pivot: [0.0f64, 0.0f64, 0.0f64],
+        world_origin: [100.0f64, 70.0f64, 200.0f64],
+        rot,
+        scale,
+        scene_id: 0u32,
+    }
+}
+
+test "rt_posed_space_sync_op_classification_and_cfg_key_guard" {
+    assert SYNC_OP_POSED_SPACE_UPSERT == 992u32
+    assert SYNC_OP_POSED_SPACE_UPDATE_POSE == 993u32
+    assert SYNC_OP_POSED_SPACE_FREE == 994u32
+    assert SYNC_OP_PLAYER_ACT_BLOCK_PROXIED == 995u32
+    assert SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE == 996u32
+
+    let ops: [u32; 5] = [
+        SYNC_OP_POSED_SPACE_UPSERT,
+        SYNC_OP_POSED_SPACE_UPDATE_POSE,
+        SYNC_OP_POSED_SPACE_FREE,
+        SYNC_OP_PLAYER_ACT_BLOCK_PROXIED,
+        SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE,
+    ]
+    for i in 0u64..5u64 {
+        assert rt_host_sync_op_is_mutating(ops[i])
+        assert !rt_host_sync_op_is_read_only(ops[i])
+    }
+
+    assert rt_is_wr_posed_space_op(marrow.OP_WR_POSED_SPACE_AT)
+    assert rt_is_wr_posed_space_op(marrow.OP_WR_POSED_SPACE_SRC_TO_WORLD)
+    assert rt_is_wr_posed_space_op(marrow.OP_WR_POSED_SPACE_WORLD_TO_SRC)
+    assert !rt_is_wr_posed_space_op(marrow.OP_WR_PLAYER_POS)
+
+    assert rt_is_ww_posed_space_op(marrow.OP_WW_POSED_SPACE_UPSERT)
+    assert rt_is_ww_posed_space_op(marrow.OP_WW_POSED_SPACE_UPDATE_POSE)
+    assert rt_is_ww_posed_space_op(marrow.OP_WW_POSED_SPACE_FREE)
+    assert rt_is_ww_posed_space_op(marrow.OP_WW_PLAYER_ACT_BLOCK_PROXIED)
+    assert rt_is_ww_posed_space_op(marrow.OP_WW_PLAYER_ACT_BLOCK_PROXIED_TAKE)
+    assert !rt_is_ww_posed_space_op(marrow.OP_WW_PLAYER_TOSS)
+
+    // CFG_PROXIED_ACTOR_REGION must be host-only (mods cannot overwrite it).
+    assert rt_is_host_only_cfg_key(CFG_PROXIED_ACTOR_REGION)
+}
+
+test "rt_behavior_2a_proxied_actor_scope_and_open_menu_scale_reach" {
+    let b: HostBridge = HostBridge.new()
+    b.is_server_hook = true
+    b.active_mod_slot = 3u32
+    b.cam_x = 110.5f64
+    b.cam_y = 73.0f64
+    b.cam_z = 195.0f64
+    b.dim = 0i32
+    b.cam_yaw = 0.0f32
+    b.cam_pitch = 0.0f32
+
+    // 90 deg rotation around +Y, scale 2.0:
+    // local (2.5, 1.5, 1.5) -> world (103.0, 73.0, 195.0).
+    let s2: f32 = 0.70710678f32
+    let desc: marrow.PosedSpaceDesc = rt_ps_sample_desc(
+        0u32,
+        marrow.POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH,
+        99i32,
+        0i32,
+        2.0f32,
+        [0.0f32, s2, 0.0f32, s2],
+    )
+    let sid: u32 = rt_posed_space_upsert_local(mut b.posed_spaces, 3u32, desc)
+    assert sid != 0u32
+
+    // Without scope or open menu, player_dim / player_pos return real world values.
+    provide { sys.SysC } {
+        assert rtw_player_dim(b) == 0i32
+        let raw_p: marrow.Vec3d = rtw_player_pos(b)
+        assert rt_ps_near(raw_p.x, 110.5f64, 1.0e-5f64)
+    }
+
+    // Case 1: ProxiedActorScope override aliases player_dim + player_pos into src_dim.
+    b.proxied_actor_override = RtProxiedActorScope {
+        active: true,
+        player_id: 42u32,
+        space_id: sid,
+        src_dim: 99i32,
+        local_yaw: 90.0f32,
+        local_pitch: -12.0f32,
+        has_local_look: true,
+    }
+    if rt_posed_space_alias_player_with_scope(
+        b, b.proxied_actor_override, 42u32, 42u64, 0i32,
+        marrow.Vec3d { x: 103.0f64, y: 73.0f64, z: 195.0f64 }, 0.0f32, 0.0f32,
+    ) is .Some((adim, apos, ayaw, apitch)) {
+        assert adim == 99i32
+        assert rt_ps_near(apos.x, 2.5f64, 1.0e-4f64)
+        assert rt_ps_near(apos.y, 1.5f64, 1.0e-4f64)
+        assert rt_ps_near(apos.z, 1.5f64, 1.0e-4f64)
+        assert rt_ps_near(ayaw.to_f64(), 90.0f64, 1.0e-4f64)
+        assert rt_ps_near(apitch.to_f64(), -12.0f64, 1.0e-4f64)
+    } else {
+        assert false
+    }
+    // Non-matching player_id is NOT aliased, and cross-player player_id vs player_eid mismatch
+    // does NOT collide on player_id when player_eid resolved to a different MC entity ID.
+    assert rt_posed_space_alias_player_with_scope(
+        b, b.proxied_actor_override, 77u32, 77u64, 0i32,
+        marrow.Vec3d { x: 103.0f64, y: 73.0f64, z: 195.0f64 }, 0.0f32, 0.0f32,
+    ) is .None
+    assert rt_posed_space_alias_player_with_scope(
+        b, b.proxied_actor_override, 42u32, 99u64, 0i32,
+        marrow.Vec3d { x: 103.0f64, y: 73.0f64, z: 195.0f64 }, 0.0f32, 0.0f32,
+    ) is .None
+    // Mismatched scope.src_dim is NOT aliased.
+    let wrong_dim_scope: RtProxiedActorScope = RtProxiedActorScope { src_dim: 55i32, ..b.proxied_actor_override }
+    assert rt_posed_space_alias_player_with_scope(
+        b, wrong_dim_scope, 42u32, 42u64, 0i32,
+        marrow.Vec3d { x: 103.0f64, y: 73.0f64, z: 195.0f64 }, 0.0f32, 0.0f32,
+    ) is .None
+    // Clear override for Case 2.
+    b.proxied_actor_override = rt_proxied_actor_scope_empty()
+
+    // Case 2: Active open menu in RtOpenMenuTable at (2, 1, 1) inside space sid (scale = 2.0).
+    // Player is at world (110.5, 73.0, 195.0), which is 7.5 world blocks from menu center (103, 73, 195).
+    b.open_menus.entries.push(RtPlayerOpenMenu {
+        player_eid: 42u64,
+        owner_slot: 3u32,
+        owner_mod_hash: 0u64,
+        screen_id: 1u16,
+        dim: 99i32,
+        x: 2i32,
+        y: 1i32,
+        z: 1i32,
+        session_gen: 1u32,
+        host_menu_seq: 0u32,
+        return_carried: false,
+    })
+    if rt_posed_space_alias_player_with_scope(
+        b, b.proxied_actor_override, 42u32, 42u64, 0i32,
+        marrow.Vec3d { x: 110.5f64, y: 73.0f64, z: 195.0f64 }, 0.0f32, 0.0f32,
+    ) is .Some((mdim, mpos, _, _)) {
+        assert mdim == 99i32
+        // Distance from menu block center (2.5, 1.5, 1.5) must be EXACTLY 7.5 (world blocks)!
+        let dx: f64 = mpos.x - 2.5f64
+        let dy: f64 = mpos.y - 1.5f64
+        let dz: f64 = mpos.z - 1.5f64
+        assert rt_ps_near(dx * dx + dy * dy + dz * dz, 7.5f64 * 7.5f64, 1.0e-4f64)
+    } else {
+        assert false
+    }
+
+    // Player 8.5 world blocks away -> aliased distance is 8.5 (> 8.0 reach fails cleanly).
+    if rt_posed_space_alias_player_with_scope(
+        b, b.proxied_actor_override, 42u32, 42u64, 0i32,
+        marrow.Vec3d { x: 111.5f64, y: 73.0f64, z: 195.0f64 }, 0.0f32, 0.0f32,
+    ) is .Some((_, mpos2, _, _)) {
+        let dx2: f64 = mpos2.x - 2.5f64
+        let dy2: f64 = mpos2.y - 1.5f64
+        let dz2: f64 = mpos2.z - 1.5f64
+        assert (dx2 * dx2 + dy2 * dy2 + dz2 * dz2) > 64.0f64
+    } else {
+        assert false
+    }
+
+    // Dimension-change guard: player moved to Nether (-1 != world_dim 0) -> no aliasing so menu closes!
+    assert rt_posed_space_alias_player_with_scope(
+        b, b.proxied_actor_override, 42u32, 42u64, -1i32,
+        marrow.Vec3d { x: 103.0f64, y: 73.0f64, z: 195.0f64 }, 0.0f32, 0.0f32,
+    ) is .None
+
+    // Also test scale = 0.5 (half-size posed space): 7.5 world blocks away -> exact 7.5 aliased dist!
+    let half_pose: marrow.PosedSpacePose = marrow.PosedSpacePose {
+        world_dim: 0i32,
+        scale: 0.5f32,
+        world_origin: [100.0f64, 70.0f64, 200.0f64],
+        rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+    }
+    assert rt_posed_space_update_pose_local(mut b.posed_spaces, 3u32, sid, half_pose)
+    // Menu block center (2.5, 1.5, 1.5) -> world (101.25, 70.75, 200.75).
+    // Player 7.5 world blocks away along +X -> world (108.75, 70.75, 200.75).
+    if rt_posed_space_alias_player_with_scope(
+        b, b.proxied_actor_override, 42u32, 42u64, 0i32,
+        marrow.Vec3d { x: 108.75f64, y: 70.75f64, z: 200.75f64 }, 0.0f32, 0.0f32,
+    ) is .Some((hdim, hpos, _, _)) {
+        assert hdim == 99i32
+        let hdx: f64 = hpos.x - 2.5f64
+        let hdy: f64 = hpos.y - 1.5f64
+        let hdz: f64 = hpos.z - 1.5f64
+        assert rt_ps_near(hdx * hdx + hdy * hdy + hdz * hdz, 7.5f64 * 7.5f64, 1.0e-4f64)
+    } else {
+        assert false
+    }
+
+    // Slot cleanup clears slot 3's posed space without touching slot 4's.
+    let sid4: u32 = rt_posed_space_upsert_local(
+        mut b.posed_spaces,
+        4u32,
+        marrow.PosedSpaceDesc {
+            min_pos: [100i32, 0i32, 0i32],
+            max_pos: [110i32, 10i32, 10i32],
+            ..desc
+        },
+    )
+    assert sid4 != 0u32
+    rt_posed_space_clear_slot(mut b.posed_spaces, 3u32)
+    assert rt_posed_space_find(b.posed_spaces, sid) is .None
+    assert rt_posed_space_find(b.posed_spaces, sid4) is .Some(_)
+    rt_posed_space_clear_all(mut b.posed_spaces)
+    assert b.posed_spaces.spaces.len() == 0u64
+}
+
+test "rt_proxied_actor_offheap_mailbox_and_event_flag_decode" {
+    provide { sys.SysC } {
+        let mb: u64 = sys.SysC.msys_mem_alloc_zero(32u64)
+        assert mb != 0u64
+        defer sys.SysC.msys_mem_free(mb)
+
+        let raw: [u8; 32] = [0u8; 32]
+        wire.put_u32_le(mut raw, 0u64, 1u32)
+        wire.put_u32_le(mut raw, 4u64, 42u32)
+        wire.put_u32_le(mut raw, 8u64, 7u32)
+        wire.put_i32_le(mut raw, 12u64, 99i32)
+        wire.put_u32_le(mut raw, 16u64, 45.0f32.to_bits())
+        wire.put_u32_le(mut raw, 20u64, (-10.0f32).to_bits())
+        wire.put_u32_le(mut raw, 24u64, 1u32)
+        wire.put_u32_le(mut raw, 28u64, 0u32)
+        sys.SysC.msys_mem_write(mb, raw)
+
+        let b: HostBridge = HostBridge.new()
+        b.proxied_actor_mailbox_addr = mb
+        let sc: RtProxiedActorScope = rt_read_proxied_actor_scope(b)
+        assert sc.active
+        assert sc.player_id == 42u32
+        assert sc.space_id == 7u32
+        assert sc.src_dim == 99i32
+        assert sc.has_local_look
+        assert rt_ps_near(sc.local_yaw.to_f64(), 45.0f64, 1.0e-5f64)
+        assert rt_ps_near(sc.local_pitch.to_f64(), -10.0f64, 1.0e-5f64)
+
+        // Inactive mailbox yields empty scope.
+        wire.put_u32_le(mut raw, 0u64, 0u32)
+        sys.SysC.msys_mem_write(mb, raw)
+        let sc_off: RtProxiedActorScope = rt_read_proxied_actor_scope(b)
+        assert !sc_off.active
+        // EV_FLAG_PROXIED preserved by rt_decode_server_event when RT_EV_MOD_PROXIED is set.
+        let ev_raw: wire.EventRecord = wire.EventRecord {
+            kind: wire.EV_BLOCK_ATTACK,
+            mods: RT_EV_MOD_PROXIED,
+            a: 3i32,
+            b: 64i32,
+            c: 100u32,
+        }
+        let frame_buf: [u8; 4096] = [0u8; 4096]
+        let empty_u64: [u64; 0] = []
+        provide { RtC } {
+            let (_, ctx): (u64, marrow.EventContext) = rt_decode_server_event(
+                ev_raw, frame_buf, 42u64, empty_u64, empty_u64, empty_u64,
+            )
+            assert marrow.event_is_proxied(ctx)
+            assert (ctx.flags & marrow.EV_FLAG_PROXIED) != 0u32
+        }
+    }
+}
+
+test "rt_posed_space_client_table_isolation_and_sync" {
+    assert rt_is_host_only_cfg_key(CTL_POSED_SPACE_CLIENT_SYNC)
+    let b: HostBridge = HostBridge.new()
+    // Simulate live world (`world_borrowed = true`).
+    b.world_borrowed = true
+    b.is_server_hook = true
+    b.mod_cfg.remote_session = false
+
+    let desc: marrow.PosedSpaceDesc = rt_ps_sample_desc(
+        7u32,
+        marrow.POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH,
+        99i32,
+        0i32,
+        1.0f32,
+        [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+    )
+    // Live world without host_sync_call_fn refuses silent local mutation (no desync with JVM).
+    provide { sys.SysC } {
+        assert rtw_posed_space_upsert(mut b, 2u32, desc) == 0u32
+        assert rtw_posed_space_upsert(mut b, NO_ACTIVE_MOD_SLOT, desc) == 0u32
+    }
+    assert b.posed_spaces.spaces.len() == 0u64
+
+    // Populate server + client mirrors (simulating completed host sync on integrated SP).
+    assert rt_posed_space_upsert_local(mut b.posed_spaces, 2u32, desc) == 7u32
+    assert rt_posed_space_upsert_local(mut b.client_posed_spaces, 2u32, desc) == 7u32
+    assert b.posed_spaces.spaces.len() == 1u64
+    assert b.client_posed_spaces.spaces.len() == 1u64
+
+    // Client-side sync update (e.g. render pose or remote MBS1 POSE) mutates ONLY client_posed_spaces.
+    let c_pose_payload: [u8; 57] = [0u8; 57]
+    c_pose_payload[0u64] = POSED_SPACE_CLIENT_SYNC_POSE
+    wire.put_u32_le(mut c_pose_payload, 1u64, 2u32)
+    wire.put_u32_le(mut c_pose_payload, 5u64, 7u32)
+    let moved_pose: marrow.PosedSpacePose = marrow.PosedSpacePose {
+        world_dim: 0i32,
+        scale: 1.0f32,
+        world_origin: [250.0f64, 80.0f64, 300.0f64],
+        rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+    }
+    assert marrow.encode_posed_space_pose(mut c_pose_payload[9u64..57u64], moved_pose)
+    assert rt_apply_posed_space_client_sync(mut b.client_posed_spaces, c_pose_payload) == CTL_OK
+
+    // Server hook still sees authoritative world_origin (100, 70, 200).
+    b.is_server_hook = true
+    if rtw_posed_space_src_to_world(b, 7u32, 0.0f64, 0.0f64, 0.0f64) is .Some(sp_w) {
+        assert rt_ps_near(sp_w.x, 100.0f64, 1.0e-5f64)
+        assert rt_ps_near(sp_w.y, 70.0f64, 1.0e-5f64)
+        assert rt_ps_near(sp_w.z, 200.0f64, 1.0e-5f64)
+    } else {
+        assert false
+    }
+
+    // Client hook sees client_posed_spaces world_origin (250, 80, 300).
+    b.is_server_hook = false
+    if rtw_posed_space_src_to_world(b, 7u32, 0.0f64, 0.0f64, 0.0f64) is .Some(cp_w) {
+        assert rt_ps_near(cp_w.x, 250.0f64, 1.0e-5f64)
+        assert rt_ps_near(cp_w.y, 80.0f64, 1.0e-5f64)
+        assert rt_ps_near(cp_w.z, 300.0f64, 1.0e-5f64)
+    } else {
+        assert false
+    }
+
+    // Remote MP client mirror: empty server table, populated via UPSERT / FREE / CLEAR_SLOT / CLEAR_ALL.
+    rt_posed_space_clear_all(mut b.posed_spaces)
+    rt_posed_space_clear_all(mut b.client_posed_spaces)
+    b.mod_cfg.remote_session = true
+    b.is_server_hook = false
+    let upsert_payload: [u8; 117] = [0u8; 117]
+    upsert_payload[0u64] = POSED_SPACE_CLIENT_SYNC_UPSERT
+    wire.put_u32_le(mut upsert_payload, 1u64, 5u32)
+    assert marrow.encode_posed_space_desc(mut upsert_payload[5u64..117u64], desc)
+    assert rt_apply_posed_space_client_sync(mut b.client_posed_spaces, upsert_payload) == CTL_OK
+    assert b.posed_spaces.spaces.len() == 0u64
+    assert rtw_posed_space_at(b, 99i32, 1i32, 1i32, 1i32) == 7u32
+
+    let clear_slot_payload: [u8; 5] = [0u8; 5]
+    clear_slot_payload[0u64] = POSED_SPACE_CLIENT_SYNC_CLEAR_SLOT
+    wire.put_u32_le(mut clear_slot_payload, 1u64, 5u32)
+    assert rt_apply_posed_space_client_sync(mut b.client_posed_spaces, clear_slot_payload) == CTL_OK
+    assert rtw_posed_space_at(b, 99i32, 1i32, 1i32, 1i32) == 0u32
+
+    assert rt_apply_posed_space_client_sync(mut b.client_posed_spaces, upsert_payload) == CTL_OK
+    let clear_all_payload: [u8; 1] = [POSED_SPACE_CLIENT_SYNC_CLEAR_ALL]
+    assert rt_apply_posed_space_client_sync(mut b.client_posed_spaces, clear_all_payload) == CTL_OK
+    assert b.client_posed_spaces.spaces.len() == 0u64
+}
+
+test "rt_proxied_actor_case1_client_guard_and_no_double_transform" {
+    provide { sys.SysC } {
+        let mb: u64 = sys.SysC.msys_mem_alloc_zero(32u64)
+        assert mb != 0u64
+        defer sys.SysC.msys_mem_free(mb)
+
+        // Same-dimension space (src_dim == world_dim == 0) translated by +100 on X:
+        // a double transform would shift 105 -> 5 -> -95!
+        let desc: marrow.PosedSpaceDesc = rt_ps_sample_desc(
+            11u32,
+            marrow.POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH,
+            0i32,
+            0i32,
+            1.0f32,
+            [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        )
+
+        let raw: [u8; 32] = [0u8; 32]
+        wire.put_u32_le(mut raw, 0u64, 1u32)
+        wire.put_u32_le(mut raw, 4u64, 42u32)
+        wire.put_u32_le(mut raw, 8u64, 11u32)
+        wire.put_i32_le(mut raw, 12u64, 0i32)
+        wire.put_u32_le(mut raw, 16u64, 0.0f32.to_bits())
+        wire.put_u32_le(mut raw, 20u64, 0.0f32.to_bits())
+        wire.put_u32_le(mut raw, 24u64, 1u32)
+        sys.SysC.msys_mem_write(mb, raw)
+
+        let b: HostBridge = HostBridge.new()
+        b.world_borrowed = true
+        b.local_player_entity_id = 42u64
+        b.dim = 0i32
+        b.cam_x = 105.0f64
+        b.cam_y = 72.0f64
+        b.cam_z = 203.0f64
+        b.proxied_actor_mailbox_addr = mb
+        assert rt_posed_space_upsert_local(mut b.posed_spaces, 1u32, desc) == 11u32
+        assert rt_posed_space_upsert_local(mut b.client_posed_spaces, 1u32, desc) == 11u32
+
+        // HIGH #5: live client hook (render thread) MUST NOT observe Case 1 ProxiedActorScope!
+        b.is_server_hook = false
+        assert rt_posed_space_alias_player(
+            b, 42u32, 42u64, 0i32,
+            marrow.Vec3d { x: 105.0f64, y: 72.0f64, z: 203.0f64 }, 0.0f32, 0.0f32,
+        ) is .None
+
+        // Server hook DOES alias Case 1 via live off-heap mailbox in rtw_player_pos / rtw_player_dim!
+        b.is_server_hook = true
+        let mb_pos: marrow.Vec3d = rtw_player_pos(b)
+        assert rt_ps_near(mb_pos.x, 5.0f64, 1.0e-5f64)
+        assert rt_ps_near(mb_pos.y, 2.0f64, 1.0e-5f64)
+        assert rt_ps_near(mb_pos.z, 3.0f64, 1.0e-5f64)
+        assert rtw_player_dim(b) == 0i32
+
+        // And only ONCE even when override + mailbox are both set!
+        b.proxied_actor_override = RtProxiedActorScope {
+            active: true,
+            player_id: 42u32,
+            space_id: 11u32,
+            src_dim: 0i32,
+            local_yaw: 0.0f32,
+            local_pitch: 0.0f32,
+            has_local_look: true,
+        }
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _ = rt_slot_try_drop<HostBridge>(bh)
+        }
+        provide { RuntimeWorldRead(bh) } {
+            let p_once: marrow.Vec3d = marrow.WorldRead.player_pos(marrow.LOCAL_PLAYER_ID)
+            // Must be (5, 2, 3), NOT (-95, -68, -197)!
+            assert rt_ps_near(p_once.x, 5.0f64, 1.0e-5f64)
+            assert rt_ps_near(p_once.y, 2.0f64, 1.0e-5f64)
+            assert rt_ps_near(p_once.z, 3.0f64, 1.0e-5f64)
+            assert marrow.WorldRead.player_dim(marrow.LOCAL_PLAYER_ID) == 0i32
+        }
+    }
+}

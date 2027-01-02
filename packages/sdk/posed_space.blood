@@ -1,0 +1,1398 @@
+namespace marrow
+
+// Generic 6-DOF posed coordinate space registry and deferred real-player proxied block actions:
+//   - `WorldWrite.posed_space_upsert`, `posed_space_update_pose`, `posed_space_free`
+//   - `WorldRead.posed_space_at`, `posed_space_src_to_world`, `posed_space_world_to_src`
+//   - `WorldWrite.player_act_block_proxied`, `player_act_block_proxied_take`, and
+//     `player_use_block_proxied`, `player_place_proxied`, `player_break_proxied`,
+//     `player_attack_block_proxied`
+
+/// Maximum active posed coordinate spaces allowed per source dimension (`256`).
+pub const POSED_SPACE_MAX_PER_DIM: u32 = 256u32
+/// Maximum active posed coordinate spaces allowed per owning mod slot (`128`).
+pub const POSED_SPACE_MAX_PER_SLOT: u32 = 128u32
+/// Maximum active posed coordinate spaces allowed globally across all dimensions (`1024`).
+pub const POSED_SPACE_MAX_TOTAL: u32 = 1024u32
+/// Maximum inclusive block span along any single axis (`4096`).
+pub const POSED_SPACE_MAX_SPAN: i64 = 4096i64
+/// Minimum uniform scale accepted by a posed space (`0.05`).
+pub const POSED_SPACE_MIN_SCALE: f32 = 0.05f32
+/// Maximum uniform scale accepted by a posed space (`256.0`).
+pub const POSED_SPACE_MAX_SCALE: f32 = 256.0f32
+/// Maximum allowed `|len_sq(rot) - 1.0|` for a posed space unit quaternion (`0.01`).
+pub const POSED_SPACE_QUAT_EPS: f64 = 0.01f64
+/// Maximum absolute horizontal block/origin coordinate accepted by a posed space (`30_000_000`).
+pub const POSED_SPACE_MAX_XZ: i32 = 30_000_000i32
+/// Maximum absolute vertical block/origin coordinate accepted by a posed space (`20_000_000`).
+pub const POSED_SPACE_MAX_Y: i32 = 20_000_000i32
+
+/// `PosedSpaceDesc.flags` bit 0: alias `WorldRead.player_pos`, `player_dim`, and `player_pose`
+/// into `src_dim` when the player has an active open menu whose target block lies inside this
+/// posed space and the player is still in `world_dim`.
+pub const POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH: u32 = 1u32 << 0u32
+/// `PosedSpaceDesc.flags` bit 1: allow mod slots other than `owner_slot` to submit deferred
+/// proxied real-player block actions targeting blocks inside this posed space.
+pub const POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS: u32 = 1u32 << 1u32
+/// Default posed space flag mask enabling open-menu reach aliasing.
+pub const POSED_SPACE_FLAG_DEFAULTS: u32 = POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH
+/// Bitmask of all defined `POSED_SPACE_FLAG_*` bits (`0x03`; reserved bits rejected).
+pub const POSED_SPACE_FLAGS_MASK: u32 =
+    POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH | POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS
+
+/// Fixed little-endian wire byte size of `PosedSpaceDesc` (`112` bytes).
+pub const POSED_SPACE_DESC_WIRE_BYTES: u64 = 112u64
+/// Fixed little-endian wire byte size of `PosedSpacePose` (`48` bytes).
+pub const POSED_SPACE_POSE_WIRE_BYTES: u64 = 48u64
+/// Fixed little-endian request wire size of `OP_WW_POSED_SPACE_UPDATE_POSE` (`52` bytes).
+pub const POSED_SPACE_UPDATE_REQ_WIRE_BYTES: u64 = 52u64
+/// Fixed little-endian request wire size of `OP_WR_POSED_SPACE_AT` (`16` bytes).
+pub const POSED_SPACE_AT_REQ_WIRE_BYTES: u64 = 16u64
+/// Fixed little-endian request wire size of `OP_WR_POSED_SPACE_SRC_TO_WORLD` / `WORLD_TO_SRC` (`28` bytes).
+pub const POSED_SPACE_XFORM_REQ_WIRE_BYTES: u64 = 28u64
+/// Fixed little-endian response wire size of `OP_WR_POSED_SPACE_SRC_TO_WORLD` / `WORLD_TO_SRC` (`25` bytes).
+pub const POSED_SPACE_XFORM_RESP_WIRE_BYTES: u64 = 25u64
+
+/// `ProxiedBlockActReq.kind`: right-click block with held item or empty hand (`BlockInteract`).
+pub const PROXIED_ACT_USE_BLOCK: u8 = 1u8
+/// `ProxiedBlockActReq.kind`: place/use held item on block (`BlockPlace` / `ItemAction`).
+pub const PROXIED_ACT_PLACE_BLOCK: u8 = 2u8
+/// `ProxiedBlockActReq.kind`: break block as the real player (`BlockBreak` / drops redirected).
+pub const PROXIED_ACT_BREAK_BLOCK: u8 = 3u8
+/// `ProxiedBlockActReq.kind`: left-click attack block (`HOOK_BLOCK_ATTACK` with exact hit UV).
+pub const PROXIED_ACT_ATTACK_BLOCK: u8 = 4u8
+
+/// `ProxiedBlockActReq.flags` bit 0: perform the action while sneaking (ignored when `USE_LIVE_SNEAK` is set).
+pub const PROXIED_FLAG_SNEAKING: u32 = 1u32 << 0u32
+/// `ProxiedBlockActReq.flags` bit 1: inherit the player's live sneaking state at drain time.
+pub const PROXIED_FLAG_USE_LIVE_SNEAK: u32 = 1u32 << 1u32
+/// `ProxiedBlockActReq.flags` bit 2: use `InteractionHand.OFF_HAND` instead of `MAIN_HAND`.
+pub const PROXIED_FLAG_OFFHAND: u32 = 1u32 << 2u32
+/// `ProxiedBlockActReq.flags` bit 3: set `BlockHitResult.isInside() = true`.
+pub const PROXIED_FLAG_INSIDE: u32 = 1u32 << 3u32
+/// `ProxiedBlockActReq.flags` bit 4: on `USE_BLOCK`, skip held item `useOn` fallback.
+pub const PROXIED_FLAG_SKIP_ITEM_USE: u32 = 1u32 << 4u32
+/// `ProxiedBlockActReq.flags` bit 5: on `BREAK_BLOCK`, suppress vanilla block and XP drops.
+pub const PROXIED_FLAG_SUPPRESS_DROPS: u32 = 1u32 << 5u32
+/// Bitmask of all valid `PROXIED_FLAG_*` bits (`0x3F`).
+pub const PROXIED_FLAGS_MASK: u32 = 0x3Fu32
+
+/// Sentinel `ProxiedBlockActReq.item_slot` selecting the player's live active hand.
+pub const PROXIED_SLOT_HAND: u16 = 0xFFFFu16
+
+/// `ProxiedActSubmit.status` / `ProxiedActResult.status`: queued action has not drained yet.
+pub const PROXIED_STATUS_PENDING: u8 = 0u8
+/// `ProxiedActResult.status`: action ran and succeeded or consumed.
+pub const PROXIED_STATUS_CONSUMED: u8 = 1u8
+/// `ProxiedActResult.status`: action ran and returned PASS (not consumed).
+pub const PROXIED_STATUS_PASS: u8 = 2u8
+/// `ProxiedActResult.status`: vetoed by a mod hook via `Core.cancel_event()`.
+pub const PROXIED_STATUS_CANCELLED: u8 = 3u8
+/// `ProxiedActResult.status`: denied by ownership, bounds, reach, chunk load, gamemode, or permission check.
+pub const PROXIED_STATUS_DENIED: u8 = 4u8
+/// `ProxiedActSubmit.status`: rejected because the deferred proxied action queue is full.
+pub const PROXIED_STATUS_QUEUE_FULL: u8 = 5u8
+/// `ProxiedActSubmit.status` / `ProxiedActResult.status`: bad arguments, unknown ticket, or unavailable server.
+pub const PROXIED_STATUS_INVALID: u8 = 6u8
+
+/// Maximum pending deferred proxied block actions queued globally (`64`).
+pub const PROXIED_ACT_MAX_PENDING: u32 = 64u32
+/// Maximum pending deferred proxied block actions queued per mod slot (`16`).
+pub const PROXIED_ACT_MAX_PENDING_PER_SLOT: u32 = 16u32
+/// Maximum deferred proxied block actions executed per drain pass (`16`).
+pub const PROXIED_ACT_MAX_PER_DRAIN: u32 = 16u32
+/// Maximum chained nesting depth for deferred proxied block actions (`4`).
+pub const PROXIED_ACT_MAX_DEPTH: u32 = 4u32
+/// Maximum retained uncollected deferred proxied block action results (`256`).
+pub const PROXIED_ACT_MAX_COMPLETED: u32 = 256u32
+/// Maximum retained uncollected deferred proxied block action results per mod slot (`64`).
+pub const PROXIED_ACT_MAX_COMPLETED_PER_SLOT: u32 = 64u32
+/// Retention window in server ticks for uncollected proxied block action results (`40`).
+pub const PROXIED_ACT_RESULT_TTL_TICKS: u32 = 40u32
+/// Additional world-space reach slop in blocks added to `entityBlockInteractionRange` (`1.5`).
+pub const PROXIED_REACH_SLOP: f64 = 1.5f64
+
+/// Fixed little-endian wire byte size of `ProxiedBlockActReq` (`48` bytes).
+pub const PROXIED_ACT_REQ_WIRE_BYTES: u64 = 48u64
+/// Fixed little-endian wire byte size of `ProxiedActSubmit` (`8` bytes).
+pub const PROXIED_ACT_SUBMIT_WIRE_BYTES: u64 = 8u64
+/// Fixed little-endian wire byte size of `ProxiedActResult` (`20` bytes).
+pub const PROXIED_ACT_RESULT_WIRE_BYTES: u64 = 20u64
+
+/// Dynamic 6-DOF pose update for a registered posed space (`48` bytes wire).
+@repr(C)
+@derive(Copy, Eq)
+pub struct PosedSpacePose {
+    /// Target world dimension ID where the posed space appears.
+    pub world_dim: i32
+    /// Uniform scale (`0.05..=256.0`).
+    pub scale: f32
+    /// World-space position `[ox, oy, oz]` corresponding to `src_pivot`.
+    pub world_origin: [f64; 3]
+    /// Unit rotation quaternion `[qx, qy, qz, qw]`.
+    pub rot: [f32; 4]
+}
+
+/// Registration descriptor for a posed 6-DOF coordinate space (`112` bytes wire).
+@repr(C)
+@derive(Copy, Eq)
+pub struct PosedSpaceDesc {
+    /// Requested handle (`0` auto-allocates a fresh non-zero `space_id`; non-zero updates
+    /// that space if owned by the calling mod slot, or registers it if unused).
+    pub space_id: u32
+    /// Feature bitmask (`POSED_SPACE_FLAG_*`).
+    pub flags: u32
+    /// Source dimension ID containing the inclusive block bounds `[min_pos, max_pos]`.
+    pub src_dim: i32
+    /// Target world dimension ID where the posed space appears.
+    pub world_dim: i32
+    /// Inclusive source region minimum block `[min_x, min_y, min_z]`.
+    pub min_pos: [i32; 3]
+    /// Inclusive source region maximum block `[max_x, max_y, max_z]`.
+    pub max_pos: [i32; 3]
+    /// Continuous source-space pivot `[px, py, pz]` mapped to `world_origin`.
+    pub src_pivot: [f64; 3]
+    /// World-space position `[ox, oy, oz]` corresponding to `src_pivot`.
+    pub world_origin: [f64; 3]
+    /// Unit rotation quaternion `[qx, qy, qz, qw]`.
+    pub rot: [f32; 4]
+    /// Uniform scale (`0.05..=256.0`, `1.0` default).
+    pub scale: f32
+    /// Optional linked client block-scene ID (`0` when unlinked).
+    pub scene_id: u32
+}
+
+/// Request descriptor for a deferred real-player proxied block action (`48` bytes wire).
+@repr(C)
+@derive(Copy, Eq)
+pub struct ProxiedBlockActReq {
+    /// Registered posed space ID authorizing cross-dimension transform and reach.
+    pub space_id: u32
+    /// Real online acting `ServerPlayer` entity ID.
+    pub player_id: u32
+    /// Target source-space block X coordinate inside `[min_pos, max_pos]`.
+    pub x: i32
+    /// Target source-space block Y coordinate inside `[min_pos, max_pos]`.
+    pub y: i32
+    /// Target source-space block Z coordinate inside `[min_pos, max_pos]`.
+    pub z: i32
+    /// Action kind (`PROXIED_ACT_*`).
+    pub kind: u8
+    /// Struck block face in source-local coordinates (`0..=5`, `prim.FACE_*`).
+    pub face: u8
+    /// Optional player inventory slot (`PROXIED_SLOT_HAND = 0xFFFF` uses the live active hand;
+    /// `0..=35` or `40` selects an explicit inventory slot).
+    pub item_slot: u16
+    /// `PROXIED_FLAG_*` bitmask.
+    pub flags: u32
+    /// Exact block-local hit UV `[u, v, w]` in `[0.0, 1.0]` staged into `Core.event_hit()`.
+    pub hit_uv: [f32; 3]
+    /// Player look yaw in source-local frame (degrees; `NaN` derives automatically from inverse pose).
+    pub local_yaw: f32
+    /// Player look pitch in source-local frame (degrees; `NaN` derives automatically from inverse pose).
+    pub local_pitch: f32
+}
+
+/// Submission receipt returned by `WorldWrite.player_act_block_proxied` (`8` bytes wire).
+@repr(C)
+@derive(Copy, Eq)
+pub struct ProxiedActSubmit {
+    /// Non-zero ticket handle when `status == PROXIED_STATUS_PENDING`, else `0`.
+    pub ticket: u32
+    /// Submission status (`PROXIED_STATUS_*`).
+    pub status: u8
+    /// Alignment padding (`0`).
+    pub pad0: u8
+    /// Alignment padding (`0`).
+    pub pad1: u16
+}
+
+/// Completion result returned by `WorldWrite.player_act_block_proxied_take` (`20` bytes wire).
+@repr(C)
+@derive(Copy, Eq)
+pub struct ProxiedActResult {
+    /// Outcome status (`PROXIED_STATUS_*`).
+    pub status: u8
+    /// `true` when the action succeeded or consumed.
+    pub consumed: bool
+    /// Alignment padding (`0`).
+    pub pad0: u16
+    /// Post-action `Block.getId(state)` at `(rx, ry, rz)` (`0` when unknown/denied).
+    pub result_state_id: u32
+    /// Resulting source-space block X coordinate (adjacent placed block on `PLACE_BLOCK`, else `x`).
+    pub rx: i32
+    /// Resulting source-space block Y coordinate.
+    pub ry: i32
+    /// Resulting source-space block Z coordinate.
+    pub rz: i32
+}
+
+/// Returns a failed `ProxiedActSubmit` with `ticket = 0` and the given `status`.
+@budget(max_heap_allocs: 0)
+pub fn proxied_act_submit_err(status: u8) -> ProxiedActSubmit {
+    ProxiedActSubmit { ticket: 0u32, status, pad0: 0u8, pad1: 0u16 }
+}
+
+/// Returns a default `ProxiedActResult` with `consumed = false` and zeroed block state/coords.
+@budget(max_heap_allocs: 0)
+pub fn proxied_act_result_empty(status: u8) -> ProxiedActResult {
+    ProxiedActResult { status, consumed: false, pad0: 0u16, result_state_id: 0u32, rx: 0i32, ry: 0i32, rz: 0i32 }
+}
+
+/// Returns a `PosedSpacePose` with identity rotation, unit scale, and zero origin in `world_dim`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_pose_identity(world_dim: i32) -> PosedSpacePose {
+    PosedSpacePose {
+        world_dim,
+        scale: 1.0f32,
+        world_origin: [0.0f64, 0.0f64, 0.0f64],
+        rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+    }
+}
+
+/// Precomputed 3x3 orthogonal rotation matrix (`R`), inverse (`R^T`), and tight world AABB
+/// for a registered posed space.
+@derive(Copy)
+pub struct PosedSpaceEntry {
+    /// Non-zero posed space ID.
+    pub space_id: u32
+    /// Owning mod slot index.
+    pub owner_slot: u32
+    /// Feature bitmask (`POSED_SPACE_FLAG_*`).
+    pub flags: u32
+    /// Source dimension ID.
+    pub src_dim: i32
+    /// Target world dimension ID.
+    pub world_dim: i32
+    /// Inclusive source minimum block `[min_x, min_y, min_z]`.
+    pub min_pos: [i32; 3]
+    /// Inclusive source maximum block `[max_x, max_y, max_z]`.
+    pub max_pos: [i32; 3]
+    /// Continuous source pivot `[px, py, pz]`.
+    pub src_pivot: [f64; 3]
+    /// World origin `[ox, oy, oz]`.
+    pub world_origin: [f64; 3]
+    /// Normalized unit quaternion `[qx, qy, qz, qw]`.
+    pub rot: [f32; 4]
+    /// Uniform scale (`0.05..=256.0`).
+    pub scale: f32
+    /// Optional linked client block-scene ID.
+    pub scene_id: u32
+    /// Precomputed reciprocal scale `1.0 / scale`.
+    pub inv_scale: f64
+    /// Precomputed row-major 3x3 rotation matrix `R(q)`.
+    pub r00: f64
+    /// Row 0, column 1 of `R(q)`.
+    pub r01: f64
+    /// Row 0, column 2 of `R(q)`.
+    pub r02: f64
+    /// Row 1, column 0 of `R(q)`.
+    pub r10: f64
+    /// Row 1, column 1 of `R(q)`.
+    pub r11: f64
+    /// Row 1, column 2 of `R(q)`.
+    pub r12: f64
+    /// Row 2, column 0 of `R(q)`.
+    pub r20: f64
+    /// Row 2, column 1 of `R(q)`.
+    pub r21: f64
+    /// Row 2, column 2 of `R(q)`.
+    pub r22: f64
+    /// Precomputed world-space AABB minimum `[wmin_x, wmin_y, wmin_z]`.
+    pub world_min: [f64; 3]
+    /// Precomputed world-space AABB maximum `[wmax_x, wmax_y, wmax_z]`.
+    pub world_max: [f64; 3]
+}
+
+priv const PS_DEG_TO_RAD: f64 = 0.017453292519943295f64
+priv const PS_RAD_TO_DEG: f64 = 57.29577951308232f64
+
+@budget(max_heap_allocs: 0)
+priv fn ps_valid_coord_f64(v: f64, limit: f64) -> bool {
+    std.f64.is_finite(v) && v >= -limit && v <= limit
+}
+
+/// Returns `true` when `rot` is finite and within `POSED_SPACE_QUAT_EPS` of unit length.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_quat_valid(rot: [f32; 4]) -> bool {
+    if !std.f32.is_finite(rot[0u64])
+        || !std.f32.is_finite(rot[1u64])
+        || !std.f32.is_finite(rot[2u64])
+        || !std.f32.is_finite(rot[3u64])
+    {
+        return false
+    }
+    let qx: f64 = rot[0u64].to_f64()
+    let qy: f64 = rot[1u64].to_f64()
+    let qz: f64 = rot[2u64].to_f64()
+    let qw: f64 = rot[3u64].to_f64()
+    let len_sq: f64 = qx * qx + qy * qy + qz * qz + qw * qw
+    std.f64.abs(len_sq - 1.0f64) <= POSED_SPACE_QUAT_EPS
+}
+
+/// Returns `true` when `pose` has finite origin, valid scale in `[0.05, 256.0]`, and unit `rot`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_pose_valid(pose: PosedSpacePose) -> bool {
+    if !std.f32.is_finite(pose.scale)
+        || pose.scale < POSED_SPACE_MIN_SCALE
+        || pose.scale > POSED_SPACE_MAX_SCALE
+    {
+        return false
+    }
+    if !ps_valid_coord_f64(pose.world_origin[0u64], 30_000_000.0f64)
+        || !ps_valid_coord_f64(pose.world_origin[1u64], 20_000_000.0f64)
+        || !ps_valid_coord_f64(pose.world_origin[2u64], 30_000_000.0f64)
+    {
+        return false
+    }
+    posed_space_quat_valid(pose.rot)
+}
+
+/// Returns `true` when `desc` satisfies all bounds, flag, pivot, origin, scale, and quaternion invariants.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_desc_valid(desc: PosedSpaceDesc) -> bool {
+    if (desc.flags & (~POSED_SPACE_FLAGS_MASK)) != 0u32 {
+        return false
+    }
+    if desc.min_pos[0u64] > desc.max_pos[0u64]
+        || desc.min_pos[1u64] > desc.max_pos[1u64]
+        || desc.min_pos[2u64] > desc.max_pos[2u64]
+    {
+        return false
+    }
+    if desc.max_pos[0u64].to_i64() - desc.min_pos[0u64].to_i64() >= POSED_SPACE_MAX_SPAN
+        || desc.max_pos[1u64].to_i64() - desc.min_pos[1u64].to_i64() >= POSED_SPACE_MAX_SPAN
+        || desc.max_pos[2u64].to_i64() - desc.min_pos[2u64].to_i64() >= POSED_SPACE_MAX_SPAN
+    {
+        return false
+    }
+    if desc.min_pos[0u64] < -POSED_SPACE_MAX_XZ || desc.max_pos[0u64] > POSED_SPACE_MAX_XZ
+        || desc.min_pos[1u64] < -POSED_SPACE_MAX_Y || desc.max_pos[1u64] > POSED_SPACE_MAX_Y
+        || desc.min_pos[2u64] < -POSED_SPACE_MAX_XZ || desc.max_pos[2u64] > POSED_SPACE_MAX_XZ
+    {
+        return false
+    }
+    if !ps_valid_coord_f64(desc.src_pivot[0u64], 30_000_000.0f64)
+        || !ps_valid_coord_f64(desc.src_pivot[1u64], 20_000_000.0f64)
+        || !ps_valid_coord_f64(desc.src_pivot[2u64], 30_000_000.0f64)
+    {
+        return false
+    }
+    posed_space_pose_valid(PosedSpacePose {
+        world_dim: desc.world_dim,
+        scale: desc.scale,
+        world_origin: desc.world_origin,
+        rot: desc.rot,
+    })
+}
+
+/// Returns `true` when two inclusive integer AABBs `[a_min, a_max]` and `[b_min, b_max]` overlap.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_boxes_overlap(
+    a_min: [i32; 3],
+    a_max: [i32; 3],
+    b_min: [i32; 3],
+    b_max: [i32; 3],
+) -> bool {
+    a_min[0u64] <= b_max[0u64] && b_min[0u64] <= a_max[0u64]
+        && a_min[1u64] <= b_max[1u64] && b_min[1u64] <= a_max[1u64]
+        && a_min[2u64] <= b_max[2u64] && b_min[2u64] <= a_max[2u64]
+}
+
+/// Returns `true` when integer block `(x, y, z)` lies inside `e`'s inclusive `[min_pos, max_pos]` in `src_dim`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_contains_block(e: PosedSpaceEntry, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    e.src_dim == dim
+        && x >= e.min_pos[0u64] && x <= e.max_pos[0u64]
+        && y >= e.min_pos[1u64] && y <= e.max_pos[1u64]
+        && z >= e.min_pos[2u64] && z <= e.max_pos[2u64]
+}
+
+/// Builds a precomputed `PosedSpaceEntry` (normalized rotation matrix, reciprocal scale,
+/// and rotated tight world AABB) from a validated `PosedSpaceDesc`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_entry_build(space_id: u32, owner_slot: u32, desc: PosedSpaceDesc) -> PosedSpaceEntry {
+    let qx0: f64 = desc.rot[0u64].to_f64()
+    let qy0: f64 = desc.rot[1u64].to_f64()
+    let qz0: f64 = desc.rot[2u64].to_f64()
+    let qw0: f64 = desc.rot[3u64].to_f64()
+    let qnorm_sq: f64 = qx0 * qx0 + qy0 * qy0 + qz0 * qz0 + qw0 * qw0
+    let (x, y, z, w): (f64, f64, f64, f64) = if std.f64.is_finite(qnorm_sq) && qnorm_sq > 1.0e-12f64 {
+        let inv_len: f64 = 1.0f64 / std.f64.sqrt(qnorm_sq)
+        (qx0 * inv_len, qy0 * inv_len, qz0 * inv_len, qw0 * inv_len)
+    } else {
+        (0.0f64, 0.0f64, 0.0f64, 1.0f64)
+    }
+    let xx: f64 = x * x
+    let yy: f64 = y * y
+    let zz: f64 = z * z
+    let xy: f64 = x * y
+    let xz: f64 = x * z
+    let yz: f64 = y * z
+    let wx: f64 = w * x
+    let wy: f64 = w * y
+    let wz: f64 = w * z
+    let r00: f64 = 1.0f64 - 2.0f64 * (yy + zz)
+    let r01: f64 = 2.0f64 * (xy - wz)
+    let r02: f64 = 2.0f64 * (xz + wy)
+    let r10: f64 = 2.0f64 * (xy + wz)
+    let r11: f64 = 1.0f64 - 2.0f64 * (xx + zz)
+    let r12: f64 = 2.0f64 * (yz - wx)
+    let r20: f64 = 2.0f64 * (xz - wy)
+    let r21: f64 = 2.0f64 * (yz + wx)
+    let r22: f64 = 1.0f64 - 2.0f64 * (xx + yy)
+    let raw_s: f64 = desc.scale.to_f64()
+    let s: f64 = if std.f64.is_finite(raw_s) && raw_s > 0.0f64 { raw_s } else { 1.0f64 }
+    let inv_scale: f64 = 1.0f64 / s
+    let cx: f64 = (desc.min_pos[0u64].to_f64() + desc.max_pos[0u64].to_f64() + 1.0f64) * 0.5f64
+    let cy: f64 = (desc.min_pos[1u64].to_f64() + desc.max_pos[1u64].to_f64() + 1.0f64) * 0.5f64
+    let cz: f64 = (desc.min_pos[2u64].to_f64() + desc.max_pos[2u64].to_f64() + 1.0f64) * 0.5f64
+    let hx: f64 = (desc.max_pos[0u64].to_f64() - desc.min_pos[0u64].to_f64() + 1.0f64) * 0.5f64
+    let hy: f64 = (desc.max_pos[1u64].to_f64() - desc.min_pos[1u64].to_f64() + 1.0f64) * 0.5f64
+    let hz: f64 = (desc.max_pos[2u64].to_f64() - desc.min_pos[2u64].to_f64() + 1.0f64) * 0.5f64
+    let dx: f64 = cx - desc.src_pivot[0u64]
+    let dy: f64 = cy - desc.src_pivot[1u64]
+    let dz: f64 = cz - desc.src_pivot[2u64]
+    let wcx: f64 = desc.world_origin[0u64] + s * (r00 * dx + r01 * dy + r02 * dz)
+    let wcy: f64 = desc.world_origin[1u64] + s * (r10 * dx + r11 * dy + r12 * dz)
+    let wcz: f64 = desc.world_origin[2u64] + s * (r20 * dx + r21 * dy + r22 * dz)
+    let whx: f64 = s * (std.f64.abs(r00) * hx + std.f64.abs(r01) * hy + std.f64.abs(r02) * hz)
+    let why: f64 = s * (std.f64.abs(r10) * hx + std.f64.abs(r11) * hy + std.f64.abs(r12) * hz)
+    let whz: f64 = s * (std.f64.abs(r20) * hx + std.f64.abs(r21) * hy + std.f64.abs(r22) * hz)
+    PosedSpaceEntry {
+        space_id,
+        owner_slot,
+        flags: desc.flags,
+        src_dim: desc.src_dim,
+        world_dim: desc.world_dim,
+        min_pos: desc.min_pos,
+        max_pos: desc.max_pos,
+        src_pivot: desc.src_pivot,
+        world_origin: desc.world_origin,
+        rot: [x.to_f32(), y.to_f32(), z.to_f32(), w.to_f32()],
+        scale: s.to_f32(),
+        scene_id: desc.scene_id,
+        inv_scale,
+        r00, r01, r02,
+        r10, r11, r12,
+        r20, r21, r22,
+        world_min: [wcx - whx, wcy - why, wcz - whz],
+        world_max: [wcx + whx, wcy + why, wcz + whz],
+    }
+}
+
+/// Applies `T(p_src) = world_origin + scale * R * (p_src - src_pivot)`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_apply_src_to_world(e: PosedSpaceEntry, x: f64, y: f64, z: f64) -> Vec3d {
+    let dx: f64 = x - e.src_pivot[0u64]
+    let dy: f64 = y - e.src_pivot[1u64]
+    let dz: f64 = z - e.src_pivot[2u64]
+    let s: f64 = e.scale.to_f64()
+    Vec3d {
+        x: e.world_origin[0u64] + s * (e.r00 * dx + e.r01 * dy + e.r02 * dz),
+        y: e.world_origin[1u64] + s * (e.r10 * dx + e.r11 * dy + e.r12 * dz),
+        z: e.world_origin[2u64] + s * (e.r20 * dx + e.r21 * dy + e.r22 * dz),
+    }
+}
+
+/// Applies `T^-1(p_world) = src_pivot + (1 / scale) * R^T * (p_world - world_origin)`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_apply_world_to_src(e: PosedSpaceEntry, x: f64, y: f64, z: f64) -> Vec3d {
+    let dx: f64 = x - e.world_origin[0u64]
+    let dy: f64 = y - e.world_origin[1u64]
+    let dz: f64 = z - e.world_origin[2u64]
+    let isc: f64 = e.inv_scale
+    Vec3d {
+        x: e.src_pivot[0u64] + isc * (e.r00 * dx + e.r10 * dy + e.r20 * dz),
+        y: e.src_pivot[1u64] + isc * (e.r01 * dx + e.r11 * dy + e.r21 * dz),
+        z: e.src_pivot[2u64] + isc * (e.r02 * dx + e.r12 * dy + e.r22 * dz),
+    }
+}
+
+/// Transforms a world-space Minecraft `(yaw, pitch)` in degrees into source-local `(yaw, pitch)` via `R^T`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_world_look_to_src(e: PosedSpaceEntry, yaw_deg: f32, pitch_deg: f32) -> (f32, f32) {
+    if !std.f32.is_finite(yaw_deg) || !std.f32.is_finite(pitch_deg) {
+        return (0.0f32, 0.0f32)
+    }
+    let yr: f64 = yaw_deg.to_f64() * PS_DEG_TO_RAD
+    let pr: f64 = pitch_deg.to_f64() * PS_DEG_TO_RAD
+    let cp: f64 = std.f64.cos(pr)
+    let fx: f64 = -std.f64.sin(yr) * cp
+    let fy: f64 = -std.f64.sin(pr)
+    let fz: f64 = std.f64.cos(yr) * cp
+    let lx: f64 = e.r00 * fx + e.r10 * fy + e.r20 * fz
+    let ly: f64 = e.r01 * fx + e.r11 * fy + e.r21 * fz
+    let lz: f64 = e.r02 * fx + e.r12 * fy + e.r22 * fz
+    let horiz: f64 = std.f64.sqrt(lx * lx + lz * lz)
+    let local_pitch: f32 = (std.f64.atan2(-ly, horiz) * PS_RAD_TO_DEG).to_f32()
+    let local_yaw: f32 = if horiz > 1.0e-6f64 {
+        (std.f64.atan2(-lx, lz) * PS_RAD_TO_DEG).to_f32()
+    } else {
+        let hfx: f64 = -std.f64.sin(yr)
+        let hfz: f64 = std.f64.cos(yr)
+        let hlx: f64 = e.r00 * hfx + e.r20 * hfz
+        let hlz: f64 = e.r02 * hfx + e.r22 * hfz
+        if hlx * hlx + hlz * hlz > 1.0e-12f64 {
+            (std.f64.atan2(-hlx, hlz) * PS_RAD_TO_DEG).to_f32()
+        } else {
+            yaw_deg
+        }
+    }
+    (local_yaw, local_pitch)
+}
+
+/// Computes the aliased source-space player position for an open menu at `(mx, my, mz)` inside `e`,
+/// scaling the offset from block center `(mx + 0.5, my + 0.5, mz + 0.5)` by `e.scale` so
+/// `storage.ContainerSession` reach checks remain exact at `8.0` world blocks even when `scale != 1.0`.
+@budget(max_heap_allocs: 0)
+pub fn posed_space_alias_menu_player_pos(
+    e: PosedSpaceEntry,
+    world_pos: Vec3d,
+    mx: i32,
+    my: i32,
+    mz: i32,
+) -> Vec3d {
+    let local: Vec3d = posed_space_apply_world_to_src(e, world_pos.x, world_pos.y, world_pos.z)
+    let s: f64 = e.scale.to_f64()
+    if s == 1.0f64 {
+        return local
+    }
+    let cx: f64 = mx.to_f64() + 0.5f64
+    let cy: f64 = my.to_f64() + 0.5f64
+    let cz: f64 = mz.to_f64() + 0.5f64
+    Vec3d {
+        x: cx + (local.x - cx) * s,
+        y: cy + (local.y - cy) * s,
+        z: cz + (local.z - cz) * s,
+    }
+}
+
+/// Returns `true` when `req` has valid kind, face, slot, flags, finite `hit_uv`, and consistent look angles.
+@budget(max_heap_allocs: 0)
+pub fn proxied_block_act_req_valid(req: ProxiedBlockActReq) -> bool {
+    if req.space_id == 0u32 || req.player_id == 0u32 {
+        return false
+    }
+    if req.kind < PROXIED_ACT_USE_BLOCK || req.kind > PROXIED_ACT_ATTACK_BLOCK {
+        return false
+    }
+    if req.face > prim.FACE_EAST {
+        return false
+    }
+    if req.item_slot != PROXIED_SLOT_HAND && req.item_slot > 35u16 && req.item_slot != 40u16 {
+        return false
+    }
+    if (req.flags & (~PROXIED_FLAGS_MASK)) != 0u32 {
+        return false
+    }
+    if !std.f32.is_finite(req.hit_uv[0u64]) || req.hit_uv[0u64] < 0.0f32 || req.hit_uv[0u64] > 1.0f32
+        || !std.f32.is_finite(req.hit_uv[1u64]) || req.hit_uv[1u64] < 0.0f32 || req.hit_uv[1u64] > 1.0f32
+        || !std.f32.is_finite(req.hit_uv[2u64]) || req.hit_uv[2u64] < 0.0f32 || req.hit_uv[2u64] > 1.0f32
+    {
+        return false
+    }
+    let yaw_nan: bool = std.f32.is_nan(req.local_yaw)
+    let pitch_nan: bool = std.f32.is_nan(req.local_pitch)
+    if yaw_nan != pitch_nan {
+        return false
+    }
+    if !yaw_nan && (!std.f32.is_finite(req.local_yaw)
+        || !std.f32.is_finite(req.local_pitch)
+        || req.local_pitch < -90.0f32
+        || req.local_pitch > 90.0f32)
+    {
+        return false
+    }
+    true
+}
+
+/// Encodes `desc` into a 112-byte little-endian buffer.
+@budget(max_heap_allocs: 0)
+pub fn encode_posed_space_desc(mut out: [u8], desc: PosedSpaceDesc) -> bool {
+    if out.len() < POSED_SPACE_DESC_WIRE_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, desc.space_id)
+    wire.put_u32_le(mut out, 4u64, desc.flags)
+    wire.put_i32_le(mut out, 8u64, desc.src_dim)
+    wire.put_i32_le(mut out, 12u64, desc.world_dim)
+    wire.put_i32_le(mut out, 16u64, desc.min_pos[0u64])
+    wire.put_i32_le(mut out, 20u64, desc.min_pos[1u64])
+    wire.put_i32_le(mut out, 24u64, desc.min_pos[2u64])
+    wire.put_i32_le(mut out, 28u64, desc.max_pos[0u64])
+    wire.put_i32_le(mut out, 32u64, desc.max_pos[1u64])
+    wire.put_i32_le(mut out, 36u64, desc.max_pos[2u64])
+    wire.put_u64_le(mut out, 40u64, desc.src_pivot[0u64].to_bits())
+    wire.put_u64_le(mut out, 48u64, desc.src_pivot[1u64].to_bits())
+    wire.put_u64_le(mut out, 56u64, desc.src_pivot[2u64].to_bits())
+    wire.put_u64_le(mut out, 64u64, desc.world_origin[0u64].to_bits())
+    wire.put_u64_le(mut out, 72u64, desc.world_origin[1u64].to_bits())
+    wire.put_u64_le(mut out, 80u64, desc.world_origin[2u64].to_bits())
+    wire.put_u32_le(mut out, 88u64, desc.rot[0u64].to_bits())
+    wire.put_u32_le(mut out, 92u64, desc.rot[1u64].to_bits())
+    wire.put_u32_le(mut out, 96u64, desc.rot[2u64].to_bits())
+    wire.put_u32_le(mut out, 100u64, desc.rot[3u64].to_bits())
+    wire.put_u32_le(mut out, 104u64, desc.scale.to_bits())
+    wire.put_u32_le(mut out, 108u64, desc.scene_id)
+    true
+}
+
+/// Decodes a 112-byte little-endian `PosedSpaceDesc`.
+@budget(max_heap_allocs: 0)
+pub fn decode_posed_space_desc(raw: [u8]) -> Option<PosedSpaceDesc> {
+    if raw.len() != POSED_SPACE_DESC_WIRE_BYTES {
+        return .None
+    }
+    .Some(PosedSpaceDesc {
+        space_id: wire.get_u32_le(raw, 0u64),
+        flags: wire.get_u32_le(raw, 4u64),
+        src_dim: wire.get_i32_le(raw, 8u64),
+        world_dim: wire.get_i32_le(raw, 12u64),
+        min_pos: [wire.get_i32_le(raw, 16u64), wire.get_i32_le(raw, 20u64), wire.get_i32_le(raw, 24u64)],
+        max_pos: [wire.get_i32_le(raw, 28u64), wire.get_i32_le(raw, 32u64), wire.get_i32_le(raw, 36u64)],
+        src_pivot: [
+            std.f64.from_bits(wire.get_u64_le(raw, 40u64)),
+            std.f64.from_bits(wire.get_u64_le(raw, 48u64)),
+            std.f64.from_bits(wire.get_u64_le(raw, 56u64)),
+        ],
+        world_origin: [
+            std.f64.from_bits(wire.get_u64_le(raw, 64u64)),
+            std.f64.from_bits(wire.get_u64_le(raw, 72u64)),
+            std.f64.from_bits(wire.get_u64_le(raw, 80u64)),
+        ],
+        rot: [
+            std.f32.from_bits(wire.get_u32_le(raw, 88u64)),
+            std.f32.from_bits(wire.get_u32_le(raw, 92u64)),
+            std.f32.from_bits(wire.get_u32_le(raw, 96u64)),
+            std.f32.from_bits(wire.get_u32_le(raw, 100u64)),
+        ],
+        scale: std.f32.from_bits(wire.get_u32_le(raw, 104u64)),
+        scene_id: wire.get_u32_le(raw, 108u64),
+    })
+}
+
+/// Encodes `pose` into a 48-byte little-endian buffer.
+@budget(max_heap_allocs: 0)
+pub fn encode_posed_space_pose(mut out: [u8], pose: PosedSpacePose) -> bool {
+    if out.len() < POSED_SPACE_POSE_WIRE_BYTES {
+        return false
+    }
+    wire.put_i32_le(mut out, 0u64, pose.world_dim)
+    wire.put_u32_le(mut out, 4u64, pose.scale.to_bits())
+    wire.put_u64_le(mut out, 8u64, pose.world_origin[0u64].to_bits())
+    wire.put_u64_le(mut out, 16u64, pose.world_origin[1u64].to_bits())
+    wire.put_u64_le(mut out, 24u64, pose.world_origin[2u64].to_bits())
+    wire.put_u32_le(mut out, 32u64, pose.rot[0u64].to_bits())
+    wire.put_u32_le(mut out, 36u64, pose.rot[1u64].to_bits())
+    wire.put_u32_le(mut out, 40u64, pose.rot[2u64].to_bits())
+    wire.put_u32_le(mut out, 44u64, pose.rot[3u64].to_bits())
+    true
+}
+
+/// Decodes a 48-byte little-endian `PosedSpacePose`.
+@budget(max_heap_allocs: 0)
+pub fn decode_posed_space_pose(raw: [u8]) -> Option<PosedSpacePose> {
+    if raw.len() != POSED_SPACE_POSE_WIRE_BYTES {
+        return .None
+    }
+    .Some(PosedSpacePose {
+        world_dim: wire.get_i32_le(raw, 0u64),
+        scale: std.f32.from_bits(wire.get_u32_le(raw, 4u64)),
+        world_origin: [
+            std.f64.from_bits(wire.get_u64_le(raw, 8u64)),
+            std.f64.from_bits(wire.get_u64_le(raw, 16u64)),
+            std.f64.from_bits(wire.get_u64_le(raw, 24u64)),
+        ],
+        rot: [
+            std.f32.from_bits(wire.get_u32_le(raw, 32u64)),
+            std.f32.from_bits(wire.get_u32_le(raw, 36u64)),
+            std.f32.from_bits(wire.get_u32_le(raw, 40u64)),
+            std.f32.from_bits(wire.get_u32_le(raw, 44u64)),
+        ],
+    })
+}
+
+/// Encodes `req` into a 48-byte little-endian buffer.
+@budget(max_heap_allocs: 0)
+pub fn encode_proxied_block_act_req(mut out: [u8], req: ProxiedBlockActReq) -> bool {
+    if out.len() < PROXIED_ACT_REQ_WIRE_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, req.space_id)
+    wire.put_u32_le(mut out, 4u64, req.player_id)
+    wire.put_i32_le(mut out, 8u64, req.x)
+    wire.put_i32_le(mut out, 12u64, req.y)
+    wire.put_i32_le(mut out, 16u64, req.z)
+    out[20u64] = req.kind
+    out[21u64] = req.face
+    wire.put_u16_le(mut out, 22u64, req.item_slot)
+    wire.put_u32_le(mut out, 24u64, req.flags)
+    wire.put_u32_le(mut out, 28u64, req.hit_uv[0u64].to_bits())
+    wire.put_u32_le(mut out, 32u64, req.hit_uv[1u64].to_bits())
+    wire.put_u32_le(mut out, 36u64, req.hit_uv[2u64].to_bits())
+    wire.put_u32_le(mut out, 40u64, req.local_yaw.to_bits())
+    wire.put_u32_le(mut out, 44u64, req.local_pitch.to_bits())
+    true
+}
+
+/// Decodes a 48-byte little-endian `ProxiedBlockActReq`.
+@budget(max_heap_allocs: 0)
+pub fn decode_proxied_block_act_req(raw: [u8]) -> Option<ProxiedBlockActReq> {
+    if raw.len() != PROXIED_ACT_REQ_WIRE_BYTES {
+        return .None
+    }
+    .Some(ProxiedBlockActReq {
+        space_id: wire.get_u32_le(raw, 0u64),
+        player_id: wire.get_u32_le(raw, 4u64),
+        x: wire.get_i32_le(raw, 8u64),
+        y: wire.get_i32_le(raw, 12u64),
+        z: wire.get_i32_le(raw, 16u64),
+        kind: raw[20u64],
+        face: raw[21u64],
+        item_slot: wire.get_u16_le(raw, 22u64),
+        flags: wire.get_u32_le(raw, 24u64),
+        hit_uv: [
+            std.f32.from_bits(wire.get_u32_le(raw, 28u64)),
+            std.f32.from_bits(wire.get_u32_le(raw, 32u64)),
+            std.f32.from_bits(wire.get_u32_le(raw, 36u64)),
+        ],
+        local_yaw: std.f32.from_bits(wire.get_u32_le(raw, 40u64)),
+        local_pitch: std.f32.from_bits(wire.get_u32_le(raw, 44u64)),
+    })
+}
+
+/// Encodes `sub` into an 8-byte little-endian buffer.
+@budget(max_heap_allocs: 0)
+pub fn encode_proxied_act_submit(mut out: [u8], sub: ProxiedActSubmit) -> bool {
+    if out.len() < PROXIED_ACT_SUBMIT_WIRE_BYTES {
+        return false
+    }
+    wire.put_u32_le(mut out, 0u64, sub.ticket)
+    out[4u64] = sub.status
+    out[5u64] = 0u8
+    wire.put_u16_le(mut out, 6u64, 0u16)
+    true
+}
+
+/// Decodes an 8-byte little-endian `ProxiedActSubmit`.
+@budget(max_heap_allocs: 0)
+pub fn decode_proxied_act_submit(raw: [u8]) -> Option<ProxiedActSubmit> {
+    if raw.len() != PROXIED_ACT_SUBMIT_WIRE_BYTES {
+        return .None
+    }
+    .Some(ProxiedActSubmit {
+        ticket: wire.get_u32_le(raw, 0u64),
+        status: raw[4u64],
+        pad0: 0u8,
+        pad1: 0u16,
+    })
+}
+
+/// Encodes `res` into a 20-byte little-endian buffer.
+@budget(max_heap_allocs: 0)
+pub fn encode_proxied_act_result(mut out: [u8], res: ProxiedActResult) -> bool {
+    if out.len() < PROXIED_ACT_RESULT_WIRE_BYTES {
+        return false
+    }
+    out[0u64] = res.status
+    out[1u64] = if res.consumed { 1u8 } else { 0u8 }
+    wire.put_u16_le(mut out, 2u64, 0u16)
+    wire.put_u32_le(mut out, 4u64, res.result_state_id)
+    wire.put_i32_le(mut out, 8u64, res.rx)
+    wire.put_i32_le(mut out, 12u64, res.ry)
+    wire.put_i32_le(mut out, 16u64, res.rz)
+    true
+}
+
+/// Decodes a 20-byte little-endian `ProxiedActResult`.
+@budget(max_heap_allocs: 0)
+pub fn decode_proxied_act_result(raw: [u8]) -> Option<ProxiedActResult> {
+    if raw.len() != PROXIED_ACT_RESULT_WIRE_BYTES {
+        return .None
+    }
+    .Some(ProxiedActResult {
+        status: raw[0u64],
+        consumed: raw[1u64] != 0u8,
+        pad0: 0u16,
+        result_state_id: wire.get_u32_le(raw, 4u64),
+        rx: wire.get_i32_le(raw, 8u64),
+        ry: wire.get_i32_le(raw, 12u64),
+        rz: wire.get_i32_le(raw, 16u64),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// SimHost backing state & helpers
+// ---------------------------------------------------------------------------
+
+/// Recorded deferred proxied block action ticket in `SimHost`.
+@derive(Copy, Eq)
+pub struct SimProxiedActEntry {
+    /// Non-zero ticket ID.
+    pub ticket: u32
+    /// Owning mod slot.
+    pub owner_slot: u32
+    /// Submitted request.
+    pub req: ProxiedBlockActReq
+    /// `true` once completed via `sim_complete_proxied_act` or automatic resolution.
+    pub done: bool
+    /// Sim tick when this entry transitioned to `done = true` (for TTL pruning).
+    pub completed_tick: u64
+    /// Result returned by `player_act_block_proxied_take`.
+    pub result: ProxiedActResult
+}
+
+/// In-memory posed space registry and proxied action queue for `SimHost`.
+pub struct SimPosedSpaceState {
+    /// Dense flat array of active posed spaces.
+    pub spaces: Vec<PosedSpaceEntry>
+    /// Next auto-allocated non-zero `space_id`.
+    pub next_space_id: u32
+    /// Recorded deferred proxied actions awaiting completion or collection.
+    pub proxied_acts: Vec<SimProxiedActEntry>
+    /// Next monotonic non-zero proxied action ticket ID.
+    pub next_ticket: u32
+    /// Optional programmed result applied automatically on submission in `SimHost`.
+    pub next_proxied_result: Option<ProxiedActResult>
+}
+
+/// Returns an empty `SimPosedSpaceState`.
+pub fn sim_posed_space_state_new() -> SimPosedSpaceState {
+    SimPosedSpaceState {
+        spaces: Vec.new<PosedSpaceEntry>(),
+        next_space_id: 1u32,
+        proxied_acts: Vec.new<SimProxiedActEntry>(),
+        next_ticket: 1u32,
+        next_proxied_result: .None,
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_ps_find_idx(spaces: [PosedSpaceEntry], space_id: u32) -> Option<u64> {
+    if space_id == 0u32 {
+        return .None
+    }
+    let i: u64 = 0u64
+    let n: u64 = spaces.len()
+    while i < n {
+        if spaces[i].space_id == space_id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sim_ps_find_idx_vec(spaces: Vec<PosedSpaceEntry>, space_id: u32) -> Option<u64> {
+    if space_id == 0u32 {
+        return .None
+    }
+    let i: u64 = 0u64
+    let n: u64 = spaces.len()
+    while i < n {
+        if spaces[i].space_id == space_id {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Inserts or updates a posed space in `SimState` under `owner_slot`, enforcing disjoint bounds
+/// and per-slot/per-dim/global caps.
+pub fn sim_posed_space_upsert_locked(mut st: SimState, owner_slot: u32, desc: PosedSpaceDesc) -> u32 {
+    if !posed_space_desc_valid(desc) {
+        return 0u32
+    }
+    let existing_idx: Option<u64> = if desc.space_id != 0u32 {
+        sim_ps_find_idx_vec(st.automation.posed_spaces.spaces, desc.space_id)
+    } else {
+        .None
+    }
+    if existing_idx is .Some(ei) {
+        if st.automation.posed_spaces.spaces[ei].owner_slot != owner_slot {
+            return 0u32
+        }
+    }
+    let target_id: u32 = if desc.space_id != 0u32 {
+        desc.space_id
+    } else {
+        let cand: u32 = if st.automation.posed_spaces.next_space_id == 0u32 {
+            1u32
+        } else {
+            st.automation.posed_spaces.next_space_id
+        }
+        let tries: u32 = 0u32
+        while tries < 2048u32 && sim_ps_find_idx_vec(st.automation.posed_spaces.spaces, cand).is_some() {
+            cand = if cand == 0xFFFF_FFFFu32 { 1u32 } else { cand + 1u32 }
+            tries += 1u32
+        }
+        if tries >= 2048u32 || cand == 0u32 {
+            return 0u32
+        }
+        cand
+    }
+    // Enforce disjoint [min_pos, max_pos] per src_dim and per-slot/per-dim/global caps.
+    let i: u64 = 0u64
+    let n: u64 = st.automation.posed_spaces.spaces.len()
+    let dim_cnt: u32 = 0u32
+    let slot_cnt: u32 = 0u32
+    while i < n {
+        let other: PosedSpaceEntry = st.automation.posed_spaces.spaces[i]
+        if other.space_id != target_id {
+            if other.owner_slot == owner_slot {
+                slot_cnt += 1u32
+            }
+            if other.src_dim == desc.src_dim {
+                dim_cnt += 1u32
+                if posed_space_boxes_overlap(other.min_pos, other.max_pos, desc.min_pos, desc.max_pos) {
+                    return 0u32
+                }
+            }
+        }
+        i += 1u64
+    }
+    if slot_cnt >= POSED_SPACE_MAX_PER_SLOT || dim_cnt >= POSED_SPACE_MAX_PER_DIM {
+        return 0u32
+    }
+    let entry: PosedSpaceEntry = posed_space_entry_build(target_id, owner_slot, desc)
+    if existing_idx is .Some(ei) {
+        st.automation.posed_spaces.spaces[ei] = entry
+        return target_id
+    }
+    if n >= POSED_SPACE_MAX_TOTAL.to_u64() {
+        return 0u32
+    }
+    st.automation.posed_spaces.spaces.push(entry)
+    if desc.space_id == 0u32 {
+        st.automation.posed_spaces.next_space_id = if target_id == 0xFFFF_FFFFu32 { 1u32 } else { target_id + 1u32 }
+    }
+    target_id
+}
+
+/// Updates the pose of an existing posed space in `SimState` owned by `owner_slot`.
+pub fn sim_posed_space_update_pose_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    space_id: u32,
+    pose: PosedSpacePose,
+) -> bool {
+    if space_id == 0u32 || !posed_space_pose_valid(pose) {
+        return false
+    }
+    let .Some(idx) = sim_ps_find_idx_vec(st.automation.posed_spaces.spaces, space_id) else {
+        return false
+    }
+    let cur: PosedSpaceEntry = st.automation.posed_spaces.spaces[idx]
+    if cur.owner_slot != owner_slot {
+        return false
+    }
+    let desc: PosedSpaceDesc = PosedSpaceDesc {
+        space_id: cur.space_id,
+        flags: cur.flags,
+        src_dim: cur.src_dim,
+        world_dim: pose.world_dim,
+        min_pos: cur.min_pos,
+        max_pos: cur.max_pos,
+        src_pivot: cur.src_pivot,
+        world_origin: pose.world_origin,
+        rot: pose.rot,
+        scale: pose.scale,
+        scene_id: cur.scene_id,
+    }
+    st.automation.posed_spaces.spaces[idx] = posed_space_entry_build(cur.space_id, cur.owner_slot, desc)
+    true
+}
+
+/// Frees an existing posed space in `SimState` owned by `owner_slot`.
+pub fn sim_posed_space_free_locked(mut st: SimState, owner_slot: u32, space_id: u32) -> bool {
+    if space_id == 0u32 {
+        return false
+    }
+    let .Some(idx) = sim_ps_find_idx_vec(st.automation.posed_spaces.spaces, space_id) else {
+        return false
+    }
+    if st.automation.posed_spaces.spaces[idx].owner_slot != owner_slot {
+        return false
+    }
+    let last: u64 = st.automation.posed_spaces.spaces.len() - 1u64
+    if idx != last {
+        st.automation.posed_spaces.spaces[idx] = st.automation.posed_spaces.spaces[last]
+    }
+    let _ = try { let _ = st.automation.posed_spaces.spaces.pop()?; true } catch { std.NotFound { .. } => false }
+    true
+}
+
+/// Returns the registered posed space ID containing `(dim, x, y, z)` in `SimState`, or `0`.
+@budget(max_heap_allocs: 0)
+pub fn sim_posed_space_at_locked(st: SimState, dim: i32, x: i32, y: i32, z: i32) -> u32 {
+    let ps: [PosedSpaceEntry] = st.automation.posed_spaces.spaces.view_of()
+    let i: u64 = 0u64
+    let n: u64 = ps.len()
+    while i < n {
+        if posed_space_contains_block(ps[i], dim, x, y, z) {
+            return ps[i].space_id
+        }
+        i += 1u64
+    }
+    0u32
+}
+
+/// Resolves Behavior 2A open-menu reach aliasing for `SimHost` `player_pos`, `player_dim`, and `player_pose`.
+@budget(max_heap_allocs: 0)
+pub fn sim_posed_space_alias_player_locked(
+    st: SimState,
+    player_id: u32,
+    real_dim: i32,
+    real_pos: Vec3d,
+    real_yaw: f32,
+    real_pitch: f32,
+) -> Option<(i32, Vec3d, f32, f32)> {
+    let ps: [PosedSpaceEntry] = st.automation.posed_spaces.spaces.view_of()
+    if ps.len() == 0u64 {
+        return .None
+    }
+    let .Some(idx) = find_player_idx(st, player_id) else {
+        return .None
+    }
+    let .Some(menu) = st.players[idx].open_menu else {
+        return .None
+    }
+    if !menu.has_pos {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < ps.len() {
+        let sp: PosedSpaceEntry = ps[i]
+        if (sp.flags & POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH) != 0u32
+            && real_dim == sp.world_dim
+            && posed_space_contains_block(sp, menu.dim, menu.x, menu.y, menu.z)
+        {
+            let alias_pos: Vec3d = posed_space_alias_menu_player_pos(sp, real_pos, menu.x, menu.y, menu.z)
+            let (lyaw, lpitch): (f32, f32) = posed_space_world_look_to_src(sp, real_yaw, real_pitch)
+            return .Some((sp.src_dim, alias_pos, lyaw, lpitch))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Transforms `(x, y, z)` from source space to world space in `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_posed_space_src_to_world_locked(
+    st: SimState,
+    space_id: u32,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> Option<Vec3d> {
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z) {
+        return .None
+    }
+    let ps: [PosedSpaceEntry] = st.automation.posed_spaces.spaces.view_of()
+    let .Some(idx) = sim_ps_find_idx(ps, space_id) else {
+        return .None
+    }
+    .Some(posed_space_apply_src_to_world(ps[idx], x, y, z))
+}
+
+/// Transforms `(x, y, z)` from world space to source space in `SimState`.
+@budget(max_heap_allocs: 0)
+pub fn sim_posed_space_world_to_src_locked(
+    st: SimState,
+    space_id: u32,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> Option<Vec3d> {
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(z) {
+        return .None
+    }
+    let ps: [PosedSpaceEntry] = st.automation.posed_spaces.spaces.view_of()
+    let .Some(idx) = sim_ps_find_idx(ps, space_id) else {
+        return .None
+    }
+    .Some(posed_space_apply_world_to_src(ps[idx], x, y, z))
+}
+
+priv fn sim_proxied_acts_prune_locked(mut st: SimState) {
+    let now: u64 = st.frame
+    let ttl: u64 = PROXIED_ACT_RESULT_TTL_TICKS.to_u64()
+    let i: u64 = 0u64
+    while i < st.automation.posed_spaces.proxied_acts.len() {
+        let e: SimProxiedActEntry = st.automation.posed_spaces.proxied_acts[i]
+        if e.done && now >= e.completed_tick && (now - e.completed_tick) > ttl {
+            let last: u64 = st.automation.posed_spaces.proxied_acts.len() - 1u64
+            if i != last {
+                st.automation.posed_spaces.proxied_acts[i] = st.automation.posed_spaces.proxied_acts[last]
+            }
+            let _ = try { let _ = st.automation.posed_spaces.proxied_acts.pop()?; true } catch { std.NotFound { .. } => false }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+priv fn sim_proxied_acts_evict_completed_locked(mut st: SimState, owner_slot: u32) {
+    // Enforce per-slot completed cap (evicting only this slot's oldest completed entry) and global cap.
+    let slot_done: u32 = 0u32
+    let total_done: u32 = 0u32
+    let i: u64 = 0u64
+    while i < st.automation.posed_spaces.proxied_acts.len() {
+        let e: SimProxiedActEntry = st.automation.posed_spaces.proxied_acts[i]
+        if e.done {
+            total_done += 1u32
+            if e.owner_slot == owner_slot {
+                slot_done += 1u32
+            }
+        }
+        i += 1u64
+    }
+    while slot_done >= PROXIED_ACT_MAX_COMPLETED_PER_SLOT {
+        let j: u64 = 0u64
+        let best_idx: u64 = 0u64
+        let best_tick: u64 = 0u64
+        let found: bool = false
+        while j < st.automation.posed_spaces.proxied_acts.len() {
+            let e: SimProxiedActEntry = st.automation.posed_spaces.proxied_acts[j]
+            if e.done && e.owner_slot == owner_slot && (!found || e.completed_tick < best_tick) {
+                best_idx = j
+                best_tick = e.completed_tick
+                found = true
+            }
+            j += 1u64
+        }
+        if !found {
+            break
+        }
+        let last: u64 = st.automation.posed_spaces.proxied_acts.len() - 1u64
+        if best_idx != last {
+            st.automation.posed_spaces.proxied_acts[best_idx] = st.automation.posed_spaces.proxied_acts[last]
+        }
+        let _ = try { let _ = st.automation.posed_spaces.proxied_acts.pop()?; true } catch { std.NotFound { .. } => false }
+        slot_done -= 1u32
+        total_done -= 1u32
+    }
+    while total_done >= PROXIED_ACT_MAX_COMPLETED {
+        let j: u64 = 0u64
+        let best_idx: u64 = 0u64
+        let best_tick: u64 = 0u64
+        let found: bool = false
+        while j < st.automation.posed_spaces.proxied_acts.len() {
+            let e: SimProxiedActEntry = st.automation.posed_spaces.proxied_acts[j]
+            if e.done && (!found || e.completed_tick < best_tick) {
+                best_idx = j
+                best_tick = e.completed_tick
+                found = true
+            }
+            j += 1u64
+        }
+        if !found {
+            break
+        }
+        let last: u64 = st.automation.posed_spaces.proxied_acts.len() - 1u64
+        if best_idx != last {
+            st.automation.posed_spaces.proxied_acts[best_idx] = st.automation.posed_spaces.proxied_acts[last]
+        }
+        let _ = try { let _ = st.automation.posed_spaces.proxied_acts.pop()?; true } catch { std.NotFound { .. } => false }
+        total_done -= 1u32
+    }
+}
+
+/// Submits a deferred proxied block action in `SimState`.
+pub fn sim_player_act_block_proxied_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    req: ProxiedBlockActReq,
+) -> ProxiedActSubmit {
+    if !proxied_block_act_req_valid(req) {
+        return proxied_act_submit_err(PROXIED_STATUS_INVALID)
+    }
+    sim_proxied_acts_prune_locked(mut st)
+    let .Some(si) = sim_ps_find_idx_vec(st.automation.posed_spaces.spaces, req.space_id) else {
+        return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+    }
+    let sp: PosedSpaceEntry = st.automation.posed_spaces.spaces[si]
+    if sp.owner_slot != owner_slot && (sp.flags & POSED_SPACE_FLAG_ALLOW_EXTERNAL_PROXIED_ACTS) == 0u32 {
+        return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+    }
+    if !posed_space_contains_block(sp, sp.src_dim, req.x, req.y, req.z) {
+        return proxied_act_submit_err(PROXIED_STATUS_DENIED)
+    }
+    let pending: u32 = 0u32
+    let slot_pending: u32 = 0u32
+    let pi: u64 = 0u64
+    while pi < st.automation.posed_spaces.proxied_acts.len() {
+        let pe: SimProxiedActEntry = st.automation.posed_spaces.proxied_acts[pi]
+        if !pe.done {
+            pending += 1u32
+            if pe.owner_slot == owner_slot {
+                slot_pending += 1u32
+            }
+        }
+        pi += 1u64
+    }
+    if pending >= PROXIED_ACT_MAX_PENDING || slot_pending >= PROXIED_ACT_MAX_PENDING_PER_SLOT {
+        return proxied_act_submit_err(PROXIED_STATUS_QUEUE_FULL)
+    }
+    let ticket: u32 = if st.automation.posed_spaces.next_ticket == 0u32 {
+        1u32
+    } else {
+        st.automation.posed_spaces.next_ticket
+    }
+    st.automation.posed_spaces.next_ticket = if ticket == 0xFFFF_FFFFu32 { 1u32 } else { ticket + 1u32 }
+    let (done, res): (bool, ProxiedActResult) = match st.automation.posed_spaces.next_proxied_result {
+        .Some(r) => {
+            st.automation.posed_spaces.next_proxied_result = .None
+            (true, r)
+        },
+        .None => (false, proxied_act_result_empty(PROXIED_STATUS_PENDING)),
+    }
+    if done {
+        sim_proxied_acts_evict_completed_locked(mut st, owner_slot)
+    }
+    let now_tick: u64 = st.frame
+    st.automation.posed_spaces.proxied_acts.push(SimProxiedActEntry {
+        ticket,
+        owner_slot,
+        req,
+        done,
+        completed_tick: if done { now_tick } else { 0u64 },
+        result: res,
+    })
+    ProxiedActSubmit { ticket, status: PROXIED_STATUS_PENDING, pad0: 0u8, pad1: 0u16 }
+}
+
+/// Polls or collects a deferred proxied block action result from `SimState`.
+pub fn sim_player_act_block_proxied_take_locked(
+    mut st: SimState,
+    owner_slot: u32,
+    ticket: u32,
+) -> ProxiedActResult {
+    if ticket == 0u32 {
+        return proxied_act_result_empty(PROXIED_STATUS_INVALID)
+    }
+    sim_proxied_acts_prune_locked(mut st)
+    let i: u64 = 0u64
+    let n: u64 = st.automation.posed_spaces.proxied_acts.len()
+    while i < n {
+        let e: SimProxiedActEntry = st.automation.posed_spaces.proxied_acts[i]
+        if e.ticket == ticket {
+            if e.owner_slot != owner_slot {
+                return proxied_act_result_empty(PROXIED_STATUS_INVALID)
+            }
+            if !e.done {
+                return proxied_act_result_empty(PROXIED_STATUS_PENDING)
+            }
+            let last: u64 = n - 1u64
+            if i != last {
+                st.automation.posed_spaces.proxied_acts[i] = st.automation.posed_spaces.proxied_acts[last]
+            }
+            let _ = try { let _ = st.automation.posed_spaces.proxied_acts.pop()?; true } catch { std.NotFound { .. } => false }
+            return e.result
+        }
+        i += 1u64
+    }
+    proxied_act_result_empty(PROXIED_STATUS_INVALID)
+}
+
+/// Programs the next `ProxiedActResult` returned by `player_act_block_proxied_take` in `SimHost`.
+pub fn sim_set_next_proxied_act_result(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    res: Option<ProxiedActResult>,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        st.automation.posed_spaces.next_proxied_result = res
+    })
+}
+
+/// Completes a pending `SimHost` proxied action `ticket` with `res`.
+pub fn sim_complete_proxied_act(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    ticket: u32,
+    res: ProxiedActResult,
+) -> bool {
+    std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+        sim_proxied_acts_prune_locked(mut st)
+        let i: u64 = 0u64
+        while i < st.automation.posed_spaces.proxied_acts.len() {
+            if st.automation.posed_spaces.proxied_acts[i].ticket == ticket {
+                if st.automation.posed_spaces.proxied_acts[i].done {
+                    return false
+                }
+                let owner: u32 = st.automation.posed_spaces.proxied_acts[i].owner_slot
+                sim_proxied_acts_evict_completed_locked(mut st, owner)
+                let j: u64 = 0u64
+                while j < st.automation.posed_spaces.proxied_acts.len() {
+                    if st.automation.posed_spaces.proxied_acts[j].ticket == ticket {
+                        st.automation.posed_spaces.proxied_acts[j].done = true
+                        st.automation.posed_spaces.proxied_acts[j].completed_tick = st.frame
+                        st.automation.posed_spaces.proxied_acts[j].result = res
+                        return true
+                    }
+                    j += 1u64
+                }
+                return false
+            }
+            i += 1u64
+        }
+        false
+    })
+}
+
+/// Returns a snapshot of recorded proxied block action entries in `SimHost`.
+pub fn sim_proxied_acts(s: std.sync.Shared<std.sync.Mutex<SimState>>) -> Vec<SimProxiedActEntry> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimProxiedActEntry>>(s, |mut st: SimState| -> Vec<SimProxiedActEntry> {
+        let out: Vec<SimProxiedActEntry> = Vec.with_capacity<SimProxiedActEntry>(st.automation.posed_spaces.proxied_acts.len())
+        let i: u64 = 0u64
+        while i < st.automation.posed_spaces.proxied_acts.len() {
+            out.push(st.automation.posed_spaces.proxied_acts[i])
+            i += 1u64
+        }
+        out
+    })
+}
+
+/// Clears all posed spaces and proxied actions owned by `owner_slot` in `SimState`.
+pub fn sim_posed_spaces_clear_slot_locked(mut st: SimState, owner_slot: u32) {
+    let i: u64 = 0u64
+    while i < st.automation.posed_spaces.spaces.len() {
+        if st.automation.posed_spaces.spaces[i].owner_slot == owner_slot {
+            let last: u64 = st.automation.posed_spaces.spaces.len() - 1u64
+            if i != last {
+                st.automation.posed_spaces.spaces[i] = st.automation.posed_spaces.spaces[last]
+            }
+            let _ = try { let _ = st.automation.posed_spaces.spaces.pop()?; true } catch { std.NotFound { .. } => false }
+        } else {
+            i += 1u64
+        }
+    }
+    let j: u64 = 0u64
+    while j < st.automation.posed_spaces.proxied_acts.len() {
+        if st.automation.posed_spaces.proxied_acts[j].owner_slot == owner_slot {
+            let last: u64 = st.automation.posed_spaces.proxied_acts.len() - 1u64
+            if j != last {
+                st.automation.posed_spaces.proxied_acts[j] = st.automation.posed_spaces.proxied_acts[last]
+            }
+            let _ = try { let _ = st.automation.posed_spaces.proxied_acts.pop()?; true } catch { std.NotFound { .. } => false }
+        } else {
+            j += 1u64
+        }
+    }
+}
+
+/// Clears all posed spaces and proxied actions in `SimState`.
+pub fn sim_posed_spaces_clear_all_locked(mut st: SimState) {
+    st.automation.posed_spaces.spaces.clear()
+    st.automation.posed_spaces.proxied_acts.clear()
+    st.automation.posed_spaces.next_space_id = 1u32
+    st.automation.posed_spaces.next_proxied_result = .None
+}
+
+/// Clears all posed spaces and proxied actions owned by `owner_slot` in `SimHost`.
+pub fn sim_posed_spaces_clear_slot(s: std.sync.Shared<std.sync.Mutex<SimState>>, owner_slot: u32) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        sim_posed_spaces_clear_slot_locked(mut st, owner_slot)
+    })
+}
