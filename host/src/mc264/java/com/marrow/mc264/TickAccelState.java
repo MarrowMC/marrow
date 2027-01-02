@@ -21,6 +21,7 @@ public final class TickAccelState {
     public static final boolean DISABLE_PROBE;
     public static final boolean DISABLE_SPAWN;
     public static final boolean DISABLE_PACK;
+    public static final boolean DISABLE_SIM;
 
     public static final LongAdder posSamples = new LongAdder();
     public static final LongAdder posMaterialized = new LongAdder();
@@ -28,6 +29,7 @@ public final class TickAccelState {
     public static final LongAdder probes = new LongAdder();
     public static final LongAdder smallPacks = new LongAdder();
     public static final LongAdder spawnHits = new LongAdder();
+    public static final LongAdder simScans = new LongAdder();
     private static final AtomicBoolean PRINTED = new AtomicBoolean();
 
     static {
@@ -38,6 +40,7 @@ public final class TickAccelState {
         DISABLE_PROBE = all || disabled.contains("ticks_probe");
         DISABLE_SPAWN = all || disabled.contains("ticks_spawn");
         DISABLE_PACK = all || disabled.contains("ticks_pack");
+        DISABLE_SIM = all || disabled.contains("ticks_sim");
         if (STATS) {
             Thread hook = new Thread(TickAccelState::printStatsOnce, "marrow-tick-accel-stats");
             hook.setDaemon(true);
@@ -70,11 +73,13 @@ public final class TickAccelState {
     public static boolean isProbeEnabled() { return !DISABLE_PROBE && isActive(); }
     public static boolean isSpawnEnabled() { return !DISABLE_SPAWN && isActive(); }
     public static boolean isPackEnabled() { return !DISABLE_PACK && isActive(); }
+    public static boolean isSimEnabled() { return !DISABLE_SIM && isActive(); }
 
     public static String statsSummary() {
         return "tickAccel=" + tickAccel + " posSamples=" + posSamples.sum()
             + " posMaterialized=" + posMaterialized.sum() + " futureSkips=" + futureSkips.sum()
-            + " probes=" + probes.sum() + " smallPacks=" + smallPacks.sum() + " spawnHits=" + spawnHits.sum();
+            + " probes=" + probes.sum() + " smallPacks=" + smallPacks.sum() + " spawnHits=" + spawnHits.sum()
+            + " simScans=" + simScans.sum();
     }
 
     public static void printStatsOnce() {
@@ -90,5 +95,6 @@ public final class TickAccelState {
         probes.reset();
         smallPacks.reset();
         spawnHits.reset();
+        simScans.reset();
     }
 }

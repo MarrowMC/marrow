@@ -4,7 +4,19 @@ import com.marrow.hostcore.ClassFileHooker;
 import com.marrow.hostcore.Mc264Hooks;
 import com.marrow.hostcore.Mc264TickAccelHooks;
 import com.marrow.hostcore.PerfAccelConfig;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongMap;
+import it.unimi.dsi.fastutil.longs.Long2LongMaps;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import it.unimi.dsi.fastutil.objects.ObjectOpenCustomHashSet;
+import java.util.Comparator;
+import java.util.Queue;
+import java.util.function.LongPredicate;
+import net.minecraft.server.level.ChunkLevel;
+import net.minecraft.server.level.DistanceManager;
 import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -86,6 +98,7 @@ public final class TickAccelParityTest {
         ClassHierarchyResolver resolver = ClassFileHooker.offlineResolver(ClassFileHooker.resolverFor(loader));
         var anchors = Map.of(
             Mc264TickAccelHooks.CLS_SERVER_LEVEL, "getBlockRandomPos",
+            Mc264TickAccelHooks.CLS_DISTANCE_MANAGER, "isBlockTicking",
             Mc264TickAccelHooks.CLS_LEVEL_TICKS, "setValue",
             Mc264TickAccelHooks.CLS_LEVEL_CHUNK_TICKS, "UNIQUE_TICK_HASH",
             Mc264TickAccelHooks.CLS_NATURAL_SPAWNER, "afterSpawn",
@@ -132,7 +145,11 @@ public final class TickAccelParityTest {
                 == ObjectOpenCustomHashSet.class, "vanilla set");
         }
         classFiles();
+        simScanGates();
         ClassLoader loader = TickAccelParityTest.class.getClassLoader();
+        if (loader.getResource("io/netty/handler/codec/DecoderException.class") != null) {
+            simScanParity();
+        }
         for (String dep : List.of("io/netty/handler/codec/DecoderException", "com/mojang/jtracy/TracyClient",
                                  "com/mojang/logging/LogUtils", "org/slf4j/LoggerFactory")) {
             if (loader.getResource(dep + ".class") == null) {
@@ -153,7 +170,7 @@ public final class TickAccelParityTest {
                 out.finish();
             }
             child("vanilla", agent, vanilla);
-            for (String mode : List.of("on", "ticks_future", "ticks_probe", "no_stats", "no_bridge")) {
+            for (String mode : List.of("on", "ticks_future", "ticks_probe", "ticks_sim", "no_stats", "no_bridge")) {
                 child(mode, agent, actual);
                 long mismatch = Files.mismatch(vanilla, actual);
                 check(mismatch == -1, mode + " scheduler diverged at byte " + mismatch);
@@ -166,7 +183,7 @@ public final class TickAccelParityTest {
             Files.deleteIfExists(dir);
         }
         System.out.println("[TickAccelParityTest] PASS (" + checks
-            + " parent checks, classfiles, LCG, 6 verified JVMs, all five live features)");
+            + " parent checks, classfiles, LCG, 7 verified JVMs, all six live features)");
     }
 
     private static void child(String mode, Path agent, Path trace) throws Exception {
@@ -317,6 +334,370 @@ public final class TickAccelParityTest {
             check(Arrays.equals((Object[]) table.get(slow), (Object[]) table.get(fast)), "shrink slots");
             if (fast.size() % 64 == 0) check(Arrays.equals(slow.toArray(), fast.toArray()), "shrink layout");
         }
+    }
+
+    private static final Comparator<LevelChunkTicks<String>> TEST_DRAIN_ORDER =
+        (a, b) -> ScheduledTick.INTRA_TICK_DRAIN_ORDER.compare(a.peek(), b.peek());
+
+    private static void vanillaSort(
+        long gameTime,
+        Long2LongOpenHashMap nextTick,
+        Long2ObjectOpenHashMap<LevelChunkTicks<String>> all,
+        LongPredicate tickCheck,
+        Queue<LevelChunkTicks<String>> toTick
+    ) {
+        ObjectIterator<Long2LongMap.Entry> it = Long2LongMaps.fastIterator(nextTick);
+        while (it.hasNext()) {
+            Long2LongMap.Entry entry = it.next();
+            long pos = entry.getLongKey();
+            if (entry.getLongValue() <= gameTime) {
+                LevelChunkTicks<String> c = all.get(pos);
+                if (c == null) {
+                    it.remove();
+                } else {
+                    ScheduledTick<String> head = c.peek();
+                    if (head == null) {
+                        it.remove();
+                    } else if (head.triggerTick() > gameTime) {
+                        entry.setValue(head.triggerTick());
+                    } else if (tickCheck.test(pos)) {
+                        it.remove();
+                        toTick.add(c);
+                    }
+                }
+            }
+        }
+    }
+
+    private static List<String> drainAndReschedule(
+        long gameTime,
+        int maxTicks,
+        Queue<LevelChunkTicks<String>> toTick,
+        Long2LongOpenHashMap nextTick
+    ) {
+        var ran = new ArrayList<String>();
+        while (ran.size() < maxTicks) {
+            LevelChunkTicks<String> c = toTick.poll();
+            if (c == null) break;
+            ScheduledTick<String> first = c.poll();
+            ran.add(first.pos().asLong() + ":" + first.type() + ":" + first.triggerTick()
+                + ":" + first.priority().ordinal() + ":" + first.subTickOrder());
+            if (ran.size() < maxTicks) {
+                LevelChunkTicks<String> nextC = toTick.peek();
+                ScheduledTick<String> boundary = nextC != null ? nextC.peek() : null;
+                while (ran.size() < maxTicks) {
+                    ScheduledTick<String> cur = c.peek();
+                    if (cur == null || cur.triggerTick() > gameTime) break;
+                    if (boundary != null && ScheduledTick.INTRA_TICK_DRAIN_ORDER.compare(cur, boundary) > 0) break;
+                    c.poll();
+                    ran.add(cur.pos().asLong() + ":" + cur.type() + ":" + cur.triggerTick()
+                        + ":" + cur.priority().ordinal() + ":" + cur.subTickOrder());
+                }
+            }
+            ScheduledTick<String> rem = c.peek();
+            if (rem != null) {
+                if (rem.triggerTick() <= gameTime && ran.size() < maxTicks) {
+                    toTick.add(c);
+                } else {
+                    nextTick.put(ChunkPos.pack(rem.pos()), rem.triggerTick());
+                }
+            }
+        }
+        for (LevelChunkTicks<String> left : toTick) {
+            ScheduledTick<String> head = left.peek();
+            nextTick.put(ChunkPos.pack(head.pos()), head.triggerTick());
+        }
+        toTick.clear();
+        return ran;
+    }
+
+    private static void simScanGates() {
+        boolean prevAccel = TickAccelState.tickAccel;
+        try {
+            var gateSim = new Long2ByteOpenHashMap();
+            gateSim.defaultReturnValue((byte) 33);
+            var gateNext = new Long2LongOpenHashMap();
+            gateNext.defaultReturnValue(Long.MAX_VALUE);
+            gateNext.put(ChunkPos.pack(0, 0), 0L);
+            var gateAll = new Long2ObjectOpenHashMap<LevelChunkTicks<String>>();
+            var gateQ = new PriorityQueue<>(TEST_DRAIN_ORDER);
+            TickAccelState.tickAccel = false;
+            check(!TickAccelRuntime.trySortFromSimChunks(gateSim, 10L, gateNext, gateAll, p -> true, gateQ),
+                "disabled gate returns false");
+            TickAccelState.tickAccel = true;
+            if (!TickAccelState.EXPLICIT_OFF && !TickAccelState.DISABLE_SIM) {
+                PerfAccelConfig.applyConfig("vessel.profile", "vanilla_parity");
+                check(!TickAccelRuntime.trySortFromSimChunks(gateSim, 10L, gateNext, gateAll, p -> true, gateQ),
+                    "vanilla_parity disables sim scan");
+                PerfAccelConfig.resetFromSystemProperties();
+                check(!TickAccelRuntime.trySortFromSimChunks(null, 10L, gateNext, gateAll, p -> true, gateQ),
+                    "null simChunks returns false");
+                // Empty simChunks with 1 pending container handles in O(1) without calling tickCheck.
+                int[] calls = {0};
+                check(TickAccelRuntime.trySortFromSimChunks(gateSim, 10L, gateNext, gateAll, p -> {
+                    calls[0]++;
+                    return true;
+                }, gateQ) && calls[0] == 0 && gateQ.isEmpty(), "empty simChunks skips in O(1)");
+                // Equal size falls back to vanilla loop.
+                gateSim.put(ChunkPos.pack(0, 0), (byte) 31);
+                check(!TickAccelRuntime.trySortFromSimChunks(gateSim, 10L, gateNext, gateAll, p -> true, gateQ),
+                    "equal size falls back to vanilla");
+                // In-range stale null/empty entries are pruned while out-of-range and level-33 entries stay untouched.
+                long k0 = ChunkPos.pack(0, 0);
+                long k1 = ChunkPos.pack(1, 0);
+                long k2 = ChunkPos.pack(2, 0);
+                long k3 = ChunkPos.pack(3, 0);
+                gateNext.put(k1, 0L);
+                gateNext.put(k2, 0L);
+                gateNext.put(k3, 0L);
+                gateAll.put(k1, new LevelChunkTicks<>());
+                gateSim.put(k1, (byte) 32);
+                gateSim.put(k2, (byte) 33);
+                check(TickAccelRuntime.trySortFromSimChunks(gateSim, 10L, gateNext, gateAll, p -> {
+                    calls[0]++;
+                    return true;
+                }, gateQ), "fast path active when sim < next");
+                check(!gateNext.containsKey(k0) && !gateNext.containsKey(k1)
+                    && gateNext.containsKey(k2) && gateNext.containsKey(k3)
+                    && calls[0] == 0 && gateQ.isEmpty(), "prunes in-range null/empty only");
+            }
+        } finally {
+            TickAccelState.tickAccel = prevAccel;
+            PerfAccelConfig.resetFromSystemProperties();
+        }
+    }
+
+    private static void simScanParity() {
+        boolean prevAccel = TickAccelState.tickAccel;
+        try {
+            // Deterministic randomized fuzz comparing accelerated vs vanilla sortContainersToTick
+            // across 400 loaded chunks, moving simChunks window, add/remove, schedule, clearArea,
+            // stale/empty entries, entity-load transitions, maxTicks cap, freeze/sprint, and Long.MAX_VALUE.
+            Random rng = new Random(0x4206_2641L);
+            int grid = 20; // 400 candidate chunks
+            var vNext = new Long2LongOpenHashMap();
+            var aNext = new Long2LongOpenHashMap();
+            vNext.defaultReturnValue(Long.MAX_VALUE);
+            aNext.defaultReturnValue(Long.MAX_VALUE);
+            var vAll = new Long2ObjectOpenHashMap<LevelChunkTicks<String>>();
+            var aAll = new Long2ObjectOpenHashMap<LevelChunkTicks<String>>();
+            var sim = new Long2ByteOpenHashMap();
+            sim.defaultReturnValue((byte) 33);
+            var entitiesLoaded = new LongOpenHashSet();
+            TickPriority[] prios = TickPriority.values();
+            String[] types = {"water", "lava", "repeater", "observer"};
+            long subTick = 1L;
+
+            // Seed 300 chunks with pending ticks (most outside the initial simulation window).
+            for (int cx = 0; cx < grid; cx++) {
+                for (int cz = 0; cz < grid; cz++) {
+                    if (rng.nextInt(4) == 0) continue;
+                    long key = ChunkPos.pack(cx, cz);
+                    var vc = new LevelChunkTicks<String>();
+                    var ac = new LevelChunkTicks<String>();
+                    BlockPos bp = new BlockPos(cx * 16 + rng.nextInt(16), 64, cz * 16 + rng.nextInt(16));
+                    long trig = rng.nextInt(8) - 2L;
+                    TickPriority pr = prios[rng.nextInt(prios.length)];
+                    String ty = types[rng.nextInt(types.length)];
+                    long st = subTick++;
+                    vc.schedule(new ScheduledTick<>(ty, bp, trig, pr, st));
+                    ac.schedule(new ScheduledTick<>(ty, bp, trig, pr, st));
+                    vAll.put(key, vc);
+                    aAll.put(key, ac);
+                    vNext.put(key, vc.peek().triggerTick());
+                    aNext.put(key, ac.peek().triggerTick());
+                    if (rng.nextBoolean()) entitiesLoaded.add(key);
+                }
+            }
+
+            long gameTime = 0L;
+            int fastHits = 0;
+            int vProbes = 0;
+            int aProbes = 0;
+            int[] probeCounter = {0};
+            LongPredicate tickCheck = key -> {
+                probeCounter[0]++;
+                return entitiesLoaded.contains(key) && sim.get(key) <= 32;
+            };
+            var vQ = new PriorityQueue<>(TEST_DRAIN_ORDER);
+            var aQ = new PriorityQueue<>(TEST_DRAIN_ORDER);
+
+            for (int step = 0; step < 160; step++) {
+                // Move or resize the simulation window (mostly small: radius 1..2; occasionally huge to test fallback).
+                if (step % 4 == 0) {
+                    sim.clear();
+                    int px = rng.nextInt(grid);
+                    int pz = rng.nextInt(grid);
+                    int rad = (step % 40 == 20) ? grid : rng.nextInt(3);
+                    for (int dx = -rad; dx <= rad; dx++) {
+                        for (int dz = -rad; dz <= rad; dz++) {
+                            int cx = px + dx, cz = pz + dz;
+                            if (cx < 0 || cz < 0 || cx >= grid || cz >= grid) continue;
+                            byte lvl = (byte) (Math.max(Math.abs(dx), Math.abs(dz)) == rad && rng.nextInt(4) == 0
+                                ? 33 : (rng.nextBoolean() ? 31 : 32));
+                            if (lvl < 33 || rng.nextInt(3) == 0) sim.put(ChunkPos.pack(cx, cz), lvl);
+                        }
+                    }
+                }
+                // Mutate chunks, schedules, clearArea, and entity-load state.
+                for (int op = 0; op < 12; op++) {
+                    int cx = rng.nextInt(grid), cz = rng.nextInt(grid);
+                    long key = ChunkPos.pack(cx, cz);
+                    int kind = rng.nextInt(10);
+                    if (kind < 4) {
+                        // Schedule a tick (creating container if missing).
+                        var vc = vAll.get(key);
+                        var ac = aAll.get(key);
+                        if (vc == null) {
+                            vc = new LevelChunkTicks<>();
+                            ac = new LevelChunkTicks<>();
+                            vAll.put(key, vc);
+                            aAll.put(key, ac);
+                        }
+                        BlockPos bp = new BlockPos(cx * 16 + rng.nextInt(4), 64, cz * 16 + rng.nextInt(4));
+                        long trig = switch (rng.nextInt(8)) {
+                            case 0 -> Long.MIN_VALUE;
+                            case 1 -> Long.MAX_VALUE;
+                            default -> gameTime + rng.nextInt(10) - 3L;
+                        };
+                        TickPriority pr = prios[rng.nextInt(prios.length)];
+                        String ty = types[rng.nextInt(types.length)];
+                        long st = subTick++;
+                        ScheduledTick<String> t = new ScheduledTick<>(ty, bp, trig, pr, st);
+                        vc.schedule(t);
+                        ac.schedule(t);
+                        if (vc.peek() == t) vNext.put(key, trig);
+                        if (ac.peek() == t) aNext.put(key, trig);
+                    } else if (kind == 4) {
+                        // removeContainer
+                        vAll.remove(key);
+                        aAll.remove(key);
+                        vNext.remove(key);
+                        aNext.remove(key);
+                    } else if (kind == 5) {
+                        // clearArea-style partial/full removal (keeps stale deadline when head is dropped directly).
+                        var vc = vAll.get(key);
+                        var ac = aAll.get(key);
+                        if (vc != null) {
+                            int cutX = cx * 16 + rng.nextInt(4);
+                            vc.removeIf(t -> t.pos().getX() <= cutX);
+                            ac.removeIf(t -> t.pos().getX() <= cutX);
+                            if (rng.nextBoolean()) {
+                                if (vc.peek() == null) vNext.remove(key);
+                                else vNext.put(key, vc.peek().triggerTick());
+                                if (ac.peek() == null) aNext.remove(key);
+                                else aNext.put(key, ac.peek().triggerTick());
+                            }
+                        }
+                    } else if (kind == 6) {
+                        // Stale nextTick entry for an absent container.
+                        if (!vAll.containsKey(key)) {
+                            vNext.put(key, gameTime - 1L);
+                            aNext.put(key, gameTime - 1L);
+                        }
+                    } else {
+                        // Toggle entity-load status independently of simChunks.
+                        if (!entitiesLoaded.add(key)) entitiesLoaded.remove(key);
+                    }
+                }
+
+                // Simulate /tick freeze (same gameTime), normal step (+1), and sprint jump (+5).
+                if (step % 15 != 7) {
+                    gameTime += (step % 11 == 0) ? 5L : 1L;
+                }
+                int maxTicks = (step % 5 == 0) ? 2 : 64;
+                TickAccelState.tickAccel = (step % 9 != 4);
+
+                probeCounter[0] = 0;
+                vanillaSort(gameTime, vNext, vAll, tickCheck, vQ);
+                vProbes += probeCounter[0];
+
+                probeCounter[0] = 0;
+                boolean usedFast = TickAccelRuntime.trySortFromSimChunks(sim, gameTime, aNext, aAll, tickCheck, aQ);
+                if (usedFast) {
+                    fastHits++;
+                    check(probeCounter[0] <= sim.size(), "fast scan probed outside simChunks");
+                } else {
+                    vanillaSort(gameTime, aNext, aAll, tickCheck, aQ);
+                }
+                aProbes += probeCounter[0];
+
+                check(vQ.size() == aQ.size(), "step " + step + " containersToTick size");
+                List<String> vRan = drainAndReschedule(gameTime, maxTicks, vQ, vNext);
+                List<String> aRan = drainAndReschedule(gameTime, maxTicks, aQ, aNext);
+                check(vRan.equals(aRan), "step " + step + " drain order diverged");
+            }
+
+            // Final flush: bring all chunks into simulation range at Long.MAX_VALUE and verify exact convergence.
+            TickAccelState.tickAccel = true;
+            sim.clear();
+            for (int cx = 0; cx < grid; cx++) {
+                for (int cz = 0; cz < grid; cz++) {
+                    long key = ChunkPos.pack(cx, cz);
+                    sim.put(key, (byte) 31);
+                    entitiesLoaded.add(key);
+                }
+            }
+            // First test Long.MAX_VALUE with a single-chunk sim window (fast path active).
+            var oneSim = new Long2ByteOpenHashMap();
+            oneSim.defaultReturnValue((byte) 33);
+            long sampleKey = ChunkPos.pack(3, 3);
+            oneSim.put(sampleKey, (byte) 32);
+            LongPredicate oneCheck = k -> k == sampleKey;
+            vanillaSort(Long.MAX_VALUE, vNext, vAll, oneCheck, vQ);
+            if (!TickAccelRuntime.trySortFromSimChunks(oneSim, Long.MAX_VALUE, aNext, aAll, oneCheck, aQ)) {
+                vanillaSort(Long.MAX_VALUE, aNext, aAll, oneCheck, aQ);
+            }
+            check(drainAndReschedule(Long.MAX_VALUE, 10000, vQ, vNext)
+                .equals(drainAndReschedule(Long.MAX_VALUE, 10000, aQ, aNext)), "Long.MAX_VALUE fast path");
+
+            vanillaSort(Long.MAX_VALUE, vNext, vAll, tickCheck, vQ);
+            if (!TickAccelRuntime.trySortFromSimChunks(sim, Long.MAX_VALUE, aNext, aAll, tickCheck, aQ)) {
+                vanillaSort(Long.MAX_VALUE, aNext, aAll, tickCheck, aQ);
+            }
+            check(drainAndReschedule(Long.MAX_VALUE, 100000, vQ, vNext)
+                .equals(drainAndReschedule(Long.MAX_VALUE, 100000, aQ, aNext)), "final flush parity");
+            check(vNext.equals(aNext) && aNext.isEmpty(), "final nextTickForContainer converged");
+            if (!TickAccelState.EXPLICIT_OFF && !TickAccelState.DISABLE_SIM) {
+                check(fastHits > 50, "expected fast path hits, got " + fastHits);
+                check(aProbes < vProbes, "expected fewer tickCheck probes: " + aProbes + " vs " + vProbes);
+            }
+        } finally {
+            TickAccelState.tickAccel = prevAccel;
+            PerfAccelConfig.resetFromSystemProperties();
+        }
+    }
+
+    private static void simScanLive() throws Exception {
+        check(Mc264TickAccelHooks.SimChunksBridge.class.isAssignableFrom(DistanceManager.class),
+            "DistanceManager implements SimChunksBridge");
+        check(Mc264TickAccelHooks.SimChunksTarget.class.isAssignableFrom(LevelTicks.class),
+            "LevelTicks implements SimChunksTarget");
+        var sim = new Long2ByteOpenHashMap();
+        sim.defaultReturnValue((byte) 33);
+        int[] probes = {0};
+        var level = new LevelTicks<String>(key -> {
+            probes[0]++;
+            return ChunkLevel.isBlockTicking(sim.get(key));
+        });
+        ((Mc264TickAccelHooks.SimChunksTarget) level).marrow$setSimChunks(sim);
+        for (int i = 0; i < 32; i++) {
+            var c = new LevelChunkTicks<String>();
+            c.schedule(new ScheduledTick<>("t" + i, new BlockPos(i * 16, 64, 0), 5L, i));
+            level.addContainer(new ChunkPos(i, 0), c);
+        }
+        sim.put(ChunkPos.pack(7, 0), (byte) 32);
+        TickAccelState.resetStats();
+        var delivered = new ArrayList<String>();
+        level.tick(5L, 64, (p, t) -> delivered.add(t));
+        check(delivered.equals(List.of("t7")), "live sim scan delivered only in-range chunk");
+        check(probes[0] == 1, "live sim scan probed only 1 chunk, got " + probes[0]);
+        check(TickAccelState.simScans.sum() == counted(1), "live simScans counter");
+        check(!field(LevelTicks.class, "marrow$minValid").getBoolean(level), "sim scan does not publish partial floor");
+        // Move chunk 19 into simulation range; its overdue tick from t=5 must fire immediately at t=6.
+        sim.put(ChunkPos.pack(19, 0), (byte) 31);
+        level.tick(6L, 64, (p, t) -> delivered.add(t));
+        check(delivered.equals(List.of("t7", "t19")), "newly in-range chunk fires immediately");
     }
 
     private static void scheduler() {
@@ -729,6 +1110,7 @@ public final class TickAccelParityTest {
             dirtyScans();
             toggles();
             packs();
+            simScanLive();
             World.run();
             check(Agent.patched.equals(Mc264TickAccelHooks.targetClasses(true)), "live patches " + Agent.patched);
         }

@@ -1,18 +1,33 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.Mc264TickAccelHooks;
 import it.unimi.dsi.fastutil.Hash;
 import it.unimi.dsi.fastutil.HashCommon;
+import it.unimi.dsi.fastutil.longs.Long2ByteMap;
+import it.unimi.dsi.fastutil.longs.Long2ByteMaps;
+import it.unimi.dsi.fastutil.longs.Long2LongMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import it.unimi.dsi.fastutil.objects.ObjectOpenCustomHashSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Queue;
 import java.util.Set;
+import java.util.function.LongPredicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ChunkMap;
+import net.minecraft.server.level.DistanceManager;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.ticks.LevelChunkTicks;
 import net.minecraft.world.ticks.SavedTick;
 import net.minecraft.world.ticks.ScheduledTick;
 
 /** Direct-typed factories and small-queue operations for the 26.4.1 server tick scheduler. */
 public final class TickAccelRuntime {
+    /** Matches {@code ChunkLevel.isBlockTicking(int)} ({@code level <= 32}), pinned by {@code Mc264TickAccelHooksTest}. */
+    private static final int BLOCK_TICKING_LEVEL = 32;
+
     private TickAccelRuntime() {}
 
     public static <T> List<SavedTick<T>> tryPackSmall(
@@ -28,6 +43,87 @@ public final class TickAccelRuntime {
             if (head != null) out.add(head.toSavedTick(gameTime));
         }
         return out;
+    }
+
+    /**
+     * Binds a vanilla {@link ServerLevel}'s block and fluid {@code LevelTicks} instances directly
+     * to its {@code SimulationChunkTracker.chunks} map via an instance field on {@code LevelTicks}.
+     * Holds zero static references so unloaded dimensions are collected normally.
+     */
+    public static void bindSimChunks(Object level, Object blockTicks, Object fluidTicks, Object chunkSource) {
+        if (level == null || level.getClass() != ServerLevel.class) return;
+        if (chunkSource == null || chunkSource.getClass() != ServerChunkCache.class) return;
+        ChunkMap chunkMap = ((ServerChunkCache) chunkSource).chunkMap;
+        if (chunkMap == null || chunkMap.getClass() != ChunkMap.class) return;
+        DistanceManager dm = chunkMap.getDistanceManager();
+        if (dm == null) return;
+        Class<?> dmClass = dm.getClass();
+        if (dmClass != DistanceManager.class && dmClass.getEnclosingClass() != ChunkMap.class) return;
+        if (!(dm instanceof Mc264TickAccelHooks.SimChunksBridge bridge)) return;
+        Object chunks = bridge.marrow$getSimChunks();
+        if (!(chunks instanceof Long2ByteMap)) return;
+        if (blockTicks instanceof Mc264TickAccelHooks.SimChunksTarget target) {
+            target.marrow$setSimChunks(chunks);
+        }
+        if (fluidTicks instanceof Mc264TickAccelHooks.SimChunksTarget target) {
+            target.marrow$setSimChunks(chunks);
+        }
+    }
+
+    /**
+     * Iterates {@code SimulationChunkTracker.chunks} instead of {@code nextTickForContainer} when
+     * the simulation-range chunk map is strictly smaller than the pending-container map.
+     *
+     * <p>For a vanilla {@link ServerLevel}, {@code isPositionTickingWithEntitiesLoaded(pos)} implies
+     * {@code DistanceManager.inBlockTickingRange(pos)}, which holds iff {@code pos} is present in
+     * {@code simChunks} with {@code level <= 32} ({@code ChunkLevel.isBlockTicking}). Out-of-range containers stay
+     * untouched in {@code nextTickForContainer} and are validated, repaired, or drained as soon as
+     * they enter simulation range (or when {@code simChunks.size() >= nextTickForContainer.size()}).
+     */
+    public static <T> boolean trySortFromSimChunks(
+        Object simChunksObj,
+        long gameTime,
+        Long2LongMap nextTickForContainer,
+        Long2ObjectMap<LevelChunkTicks<T>> allContainers,
+        LongPredicate tickCheck,
+        Queue<LevelChunkTicks<T>> containersToTick
+    ) {
+        if (!TickAccelState.isSimEnabled() || !(simChunksObj instanceof Long2ByteMap simChunks)) {
+            return false;
+        }
+        if (simChunks.size() >= nextTickForContainer.size()) {
+            return false;
+        }
+        if (TickAccelState.STATS) TickAccelState.simScans.increment();
+        boolean maxTime = gameTime == Long.MAX_VALUE;
+        ObjectIterator<Long2ByteMap.Entry> it = Long2ByteMaps.fastIterator(simChunks);
+        while (it.hasNext()) {
+            Long2ByteMap.Entry entry = it.next();
+            if (entry.getByteValue() > BLOCK_TICKING_LEVEL) {
+                continue;
+            }
+            long pos = entry.getLongKey();
+            long nextTick = nextTickForContainer.get(pos);
+            if (nextTick > gameTime
+                || (maxTime && nextTick == Long.MAX_VALUE && !nextTickForContainer.containsKey(pos))) {
+                continue;
+            }
+            LevelChunkTicks<T> container = allContainers.get(pos);
+            if (container == null) {
+                nextTickForContainer.remove(pos);
+            } else {
+                ScheduledTick<T> head = container.peek();
+                if (head == null) {
+                    nextTickForContainer.remove(pos);
+                } else if (head.triggerTick() > gameTime) {
+                    nextTickForContainer.put(pos, head.triggerTick());
+                } else if (tickCheck.test(pos)) {
+                    nextTickForContainer.remove(pos);
+                    containersToTick.add(container);
+                }
+            }
+        }
+        return true;
     }
 
     public static Set<ScheduledTick<?>> newTickPositionSet(Hash.Strategy<ScheduledTick<?>> strategy) {
