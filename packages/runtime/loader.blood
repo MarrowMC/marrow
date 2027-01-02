@@ -5730,6 +5730,7 @@ priv fn svc_dispatch_core(
             || cur_hid == marrow.HOOK_ID_CHAT_LINE_ADDED
             || cur_hid == marrow.HOOK_ID_CLIENT_PROTOCOL
             || cur_hid == marrow.HOOK_ID_SERVER_LEVEL_PRE_TICK
+            || cur_hid == marrow.HOOK_ID_BLOCK_RELOCATE
             || cur_hid == marrow.HOOK_ID_ADVANCEMENT
             || cur_hid == marrow.HOOK_ID_PLAYER_WAKE
             || cur_hid == marrow.HOOK_ID_CONTAINER_OPEN
@@ -14005,8 +14006,14 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_WORLD_READ && rt_is_wr_posed_space_op(op) {
         return rt_dispatch_wr_posed_space_raw(bh, op, in_ptr, in_len, out_ptr, out_cap)
     }
+    if svc_id == abi_vtable.SVC_WORLD_READ && rt_is_wr_block_relocate_op(op) {
+        return rt_dispatch_wr_block_relocate_raw(bh, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
+    }
     if svc_id == abi_vtable.SVC_WORLD_WRITE && rt_is_ww_posed_space_op(op) {
         return rt_dispatch_ww_posed_space_raw(bh, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
+    }
+    if svc_id == abi_vtable.SVC_WORLD_WRITE && rt_is_ww_block_relocate_op(op) {
+        return rt_dispatch_ww_block_relocate_raw(bh, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
     }
     if svc_id == abi_vtable.SVC_WORLD_WRITE && rt_is_ww_automation_op(op) {
         return rt_dispatch_ww_automation_raw(bh, op, in_ptr, in_len, out_ptr, out_cap)

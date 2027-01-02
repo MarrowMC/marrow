@@ -4440,6 +4440,20 @@ priv fn set_block_locked_ex(
     record_change: bool,
     emit_chunk_event: bool,
 ) -> bool {
+    set_block_locked_ex_reloc(mut st, dim, x, y, z, state_id, record_change, emit_chunk_event, false)
+}
+
+priv fn set_block_locked_ex_reloc(
+    mut st: SimState,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    state_id: u32,
+    record_change: bool,
+    emit_chunk_event: bool,
+    relocating: bool,
+) -> bool {
     if !sim_block_pos_in_dim_bounds_locked(st, dim, x, y, z) {
         return false
     }
@@ -4494,6 +4508,9 @@ priv fn set_block_locked_ex(
         }
     }
     if prev != state_id {
+        if !relocating && sim_block_type_changed_locked(st, prev, state_id) {
+            let _: u32 = sim_on_block_removed_data_locked(mut st, dim, x, y, z, false)
+        }
         if state_id == 0u32 {
             let _ = sim_block_lid_set_locked(mut st, dim, x, y, z, false)
             sim_block_pick_item_clear_pos_locked(mut st.block_policy, dim, x, y, z)

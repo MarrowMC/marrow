@@ -1209,6 +1209,7 @@ pub fn rt_timeline_restore_with(
         marrow.sim_posed_spaces_clear_all_locked(mut b_pre_sl[0u64].sim)
         rt_wri_clear_transient(mut b_pre_sl[0u64].posed_wri)
         b_pre_sl[0u64].posed_wri_override = rt_posed_wri_context_empty()
+        rt_block_relocate_clear(mut b_pre_sl[0u64].block_relocate)
         b_pre_sl[0u64].proxied_actor_override = rt_proxied_actor_scope_empty()
         rt_box_put<HostBridge>(bh_pre, move b_pre_bx)
     }

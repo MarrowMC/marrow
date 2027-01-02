@@ -67,7 +67,10 @@ import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.GameMasterBlock;
+import net.minecraft.world.level.block.SpawnerBlock;
+import net.minecraft.world.level.block.TrialSpawnerBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.piston.PistonMovingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.phys.BlockHitResult;
@@ -199,12 +202,25 @@ public final class Mc264FakePlayer {
         return item instanceof BlockItem bi && bi.getBlock() instanceof GameMasterBlock;
     }
 
-    static boolean isOperatorOnlyBlock(ServerLevel sl, BlockPos pos, BlockState state) {
+    /** Returns {@code true} if {@code state}'s block type alone is operator-only (safe for prospective states not yet in world). */
+    static boolean isOperatorOnlyBlockState(BlockState state) {
         if (state == null) return true;
-        if (state.getBlock() instanceof GameMasterBlock) return true;
+        Block blk = state.getBlock();
+        return blk instanceof GameMasterBlock
+            || blk instanceof SpawnerBlock
+            || blk instanceof TrialSpawnerBlock;
+    }
+
+    static boolean isOperatorOnlyBlock(ServerLevel sl, BlockPos pos, BlockState state) {
+        if (isOperatorOnlyBlockState(state)) return true;
         if (state.hasBlockEntity()) {
             BlockEntity be = sl.getBlockEntity(pos);
-            if (be != null && be.getType().onlyOpCanSetNbt()) return true;
+            if (be != null) {
+                if (be.getType().onlyOpCanSetNbt()) return true;
+                if (be instanceof PistonMovingBlockEntity pme && isOperatorOnlyBlockState(pme.getMovedState())) {
+                    return true;
+                }
+            }
         }
         return false;
     }

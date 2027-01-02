@@ -1,0 +1,192 @@
+namespace runtime
+
+// Unit tests for runtime block relocation migrations (`PortBus`, `RtOpenMenuTable`,
+// WRI throttle wakeup) and vtable raw dispatchers for `.BlockRelocate` and `block_data`.
+
+test "runtime_block_relocate_migrates_port_bus_open_menus_and_wri_throttle" {
+    let b: HostBridge = HostBridge.new()
+
+    // Register PortBus endpoints on (0, 1, 64, 1) and (0, 2, 64, 1).
+    let k1: world_mirror.PortEndpointKey = world_mirror.PortEndpointKey.new(
+        0i32, 1i32, 64i32, 1i32, world_mirror.FACE_NORTH, world_mirror.PortDomain.Item,
+    )
+    let k2: world_mirror.PortEndpointKey = world_mirror.PortEndpointKey.new(
+        0i32, 2i32, 64i32, 1i32, world_mirror.FACE_EAST, world_mirror.PortDomain.Energy,
+    )
+    assert world_mirror.PortBus.register_port(
+        mut b.port_bus, k1, 1u16, world_mirror.PortAccess.Both, 111u64, 0u32, 16i64, 64i64, 0u32,
+    )
+    assert world_mirror.PortBus.register_port(
+        mut b.port_bus, k2, 1u16, world_mirror.PortAccess.Extract, 222u64, 0u32, 500i64, 1000i64, 0u32,
+    )
+
+    // Record open menus for two players on those two blocks (cyclic swap!).
+    b.open_menus.entries.push(RtPlayerOpenMenu {
+        player_eid: 10u64,
+        owner_slot: 1u32,
+        owner_mod_hash: 0xAAu64,
+        screen_id: 1u16,
+        dim: 0i32,
+        x: 1i32,
+        y: 64i32,
+        z: 1i32,
+        session_gen: 1u32,
+        host_menu_seq: 0u32,
+        return_carried: false,
+    })
+    b.open_menus.entries.push(RtPlayerOpenMenu {
+        player_eid: 20u64,
+        owner_slot: 1u32,
+        owner_mod_hash: 0xAAu64,
+        screen_id: 2u16,
+        dim: 0i32,
+        x: 2i32,
+        y: 64i32,
+        z: 1i32,
+        session_gen: 2u32,
+        host_menu_seq: 0u32,
+        return_carried: false,
+    })
+
+    // Throttle a WRI slot on posed space 1 (src_dim = 5) so we can verify wakeup.
+    let ps_wake_sid: u32 = rt_posed_space_upsert_local(mut b.client_posed_spaces, 1u32, marrow.PosedSpaceDesc {
+        space_id: 1u32,
+        flags: marrow.POSED_SPACE_FLAG_WRI_PASS,
+        src_dim: 5i32,
+        world_dim: 0i32,
+        min_pos: [0i32, 60i32, 0i32],
+        max_pos: [120i32, 70i32, 120i32],
+        src_pivot: [0.0f64, 60.0f64, 0.0f64],
+        world_origin: [50.0f64, 60.0f64, 50.0f64],
+        rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        scale: 1.0f32,
+        scene_id: 0u32,
+    })
+    assert ps_wake_sid == 1u32
+    let _ = rt_wri_set_pose_mode(mut b.posed_wri, 3u32, marrow.WRI_MODE_AUTO_POSED)
+    rt_wri_sync_context(mut b.posed_wri, RtPosedWriContext {
+        render_space_id: 1u32,
+        src_dim: 5i32,
+        space_epoch: 1u32,
+        frame_seq: 10u32,
+        world_cam: [0.0f64, 0.0f64, 0.0f64],
+        has_world_cam: false,
+    })
+    rt_wri_record_slot_result(mut b.posed_wri, 3u32, false)
+    assert b.posed_wri.throttle_count == 1u16
+
+    // Cyclic swap between (0, 1, 64, 1) and (0, 2, 64, 1) with 90-degree CW rotation, plus move into dim 5.
+    let entries: [marrow.BlockRelocateEntry; 3] = [
+        marrow.BlockRelocateEntry.new(0i32, 1i32, 64i32, 1i32, 0i32, 2i32, 64i32, 1i32, 1u8, marrow.RELOC_FLAG_PRESERVE_NET),
+        marrow.BlockRelocateEntry.new(0i32, 2i32, 64i32, 1i32, 0i32, 1i32, 64i32, 1i32, 1u8, marrow.RELOC_FLAG_PRESERVE_NET),
+        marrow.BlockRelocateEntry.new(0i32, 9i32, 64i32, 9i32, 5i32, 9i32, 64i32, 9i32, 0u8, marrow.RELOC_FLAG_ASSEMBLE),
+    ]
+    let (ports_moved, menus_moved): (u64, u32) = rt_apply_block_relocate_migrations(mut b, entries)
+    assert ports_moved == 2u64
+    assert menus_moved == 2u32
+    assert b.posed_wri.throttle_count == 0u16
+
+    // PortBus keys swapped and horizontal faces rotated CW by 90 degrees (NORTH -> EAST, EAST -> SOUTH).
+    let k1_dst: world_mirror.PortEndpointKey = world_mirror.PortEndpointKey.new(
+        0i32, 2i32, 64i32, 1i32, world_mirror.FACE_EAST, world_mirror.PortDomain.Item,
+    )
+    let k2_dst: world_mirror.PortEndpointKey = world_mirror.PortEndpointKey.new(
+        0i32, 1i32, 64i32, 1i32, world_mirror.FACE_SOUTH, world_mirror.PortDomain.Energy,
+    )
+    let .Some(v1) = world_mirror.PortBus.get_port(b.port_bus, k1_dst) else { assert false; return }
+    assert v1.amount == 16i64 && v1.resource_hash == 111u64
+    let .Some(v2) = world_mirror.PortBus.get_port(b.port_bus, k2_dst) else { assert false; return }
+    assert v2.amount == 500i64 && v2.resource_hash == 222u64
+
+    // Open menus swapped atomically without cascading.
+    assert b.open_menus.entries[0u64].x == 2i32
+    assert b.open_menus.entries[1u64].x == 1i32
+
+    // Read-alias invalidation on relocate: aliases referencing relocated src or dst (on either
+    // posed_spaces or client_posed_spaces) are invalidated while unrelated aliases stay valid.
+    let ps_sid: u32 = rt_posed_space_upsert_local(mut b.posed_spaces, 1u32, marrow.PosedSpaceDesc {
+        space_id: 1u32,
+        flags: marrow.POSED_SPACE_FLAG_RAYCAST,
+        src_dim: 5i32,
+        world_dim: 0i32,
+        min_pos: [0i32, 60i32, 0i32],
+        max_pos: [120i32, 70i32, 120i32],
+        src_pivot: [0.0f64, 60.0f64, 0.0f64],
+        world_origin: [50.0f64, 60.0f64, 50.0f64],
+        rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+        scale: 1.0f32,
+        scene_id: 0u32,
+    })
+    assert ps_sid == 1u32
+    rt_posed_alias_record(mut b.posed_spaces, 10u64, 0i32, 50i32, 64i32, 50i32, 1u32, 5i32, 9i32, 64i32, 9i32, 77u32)
+    rt_posed_alias_record(mut b.posed_spaces, 10u64, 0i32, 60i32, 64i32, 60i32, 1u32, 5i32, 99i32, 64i32, 99i32, 88u32)
+    rt_posed_alias_record(mut b.client_posed_spaces, 10u64, 0i32, 51i32, 64i32, 51i32, 1u32, 0i32, 1i32, 64i32, 1i32, 66u32)
+    assert b.posed_spaces.alias_count == 2u8
+    assert b.client_posed_spaces.alias_count == 1u8
+    let _ = rt_apply_block_relocate_migrations(mut b, entries)
+    assert b.posed_spaces.alias_count == 1u8
+    assert rt_posed_alias_lookup(b.posed_spaces, 10u64, 0i32, 50i32, 64i32, 50i32) is .None
+    assert rt_posed_alias_lookup(b.posed_spaces, 10u64, 0i32, 60i32, 64i32, 60i32).is_some()
+    assert b.client_posed_spaces.alias_count == 0u8
+}
+
+test "runtime_block_relocate_and_block_data_raw_vtable_dispatch" {
+    assert rt_is_wr_block_relocate_op(marrow.OP_WR_BLOCK_RELOCATE_ENTRIES)
+    assert rt_is_wr_block_relocate_op(marrow.OP_WR_BLOCK_DATA)
+    assert rt_is_wr_block_relocate_op(marrow.OP_WR_BLOCK_DATA_REV)
+    assert !rt_is_wr_block_relocate_op(marrow.OP_WR_GET_BLOCK)
+    assert rt_is_ww_block_relocate_op(marrow.OP_WW_RELOCATE_BLOCKS_LATER)
+    assert rt_is_ww_block_relocate_op(marrow.OP_WW_SET_BLOCK_DATA)
+    assert !rt_is_ww_block_relocate_op(marrow.OP_WW_SET_BLOCK)
+
+    provide { sys.SysC, RtC } {
+        let b: HostBridge = HostBridge.new()
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+        let in_buf: [u8; 64] = [0u8; 64]
+        let out_buf: [u8; 64] = [0u8; 64]
+        let in_ptr: u64 = RtC.mrt_alloc_zero(128u64)
+        let out_ptr: u64 = RtC.mrt_alloc_zero(128u64)
+        defer RtC.mrt_free(in_ptr)
+        defer RtC.mrt_free(out_ptr)
+        assert in_ptr != 0u64 && out_ptr != 0u64
+
+        // OP_WW_SET_BLOCK_DATA on SimHost via raw vtable dispatcher.
+        wire.put_i32_le(mut in_buf, 0u64, 0i32)
+        wire.put_i32_le(mut in_buf, 4u64, 5i32)
+        wire.put_i32_le(mut in_buf, 8u64, 64i32)
+        wire.put_i32_le(mut in_buf, 12u64, 7i32)
+        wire.put_u32_le(mut in_buf, 16u64, marrow.BLOCK_DATA_FLAG_SYNC_CLIENT)
+        wire.put_u32_le(mut in_buf, 20u64, 3u32)
+        in_buf[24u64] = 0xAAu8
+        in_buf[25u64] = 0xBBu8
+        in_buf[26u64] = 0xCCu8
+        sys.SysC.msys_mem_write(in_ptr, in_buf[0u64..27u64])
+        let rc_set: i32 = rt_dispatch_ww_block_relocate_raw(
+            bh, 0u32, marrow.OP_WW_SET_BLOCK_DATA, in_ptr, 27u32, out_ptr, 16u32,
+        )
+        assert rc_set == 1i32
+        sys.SysC.msys_mem_copy(out_ptr, mut out_buf[0u64..1u64])
+        assert out_buf[0u64] == 1u8
+
+        // OP_WR_BLOCK_DATA_REV reads > 0.
+        sys.SysC.msys_mem_write(in_ptr, in_buf[0u64..16u64])
+        let rc_rev: i32 = rt_dispatch_wr_block_relocate_raw(
+            bh, 0u32, marrow.OP_WR_BLOCK_DATA_REV, in_ptr, 16u32, out_ptr, 16u32,
+        )
+        assert rc_rev == 8i32
+        sys.SysC.msys_mem_copy(out_ptr, mut out_buf[0u64..8u64])
+        assert wire.get_u64_le(out_buf, 0u64) > 0u64
+
+        // OP_WR_BLOCK_DATA reads back [0xAA, 0xBB, 0xCC].
+        wire.put_u32_le(mut in_buf, 16u64, 16u32)
+        sys.SysC.msys_mem_write(in_ptr, in_buf[0u64..20u64])
+        let rc_get: i32 = rt_dispatch_wr_block_relocate_raw(
+            bh, 0u32, marrow.OP_WR_BLOCK_DATA, in_ptr, 20u32, out_ptr, 32u32,
+        )
+        assert rc_get == 11i32
+        sys.SysC.msys_mem_copy(out_ptr, mut out_buf[0u64..11u64])
+        assert wire.get_i64_le(out_buf, 0u64) == 3i64
+        assert out_buf[8u64] == 0xAAu8 && out_buf[9u64] == 0xBBu8 && out_buf[10u64] == 0xCCu8
+    }
+}

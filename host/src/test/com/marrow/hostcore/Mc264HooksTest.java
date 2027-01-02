@@ -10530,6 +10530,9 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANY_BLOCK_INTERACTION_TRIGGER, false, false, false), "client targets AnyBlockInteractionTrigger");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEFAULT_BLOCK_INTERACTION_TRIGGER, true), "server targets DefaultBlockInteractionTrigger");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_DEFAULT_BLOCK_INTERACTION_TRIGGER, false, false, false), "client targets DefaultBlockInteractionTrigger");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_CHUNK_MAP, true).stream()
+            .anyMatch(h -> "markChunkPendingToSend".equals(h.methodName()) && "onServerChunkWatch".equals(h.targetName())),
+            "ChunkMap.markChunkPendingToSend hooks onServerChunkWatch");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, true), "i1927: server targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER_OPENERS_COUNTER, false, false, false), "i1927: client targets ContainerOpenersCounter");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PLAYER_ADVANCEMENTS, true), "server targets PlayerAdvancements");

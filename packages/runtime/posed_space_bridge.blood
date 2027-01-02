@@ -119,6 +119,8 @@ pub struct RtWriAutoThrottleEntry {
     /// Posed `space_id` for which zero draws were observed (keyed per space so sibling spaces in
     /// the same shipyard `src_dim` never starve or flicker each other).
     pub space_id: u32
+    /// Source dimension ID of `space_id` (used to wake throttles when blocks relocate into `src_dim`).
+    pub src_dim: i32
     /// Earliest `frame_seq` at which this `(slot, space_id)` pair will be probed again.
     pub next_probe_frame: u32
 }
@@ -130,6 +132,7 @@ pub fn rt_wri_throttle_entry_empty() -> RtWriAutoThrottleEntry {
         active: false,
         slot: 0u32,
         space_id: 0u32,
+        src_dim: 0i32,
         next_probe_frame: 0u32,
     }
 }
@@ -423,6 +426,7 @@ pub fn rt_wri_record_slot_result(mut w: RtPosedWriState, slot: u32, emitted_draw
         active: true,
         slot,
         space_id: sid,
+        src_dim: w.active_render_src_dim,
         next_probe_frame: next_f,
     }
 }

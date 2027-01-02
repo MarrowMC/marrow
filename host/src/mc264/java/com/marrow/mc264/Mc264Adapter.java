@@ -581,6 +581,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     /** Does {@code WorldWrite.act}; server thread only. */
     private final WorldActs acts;
     private final Mc264PlayerOps playerOps;
+
+    /** Package-private accessor for server-side open-menu relocation. */
+    Mc264PlayerOps playerOps() {
+        return playerOps;
+    }
     private final Mc264XpOrbBridge xpOrbBridge;
     /** Server-thread {@link WorldlyContainer} bridge for mod-published hopper/dropper slots. */
     private final Mc264PublishedContainers publishedContainers;
@@ -1023,6 +1028,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private boolean agentDigTargetActive;
     private final java.util.concurrent.ConcurrentHashMap<java.util.UUID, Long> pendingHandshakes =
         new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.Set<java.util.UUID> verifiedMarrowClients =
+        java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
     private final ChunkIngestQueue chunkIngestQueue;
     private final ChunkIngestQueue.OverflowTracker chunkMirrorOverflow = new ChunkIngestQueue.OverflowTracker();
     // Lock-free fast-path guard: stays false until a chunk event is actually enqueued.
@@ -1311,10 +1318,6 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     MinecraftServer currentServer() {
         return this.server;
-    }
-
-    Mc264PlayerOps playerOps() {
-        return this.playerOps;
     }
 
     Mc264XpOrbBridge xpOrbBridge() {
@@ -2240,6 +2243,25 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     Minecraft clientInstance() {
         return client;
+    }
+
+    /** Returns the active client level widened to {@link Level} so common callers stay dedicated-server safe. */
+    Level clientLevel() {
+        Minecraft mc = this.client;
+        return mc != null ? asLevel(mc.level) : null;
+    }
+
+    /** Runs {@code task} immediately on the client thread (or when headless/no client), else schedules via {@code Minecraft.execute}. */
+    void runOnClientThread(Runnable task) {
+        if (task == null) {
+            return;
+        }
+        Minecraft mc = this.client;
+        if (mc == null || mc.isSameThread()) {
+            task.run();
+        } else {
+            mc.execute(task);
+        }
     }
 
     boolean isScreenMouseHookActive() {
@@ -14066,6 +14088,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264StructureFind.reset();
         ad.commandResults.open();
         ad.playerOps.onWorldLoad();
+        Mc264BlockRelocate.clearAll();
+        Mc264BlockData.onWorldLoad(ad, worldDir);
         Mc264EntityControl.clearAllMeleeGoals(srv);
         boolean worldLoaded = false;
         try {
@@ -15679,6 +15703,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             ChunkPos pos = chunk.getPos();
             int dim = dimensionId(asLevel(level));
             Mc264MimicModels.onClientChunkUnloaded(dim, pos.x(), pos.z());
+            Mc264BlockData.onClientChunkUnloaded(dim, pos.x(), pos.z());
             if (!ad.isClientChunkOwner()) {
                 return;
             }
@@ -17694,6 +17719,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264FakePlayer.drainDeferredSyntheticActs(srv, ad);
             Mc264ProxiedBlockActs.drainDeferredProxiedActs(srv, ad);
             Mc264PosedSpaceRegistry.flushPendingPoseBroadcasts(ad, srv);
+            Mc264BlockRelocate.drainDeferred(srv, ad);
             Mc264StagedChunkGen.flushPendingBiomeResends(ad, srv);
             Mc264WorldBackup.onServerTickAfter(ad, srv);
             Mc264WorldRegions.onServerTickAfter(ad, srv);
@@ -17734,7 +17760,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         ad.publishedContainers.flushAll();
         try {
-            ad.runtime.onWorldSave(srv.getWorldPath(LevelResource.ROOT));
+            Path saveRoot = srv.getWorldPath(LevelResource.ROOT);
+            ad.runtime.onWorldSave(saveRoot);
+            Mc264BlockData.onWorldSave(ad, saveRoot);
             ad.timelineSidecar.onServerSave(srv, ad.runtime);
             if (ad.serverStopping) {
                 ad.serverSavedDuringStop = true;
@@ -17771,6 +17799,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264EntityControl.clearAllMeleeGoals(srv);
         if (srv != null && ad.runtime.isInitialized() && Thread.currentThread() == srv.getRunningThread()) {
             try {
+                Mc264BlockRelocate.drainDeferredForShutdown(srv, ad);
                 ad.timelineSidecar.onBeforeServerStop(ad.runtime);
                 ad.finishServerCommands(srv);
                 if (ad.hasDeferredChunkGenWrites()) {
@@ -17859,7 +17888,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 ad.timelineSidecar.onServerSave(srv, ad.runtime);
             }
             ad.runtime.onServerStop(targetDir, flushSave);
+            if (flushSave && targetDir != null) {
+                Mc264BlockData.onWorldSave(ad, targetDir);
+            }
         } finally {
+            Mc264BlockRelocate.clearAll();
+            Mc264BlockData.clearAll();
+            ad.verifiedMarrowClients.clear();
             ad.serverStopped = true;
             ad.serverStopping = false;
             ad.serverSavedDuringStop = false;
@@ -18585,8 +18620,24 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (v.ok()) {
                 if (player != null) {
                     ad.pendingHandshakes.remove(player.getUUID());
+                    boolean firstVerify = ad.verifiedMarrowClients.add(player.getUUID());
                     ad.bulkNet.onServerSawMarrowClient(player);
                     ad.lossyNet.onServerSawMarrowClient(player);
+                    MinecraftServer srv = ad.server;
+                    if (firstVerify && srv != null && !Mc264BlockData.SERVER.isEmpty()) {
+                        java.util.UUID uuid = player.getUUID();
+                        if (srv.isSameThread()) {
+                            Mc264BlockData.syncTrackedChunksOnHandshake(ad, player);
+                        } else if (srv.isRunning() && !srv.isStopped()) {
+                            srv.execute(() -> {
+                                if (srv.isStopped()) return;
+                                ServerPlayer live = srv.getPlayerList().getPlayer(uuid);
+                                if (live != null && live.connection != null && !live.hasDisconnected()) {
+                                    Mc264BlockData.syncTrackedChunksOnHandshake(ad, live);
+                                }
+                            });
+                        }
+                    }
                 }
             } else {
                 ad.runtime.diagnostics().warn(v.code(), v.message());
@@ -18873,7 +18924,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private final it.unimi.dsi.fastutil.ints.IntOpenHashSet trackingDedupIds =
         new it.unimi.dsi.fastutil.ints.IntOpenHashSet(32);
 
-    private static boolean isPlayerTrackingAnyChunkInRange(
+    boolean isVerifiedMarrowClient(ServerPlayer player) {
+        return player != null && verifiedMarrowClients.contains(player.getUUID());
+    }
+
+    static boolean isPlayerTrackingAnyChunkInRange(
         ServerLevel lvl, ServerPlayer sp, long minCx, long maxCx, long minCz, long maxCz
     ) {
         if (lvl == null || sp == null || sp.isRemoved() || sp.level() != lvl
@@ -18967,6 +19022,114 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return false;
     }
 
+    /**
+     * Tail hook on {@code ChunkMap.markChunkPendingToSend(ServerPlayer, LevelChunk)}.
+     * Syncs {@code BLOCK_DATA_FLAG_SYNC_CLIENT} entries in {@code (dim, cx, cz)} and any posed
+     * spaces whose world AABB overlaps {@code (dim, cx, cz)} to the newly watching remote player.
+     */
+    public static void onServerChunkWatch(ServerPlayer player, LevelChunk chunk) {
+        if (player == null || player.connection == null || chunk == null) {
+            return;
+        }
+        if (Mc264BlockData.SERVER.isEmpty()) {
+            return;
+        }
+        Mc264Adapter ad = active;
+        if (ad == null || ad.isServerStoppingOrStopped()) {
+            return;
+        }
+        if (!(chunk.getLevel() instanceof ServerLevel level) || player.level() != level) {
+            return;
+        }
+        ChunkPos cp = chunk.getPos();
+        Mc264BlockData.syncChunkToPlayer(ad, player, dimensionId(level), cp.x(), cp.z());
+    }
+
+    /** Sends an {@code MBS1} frame on {@link com.marrow.hostcore.HostCallCodec#CHANNEL_BLOCK_SYNC} to all players tracking {@code (dim, cx, cz)} (including posed-space virtual chunk tracking). */
+    void sendS2cBlockSyncTracking(int dim, int cx, int cz, byte[] frame) {
+        if (frame == null || frame.length == 0) {
+            return;
+        }
+        sendS2cTrackingWire(dim, cx, cz, com.marrow.hostcore.HostCallCodec.CHANNEL_BLOCK_SYNC, frame, 0, frame.length);
+    }
+
+    /**
+     * Collects all verified remote Marrow players tracking chunk {@code (dim, cx, cz)} directly or
+     * via an active posed space's virtual chunk tracking, deduplicated by entity ID into {@code out}.
+     */
+    void collectRemoteBlockSyncTrackers(
+        int dim,
+        int cx,
+        int cz,
+        List<ServerPlayer> out,
+        it.unimi.dsi.fastutil.ints.IntOpenHashSet dedup
+    ) {
+        out.clear();
+        dedup.clear();
+        MinecraftServer srv = this.server;
+        if (srv == null || !srv.isSameThread()) {
+            return;
+        }
+        ServerLevel lvl = levelForDim(dim);
+        if (lvl == null) {
+            return;
+        }
+        boolean integrated = !srv.isDedicatedServer();
+        List<ServerPlayer> trackers = lvl.getChunkSource().chunkMap.getPlayers(new ChunkPos(cx, cz), false);
+        if (trackers != null) {
+            for (int i = 0, n = trackers.size(); i < n; i++) {
+                ServerPlayer sp = trackers.get(i);
+                if (sp == null || sp.connection == null) {
+                    continue;
+                }
+                if (integrated && srv.isSingleplayerOwner(sp.nameAndId())) {
+                    continue;
+                }
+                if (!isVerifiedMarrowClient(sp)) {
+                    continue;
+                }
+                if (dedup.add(sp.getId())) {
+                    out.add(sp);
+                }
+            }
+        }
+        if (!Mc264PosedSpaceRegistry.SERVER.hasVirtualTrackOverlap(dim, cx, cz)) {
+            return;
+        }
+        Mc264PosedSpaceRegistry.PosedSpace[] snap = Mc264PosedSpaceRegistry.SERVER.snapshotAll();
+        for (int i = 0; i < snap.length; i++) {
+            Mc264PosedSpaceRegistry.PosedSpace ps = snap[i];
+            if (!ps.overlapsSrcChunkForVirtualTrack(dim, cx, cz)) {
+                continue;
+            }
+            ServerLevel wLvl = levelForDim(ps.worldDim);
+            if (wLvl == null) {
+                continue;
+            }
+            long minWcx = ps.worldMinChunkXLong();
+            long maxWcx = ps.worldMaxChunkXLong();
+            long minWcz = ps.worldMinChunkZLong();
+            long maxWcz = ps.worldMaxChunkZLong();
+            List<ServerPlayer> wPlayers = wLvl.players();
+            for (int p = 0, pn = wPlayers.size(); p < pn; p++) {
+                ServerPlayer sp = wPlayers.get(p);
+                if (sp == null || sp.connection == null) {
+                    continue;
+                }
+                if (integrated && srv.isSingleplayerOwner(sp.nameAndId())) {
+                    continue;
+                }
+                if (!isVerifiedMarrowClient(sp) || dedup.contains(sp.getId())) {
+                    continue;
+                }
+                if (isPlayerTrackingAnyChunkInRange(wLvl, sp, minWcx, maxWcx, minWcz, maxWcz)) {
+                    dedup.add(sp.getId());
+                    out.add(sp);
+                }
+            }
+        }
+    }
+
     private boolean sendS2cTrackingWire(int dim, int cx, int cz, String channel, byte[] payload, int off, int len) {
         if (!validateS2cSlice(channel, payload, off, len)) {
             return false;
@@ -18989,6 +19152,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         boolean hasVirtual = Mc264PosedSpaceRegistry.SERVER.hasVirtualTrackOverlap(dim, cx, cz);
         boolean integrated = !srv.isDedicatedServer();
+        boolean blockSyncChannel = com.marrow.hostcore.HostCallCodec.CHANNEL_BLOCK_SYNC.equals(channel);
         ClientboundCustomPayloadPacket pkt = null;
         if (!hasVirtual) {
             List<ServerPlayer> trackers = lvl.getChunkSource().chunkMap.getPlayers(new ChunkPos(cx, cz), false);
@@ -19000,6 +19164,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     continue;
                 }
                 if (integrated && srv.isSingleplayerOwner(sp.nameAndId())) {
+                    continue;
+                }
+                if (blockSyncChannel && !isVerifiedMarrowClient(sp)) {
                     continue;
                 }
                 if (pkt == null) {
@@ -19021,6 +19188,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         continue;
                     }
                     if (integrated && srv.isSingleplayerOwner(sp.nameAndId())) {
+                        continue;
+                    }
+                    if (blockSyncChannel && !isVerifiedMarrowClient(sp)) {
                         continue;
                     }
                     if (!trackingDedupIds.add(sp.getId())) {
@@ -19055,6 +19225,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                         continue;
                     }
                     if (integrated && srv.isSingleplayerOwner(sp.nameAndId())) {
+                        continue;
+                    }
+                    if (blockSyncChannel && !isVerifiedMarrowClient(sp)) {
                         continue;
                     }
                     if (trackingDedupIds.contains(sp.getId())) {
@@ -19891,7 +20064,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             || (!state.isAir() && (ad.runtime.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) != 0L);
         boolean wantCommitted = !state.isAir()
             && ad.runtime.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED);
-        if (!wantBreak && !wantCommitted) {
+        boolean wantDataCleanup = !state.isAir() && !Mc264BlockData.SERVER.isEmpty();
+        if (!wantBreak && !wantCommitted && !wantDataCleanup) {
             ad.runtime.enterPlayerDestroyScope(level, pos64, false);
             return false;
         }
@@ -19956,7 +20130,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         BlockPos other = suppress ? otherPart(level, pos, state) : pos;
         ad.runtime.enterPlayerDestroyScope(
             level, pos64, WorldEventGate.packBlockPos(other.getX(), other.getY(), other.getZ()), suppress);
-        if (wantCommitted && isOnServerThread(level)) {
+        if ((wantCommitted || wantDataCleanup) && isOnServerThread(level)) {
             long committedBlockHash = (!isMarrowBlock && wantBreak)
                 ? breakBlockHash
                 : blockRegistryHash(state.getBlock());
@@ -20070,22 +20244,24 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
         }
         ad.runtime.exitPlayerDestroyScope();
-        if (cap != null && cap.removed
-            && ad.runtime.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)) {
-            markServerSectionDirty(cap.level, cap.pos);
-            if (cap.player != null) {
-                refreshActingPlayer(cap.player);
+        if (cap != null && cap.removed) {
+            if (ad.runtime.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)) {
+                markServerSectionDirty(cap.level, cap.pos);
+                if (cap.player != null) {
+                    refreshActingPlayer(cap.player);
+                }
+                ad.runtime.dispatchBlockBreakCommitted(
+                    cap.dim,
+                    cap.pos.getX(), cap.pos.getY(), cap.pos.getZ(),
+                    cap.playerId,
+                    cap.stateId,
+                    cap.blockHash,
+                    cap.heldItemHash,
+                    cap.heldMetaId,
+                    cap.flags
+                );
             }
-            ad.runtime.dispatchBlockBreakCommitted(
-                cap.dim,
-                cap.pos.getX(), cap.pos.getY(), cap.pos.getZ(),
-                cap.playerId,
-                cap.stateId,
-                cap.blockHash,
-                cap.heldItemHash,
-                cap.heldMetaId,
-                cap.flags
-            );
+            Mc264BlockData.onBlockRemoved(ad, cap.dim, cap.pos.getX(), cap.pos.getY(), cap.pos.getZ());
         }
     }
 
@@ -20102,10 +20278,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         HostCoreRuntime rt = ad.runtime;
-        if (!rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)) {
-            return;
-        }
-        if (rt.isInBlockPlaceRollback() || !isOnServerThread(level)) {
+        if (rt.isInBlockPlaceRollback() || rt.isInBlockRelocating() || !isOnServerThread(level)) {
             return;
         }
         long pos64 = WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ());
@@ -20113,17 +20286,21 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             markDestroyBlockRemoved(level, pos);
             return;
         }
-        markServerSectionDirty(level, pos);
-        rt.dispatchBlockBreakCommitted(
-            dimensionId(level),
-            pos.getX(), pos.getY(), pos.getZ(),
-            0,
-            Math.max(0, Block.getId(oldState)),
-            blockRegistryHash(oldState.getBlock()),
-            0L,
-            ComponentInternBridge.META_ID_EMPTY,
-            0
-        );
+        int dim = dimensionId(level);
+        if (rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED)) {
+            markServerSectionDirty(level, pos);
+            rt.dispatchBlockBreakCommitted(
+                dim,
+                pos.getX(), pos.getY(), pos.getZ(),
+                0,
+                Math.max(0, Block.getId(oldState)),
+                blockRegistryHash(oldState.getBlock()),
+                0L,
+                ComponentInternBridge.META_ID_EMPTY,
+                0
+            );
+        }
+        Mc264BlockData.onBlockRemoved(ad, dim, pos.getX(), pos.getY(), pos.getZ());
     }
 
     static void markDestroyBlockRemoved(ServerLevel level, BlockPos pos) {
@@ -20227,11 +20404,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private static final class BlockPlaceEntry {
         final BlockPos pos;
         final BlockState prevState;
+        final long[] prevBlockDataOwnerRevs;
         BlockState postState;
 
-        BlockPlaceEntry(BlockPos pos, BlockState prevState) {
+        BlockPlaceEntry(BlockPos pos, BlockState prevState, long[] prevBlockDataOwnerRevs) {
             this.pos = pos;
             this.prevState = prevState;
+            this.prevBlockDataOwnerRevs = prevBlockDataOwnerRevs;
         }
     }
 
@@ -20268,7 +20447,13 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             if (!entries.containsKey(rawPos)) {
                 BlockPos imm = rawPos.immutable();
-                entries.put(imm, new BlockPlaceEntry(imm, prevState));
+                long[] prevOwnerRevs = null;
+                if (!prevState.isAir() && level != null && !Mc264BlockData.SERVER.isEmpty()) {
+                    prevOwnerRevs = Mc264BlockData.SERVER.snapshotOwnerRevsAt(
+                        dimensionId(level), imm.getX(), imm.getY(), imm.getZ()
+                    );
+                }
+                entries.put(imm, new BlockPlaceEntry(imm, prevState, prevOwnerRevs));
             }
         }
 
@@ -20285,11 +20470,41 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         BlockPlaceScope top;
     }
 
+    private static boolean hasActiveBreakCapture(ServerLevel level, BlockPos pos) {
+        if (ACTIVE_BREAK_CAPTURES.get() == 0 || level == null || pos == null) {
+            return false;
+        }
+        java.util.ArrayDeque<PlayerBreakCapture> stack = BREAK_CAPTURES.get();
+        java.util.Iterator<PlayerBreakCapture> it = stack.descendingIterator();
+        while (it.hasNext()) {
+            PlayerBreakCapture c = it.next();
+            if (c.level == level && c.pos.equals(pos)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void popPlaceScope(BlockPlaceScopeStack stack) {
         BlockPlaceScope scope = stack.top;
         if (scope != null) {
             scope.stopCapturing();
             stack.top = scope.prev;
+            if (!scope.cancelled && !scope.rolledBack && !Mc264BlockData.SERVER.isEmpty()
+                && scope.adapter != null && scope.level != null && !scope.entries.isEmpty()) {
+                int dim = dimensionId(scope.level);
+                for (BlockPlaceEntry entry : scope.entries.values()) {
+                    if (entry.prevBlockDataOwnerRevs != null && entry.prevState != null && !entry.prevState.isAir()) {
+                        BlockState now = scope.level.getBlockState(entry.pos);
+                        if (now.getBlock() != entry.prevState.getBlock()) {
+                            Mc264BlockData.onBlockRemovedMatchingRevs(
+                                scope.adapter, dim, entry.pos.getX(), entry.pos.getY(), entry.pos.getZ(),
+                                entry.prevBlockDataOwnerRevs
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -20390,10 +20605,42 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
      * neighbor shape updates such as double chests, fences, walls, stairs, and snowy grass).
      */
     public static void onBeforeLevelChunkSetBlock(LevelChunk chunk, BlockPos pos, BlockState newState) {
-        if (ACTIVE_PLACE_CAPTURES.get() == 0) {
+        onBeforeLevelChunkSetBlock(chunk, pos, newState, 0);
+    }
+
+    public static void onBeforeLevelChunkSetBlock(LevelChunk chunk, BlockPos pos, BlockState newState, int flags) {
+        if (chunk == null || pos == null || newState == null || chunk.isEmpty()) {
             return;
         }
-        if (chunk == null || pos == null || newState == null || chunk.isEmpty()) {
+        // Clean up Layer B engine-managed block_data when a server-side block changes type outside
+        // relocation/rollback, deferring player breaks (deleted after .BlockBreakCommitted in
+        // onAfterDestroyBlock), BlockItem.place captures (deleted on commit in popPlaceScope so
+        // cancelled placements keep prev's block_data), and MarrowBlock/BlockEntity passive breaks
+        // (deleted after .BlockBreakCommitted in onPassiveBlockBreakCommitted unless
+        // UPDATE_SKIP_ALL_SIDEEFFECTS / SET_BLOCK_SKIP_BE_SIDEEFFECTS skips affectNeighborsAfterRemoval).
+        if (!Mc264BlockData.SERVER.isEmpty()
+            && chunk.getLevel() instanceof ServerLevel sl
+            && isOnServerThread(sl)) {
+            Mc264Adapter ad = active;
+            if (ad != null
+                && !ad.runtime.isInBlockRelocating()
+                && !ad.runtime.isInBlockPlaceRollback()
+                && !hasActiveBreakCapture(sl, pos)
+                && !isCapturingBlockItemPlace()) {
+                BlockState prev = chunk.getBlockState(pos);
+                if (prev != null && !prev.isAir() && prev.getBlock() != newState.getBlock()) {
+                    boolean willFireAffectNeighbors =
+                        (flags & (Block.UPDATE_NEIGHBORS | Block.UPDATE_MOVE_BY_PISTON)) != 0;
+                    boolean handledByPassiveBreak =
+                        (prev.hasBlockEntity() && !newState.shouldChangedStateKeepBlockEntity(prev))
+                        || (willFireAffectNeighbors && prev.getBlock() instanceof MarrowBlockBases.MarrowBlockRef);
+                    if (!handledByPassiveBreak) {
+                        Mc264BlockData.onBlockRemoved(ad, dimensionId(sl), pos.getX(), pos.getY(), pos.getZ());
+                    }
+                }
+            }
+        }
+        if (ACTIVE_PLACE_CAPTURES.get() == 0) {
             return;
         }
         BlockPlaceScope scope = PLACE_SCOPES.get().top;
@@ -21056,6 +21303,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264Adapter ad = active;
         if (ad != null) {
             ad.pendingHandshakes.remove(player.getUUID());
+            ad.verifiedMarrowClients.remove(player.getUUID());
             ad.acts.leave(player, ad.server != null ? ad.server : player.level().getServer());
             ad.runtime.clearHandledItemUseOn(player.getId());
             long eid = liveEntityId(player.getId());

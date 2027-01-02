@@ -10076,6 +10076,142 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         }
         decode_block_hit_ex(resp[1u64..77u64])
     }
+    fn block_relocate_entries(offset: u32, mut out: [BlockRelocateEntry]) -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || out.len() == 0u64 {
+            return 0u32
+        }
+        let max_want: u64 = if out.len() < BLOCK_RELOCATE_MAX_ENTRIES.to_u64() {
+            out.len()
+        } else {
+            BLOCK_RELOCATE_MAX_ENTRIES.to_u64()
+        }
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u32_le(mut req, 0u64, offset)
+        wire.put_u32_le(mut req, 4u64, max_want.to_u32())
+        if max_want <= 16u64 {
+            let resp: [u8; 772] = [0u8; 772]
+            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_RELOCATE_ENTRIES, req, mut resp) else {
+                return 0u32
+            }
+            if n < 4u64 {
+                return 0u32
+            }
+            let cnt: u64 = wire.get_u32_le(resp, 0u64).to_u64()
+            let lim: u64 = if cnt < max_want { cnt } else { max_want }
+            if n < 4u64 + lim * BLOCK_RELOCATE_ENTRY_WIRE_BYTES {
+                return 0u32
+            }
+            let i: u64 = 0u64
+            while i < lim {
+                let off: u64 = 4u64 + i * BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+                let .Some(e) = decode_block_relocate_entry(resp[off..(off + BLOCK_RELOCATE_ENTRY_WIRE_BYTES)]) else {
+                    return i.to_u32()
+                }
+                out[i] = e
+                i += 1u64
+            }
+            return lim.to_u32()
+        }
+        let cap: u64 = 4u64 + max_want * BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+        let resp_v: Vec<u8> = Vec.filled<u8>(cap, 0u8)
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_RELOCATE_ENTRIES, req, mut resp_v.view_of_mut()) else {
+            return 0u32
+        }
+        if n < 4u64 {
+            return 0u32
+        }
+        let rv: [u8] = resp_v.view_of()
+        let cnt: u64 = wire.get_u32_le(rv, 0u64).to_u64()
+        let lim: u64 = if cnt < max_want { cnt } else { max_want }
+        if n < 4u64 + lim * BLOCK_RELOCATE_ENTRY_WIRE_BYTES {
+            return 0u32
+        }
+        let i: u64 = 0u64
+        while i < lim {
+            let off: u64 = 4u64 + i * BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+            let .Some(e) = decode_block_relocate_entry(rv[off..(off + BLOCK_RELOCATE_ENTRY_WIRE_BYTES)]) else {
+                return i.to_u32()
+            }
+            out[i] = e
+            i += 1u64
+        }
+        lim.to_u32()
+    }
+    fn block_data(dim: i32, x: i32, y: i32, z: i32, mut out: [u8]) -> i64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !block_relocate_coords_valid(x, y, z) {
+            return -1i64
+        }
+        let cap: u64 = if out.len() < BLOCK_DATA_MAX_BYTES { out.len() } else { BLOCK_DATA_MAX_BYTES }
+        let req: [u8; 20] = [0u8; 20]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_i32_le(mut req, 4u64, x)
+        wire.put_i32_le(mut req, 8u64, y)
+        wire.put_i32_le(mut req, 12u64, z)
+        wire.put_u32_le(mut req, 16u64, cap.to_u32())
+        if cap <= 512u64 {
+            let resp: [u8; 520] = [0u8; 520]
+            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_DATA, req, mut resp) else {
+                return -1i64
+            }
+            if n < BLOCK_DATA_GET_RESP_HDR_BYTES {
+                return -1i64
+            }
+            let status: i64 = wire.get_i64_le(resp, 0u64)
+            if status <= 0i64 || status.to_u64() > cap {
+                return status
+            }
+            let copied: u64 = status.to_u64()
+            if n < BLOCK_DATA_GET_RESP_HDR_BYTES + copied {
+                return -1i64
+            }
+            let i: u64 = 0u64
+            while i < copied {
+                out[i] = resp[BLOCK_DATA_GET_RESP_HDR_BYTES + i]
+                i += 1u64
+            }
+            return status
+        }
+        let resp_v: Vec<u8> = Vec.filled<u8>(BLOCK_DATA_GET_RESP_HDR_BYTES + cap, 0u8)
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_DATA, req, mut resp_v.view_of_mut()) else {
+            return -1i64
+        }
+        if n < BLOCK_DATA_GET_RESP_HDR_BYTES {
+            return -1i64
+        }
+        let rv: [u8] = resp_v.view_of()
+        let status: i64 = wire.get_i64_le(rv, 0u64)
+        if status <= 0i64 || status.to_u64() > cap {
+            return status
+        }
+        let copied: u64 = status.to_u64()
+        if n < BLOCK_DATA_GET_RESP_HDR_BYTES + copied {
+            return -1i64
+        }
+        let i: u64 = 0u64
+        while i < copied {
+            out[i] = rv[BLOCK_DATA_GET_RESP_HDR_BYTES + i]
+            i += 1u64
+        }
+        status
+    }
+    fn block_data_rev(dim: i32, x: i32, y: i32, z: i32) -> u64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || !block_relocate_coords_valid(x, y, z) {
+            return 0u64
+        }
+        let req: [u8; 16] = [0u8; 16]
+        wire.put_i32_le(mut req, 0u64, dim)
+        wire.put_i32_le(mut req, 4u64, x)
+        wire.put_i32_le(mut req, 8u64, y)
+        wire.put_i32_le(mut req, 12u64, z)
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_DATA_REV, req, mut resp) else {
+            return 0u64
+        }
+        if n != 8u64 {
+            return 0u64
+        }
+        wire.get_u64_le(resp, 0u64)
+    }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ)
             || item_hash == 0u64 || attr_hash == 0u64 || meta_id == META_ID_INVALID || !item_attr_slot_valid(slot)
@@ -15203,6 +15339,84 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
             return proxied_act_submit_err(PROXIED_STATUS_INVALID)
         }
         decode_proxied_act_submit(resp) ?? proxied_act_submit_err(PROXIED_STATUS_INVALID)
+    }
+    fn relocate_blocks_later(entries: [BlockRelocateEntry]) -> u64 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !block_relocate_batch_valid(entries) {
+            return 0u64
+        }
+        let cnt: u64 = entries.len()
+        let req_len: u64 = 4u64 + cnt * BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+        let req_v: Vec<u8> = Vec.filled<u8>(req_len, 0u8)
+        let rm: [u8] = req_v.view_of_mut()
+        wire.put_u32_le(mut rm, 0u64, cnt.to_u32())
+        let i: u64 = 0u64
+        while i < cnt {
+            let off: u64 = 4u64 + i * BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+            if !encode_block_relocate_entry(mut rm[off..(off + BLOCK_RELOCATE_ENTRY_WIRE_BYTES)], entries[i]) {
+                return 0u64
+            }
+            i += 1u64
+        }
+        let resp: [u8; 8] = [0u8; 8]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_RELOCATE_BLOCKS_LATER, req_v.view_of(), mut resp) else {
+            return 0u64
+        }
+        if n != 8u64 {
+            return 0u64
+        }
+        wire.get_u64_le(resp, 0u64)
+    }
+    fn set_block_data(dim: i32, x: i32, y: i32, z: i32, data: [u8], flags: u32) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
+            || !block_relocate_coords_valid(x, y, z)
+            || (flags & (~BLOCK_DATA_FLAGS_MASK)) != 0u32
+            || data.len() > BLOCK_DATA_MAX_BYTES
+        {
+            return false
+        }
+        if data.len() <= 512u64 {
+            let req: [u8; 536] = [0u8; 536]
+            wire.put_i32_le(mut req, 0u64, dim)
+            wire.put_i32_le(mut req, 4u64, x)
+            wire.put_i32_le(mut req, 8u64, y)
+            wire.put_i32_le(mut req, 12u64, z)
+            wire.put_u32_le(mut req, 16u64, flags)
+            wire.put_u32_le(mut req, 20u64, data.len().to_u32())
+            let i: u64 = 0u64
+            while i < data.len() {
+                req[BLOCK_DATA_SET_REQ_HDR_BYTES + i] = data[i]
+                i += 1u64
+            }
+            let resp: [u8; 1] = [0u8; 1]
+            let .Some(n) = bmod_call_fixed(
+                ctx,
+                abi_vtable.SVC_WORLD_WRITE,
+                OP_WW_SET_BLOCK_DATA,
+                req[0u64..(BLOCK_DATA_SET_REQ_HDR_BYTES + data.len())],
+                mut resp,
+            ) else {
+                return false
+            }
+            return n == 1u64 && resp[0u64] == 1u8
+        }
+        let req_v: Vec<u8> = Vec.filled<u8>(BLOCK_DATA_SET_REQ_HDR_BYTES + data.len(), 0u8)
+        let rm: [u8] = req_v.view_of_mut()
+        wire.put_i32_le(mut rm, 0u64, dim)
+        wire.put_i32_le(mut rm, 4u64, x)
+        wire.put_i32_le(mut rm, 8u64, y)
+        wire.put_i32_le(mut rm, 12u64, z)
+        wire.put_u32_le(mut rm, 16u64, flags)
+        wire.put_u32_le(mut rm, 20u64, data.len().to_u32())
+        let i: u64 = 0u64
+        while i < data.len() {
+            rm[BLOCK_DATA_SET_REQ_HDR_BYTES + i] = data[i]
+            i += 1u64
+        }
+        let resp: [u8; 1] = [0u8; 1]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_SET_BLOCK_DATA, req_v.view_of(), mut resp) else {
+            return false
+        }
+        n == 1u64 && resp[0u64] == 1u8
     }
     fn furnace_award_experience(dim: i32, x: i32, y: i32, z: i32, player_id: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || player_id == 0u32 {

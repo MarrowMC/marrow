@@ -882,8 +882,8 @@ public final class Mc264Hooks {
                     "setBlockState",
                     "(IIILnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;"),
                 ADAPTER, "onBeforeLevelChunkSetBlock",
-                "(Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V",
-                Arg.THIS, Arg.aload(1), Arg.aload(2)),
+                "(Lnet/minecraft/world/level/chunk/LevelChunk;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;I)V",
+                Arg.THIS, Arg.aload(1), Arg.aload(2), Arg.iload(3)),
             // Right after the section itself changed, before neighbours and entities can react to it.
             Hook.afterInvoke(
                 "setBlockState",
@@ -1037,7 +1037,13 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/world/level/ChunkPos;Lnet/minecraft/server/level/FullChunkStatus;)V",
                 Arg.field(CLS_CHUNK_MAP, "level", "Lnet/minecraft/server/level/ServerLevel;"),
                 Arg.aload(1),
-                Arg.aload(2))
+                Arg.aload(2)),
+            Hook.tail(
+                "markChunkPendingToSend",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/chunk/LevelChunk;)V",
+                ADAPTER, "onServerChunkWatch",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/chunk/LevelChunk;)V",
+                Arg.aload(0), Arg.aload(1))
         )),
         Map.entry(CLS_COMMANDS, List.of(
             Hook.headVeto(

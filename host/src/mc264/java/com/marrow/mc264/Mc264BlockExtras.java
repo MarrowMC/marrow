@@ -78,8 +78,10 @@ import java.util.Map;
 public final class Mc264BlockExtras {
     private static final int MAX_IMITATE_ENTRIES = 65_536;
 
-    /** Allowlisted {@code WorldWrite.set_block_flags} bits: UPDATE_NEIGHBORS(1), UPDATE_CLIENTS(2), UPDATE_KNOWN_SHAPE(16), UPDATE_SUPPRESS_DROPS(32). */
-    public static final int SET_BLOCK_FLAGS_MASK = 1 | 2 | 16 | 32 | 256 | 512;
+    /** {@code WorldWrite.set_block_flags} bit marking a block relocation transfer ({@code 1024}). */
+    public static final int SET_BLOCK_FLAG_RELOCATING = 1024;
+    /** Allowlisted {@code WorldWrite.set_block_flags} bits: UPDATE_NEIGHBORS(1), UPDATE_CLIENTS(2), UPDATE_KNOWN_SHAPE(16), UPDATE_SUPPRESS_DROPS(32), SKIP_BE_SIDEEFFECTS(256), SKIP_ON_PLACE(512), RELOCATING(1024). */
+    public static final int SET_BLOCK_FLAGS_MASK = 1 | 2 | 16 | 32 | 256 | 512 | SET_BLOCK_FLAG_RELOCATING;
 
     /** {@code WorldWrite.set_block_imitate} flag bits. */
     public static final int IMITATE_CLONE_ITEM = 1 << 0;
@@ -708,8 +710,10 @@ public final class Mc264BlockExtras {
         int stateId = HostCallCodec.getLe32(in, 16);
         int flags = HostCallCodec.getLe32(in, 20);
         if ((flags & ~SET_BLOCK_FLAGS_MASK) != 0) return replyBool(out, outCap, false);
+        boolean relocating = (flags & SET_BLOCK_FLAG_RELOCATING) != 0;
+        int mcFlags = flags & ~SET_BLOCK_FLAG_RELOCATING;
         if (Mc264CustomFeatures.hasActiveScope()) {
-            return replyBool(out, outCap, Mc264CustomFeatures.setBlockInActiveScope(ad, dim, x, y, z, stateId, flags));
+            return replyBool(out, outCap, Mc264CustomFeatures.setBlockInActiveScope(ad, dim, x, y, z, stateId, mcFlags));
         }
         MinecraftServer srv = ad.server();
         if (srv == null || !srv.isSameThread()) return replyBool(out, outCap, false);
@@ -719,7 +723,24 @@ public final class Mc264BlockExtras {
         if (!lvl.isInValidBounds(pos) || !lvl.hasChunk(x >> 4, z >> 4)) return replyBool(out, outCap, false);
         BlockState state = ad.resolveBlockState(stateId, "set_block_flags");
         if (state == null) return replyBool(out, outCap, false);
-        boolean ok = lvl.setBlock(pos, state, flags, 512);
+        if (relocating) {
+            if (Mc264FakePlayer.isOperatorOnlyBlock(lvl, pos, lvl.getBlockState(pos))
+                || Mc264FakePlayer.isOperatorOnlyBlockState(state)) {
+                return replyBool(out, outCap, false);
+            }
+        }
+        boolean ok;
+        if (relocating) {
+            HostCoreRuntime rt = ad.runtime();
+            rt.enterBlockRelocating();
+            try {
+                ok = lvl.setBlock(pos, state, mcFlags, 512);
+            } finally {
+                rt.exitBlockRelocating();
+            }
+        } else {
+            ok = lvl.setBlock(pos, state, mcFlags, 512);
+        }
         return replyBool(out, outCap, ok);
     }
 

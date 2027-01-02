@@ -1522,7 +1522,7 @@ public final class Mc264PillarOPr1Test {
             byte[] out = new byte[1];
             byte[] ok = encodeMoveCheckHc(1, 7, 0, "im_fast");
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,
-                Mc264ServerPolicy.handleSyncCall(null, 999, ok, ok.length, out, 1), "i1373: unknown op");
+                Mc264ServerPolicy.handleSyncCall(null, 1099, ok, ok.length, out, 1), "i1373: unknown op");
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,
                 Mc264ServerPolicy.handleSyncCall(null, 900, null, 10, out, 1), "i1373: null in");
             checkEq(HostCallCodec.HC_ERR_BAD_ARG,

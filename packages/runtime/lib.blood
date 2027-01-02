@@ -3693,6 +3693,7 @@ priv fn rt_reset_live_world_mirror(mut core: RuntimeCore, bh: u64) needs { RtC }
         marrow.sim_posed_spaces_clear_all_locked(mut b_sl17[0u64].sim)
         rt_wri_clear_transient(mut b_sl17[0u64].posed_wri)
         b_sl17[0u64].posed_wri_override = rt_posed_wri_context_empty()
+        rt_block_relocate_clear(mut b_sl17[0u64].block_relocate)
         b_sl17[0u64].proxied_actor_override = rt_proxied_actor_scope_empty()
         marrow.sim_clear_all_open_menus_locked(mut b_sl17[0u64].sim)
         let prev_ep: u8 = b_sl17[0u64].net_ring_epoch
@@ -6602,6 +6603,7 @@ priv fn drain_agent_actions(
             && ck != CFG_EVENT_HIT_REGION
             && ck != CFG_PROXIED_ACTOR_REGION
             && ck != CFG_POSED_WRI_REGION
+            && ck != CFG_BLOCK_RELOCATE_REGION
             && ck != CFG_LOOT_MAILBOX_REGION
             && ck != CFG_PORT_IO_REGION
             && ck != CFG_CRAFT_EVAL_REGION
@@ -7778,6 +7780,7 @@ priv fn rt_cfg_would_change(key: str, val: str) -> bool needs { RtC } {
         || key == CFG_EVENT_HIT_REGION
         || key == CFG_PROXIED_ACTOR_REGION
         || key == CFG_POSED_WRI_REGION
+        || key == CFG_BLOCK_RELOCATE_REGION
         || key == CFG_LOOT_MAILBOX_REGION
         || key == CFG_PORT_IO_REGION
         || key == CFG_CRAFT_EVAL_REGION
@@ -9811,6 +9814,9 @@ priv fn rt_dispatch_ext_hook_with_core(
     }
     if ext_id == wire.EXT_HOOK_ID_REDSTONE_WIRE {
         return rt_handle_host_redstone_wire(mut core, frame_addr)
+    }
+    if ext_id == wire.EXT_HOOK_ID_BLOCK_RELOCATE {
+        return rt_handle_host_block_relocate(mut core, frame_addr, ext_bit)
     }
     let (ready, is_ee, is_bic, non_cancel): (bool, bool, bool, bool) =
         rt_prepare_ext_hook_event_with_core(mut core, frame_addr, ext_id, ext_bit)
@@ -13380,6 +13386,7 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     rt_posed_space_clear_all(mut b_sl62[0u64].client_posed_spaces)
     marrow.sim_posed_spaces_clear_all_locked(mut b_sl62[0u64].sim)
     rt_wri_clear_all(mut b_sl62[0u64].posed_wri)
+    rt_block_relocate_clear(mut b_sl62[0u64].block_relocate)
     b_sl62[0u64].current_event_hit = .None
     b_sl62[0u64].loot_mailbox_addr = 0u64
     b_sl62[0u64].in_loot_modify = false
@@ -13644,7 +13651,7 @@ priv fn rt_dispatch_pre_core(
         let extra_bits: u64 = hook_bit & (~(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_MASK))
         let ext_id: u32 = (hook_bit & wire.EXT_HOOK_ID_MASK).to_u32()
         let ext_bit: u64 = if extra_bits == 0u64 { wire.ext_hook_bit_for_id(ext_id) } else { 0u64 }
-        if ext_bit == 0u64 || (ext_id != wire.EXT_HOOK_ID_PORT_IO && ext_id != wire.EXT_HOOK_ID_REDSTONE_WIRE && (core.loader.active_ext_hooks_mask & ext_bit) == 0u64) {
+        if ext_bit == 0u64 || (ext_id != wire.EXT_HOOK_ID_PORT_IO && ext_id != wire.EXT_HOOK_ID_REDSTONE_WIRE && ext_id != wire.EXT_HOOK_ID_BLOCK_RELOCATE && (core.loader.active_ext_hooks_mask & ext_bit) == 0u64) {
             early.early_flags = if core.agent.quit_requested { wire.OUT_QUIT } else { 0u32 }
             return early
         }
@@ -17700,6 +17707,8 @@ priv fn apply_config_inner(
         return if rt_apply_proxied_actor_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_POSED_WRI_REGION {
         return if rt_apply_posed_wri_region(val) { 0i32 } else { -2i32 }
+    } else if key == CFG_BLOCK_RELOCATE_REGION {
+        return if rt_apply_block_relocate_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_LOOT_MAILBOX_REGION {
         return if rt_apply_loot_mailbox_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_PORT_IO_REGION {
@@ -18469,6 +18478,7 @@ priv fn rt_set_config_apply_locked(
         && key != CFG_EVENT_HIT_REGION
         && key != CFG_PROXIED_ACTOR_REGION
         && key != CFG_POSED_WRI_REGION
+        && key != CFG_BLOCK_RELOCATE_REGION
         && key != CFG_LOOT_MAILBOX_REGION
         && key != CFG_PORT_IO_REGION
         && key != CFG_CRAFT_EVAL_REGION

@@ -284,6 +284,8 @@ public final class Mc264CollisionPolicy {
         Mc264ServerPolicy.reset();
         Mc264PosedSpaceRegistry.clearAll();
         Mc264ProxiedBlockActs.clearAll();
+        Mc264BlockRelocate.clearAll();
+        Mc264BlockData.clearAll();
         Mc264Projectiles.resetWatches();
         Mc264PickupAnvil.reset();
         resetRemoteClient();
@@ -318,6 +320,7 @@ public final class Mc264CollisionPolicy {
         Mc264WorldOps.resetRemoteItemDefaults();
         Mc264ServerPolicy.resetRemoteClient();
         Mc264PosedSpaceRegistry.clearRemoteClient(Mc264Adapter.activeAdapter());
+        Mc264BlockData.clearRemoteClient();
     }
 
     static int handleHostCall(Mc264Adapter ad, int op, byte[] in, int inLen, byte[] out, int outCap) {
@@ -833,6 +836,7 @@ public final class Mc264CollisionPolicy {
             changed = true;
         }
         Mc264ProxiedBlockActs.clearSlot(slot);
+        Mc264BlockRelocate.clearSlot(slot);
         Mc264Projectiles.clearWatchSlot(slot);
         Mc264DetachedContainers.clearSlot(ad, slot);
         Mc264RecipeFilter.clearSlot(slot);
@@ -1650,6 +1654,7 @@ public final class Mc264CollisionPolicy {
         Mc264ServerPolicy.syncBlockPickItemsToPlayer(player);
         Mc264ServerPolicy.syncBoatFrictionToPlayer(player);
         Mc264PosedSpaceRegistry.syncAllToPlayer(player);
+        Mc264BlockData.syncAllToPlayer(ad, player);
         List<Mc264BlockLifecycle.FlagOverrideSnapshot> fos = Mc264BlockLifecycle.snapshotFlagOverrides();
         for (int i = 0; i < fos.size(); i++) {
             Mc264BlockLifecycle.FlagOverrideSnapshot f = fos.get(i);
@@ -1973,6 +1978,15 @@ public final class Mc264CollisionPolicy {
             }
             case HostCallCodec.MBS1_POSED_SPACE_FREE -> {
                 return Mc264PosedSpaceRegistry.applyRemoteFreeFrame(ad, data);
+            }
+            case HostCallCodec.MBS1_BLOCK_DATA_SET -> {
+                return Mc264BlockData.applyRemoteSetFrame(data);
+            }
+            case HostCallCodec.MBS1_BLOCK_DATA_CLEAR_ALL -> {
+                return Mc264BlockData.applyRemoteClearAllFrame(data);
+            }
+            case HostCallCodec.MBS1_BLOCK_DATA_BATCH -> {
+                return Mc264BlockData.applyRemoteBatchFrame(data);
             }
             default -> {
                 return false;

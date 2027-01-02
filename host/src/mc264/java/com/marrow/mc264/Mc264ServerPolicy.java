@@ -1886,6 +1886,14 @@ public final class Mc264ServerPolicy {
                 Mc264ProxiedBlockActs.hcActBlockProxied(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE ->
                 Mc264ProxiedBlockActs.hcActBlockProxiedTake(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_RELOCATE_BLOCKS_LATER ->
+                Mc264BlockRelocate.hcRelocateBlocksLater(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_SET_BLOCK_DATA ->
+                Mc264BlockData.hcSetBlockData(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BLOCK_DATA_GET ->
+                Mc264BlockData.hcGetBlockData(ad, in, inLen, out, outCap);
+            case ServerPolicyCodec.SYNC_OP_BLOCK_DATA_REV ->
+                Mc264BlockData.hcGetBlockDataRev(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_PLAYER_SLEEP_AT ->
                 hcPlayerSleepAt(ad, in, inLen, out, outCap);
             case ServerPolicyCodec.SYNC_OP_WEAPON_AMMO_RULE ->

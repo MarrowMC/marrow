@@ -214,6 +214,21 @@ pub fn DimPos.chunk(p: DimPos) -> DimChunk {
     }
 }
 
+/// Describes one atomic `(src -> dst)` coordinate move for `WorldPool.relocate_batch`.
+@derive(Copy, Eq)
+pub struct RelocateMove {
+    /// Source coordinate to detach from the pool.
+    pub src: DimPos
+    /// Destination coordinate to reinsert into the pool.
+    pub dst: DimPos
+}
+
+/// Constructs a `RelocateMove` from `src` to `dst`.
+@budget(max_heap_allocs: 0)
+pub fn RelocateMove.new(src: DimPos, dst: DimPos) -> RelocateMove {
+    RelocateMove { src: src, dst: dst }
+}
+
 /// Describes the dense-row compaction performed by `WorldPool.remove` or `remove_at`.
 ///
 /// Callers storing parallel SoA columns (`Vec<T>`) pass this value to `swap_pop_*` or
@@ -735,6 +750,193 @@ pub fn WorldPool.insert(
     pool.map_count += 1u32
 
     .Some((WorldHandle { slot: slot, gen: gen }, dense_idx))
+}
+
+priv fn pos_map_insert_unchecked(mut pool: WorldPool, pos: DimPos, val: u32) {
+    let cap: u64 = pool.map_occ.len()
+    let mask: u64 = cap - 1u64
+    let slot: u64 = DimPos.hash_u64(pos) & mask
+    while pool.map_occ[slot] != 0u8 {
+        slot = (slot + 1u64) & mask
+    }
+    pool.map_occ[slot] = 1u8
+    pool.map_keys[slot] = pos
+    pool.map_vals[slot] = val
+    pool.map_count += 1u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn pos_map_relocate_two_phase(
+    mut pool: WorldPool,
+    moves: [RelocateMove],
+    mut sc_sparse: [u32],
+    mut sc_dense: [u32],
+    mut sc_src: [DimPos],
+    mut sc_dst: [DimPos],
+    mut sc_state: [u8],
+    mut moved_handles_out: [WorldHandle],
+) -> (u64, u32) {
+    // Phase 1: Detach every live entry whose src appears in `moves`.
+    let k: u64 = 0u64
+    let i: u64 = 0u64
+    let n: u64 = moves.len()
+    while i < n {
+        let mv: RelocateMove = moves[i]
+        if mv.src != mv.dst {
+            if pos_map_find(pool, mv.src) is .Some(mslot) {
+                let sslot: u32 = pool.map_vals[mslot]
+                let didx: u32 = pool.sparse_dense[sslot.to_u64()]
+                pos_map_remove_slot(mut pool, mslot)
+                sc_sparse[k] = sslot
+                sc_dense[k] = didx
+                sc_src[k] = mv.src
+                sc_dst[k] = mv.dst
+                sc_state[k] = 1u8
+                k += 1u64
+            }
+        }
+        i += 1u64
+    }
+    if k == 0u64 {
+        return (0u64, 0u32)
+    }
+
+    // Phase 2: Collision-safe reinsertion using temporary INVALID_SLOT destination claims.
+    // Non-relocating occupants and duplicate destinations trigger non-destructive rollback
+    // to src (including any cascading dependency chain).
+    loop {
+        let any_cancelled: bool = false
+        let j: u64 = 0u64
+        while j < k {
+            if sc_state[j] == 1u8 {
+                if pos_map_find(pool, sc_dst[j]).is_none() {
+                    pos_map_insert_unchecked(mut pool, sc_dst[j], INVALID_SLOT)
+                    sc_state[j] = 2u8
+                } else {
+                    sc_state[j] = 3u8
+                    any_cancelled = true
+                }
+            }
+            j += 1u64
+        }
+        if !any_cancelled {
+            let moved: u32 = 0u32
+            let c: u64 = 0u64
+            while c < k {
+                if sc_state[c] == 2u8 {
+                    if pos_map_find(pool, sc_dst[c]) is .Some(mslot) {
+                        pool.map_vals[mslot] = sc_sparse[c]
+                    }
+                    pool.dense_pos[sc_dense[c].to_u64()] = sc_dst[c]
+                    let mu: u64 = moved.to_u64()
+                    if mu < moved_handles_out.len() {
+                        let ss: u32 = sc_sparse[c]
+                        moved_handles_out[mu] = WorldHandle {
+                            slot: ss,
+                            gen: pool.sparse_gen[ss.to_u64()],
+                        }
+                    }
+                    moved += 1u32
+                }
+                c += 1u64
+            }
+            return (k, moved)
+        }
+        // Undo tentative markers, restore newly cancelled entries to src, and re-verify.
+        let r: u64 = 0u64
+        while r < k {
+            if sc_state[r] == 2u8 {
+                if pos_map_find(pool, sc_dst[r]) is .Some(mslot) {
+                    pos_map_remove_slot(mut pool, mslot)
+                }
+                sc_state[r] = 1u8
+            }
+            r += 1u64
+        }
+        let u: u64 = 0u64
+        while u < k {
+            if sc_state[u] == 3u8 {
+                pos_map_insert_unchecked(mut pool, sc_src[u], sc_sparse[u])
+                sc_state[u] = 0u8
+            }
+            u += 1u64
+        }
+    }
+    (k, 0u32)
+}
+
+/// Atomically relocates all live entries whose `DimPos` appears in `moves` from `src` to `dst`
+/// using a collision-safe two-phase detach-all then reinsert-all algorithm.
+///
+/// Preserves every `WorldHandle`, dense SoA row index (`dense_idx`), `dense_mb_root`,
+/// `dense_kind`, `dense_flags`, and all parallel caller-managed SoA columns with zero element
+/// moves. Marks both old and new `DimChunk`s dirty for every relocated entry.
+///
+/// Cyclic swaps (`A -> B, B -> C, C -> A`), overlapping shifts, and 90-degree rotations succeed
+/// with zero overwrites. If a destination is occupied by a non-relocating entry or duplicated in
+/// `moves`, the colliding entry (and any dependent chain) is left untouched at `src`.
+///
+/// Writes relocated `WorldHandle`s into `moved_handles_out` up to its length (pass an empty slice
+/// if unneeded) and returns the total number of entries relocated.
+pub fn WorldPool.relocate_batch(
+    mut pool: WorldPool,
+    moves: [RelocateMove],
+    mut moved_handles_out: [WorldHandle],
+) -> u32 {
+    let n: u64 = moves.len()
+    if n == 0u64 || pool.map_count == 0u32 {
+        return 0u32
+    }
+    if n <= 64u64 {
+        let sc_sparse: [u32; 64] = [0u32; 64]
+        let sc_dense: [u32; 64] = [0u32; 64]
+        let sc_src: [DimPos; 64] = [zero_pos(); 64]
+        let sc_dst: [DimPos; 64] = [zero_pos(); 64]
+        let sc_state: [u8; 64] = [0u8; 64]
+        let (k, moved): (u64, u32) = pos_map_relocate_two_phase(
+            mut pool,
+            moves,
+            mut sc_sparse,
+            mut sc_dense,
+            mut sc_src,
+            mut sc_dst,
+            mut sc_state,
+            mut moved_handles_out,
+        )
+        let d: u64 = 0u64
+        while d < k {
+            if sc_state[d] == 2u8 {
+                WorldPool.mark_dirty_chunk(mut pool, DimPos.chunk(sc_src[d]))
+                WorldPool.mark_dirty_chunk(mut pool, DimPos.chunk(sc_dst[d]))
+            }
+            d += 1u64
+        }
+        return moved
+    }
+    let sc_sparse_v: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let sc_dense_v: Vec<u32> = Vec.filled<u32>(n, 0u32)
+    let sc_src_v: Vec<DimPos> = Vec.filled<DimPos>(n, zero_pos())
+    let sc_dst_v: Vec<DimPos> = Vec.filled<DimPos>(n, zero_pos())
+    let sc_state_v: Vec<u8> = Vec.filled<u8>(n, 0u8)
+    let (k, moved): (u64, u32) = pos_map_relocate_two_phase(
+        mut pool,
+        moves,
+        mut sc_sparse_v.view_of_mut(),
+        mut sc_dense_v.view_of_mut(),
+        mut sc_src_v.view_of_mut(),
+        mut sc_dst_v.view_of_mut(),
+        mut sc_state_v.view_of_mut(),
+        mut moved_handles_out,
+    )
+    let d: u64 = 0u64
+    while d < k {
+        if sc_state_v[d] == 2u8 {
+            WorldPool.mark_dirty_chunk(mut pool, DimPos.chunk(sc_src_v[d]))
+            WorldPool.mark_dirty_chunk(mut pool, DimPos.chunk(sc_dst_v[d]))
+        }
+        d += 1u64
+    }
+    moved
 }
 
 /// Removes `handle` by swap-removing its dense row and bumping its sparse slot generation.

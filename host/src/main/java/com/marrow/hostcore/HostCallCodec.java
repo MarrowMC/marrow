@@ -1377,6 +1377,18 @@ public final class HostCallCodec {
     public static final int MBS1_POSED_SPACE_FREE = 24;
     /** Exact wire byte size of {@link #MBS1_POSED_SPACE_FREE}. */
     public static final int MBS1_POSED_SPACE_FREE_BYTES = 16;
+    /** S2C frame syncing one engine-managed per-block data entry ({@code 48 B} header + {@code data_len} payload bytes; {@code data_len == 0} deletes). */
+    public static final int MBS1_BLOCK_DATA_SET = 25;
+    /** Fixed header byte size of {@link #MBS1_BLOCK_DATA_SET} before payload bytes. */
+    public static final int MBS1_BLOCK_DATA_SET_HDR_BYTES = 48;
+    /** S2C frame clearing all client-mirrored engine-managed per-block data entries ({@code 8 B}). */
+    public static final int MBS1_BLOCK_DATA_CLEAR_ALL = 26;
+    /** S2C frame batching multiple engine-managed per-block data entries ({@code 12 B} header + {@code count * (40 B + dlen)}). */
+    public static final int MBS1_BLOCK_DATA_BATCH = 27;
+    /** Fixed header byte size of {@link #MBS1_BLOCK_DATA_BATCH} ({@code 8 B MBS1 hdr + 4 B count}). */
+    public static final int MBS1_BLOCK_DATA_BATCH_HDR_BYTES = 12;
+    /** Per-entry header byte size inside {@link #MBS1_BLOCK_DATA_BATCH} ({@code 40 B} before payload). */
+    public static final int MBS1_BLOCK_DATA_BATCH_ENTRY_HDR_BYTES = 40;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

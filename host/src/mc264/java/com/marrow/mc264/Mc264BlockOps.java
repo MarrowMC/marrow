@@ -446,7 +446,8 @@ public final class Mc264BlockOps {
         HostCoreRuntime rt = ad.runtime();
         boolean wantBreak = (rt.activeHooksMask() & HostAbi.HOOK_BLOCK_BREAK) != 0L;
         boolean wantCommitted = rt.hasActiveExtHook(HostCoreRuntime.EXT_HOOK_ID_BLOCK_BREAK_COMMITTED);
-        if (!wantBreak && !wantCommitted) {
+        boolean wantDataCleanup = !Mc264BlockData.SERVER.isEmpty();
+        if (!wantBreak && !wantCommitted && !wantDataCleanup) {
             return;
         }
         Level level = chunk.getLevel();
@@ -457,12 +458,12 @@ public final class Mc264BlockOps {
         if (srv != null && !srv.isSameThread()) {
             return;
         }
-        if (rt.isInBlockPlaceRollback()) {
+        if (rt.isInBlockPlaceRollback() || rt.isInBlockRelocating()) {
             return;
         }
         long pos64 = WorldEventGate.packBlockPos(pos.getX(), pos.getY(), pos.getZ());
         if (rt.isInPlayerDestroyScope(sl, pos64)) {
-            if (wantCommitted) {
+            if (wantCommitted || wantDataCleanup) {
                 Mc264Adapter.markDestroyBlockRemoved(sl, pos);
             }
             return;
@@ -496,7 +497,7 @@ public final class Mc264BlockOps {
                 blockHash
             );
         }
-        if (wantCommitted) {
+        if (wantCommitted || wantDataCleanup) {
             Mc264Adapter.onPassiveBlockBreakCommitted(sl, pos, state);
         }
     }

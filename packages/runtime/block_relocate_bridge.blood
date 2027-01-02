@@ -1,0 +1,941 @@
+namespace runtime
+
+// Runtime bridge for generic batch block relocation (`.BlockRelocate`, `EXT_HOOK_ID = 49`)
+// and engine-managed owner-isolated per-block data (`OP_WW_SET_BLOCK_DATA`, `OP_WR_BLOCK_DATA`,
+// `OP_WR_BLOCK_DATA_REV`).
+//
+// Sync opcodes (`ServerPolicyCodec` 997..1000):
+//   - `SYNC_OP_RELOCATE_BLOCKS_LATER = 997` (mutating, server-only)
+//   - `SYNC_OP_SET_BLOCK_DATA        = 998` (mutating, server-only)
+//   - `SYNC_OP_BLOCK_DATA_GET        = 999` (read-only, common)
+//   - `SYNC_OP_BLOCK_DATA_REV        = 1000` (read-only, common)
+
+/// Native config key carrying `"<addr>:<count>"` of the staged `BlockRelocateEntry` off-heap buffer.
+pub const CFG_BLOCK_RELOCATE_REGION: str = "marrow.block_relocate_region"
+
+/// Mutating server-only sync opcode (`ServerPolicyCodec.SYNC_OP_RELOCATE_BLOCKS_LATER = 997`).
+pub const SYNC_OP_RELOCATE_BLOCKS_LATER: u32 = 997u32
+/// Mutating server-only sync opcode (`ServerPolicyCodec.SYNC_OP_SET_BLOCK_DATA = 998`).
+pub const SYNC_OP_SET_BLOCK_DATA: u32 = 998u32
+/// Read-only common sync opcode (`ServerPolicyCodec.SYNC_OP_BLOCK_DATA_GET = 999`).
+pub const SYNC_OP_BLOCK_DATA_GET: u32 = 999u32
+/// Read-only common sync opcode (`ServerPolicyCodec.SYNC_OP_BLOCK_DATA_REV = 1000`).
+pub const SYNC_OP_BLOCK_DATA_REV: u32 = 1000u32
+
+/// Runtime staging state for the active `.BlockRelocate` dispatch on `HostBridge`.
+pub struct RtBlockRelocateStage {
+    /// Off-heap pointer to `region_count * 48` little-endian `BlockRelocateEntry` bytes (`0` when unset).
+    pub region_addr: u64
+    /// Entry count staged at `region_addr`.
+    pub region_count: u32
+    /// Decoded entries active strictly for the duration of `.BlockRelocate` dispatch.
+    pub active_entries: Vec<marrow.BlockRelocateEntry>
+}
+
+/// Returns an empty `RtBlockRelocateStage`.
+pub fn RtBlockRelocateStage.new() -> RtBlockRelocateStage {
+    RtBlockRelocateStage {
+        region_addr: 0u64,
+        region_count: 0u32,
+        active_entries: Vec.new<marrow.BlockRelocateEntry>(),
+    }
+}
+
+/// Clears staged region pointer and active entries on `RtBlockRelocateStage`.
+@budget(max_heap_allocs: 0)
+pub fn rt_block_relocate_clear(mut st: RtBlockRelocateStage) {
+    st.region_addr = 0u64
+    st.region_count = 0u32
+    st.active_entries.clear()
+}
+
+priv fn rt_apply_block_relocate_region(val: str) -> bool needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if val.len() == 0u64 || val == "0" {
+        if bh != 0u64 {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].block_relocate.region_addr = 0u64
+            b_sl[0u64].block_relocate.region_count = 0u32
+        }
+        return true
+    }
+    let .Some((addr, count_u64)) = rt_parse_ring_desc(val) else {
+        return false
+    }
+    if addr == 0u64 || count_u64 == 0u64 || count_u64 > marrow.BLOCK_RELOCATE_MAX_ENTRIES.to_u64() {
+        return false
+    }
+    if bh != 0u64 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        b_sl[0u64].block_relocate.region_addr = addr
+        b_sl[0u64].block_relocate.region_count = count_u64.to_u32()
+    }
+    true
+}
+
+/// Invalidates any posed-space read-alias referencing `(dim, x, y, z)` as either its source voxel
+/// or its aliased world voxel.
+@budget(max_heap_allocs: 0)
+priv fn rt_relocate_invalidate_posed_alias_pos(
+    mut t: RtPosedSpaceTable,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) {
+    if t.alias_count == 0u8 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < POSED_SPACE_ALIAS_CAP {
+        let e: RtPosedReadAlias = t.aliases[i]
+        if e.valid
+            && ((e.src_dim == dim && e.sx == x && e.sy == y && e.sz == z)
+                || (e.world_dim == dim && e.wx == x && e.wy == y && e.wz == z))
+        {
+            t.aliases[i].valid = false
+            if t.alias_count > 0u8 {
+                t.alias_count -= 1u8
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Applies native engine migrations (`PortBus`, `RtOpenMenuTable`, posed-space read-alias
+/// invalidation, and WRI throttle wakeup) over disjoint `HostBridge` fields for a batch of
+/// block relocations.
+priv fn rt_apply_block_relocate_migrations_fields(
+    mut port_bus: world_mirror.PortBus,
+    mut open_menus: RtOpenMenuTable,
+    mut posed_wri: RtPosedWriState,
+    mut posed_spaces: RtPosedSpaceTable,
+    mut client_posed_spaces: RtPosedSpaceTable,
+    entries: [marrow.BlockRelocateEntry],
+) -> (u64, u32) {
+    let n: u64 = entries.len()
+    if n == 0u64 {
+        return (0u64, 0u32)
+    }
+    let has_srv_alias: bool = posed_spaces.alias_count > 0u8
+    let has_cli_alias: bool = client_posed_spaces.alias_count > 0u8
+    let moves: Vec<world_mirror.PortRelocateMove> = Vec.with_capacity<world_mirror.PortRelocateMove>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let e: marrow.BlockRelocateEntry = entries[i]
+        if has_srv_alias {
+            rt_relocate_invalidate_posed_alias_pos(mut posed_spaces, e.src_dim, e.src_x, e.src_y, e.src_z)
+            rt_relocate_invalidate_posed_alias_pos(mut posed_spaces, e.dst_dim, e.dst_x, e.dst_y, e.dst_z)
+        }
+        if has_cli_alias {
+            rt_relocate_invalidate_posed_alias_pos(mut client_posed_spaces, e.src_dim, e.src_x, e.src_y, e.src_z)
+            rt_relocate_invalidate_posed_alias_pos(mut client_posed_spaces, e.dst_dim, e.dst_x, e.dst_y, e.dst_z)
+        }
+        moves.push(world_mirror.PortRelocateMove.new(
+            e.src_dim, e.src_x, e.src_y, e.src_z,
+            e.dst_dim, e.dst_x, e.dst_y, e.dst_z,
+            e.rot_y_steps,
+        ))
+        i += 1u64
+    }
+    let ports_moved: u64 = world_mirror.PortBus.relocate_batch(
+        mut port_bus,
+        moves.view_of(),
+    )
+    let menus_moved: u32 = rt_open_menu_relocate_batch(mut open_menus, entries)
+    // Wake any WRI empty-draw throttle entries for posed spaces whose `src_dim` was touched by this batch.
+    if posed_wri.throttle_count > 0u16 {
+        let ti: u64 = 0u64
+        while ti < WRI_AUTO_THROTTLE_CAP {
+            if posed_wri.throttle[ti].active {
+                let tsid: u32 = posed_wri.throttle[ti].space_id
+                let tdim_opt: Option<i32> = match rt_posed_space_find(client_posed_spaces, tsid) {
+                    .Some(sp) => .Some(sp.src_dim),
+                    .None => match rt_posed_space_find(posed_spaces, tsid) {
+                        .Some(sp) => .Some(sp.src_dim),
+                        .None => .None,
+                    },
+                }
+                let wake: bool = match tdim_opt {
+                    .None => true,
+                    .Some(tdim) => {
+                        let hit: bool = false
+                        let ei: u64 = 0u64
+                        while ei < n {
+                            if entries[ei].dst_dim == tdim {
+                                hit = true
+                                break
+                            }
+                            ei += 1u64
+                        }
+                        hit
+                    },
+                }
+                if wake {
+                    posed_wri.throttle[ti].active = false
+                    if posed_wri.throttle_count > 0u16 {
+                        posed_wri.throttle_count -= 1u16
+                    }
+                }
+            }
+            ti += 1u64
+        }
+    }
+    (ports_moved, menus_moved)
+}
+
+/// Applies native `PortBus` relocation (two-phase, face-rotated), `RtOpenMenuTable` re-keying,
+/// and posed-space read-alias invalidation for `entries` on `b`, waking any WRI auto-throttle
+/// entries for touched destination dimensions. Returns `(ports_moved, menus_moved)`.
+pub fn rt_apply_block_relocate_migrations(
+    mut b: HostBridge,
+    entries: [marrow.BlockRelocateEntry],
+) -> (u64, u32) {
+    rt_apply_block_relocate_migrations_fields(
+        mut b.port_bus,
+        mut b.open_menus,
+        mut b.posed_wri,
+        mut b.posed_spaces,
+        mut b.client_posed_spaces,
+        entries,
+    )
+}
+
+priv fn rt_block_relocate_load_staged(mut b: HostBridge, expected_count: u32) -> bool needs { sys.SysC } {
+    if b.block_relocate.region_addr == 0u64 {
+        // Allow offline tests that pre-populated `active_entries` directly on `HostBridge`.
+        return b.block_relocate.active_entries.len() == expected_count.to_u64()
+    }
+    if b.block_relocate.region_count != expected_count
+        || expected_count == 0u32
+        || expected_count > marrow.BLOCK_RELOCATE_MAX_ENTRIES
+    {
+        return false
+    }
+    let n: u64 = expected_count.to_u64()
+    let byte_len: u64 = n * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+    let raw: Vec<u8> = Vec.filled<u8>(byte_len, 0u8)
+    sys.SysC.msys_mem_copy(b.block_relocate.region_addr, mut raw.view_of_mut())
+    let rv: [u8] = raw.view_of()
+    b.block_relocate.active_entries.clear()
+    b.block_relocate.active_entries.reserve(n)
+    let i: u64 = 0u64
+    while i < n {
+        let off: u64 = i * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+        let .Some(e) = marrow.decode_block_relocate_entry(rv[off..(off + marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES)]) else {
+            b.block_relocate.active_entries.clear()
+            return false
+        }
+        b.block_relocate.active_entries.push(e)
+        i += 1u64
+    }
+    true
+}
+
+/// Handles `EXT_HOOK_ID_BLOCK_RELOCATE` (`49`): ALWAYS migrates native `PortBus` and
+/// `RtOpenMenuTable` (even when zero mods subscribe to `.BlockRelocate`), then dispatches
+/// `on_block_relocate` to subscribed mods with `WorldRead.block_relocate_entries` active.
+priv fn rt_handle_host_block_relocate(
+    mut core: RuntimeCore,
+    frame_addr: u64,
+    ext_bit: u64,
+) -> u32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock, LoaderDyn } {
+    let mbox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.BLOCK_RELOCATE_BYTES)]
+    let .Some(ev) = marrow.decode_block_relocate_event(mbox) else {
+        let _d: bool = rt_emit_diag(
+            core,
+            DIAG_SEV_WARN,
+            -1i16,
+            "EXT_HOOK_BAD_PAYLOAD",
+            "Dropped malformed MRL1 mailbox payload for ext_hook_id=49",
+        )
+        return 0u32
+    }
+    sync_bridge_from_core(mut core, true, false, frame_addr)
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return 0u32
+    }
+    let loaded_ok: bool = {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if rt_block_relocate_load_staged(mut b_sl[0u64], ev.count) {
+            let n_ent: u64 = b_sl[0u64].block_relocate.active_entries.len()
+            let local_entries: Vec<marrow.BlockRelocateEntry> = Vec.with_capacity<marrow.BlockRelocateEntry>(n_ent)
+            let ei: u64 = 0u64
+            while ei < n_ent {
+                local_entries.push(b_sl[0u64].block_relocate.active_entries[ei])
+                ei += 1u64
+            }
+            let _: (u64, u32) = rt_apply_block_relocate_migrations(
+                mut b_sl[0u64],
+                local_entries.view_of(),
+            )
+            true
+        } else {
+            false
+        }
+    }
+    if !loaded_ok {
+        let _d: bool = rt_emit_diag(
+            core,
+            DIAG_SEV_WARN,
+            -1i16,
+            "EXT_HOOK_BAD_PAYLOAD",
+            "Dropped malformed staged entries for BlockRelocate batch",
+        )
+        return 0u32
+    }
+    let out_flags: u32 = if (core.loader.active_ext_hooks_mask & ext_bit) != 0u64 {
+        let ev_ctx: marrow.EventContext = marrow.block_relocate_event_context(ev)
+        rt_set_bridge_current_event(ev_ctx)
+        let flags: u32 = dispatch_dynamic_ext_mods_with(mut core, frame_addr, wire.EXT_HOOK_ID_BLOCK_RELOCATE, ext_bit)
+        rt_set_bridge_current_event(marrow.event_context_empty())
+        flags
+    } else {
+        0u32
+    }
+    {
+        let b_bx2: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        defer rt_box_put<HostBridge>(bh, move b_bx2)
+        let b_sl2: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx2)
+        b_sl2[0u64].block_relocate.active_entries.clear()
+    }
+    let merged: u32 = out_flags | flush_bridge_outputs(mut core, frame_addr)
+    merged & (~(wire.OUT_CANCEL_EVENT | wire.OUT_CANCEL_INTERACT))
+}
+
+/// Returns `true` when `op` is a `WorldRead` block-relocate or block-data opcode.
+@budget(max_heap_allocs: 0)
+pub fn rt_is_wr_block_relocate_op(op: u32) -> bool {
+    op == marrow.OP_WR_BLOCK_RELOCATE_ENTRIES
+        || op == marrow.OP_WR_BLOCK_DATA
+        || op == marrow.OP_WR_BLOCK_DATA_REV
+}
+
+/// Returns `true` when `op` is a `WorldWrite` block-relocate or block-data opcode.
+@budget(max_heap_allocs: 0)
+pub fn rt_is_ww_block_relocate_op(op: u32) -> bool {
+    op == marrow.OP_WW_RELOCATE_BLOCKS_LATER
+        || op == marrow.OP_WW_SET_BLOCK_DATA
+}
+
+priv fn rt_resolve_block_data_owner(b: HostBridge, mod_slot: u32) -> u64 {
+    let h: u64 = rt_open_menu_resolve_mod_hash(b, mod_slot)
+    if h != 0u64 {
+        return h
+    }
+    if !rt_bridge_uses_live_world(b) {
+        return 0xB10C_DA7A_0000_0000u64 | (mod_slot.to_u64() + 1u64)
+    }
+    0u64
+}
+
+/// Raw vtable dispatcher for `OP_WR_BLOCK_RELOCATE_ENTRIES`, `OP_WR_BLOCK_DATA`,
+/// and `OP_WR_BLOCK_DATA_REV`.
+pub fn rt_dispatch_wr_block_relocate_raw(
+    bh: u64,
+    mod_slot: u32,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if op == marrow.OP_WR_BLOCK_RELOCATE_ENTRIES {
+        if in_len != 8u32 || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let in_b: [u8; 8] = [0u8; 8]
+        sys.SysC.msys_mem_copy(in_ptr, mut in_b)
+        let offset: u32 = wire.get_u32_le(in_b, 0u64)
+        let max_cnt: u32 = wire.get_u32_le(in_b, 4u64)
+        let want: u64 = if max_cnt > marrow.BLOCK_RELOCATE_MAX_ENTRIES {
+            marrow.BLOCK_RELOCATE_MAX_ENTRIES.to_u64()
+        } else {
+            max_cnt.to_u64()
+        }
+        if out_cap < 4u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if !rt_bridge_uses_live_world(b_sl[0u64]) {
+            let entries: Vec<marrow.BlockRelocateEntry> = Vec.filled<marrow.BlockRelocateEntry>(want, marrow.block_relocate_entry_empty())
+            let got: u32 = marrow.sim_block_relocate_entries_locked(b_sl[0u64].sim, offset, mut entries.view_of_mut())
+            rt_box_put<HostBridge>(bh, move b_bx)
+            let need_bytes: u64 = 4u64 + got.to_u64() * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+            if out_cap.to_u64() < need_bytes {
+                return abi_vtable.SVC_ERR_TOO_SMALL
+            }
+            let out_v: Vec<u8> = Vec.filled<u8>(need_bytes, 0u8)
+            let om: [u8] = out_v.view_of_mut()
+            wire.put_u32_le(mut om, 0u64, got)
+            let i: u64 = 0u64
+            while i < got.to_u64() {
+                let off: u64 = 4u64 + i * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+                let _: bool = marrow.encode_block_relocate_entry(mut om[off..(off + marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES)], entries[i])
+                i += 1u64
+            }
+            return svc_reply_bytes(out_ptr, out_cap, out_v.view_of())
+        }
+        if !b_sl[0u64].is_server_hook {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let total: u64 = b_sl[0u64].block_relocate.active_entries.len()
+        let off64: u64 = offset.to_u64()
+        let avail: u64 = if off64 < total { total - off64 } else { 0u64 }
+        let copy_n: u64 = if avail < want { avail } else { want }
+        let need_bytes: u64 = 4u64 + copy_n * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+        if out_cap.to_u64() < need_bytes {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if copy_n <= 16u64 {
+            let out_s: [u8; 772] = [0u8; 772]
+            wire.put_u32_le(mut out_s, 0u64, copy_n.to_u32())
+            let i: u64 = 0u64
+            while i < copy_n {
+                let dst_off: u64 = 4u64 + i * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+                let _: bool = marrow.encode_block_relocate_entry(
+                    mut out_s[dst_off..(dst_off + marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES)],
+                    b_sl[0u64].block_relocate.active_entries[off64 + i],
+                )
+                i += 1u64
+            }
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return svc_reply_bytes(out_ptr, out_cap, out_s[0u64..need_bytes])
+        }
+        let out_v: Vec<u8> = Vec.filled<u8>(need_bytes, 0u8)
+        let om: [u8] = out_v.view_of_mut()
+        wire.put_u32_le(mut om, 0u64, copy_n.to_u32())
+        let i: u64 = 0u64
+        while i < copy_n {
+            let dst_off: u64 = 4u64 + i * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+            let _: bool = marrow.encode_block_relocate_entry(
+                mut om[dst_off..(dst_off + marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES)],
+                b_sl[0u64].block_relocate.active_entries[off64 + i],
+            )
+            i += 1u64
+        }
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return svc_reply_bytes(out_ptr, out_cap, out_v.view_of())
+    }
+    if op == marrow.OP_WR_BLOCK_DATA {
+        if in_len.to_u64() != marrow.BLOCK_DATA_GET_REQ_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let in_b: [u8; 20] = [0u8; 20]
+        sys.SysC.msys_mem_copy(in_ptr, mut in_b)
+        let dim: i32 = wire.get_i32_le(in_b, 0u64)
+        let x: i32 = wire.get_i32_le(in_b, 4u64)
+        let y: i32 = wire.get_i32_le(in_b, 8u64)
+        let z: i32 = wire.get_i32_le(in_b, 12u64)
+        let max_b: u32 = wire.get_u32_le(in_b, 16u64)
+        if !marrow.block_relocate_coords_valid(x, y, z) {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let cap: u64 = if max_b.to_u64() > marrow.BLOCK_DATA_MAX_BYTES {
+            marrow.BLOCK_DATA_MAX_BYTES
+        } else {
+            max_b.to_u64()
+        }
+        if out_cap.to_u64() < marrow.BLOCK_DATA_GET_RESP_HDR_BYTES {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let live: bool = rt_bridge_uses_live_world(b_sl[0u64])
+        let owner_hash: u64 = rt_resolve_block_data_owner(b_sl[0u64], mod_slot)
+        let is_srv: bool = b_sl[0u64].is_server_hook
+        let fn_addr: u64 = b_sl[0u64].host_sync_call_fn
+        if !live {
+            let resp_v: Vec<u8> = Vec.filled<u8>(marrow.BLOCK_DATA_GET_RESP_HDR_BYTES + cap, 0u8)
+            let rm: [u8] = resp_v.view_of_mut()
+            let status: i64 = marrow.sim_block_data_for_owner_locked(
+                b_sl[0u64].sim,
+                owner_hash,
+                dim,
+                x,
+                y,
+                z,
+                mut rm[marrow.BLOCK_DATA_GET_RESP_HDR_BYTES..(marrow.BLOCK_DATA_GET_RESP_HDR_BYTES + cap)],
+            )
+            rt_box_put<HostBridge>(bh, move b_bx)
+            wire.put_i64_le(mut rm, 0u64, status)
+            let write_n: u64 = if status > 0i64 && status.to_u64() <= cap {
+                marrow.BLOCK_DATA_GET_RESP_HDR_BYTES + status.to_u64()
+            } else {
+                marrow.BLOCK_DATA_GET_RESP_HDR_BYTES
+            }
+            if out_cap.to_u64() < write_n {
+                return abi_vtable.SVC_ERR_TOO_SMALL
+            }
+            return svc_reply_bytes(out_ptr, out_cap, resp_v.view_of()[0u64..write_n])
+        }
+        let ctx: HostSyncCtx = rt_host_sync_ctx(b_sl[0u64])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        if fn_addr == 0u64 || owner_hash == 0u64 {
+            let absent: [u8; 8] = [0u8; 8]
+            wire.put_i64_le(mut absent, 0u64, -1i64)
+            return svc_reply_bytes(out_ptr, out_cap, absent)
+        }
+        let hc_req: [u8; 32] = [0u8; 32]
+        wire.put_u64_le(mut hc_req, 0u64, owner_hash)
+        wire.put_i32_le(mut hc_req, 8u64, dim)
+        wire.put_i32_le(mut hc_req, 12u64, x)
+        wire.put_i32_le(mut hc_req, 16u64, y)
+        wire.put_i32_le(mut hc_req, 20u64, z)
+        wire.put_u32_le(mut hc_req, 24u64, cap.to_u32())
+        hc_req[28u64] = if is_srv { 1u8 } else { 0u8 }
+        if cap <= 512u64 {
+            let hc_resp: [u8; 520] = [0u8; 520]
+            let resp_cap: u64 = marrow.BLOCK_DATA_GET_RESP_HDR_BYTES + cap
+            let rc: i32 = rt_host_sync_call_read_ctx(ctx, SYNC_OP_BLOCK_DATA_GET, hc_req, mut hc_resp[0u64..resp_cap])
+            if rc < marrow.BLOCK_DATA_GET_RESP_HDR_BYTES.to_i32() || rc.to_u64() > resp_cap {
+                let absent: [u8; 8] = [0u8; 8]
+                wire.put_i64_le(mut absent, 0u64, -1i64)
+                return svc_reply_bytes(out_ptr, out_cap, absent)
+            }
+            let rcu: u64 = rc.to_u64()
+            if out_cap.to_u64() < rcu {
+                return abi_vtable.SVC_ERR_TOO_SMALL
+            }
+            return svc_reply_bytes(out_ptr, out_cap, hc_resp[0u64..rcu])
+        }
+        let resp_cap: u64 = marrow.BLOCK_DATA_GET_RESP_HDR_BYTES + cap
+        let hc_resp_v: Vec<u8> = Vec.filled<u8>(resp_cap, 0u8)
+        let rc: i32 = rt_host_sync_call_read_ctx(ctx, SYNC_OP_BLOCK_DATA_GET, hc_req, mut hc_resp_v.view_of_mut())
+        if rc < marrow.BLOCK_DATA_GET_RESP_HDR_BYTES.to_i32() || rc.to_u64() > resp_cap {
+            let absent: [u8; 8] = [0u8; 8]
+            wire.put_i64_le(mut absent, 0u64, -1i64)
+            return svc_reply_bytes(out_ptr, out_cap, absent)
+        }
+        let rcu: u64 = rc.to_u64()
+        if out_cap.to_u64() < rcu {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        return svc_reply_bytes(out_ptr, out_cap, hc_resp_v.view_of()[0u64..rcu])
+    }
+    if op == marrow.OP_WR_BLOCK_DATA_REV {
+        if in_len.to_u64() != marrow.BLOCK_DATA_REV_REQ_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if out_cap < 8u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        let in_b: [u8; 16] = [0u8; 16]
+        sys.SysC.msys_mem_copy(in_ptr, mut in_b)
+        let dim: i32 = wire.get_i32_le(in_b, 0u64)
+        let x: i32 = wire.get_i32_le(in_b, 4u64)
+        let y: i32 = wire.get_i32_le(in_b, 8u64)
+        let z: i32 = wire.get_i32_le(in_b, 12u64)
+        if !marrow.block_relocate_coords_valid(x, y, z) {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let live: bool = rt_bridge_uses_live_world(b_sl[0u64])
+        let owner_hash: u64 = rt_resolve_block_data_owner(b_sl[0u64], mod_slot)
+        let is_srv: bool = b_sl[0u64].is_server_hook
+        let fn_addr: u64 = b_sl[0u64].host_sync_call_fn
+        if !live {
+            let rev: u64 = marrow.sim_block_data_rev_for_owner_locked(b_sl[0u64].sim, owner_hash, dim, x, y, z)
+            rt_box_put<HostBridge>(bh, move b_bx)
+            let out_b: [u8; 8] = [0u8; 8]
+            wire.put_u64_le(mut out_b, 0u64, rev)
+            return svc_reply_bytes(out_ptr, out_cap, out_b)
+        }
+        let ctx: HostSyncCtx = rt_host_sync_ctx(b_sl[0u64])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let out_b: [u8; 8] = [0u8; 8]
+        if fn_addr == 0u64 || owner_hash == 0u64 {
+            return svc_reply_bytes(out_ptr, out_cap, out_b)
+        }
+        let hc_req: [u8; 28] = [0u8; 28]
+        wire.put_u64_le(mut hc_req, 0u64, owner_hash)
+        wire.put_i32_le(mut hc_req, 8u64, dim)
+        wire.put_i32_le(mut hc_req, 12u64, x)
+        wire.put_i32_le(mut hc_req, 16u64, y)
+        wire.put_i32_le(mut hc_req, 20u64, z)
+        hc_req[24u64] = if is_srv { 1u8 } else { 0u8 }
+        let rc: i32 = rt_host_sync_call_read_ctx(ctx, SYNC_OP_BLOCK_DATA_REV, hc_req, mut out_b)
+        if rc != 8i32 {
+            wire.put_u64_le(mut out_b, 0u64, 0u64)
+        }
+        return svc_reply_bytes(out_ptr, out_cap, out_b)
+    }
+    abi_vtable.SVC_ERR_UNKNOWN_OP
+}
+
+/// Raw vtable dispatcher for `OP_WW_RELOCATE_BLOCKS_LATER` and `OP_WW_SET_BLOCK_DATA`.
+pub fn rt_dispatch_ww_block_relocate_raw(
+    bh: u64,
+    mod_slot: u32,
+    op: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 {
+        return abi_vtable.SVC_ERR_UNSUPPORTED
+    }
+    if op == marrow.OP_WW_RELOCATE_BLOCKS_LATER {
+        if out_cap < 8u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if in_len < 4u32 || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let hdr: [u8; 4] = [0u8; 4]
+        sys.SysC.msys_mem_copy(in_ptr, mut hdr)
+        let cnt: u32 = wire.get_u32_le(hdr, 0u64)
+        if cnt == 0u32 || cnt > marrow.BLOCK_RELOCATE_MAX_ENTRIES {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let expect_len: u64 = 4u64 + cnt.to_u64() * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+        if in_len.to_u64() != expect_len {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let raw: Vec<u8> = Vec.filled<u8>(expect_len, 0u8)
+        sys.SysC.msys_mem_copy(in_ptr, mut raw.view_of_mut())
+        let rv: [u8] = raw.view_of()
+        let entries: Vec<marrow.BlockRelocateEntry> = Vec.with_capacity<marrow.BlockRelocateEntry>(cnt.to_u64())
+        let i: u64 = 0u64
+        while i < cnt.to_u64() {
+            let off: u64 = 4u64 + i * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+            let .Some(e) = marrow.decode_block_relocate_entry(rv[off..(off + marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES)]) else {
+                return abi_vtable.SVC_ERR_BAD_ARG
+            }
+            entries.push(e)
+            i += 1u64
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let live: bool = rt_bridge_uses_live_world(b_sl[0u64])
+        if !live {
+            let bid: u64 = marrow.sim_relocate_blocks_later_locked(mut b_sl[0u64].sim, entries.view_of())
+            rt_box_put<HostBridge>(bh, move b_bx)
+            let resp: [u8; 8] = [0u8; 8]
+            wire.put_u64_le(mut resp, 0u64, bid)
+            return svc_reply_bytes(out_ptr, out_cap, resp)
+        }
+        if !b_sl[0u64].is_server_hook || b_sl[0u64].mod_cfg.remote_session {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let sink_h: u64 = b_sl[0u64].sim_sink_handle
+        let ctx: HostSyncCtx = rt_host_sync_ctx(b_sl[0u64])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        let resp: [u8; 8] = [0u8; 8]
+        if ctx.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(sink_h)
+            return svc_reply_bytes(out_ptr, out_cap, resp)
+        }
+        if ctx.fn_addr == 0u64 {
+            return svc_reply_bytes(out_ptr, out_cap, resp)
+        }
+        let hc_len: u64 = 4u64 + expect_len
+        let hc_req: Vec<u8> = Vec.filled<u8>(hc_len, 0u8)
+        let hm: [u8] = hc_req.view_of_mut()
+        wire.put_u32_le(mut hm, 0u64, mod_slot)
+        let k: u64 = 0u64
+        while k < expect_len {
+            hm[4u64 + k] = rv[k]
+            k += 1u64
+        }
+        let rc: i32 = rt_host_sync_call_mut_ctx(ctx, SYNC_OP_RELOCATE_BLOCKS_LATER, hc_req.view_of(), mut resp)
+        if rc != 8i32 {
+            wire.put_u64_le(mut resp, 0u64, 0u64)
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp)
+    }
+    if op == marrow.OP_WW_SET_BLOCK_DATA {
+        if out_cap < 1u32 {
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if in_len.to_u64() < marrow.BLOCK_DATA_SET_REQ_HDR_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let hdr: [u8; 24] = [0u8; 24]
+        sys.SysC.msys_mem_copy(in_ptr, mut hdr)
+        let dim: i32 = wire.get_i32_le(hdr, 0u64)
+        let x: i32 = wire.get_i32_le(hdr, 4u64)
+        let y: i32 = wire.get_i32_le(hdr, 8u64)
+        let z: i32 = wire.get_i32_le(hdr, 12u64)
+        let flags: u32 = wire.get_u32_le(hdr, 16u64)
+        let dlen: u32 = wire.get_u32_le(hdr, 20u64)
+        let dlen64: u64 = dlen.to_u64()
+        if !marrow.block_relocate_coords_valid(x, y, z)
+            || (flags & (~marrow.BLOCK_DATA_FLAGS_MASK)) != 0u32
+            || dlen64 > marrow.BLOCK_DATA_MAX_BYTES
+            || in_len.to_u64() != marrow.BLOCK_DATA_SET_REQ_HDR_BYTES + dlen64
+        {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let live: bool = rt_bridge_uses_live_world(b_sl[0u64])
+        if !live {
+            let owner_hash: u64 = rt_resolve_block_data_owner(b_sl[0u64], mod_slot)
+            let data_v: Vec<u8> = Vec.filled<u8>(dlen64, 0u8)
+            if dlen64 > 0u64 {
+                sys.SysC.msys_mem_copy(in_ptr + marrow.BLOCK_DATA_SET_REQ_HDR_BYTES, mut data_v.view_of_mut())
+            }
+            let ok: bool = marrow.sim_set_block_data_for_owner_locked(
+                mut b_sl[0u64].sim, owner_hash, dim, x, y, z, data_v.view_of(), flags,
+            )
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return svc_reply_bool(out_ptr, out_cap, ok)
+        }
+        if !b_sl[0u64].is_server_hook || b_sl[0u64].mod_cfg.remote_session {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        let sink_h: u64 = b_sl[0u64].sim_sink_handle
+        let owner_hash: u64 = rt_resolve_block_data_owner(b_sl[0u64], mod_slot)
+        let ctx: HostSyncCtx = rt_host_sync_ctx(b_sl[0u64])
+        rt_box_put<HostBridge>(bh, move b_bx)
+        if ctx.sim_cmd_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(sink_h)
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        if ctx.fn_addr == 0u64 || owner_hash == 0u64 {
+            return svc_reply_bool(out_ptr, out_cap, false)
+        }
+        let hc_hdr: u64 = 32u64
+        let hc_req: Vec<u8> = Vec.filled<u8>(hc_hdr + dlen64, 0u8)
+        let hm: [u8] = hc_req.view_of_mut()
+        wire.put_u64_le(mut hm, 0u64, owner_hash)
+        wire.put_i32_le(mut hm, 8u64, dim)
+        wire.put_i32_le(mut hm, 12u64, x)
+        wire.put_i32_le(mut hm, 16u64, y)
+        wire.put_i32_le(mut hm, 20u64, z)
+        wire.put_u32_le(mut hm, 24u64, flags)
+        wire.put_u32_le(mut hm, 28u64, dlen)
+        if dlen64 > 0u64 {
+            sys.SysC.msys_mem_copy(in_ptr + marrow.BLOCK_DATA_SET_REQ_HDR_BYTES, mut hm[hc_hdr..(hc_hdr + dlen64)])
+        }
+        let hc_resp: [u8; 1] = [0u8; 1]
+        let rc: i32 = rt_host_sync_call_mut_ctx(ctx, SYNC_OP_SET_BLOCK_DATA, hc_req.view_of(), mut hc_resp)
+        return svc_reply_bool(out_ptr, out_cap, rc == 1i32 && hc_resp[0u64] == 1u8)
+    }
+    abi_vtable.SVC_ERR_UNKNOWN_OP
+}
+
+/// Typed `RuntimeWorldRead` helper for `WorldRead.block_relocate_entries`.
+pub fn rtw_block_relocate_entries(
+    b: HostBridge,
+    offset: u32,
+    mut out: [marrow.BlockRelocateEntry],
+) -> u32 {
+    if !rt_bridge_uses_live_world(b) {
+        return marrow.sim_block_relocate_entries_locked(b.sim, offset, mut out)
+    }
+    if !b.is_server_hook {
+        return 0u32
+    }
+    let total: u64 = b.block_relocate.active_entries.len()
+    let off64: u64 = offset.to_u64()
+    if off64 >= total || out.len() == 0u64 {
+        return 0u32
+    }
+    let avail: u64 = total - off64
+    let n: u64 = if avail < out.len() { avail } else { out.len() }
+    let i: u64 = 0u64
+    while i < n {
+        out[i] = b.block_relocate.active_entries[off64 + i]
+        i += 1u64
+    }
+    n.to_u32()
+}
+
+/// Typed `RuntimeWorldRead` helper for `WorldRead.block_data`.
+pub fn rtw_block_data(
+    b: HostBridge,
+    mod_slot: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    mut out: [u8],
+) -> i64 needs { sys.SysC } {
+    if !marrow.block_relocate_coords_valid(x, y, z) {
+        return -1i64
+    }
+    let owner_hash: u64 = rt_resolve_block_data_owner(b, mod_slot)
+    if !rt_bridge_uses_live_world(b) {
+        return marrow.sim_block_data_for_owner_locked(b.sim, owner_hash, dim, x, y, z, mut out)
+    }
+    if b.host_sync_call_fn == 0u64 || owner_hash == 0u64 {
+        return -1i64
+    }
+    let cap: u64 = if out.len() > marrow.BLOCK_DATA_MAX_BYTES { marrow.BLOCK_DATA_MAX_BYTES } else { out.len() }
+    let hc_req: [u8; 32] = [0u8; 32]
+    wire.put_u64_le(mut hc_req, 0u64, owner_hash)
+    wire.put_i32_le(mut hc_req, 8u64, dim)
+    wire.put_i32_le(mut hc_req, 12u64, x)
+    wire.put_i32_le(mut hc_req, 16u64, y)
+    wire.put_i32_le(mut hc_req, 20u64, z)
+    wire.put_u32_le(mut hc_req, 24u64, cap.to_u32())
+    hc_req[28u64] = if b.is_server_hook { 1u8 } else { 0u8 }
+    let resp_cap: u64 = marrow.BLOCK_DATA_GET_RESP_HDR_BYTES + cap
+    let resp_v: Vec<u8> = Vec.filled<u8>(resp_cap, 0u8)
+    let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_BLOCK_DATA_GET, hc_req, mut resp_v.view_of_mut())
+    if rc < marrow.BLOCK_DATA_GET_RESP_HDR_BYTES.to_i32() || rc.to_u64() > resp_cap {
+        return -1i64
+    }
+    let rv: [u8] = resp_v.view_of()
+    let status: i64 = wire.get_i64_le(rv, 0u64)
+    if status > 0i64 && status.to_u64() <= out.len() {
+        let got: u64 = status.to_u64()
+        let avail: u64 = rc.to_u64() - marrow.BLOCK_DATA_GET_RESP_HDR_BYTES
+        if got > avail {
+            return -1i64
+        }
+        let i: u64 = 0u64
+        while i < got {
+            out[i] = rv[marrow.BLOCK_DATA_GET_RESP_HDR_BYTES + i]
+            i += 1u64
+        }
+    }
+    status
+}
+
+/// Typed `RuntimeWorldRead` helper for `WorldRead.block_data_rev`.
+pub fn rtw_block_data_rev(
+    b: HostBridge,
+    mod_slot: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> u64 needs { sys.SysC } {
+    if !marrow.block_relocate_coords_valid(x, y, z) {
+        return 0u64
+    }
+    let owner_hash: u64 = rt_resolve_block_data_owner(b, mod_slot)
+    if !rt_bridge_uses_live_world(b) {
+        return marrow.sim_block_data_rev_for_owner_locked(b.sim, owner_hash, dim, x, y, z)
+    }
+    if b.host_sync_call_fn == 0u64 || owner_hash == 0u64 {
+        return 0u64
+    }
+    let hc_req: [u8; 28] = [0u8; 28]
+    wire.put_u64_le(mut hc_req, 0u64, owner_hash)
+    wire.put_i32_le(mut hc_req, 8u64, dim)
+    wire.put_i32_le(mut hc_req, 12u64, x)
+    wire.put_i32_le(mut hc_req, 16u64, y)
+    wire.put_i32_le(mut hc_req, 20u64, z)
+    hc_req[24u64] = if b.is_server_hook { 1u8 } else { 0u8 }
+    let out_b: [u8; 8] = [0u8; 8]
+    let rc: i32 = rt_host_sync_call_read(b, SYNC_OP_BLOCK_DATA_REV, hc_req, mut out_b)
+    if rc != 8i32 {
+        return 0u64
+    }
+    wire.get_u64_le(out_b, 0u64)
+}
+
+/// Typed `RuntimeWorldWrite` helper for `WorldWrite.relocate_blocks_later`.
+pub fn rtw_relocate_blocks_later(
+    mut b: HostBridge,
+    mod_slot: u32,
+    entries: [marrow.BlockRelocateEntry],
+) -> u64 needs { sys.SysC } {
+    if entries.len() == 0u64 || entries.len() > marrow.BLOCK_RELOCATE_MAX_ENTRIES.to_u64() {
+        return 0u64
+    }
+    if !rt_bridge_uses_live_world(b) {
+        return marrow.sim_relocate_blocks_later_locked(mut b.sim, entries)
+    }
+    if !b.is_server_hook || b.mod_cfg.remote_session {
+        return 0u64
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return 0u64
+    }
+    if b.host_sync_call_fn == 0u64 {
+        return 0u64
+    }
+    let hc_len: u64 = 8u64 + entries.len() * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+    let hc_req: Vec<u8> = Vec.filled<u8>(hc_len, 0u8)
+    let hm: [u8] = hc_req.view_of_mut()
+    wire.put_u32_le(mut hm, 0u64, mod_slot)
+    wire.put_u32_le(mut hm, 4u64, entries.len().to_u32())
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let off: u64 = 8u64 + i * marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES
+        if !marrow.encode_block_relocate_entry(mut hm[off..(off + marrow.BLOCK_RELOCATE_ENTRY_WIRE_BYTES)], entries[i]) {
+            return 0u64
+        }
+        i += 1u64
+    }
+    let resp: [u8; 8] = [0u8; 8]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_RELOCATE_BLOCKS_LATER, hc_req.view_of(), mut resp)
+    if rc != 8i32 {
+        return 0u64
+    }
+    wire.get_u64_le(resp, 0u64)
+}
+
+/// Typed `RuntimeWorldWrite` helper for `WorldWrite.set_block_data`.
+pub fn rtw_set_block_data(
+    mut b: HostBridge,
+    mod_slot: u32,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    data: [u8],
+    flags: u32,
+) -> bool needs { sys.SysC } {
+    if !marrow.block_relocate_coords_valid(x, y, z)
+        || (flags & (~marrow.BLOCK_DATA_FLAGS_MASK)) != 0u32
+        || data.len() > marrow.BLOCK_DATA_MAX_BYTES
+    {
+        return false
+    }
+    let owner_hash: u64 = rt_resolve_block_data_owner(b, mod_slot)
+    if !rt_bridge_uses_live_world(b) {
+        return marrow.sim_set_block_data_for_owner_locked(mut b.sim, owner_hash, dim, x, y, z, data, flags)
+    }
+    if !b.is_server_hook || b.mod_cfg.remote_session {
+        return false
+    }
+    if b.sim_cmd_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(b.sim_sink_handle)
+        return false
+    }
+    if b.host_sync_call_fn == 0u64 || owner_hash == 0u64 {
+        return false
+    }
+    let hc_hdr: u64 = 32u64
+    let hc_req: Vec<u8> = Vec.filled<u8>(hc_hdr + data.len(), 0u8)
+    let hm: [u8] = hc_req.view_of_mut()
+    wire.put_u64_le(mut hm, 0u64, owner_hash)
+    wire.put_i32_le(mut hm, 8u64, dim)
+    wire.put_i32_le(mut hm, 12u64, x)
+    wire.put_i32_le(mut hm, 16u64, y)
+    wire.put_i32_le(mut hm, 20u64, z)
+    wire.put_u32_le(mut hm, 24u64, flags)
+    wire.put_u32_le(mut hm, 28u64, data.len().to_u32())
+    let i: u64 = 0u64
+    while i < data.len() {
+        hm[hc_hdr + i] = data[i]
+        i += 1u64
+    }
+    let hc_resp: [u8; 1] = [0u8; 1]
+    let rc: i32 = rt_host_sync_call_mut(b, SYNC_OP_SET_BLOCK_DATA, hc_req.view_of(), mut hc_resp)
+    rc == 1i32 && hc_resp[0u64] == 1u8
+}

@@ -8236,6 +8236,26 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_raycast_shapes_ex(mut b_sl[0u64], dim, origin, dir, max_dist, flags)
     }
+    fn block_relocate_entries(offset: u32, mut out: [marrow.BlockRelocateEntry]) -> u32 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_block_relocate_entries(b_sl[0u64], offset, mut out)
+    }
+    fn block_data(dim: i32, x: i32, y: i32, z: i32, mut out: [u8]) -> i64 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_block_data(b_sl[0u64], slot, dim, x, y, z, mut out)
+    }
+    fn block_data_rev(dim: i32, x: i32, y: i32, z: i32) -> u64 {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_block_data_rev(b_sl[0u64], slot, dim, x, y, z)
+    }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
@@ -10795,6 +10815,22 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         let slot: u32 = b_sl[0u64].active_mod_slot
         rtw_player_act_block_proxied_take(mut b_sl[0u64], slot, ticket)
+    }
+    fn relocate_blocks_later(entries: [marrow.BlockRelocateEntry]) -> u64 {
+        if h == 0u64 { return 0u64 }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_relocate_blocks_later(mut b_sl[0u64], slot, entries)
+    }
+    fn set_block_data(dim: i32, x: i32, y: i32, z: i32, data: [u8], flags: u32) -> bool {
+        if h == 0u64 { return false }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        let slot: u32 = b_sl[0u64].active_mod_slot
+        rtw_set_block_data(mut b_sl[0u64], slot, dim, x, y, z, data, flags)
     }
     fn player_use_block_proxied(
         space_id: u32,

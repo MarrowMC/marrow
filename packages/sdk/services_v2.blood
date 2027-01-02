@@ -649,6 +649,9 @@ pub const HOOK_ID_CLIENT_PROTOCOL: u16 = 1047u16
 /// Extended hook identifier of `.ServerLevelPreTick` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK`) stored in `EventContext.hook_id`.
 /// Fires on the owning server thread at the head of each `ServerLevel.tick` before `tickTime()` and `tickBlockEntities()`; `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SERVER_LEVEL_PRE_TICK: u16 = 1048u16
+/// Extended hook identifier of `.BlockRelocate` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_BLOCK_RELOCATE`) stored in `EventContext.hook_id`.
+/// Fires on the server thread after a deferred `WorldWrite.relocate_blocks_later` batch migrates engine state; `Core.cancel_event()` is a no-op.
+pub const HOOK_ID_BLOCK_RELOCATE: u16 = 1049u16
 /// Extended hook identifier of `.ScreenshotSaved` (`wire.EXT_HOOK_EVENT_ID_BASE + wire.EXT_HOOK_ID_SCREENSHOT_SAVED`) stored in `EventContext.hook_id`.
 /// Fires on the client render thread after Minecraft finishes saving a screenshot to disk (local mods only; never dispatched to remote server-pushed mods); `Core.cancel_event()` is a no-op.
 pub const HOOK_ID_SCREENSHOT_SAVED: u16 = 1034u16
@@ -6929,6 +6932,21 @@ pub shareable service WorldRead {
     /// posed-space source coordinates (`space_id == 0` for direct main-world hits).
     /// Zero-allocation, O(1) posed-space skip when no posed spaces are active. Common.
     fn raycast_shapes_ex(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f32, flags: u32) -> Option<BlockHitEx>
+    /// Copies up to `out.len()` `BlockRelocateEntry` items starting at `offset` from the active
+    /// `.BlockRelocate` batch. Returns `0` outside `on_block_relocate` or when `offset >= ev.count`.
+    /// Server-only.
+    fn block_relocate_entries(offset: u32, mut out: [BlockRelocateEntry]) -> u32
+    /// Reads the calling mod's engine-managed opaque per-block data at `(dim, x, y, z)` into `out`.
+    ///
+    /// Returns `-1` if absent (or invalid coordinates), or the stored payload's total byte length
+    /// (`>= 1`). When `out.len() >= len`, copies all `len` bytes into `out[0..len]`; when
+    /// `out.len() < len` (including an empty `out` probe), leaves `out` untouched and returns the
+    /// required length (matching `block_entity_nbt`, with no ambiguity on 1-byte payloads).
+    /// Readable on the server and on tracking clients when written with `BLOCK_DATA_FLAG_SYNC_CLIENT`. Common.
+    fn block_data(dim: i32, x: i32, y: i32, z: i32, mut out: [u8]) -> i64
+    /// Returns the monotonic 64-bit revision of the calling mod's engine-managed per-block data at
+    /// `(dim, x, y, z)`, or `0` if absent. Common.
+    fn block_data_rev(dim: i32, x: i32, y: i32, z: i32) -> u64
     /// Returns the effective `DataComponents.ATTRIBUTE_MODIFIERS` delta (from base `0.0`, including
     /// prototype defaults) for `(item_hash, meta_id, attr_hash, slot)` (`0..=7` or `ITEM_ATTR_SLOT_ANY`),
     /// or `.None` when no matching modifier exists. Works on both client and server hooks.
@@ -10439,6 +10457,20 @@ pub shareable service WorldWrite {
         hit_uv: [f32; 3],
         flags: u32,
     ) -> ProxiedActSubmit
+    /// Queues an atomic deferred batch block relocation executed strictly outside native dispatch.
+    ///
+    /// On drain, automatically migrates `PortBus` endpoints (rotating horizontal cardinal faces by
+    /// `rot_y_steps`), active player open-menu target coordinates, and engine-managed `block_data`
+    /// using collision-safe two-phase detach-all then reinsert-all before dispatching `.BlockRelocate`
+    /// to all subscribed mods. Returns a non-zero `batch_id` on success, or `0` if rejected. Server-only.
+    fn relocate_blocks_later(entries: [BlockRelocateEntry]) -> u64
+    /// Attaches or replaces an owner-isolated opaque byte blob (up to `BLOCK_DATA_MAX_BYTES`, `64 KiB`)
+    /// at `(dim, x, y, z)` in Marrow's chunk sidecar storage. Passing an empty slice deletes the blob.
+    ///
+    /// Persisted automatically with Marrow world saves, cleaned up on non-relocating block breaks,
+    /// migrated atomically by `relocate_blocks_later`, and synced to tracking clients (including posed
+    /// space virtual chunk tracking) when `BLOCK_DATA_FLAG_SYNC_CLIENT` is set. Server-only.
+    fn set_block_data(dim: i32, x: i32, y: i32, z: i32, data: [u8], flags: u32) -> bool
     /// Pays stored smelting experience and unlocks used recipes from a loaded furnace, blast furnace,
     /// or smoker (`AbstractFurnaceBlockEntity`) at `(dim, x, y, z)` to `player_id` via
     /// `awardUsedRecipesAndPopExperience(ServerPlayer)`, then calls `setChanged()` so the cleared

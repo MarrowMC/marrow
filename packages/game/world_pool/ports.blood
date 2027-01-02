@@ -273,6 +273,72 @@ pub fn SidePortTable.get_redstone_mode(t: SidePortTable, dense: u32, face: u8) -
     t.redstone_modes[dense.to_u64()][face.to_u64()]
 }
 
+/// Rotates canonical block face `face` clockwise around `+Y` by `rot_y_steps & 3` quarter turns.
+///
+/// Horizontal ring: `FACE_NORTH -> FACE_EAST -> FACE_SOUTH -> FACE_WEST -> FACE_NORTH`.
+/// Preserves `FACE_DOWN`, `FACE_UP`, and any value `>= FACE_COUNT` unchanged.
+@budget(max_heap_allocs: 0)
+pub fn rotate_face_y(face: u8, rot_y_steps: u8) -> u8 {
+    let steps: u8 = rot_y_steps & 3u8
+    if steps == 0u8 {
+        return face
+    }
+    let idx: u8 = if face == FACE_NORTH {
+        0u8
+    } else if face == FACE_EAST {
+        1u8
+    } else if face == FACE_SOUTH {
+        2u8
+    } else if face == FACE_WEST {
+        3u8
+    } else {
+        return face
+    }
+    let next: u8 = (idx + steps) & 3u8
+    if next == 0u8 {
+        FACE_NORTH
+    } else if next == 1u8 {
+        FACE_EAST
+    } else if next == 2u8 {
+        FACE_SOUTH
+    } else {
+        FACE_WEST
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rotate_row_y(row: [u8; 6], steps: u8) -> [u8; 6] {
+    let out: [u8; 6] = row
+    out[rotate_face_y(FACE_NORTH, steps).to_u64()] = row[FACE_NORTH.to_u64()]
+    out[rotate_face_y(FACE_EAST, steps).to_u64()] = row[FACE_EAST.to_u64()]
+    out[rotate_face_y(FACE_SOUTH, steps).to_u64()] = row[FACE_SOUTH.to_u64()]
+    out[rotate_face_y(FACE_WEST, steps).to_u64()] = row[FACE_WEST.to_u64()]
+    out
+}
+
+/// Permutes the four horizontal faces (`FACE_NORTH`, `FACE_EAST`, `FACE_SOUTH`, `FACE_WEST`)
+/// of dense row `dense` clockwise around `+Y` by `rot_y_steps & 3` quarter turns across all
+/// five side-port columns (`modes`, `kind_masks`, `channels`, `wrench_disabled`, `redstone_modes`).
+///
+/// Leaves `FACE_DOWN` and `FACE_UP` unchanged. Returns `false` if `dense` is out of range.
+@budget(max_heap_allocs: 0)
+pub fn SidePortTable.rotate_y(mut t: SidePortTable, dense: u32, rot_y_steps: u8) -> bool {
+    let du: u64 = dense.to_u64()
+    if du >= t.modes.len() {
+        return false
+    }
+    let steps: u8 = rot_y_steps & 3u8
+    if steps == 0u8 {
+        return true
+    }
+    t.modes[du] = rotate_row_y(t.modes[du], steps)
+    t.kind_masks[du] = rotate_row_y(t.kind_masks[du], steps)
+    t.channels[du] = rotate_row_y(t.channels[du], steps)
+    t.wrench_disabled[du] = rotate_row_y(t.wrench_disabled[du], steps)
+    t.redstone_modes[du] = rotate_row_y(t.redstone_modes[du], steps)
+    true
+}
+
 priv fn faces_link_compatible(
     t: SidePortTable,
     au: u64,
