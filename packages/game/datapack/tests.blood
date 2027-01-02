@@ -2824,3 +2824,285 @@ test "issue_4094 marrow:crafting_shaped_exact routes as VanillaOk and preserves 
     assert p_plate.slots[1u64] != SHAPED_EMPTY_SLOT && p_plate.slots[2u64] == SHAPED_EMPTY_SLOT
     assert p_plate.slots[4u64] != SHAPED_EMPTY_SLOT
 }
+
+test "issue_4195_canonical_marrow_recipe_and_generic_scraper" {
+    let empty_mtag: [u8; 0] = []
+    let mods: [u64; 1] = [id_hash("ember")]
+    let warns: Vec<str> = Vec.new<str>()
+    let rc: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+
+    // 1. Canonical schema: typed item/tag/fluid/chemical, alternatives, catalyst, chance==0,
+    // chance_bps, optional, duration_ticks, experience, energy_per_tick.
+    let canon: str = r##"{
+      "type": "ember:crusher",
+      "duration_ticks": 100,
+      "duration": 999,
+      "energy_per_tick": 8,
+      "experience": 0.5,
+      "inputs": [
+        { "tag": "#c:raw_materials/copper", "count": 2 },
+        { "item": "ember:steel_blade", "count": 1, "catalyst": true },
+        { "fluid": "minecraft:water", "amount": 250, "optional": true },
+        { "chemical": "ember:oxygen", "amount": 50 },
+        { "item": "ember:mold", "count": 1, "chance": 0.0 },
+        { "item": "ember:lens", "count": 1, "chance_bps": 0 },
+        { "count": 3, "catalyst": true, "alternatives": [ { "item": "minecraft:flint" }, { "tag": "c:gems/quartz" } ] }
+      ],
+      "outputs": [
+        { "item": "ember:copper_dust", "count": 4 },
+        { "tag": "#c:dusts/gold", "count": 1, "chance": 0.25 },
+        { "fluid": "ember:slurry", "amount": 125 },
+        { "chemical": "ember:steam", "amount": 100, "chance_bps": 5000 }
+      ]
+    }"##
+    assert rc.add_json("ember:crusher/raw_copper", canon, mods, empty_mtag, mut warns)
+
+    // 2. Total energy vs energy_required vs numeric/boolean per_tick_usage + generic legacy keys.
+    let leg_total: str = r#"{
+      "type": "ember:mixer",
+      "energy": 2400,
+      "left_input": { "chemical": "ember:hydrogen", "amount": 2 },
+      "right_input": { "chemical": "ember:chlorine", "amount": 2 },
+      "container": { "item": "minecraft:glass_bottle" },
+      "tool": { "tag": "minecraft:axes" },
+      "catalyst": { "item": "ember:platinum_mesh" },
+      "chemical_output": { "chemical": "ember:hcl", "amount": 4 }
+    }"#
+    assert rc.add_json("ember:mixer/hcl", leg_total, mods, empty_mtag, mut warns)
+
+    let leg_req: str = r#"{"type":"ember:react","energy_required":1500,"input":{"item":"minecraft:coal"},"output":{"tag":"c:dusts/sulfur","count":2}}"#
+    assert rc.add_json("ember:react/sulfur", leg_req, mods, empty_mtag, mut warns)
+
+    let leg_ptu_num: str = r#"{"type":"ember:infuse","per_tick_usage":16,"input":{"item":"minecraft:iron_ingot"},"output":{"item":"ember:steel"}}"#
+    assert rc.add_json("ember:infuse/steel", leg_ptu_num, mods, empty_mtag, mut warns)
+
+    let leg_ptu_bool: str = r#"{"type":"ember:inject","per_tick_usage":true,"input":{"item":"minecraft:iron_ore"},"output":{"item":"ember:shard"}}"#
+    assert rc.add_json("ember:inject/shard", leg_ptu_bool, mods, empty_mtag, mut warns)
+
+    assert warns.len() == 0u64
+    let blob: Vec<u8> = rc.finish()
+    let rv: [u8] = blob.view_of()
+    assert verify_mrcp2(rv)
+    // No categories staged => MRCP2_FLAG_HAS_CATEGORIES stays clear (backwards-compatible MRC2).
+    assert (mrcp2_flags(rv) & MRCP2_FLAG_HAS_CATEGORIES) == 0u32
+    assert mrcp2_category_count(rv) == 0u32
+
+    let r_can: RecipeRecord = t_find_rec(rv, "ember:crusher/raw_copper")
+    assert r_can.duration_ticks == 100u32
+    assert r_can.energy_cost == 8u32
+    assert (r_can.flags & REC_FLAG_ENERGY_PER_TICK) != 0u8
+    assert (r_can.flags & REC_FLAG_HAS_CUSTOM_ING) == 0u8
+    assert r_can.in_len == 7u8 && r_can.out_len == 4u8
+
+    // Slot 0: tag, consumed
+    let .Some(s0) = mrcp2_slot_at(rv, r_can.in_off) else { assert false; return }
+    let .Some(a0) = mrcp2_atom_at(rv, s0.atom_off) else { assert false; return }
+    assert a0.kind == atom_kind_code(.Tag) && a0.id_hash == id_hash("c:raw_materials/copper") && a0.count == 2u32
+    assert (a0.flags & ATOM_FLAG_CATALYST) == 0u8
+
+    // Slot 1: item, catalyst: true
+    let .Some(s1) = mrcp2_slot_at(rv, r_can.in_off + 1u32) else { assert false; return }
+    let .Some(a1) = mrcp2_atom_at(rv, s1.atom_off) else { assert false; return }
+    assert a1.kind == atom_kind_code(.Item) && (a1.flags & ATOM_FLAG_CATALYST) != 0u8 && (a1.flags & ATOM_FLAG_HAS_EXTRA) == 0u8
+
+    // Slot 2: fluid (250 mB verbatim), optional
+    let .Some(s2) = mrcp2_slot_at(rv, r_can.in_off + 2u32) else { assert false; return }
+    assert (s2.flags & SLOT_FLAG_OPTIONAL) != 0u8
+    let .Some(a2) = mrcp2_atom_at(rv, s2.atom_off) else { assert false; return }
+    assert a2.kind == atom_kind_code(.Fluid) && a2.count == 250u32
+
+    // Slot 3: chemical (50 mB verbatim)
+    let .Some(s3) = mrcp2_slot_at(rv, r_can.in_off + 3u32) else { assert false; return }
+    let .Some(a3) = mrcp2_atom_at(rv, s3.atom_off) else { assert false; return }
+    assert a3.kind == atom_kind_code(.Chemical) && a3.id_hash == id_hash("ember:oxygen") && a3.count == 50u32
+    assert atom_kind_from_code(4u8) == .Some(.Chemical)
+    assert atom_kind_from_code(5u8) is .None
+
+    // Slots 4 & 5: chance == 0 and chance_bps == 0 => catalyst
+    let .Some(s4) = mrcp2_slot_at(rv, r_can.in_off + 4u32) else { assert false; return }
+    let .Some(a4) = mrcp2_atom_at(rv, s4.atom_off) else { assert false; return }
+    assert (a4.flags & ATOM_FLAG_CATALYST) != 0u8
+    let .Some(s5) = mrcp2_slot_at(rv, r_can.in_off + 5u32) else { assert false; return }
+    let .Some(a5) = mrcp2_atom_at(rv, s5.atom_off) else { assert false; return }
+    assert (a5.flags & ATOM_FLAG_CATALYST) != 0u8
+
+    // Slot 6: alternatives inherit count=3 and catalyst=true
+    let .Some(s6) = mrcp2_slot_at(rv, r_can.in_off + 6u32) else { assert false; return }
+    assert s6.atom_len == 2u16
+    let .Some(a60) = mrcp2_atom_at(rv, s6.atom_off) else { assert false; return }
+    let .Some(a61) = mrcp2_atom_at(rv, s6.atom_off + 1u32) else { assert false; return }
+    assert a60.kind == atom_kind_code(.Item) && a60.count == 3u32 && (a60.flags & ATOM_FLAG_CATALYST) != 0u8
+    assert a61.kind == atom_kind_code(.Tag) && a61.count == 3u32 && (a61.flags & ATOM_FLAG_CATALYST) != 0u8
+
+    // Outputs: Item, Tag (stripped #), Fluid, Chemical (chance_bps=5000 -> 32768)
+    let .Some(o0) = mrcp2_output_at(rv, r_can.out_off) else { assert false; return }
+    let .Some(o1) = mrcp2_output_at(rv, r_can.out_off + 1u32) else { assert false; return }
+    let .Some(o2) = mrcp2_output_at(rv, r_can.out_off + 2u32) else { assert false; return }
+    let .Some(o3) = mrcp2_output_at(rv, r_can.out_off + 3u32) else { assert false; return }
+    assert o0.kind == atom_kind_code(.Item) && o0.count == 4u32 && o0.chance_q16 == CHANCE_FULL_Q16
+    assert o1.kind == atom_kind_code(.Tag) && o1.id_hash == id_hash("c:dusts/gold") && o1.chance_q16 == 16384u16
+    assert o2.kind == atom_kind_code(.Fluid) && o2.count == 125u32
+    assert o3.kind == atom_kind_code(.Chemical) && o3.id_hash == id_hash("ember:steam") && o3.count == 100u32 && o3.chance_q16 == 32768u16
+
+    // Legacy generic keys + top-level catalyst flag + total energy
+    let r_mix: RecipeRecord = t_find_rec(rv, "ember:mixer/hcl")
+    assert r_mix.energy_cost == 2400u32 && (r_mix.flags & REC_FLAG_ENERGY_PER_TICK) == 0u8
+    assert r_mix.in_len == 5u8 && r_mix.out_len == 1u8
+    let .Some(ms4) = mrcp2_slot_at(rv, r_mix.in_off + 4u32) else { assert false; return }
+    let .Some(ma4) = mrcp2_atom_at(rv, ms4.atom_off) else { assert false; return }
+    assert ma4.id_hash == id_hash("ember:platinum_mesh") && (ma4.flags & ATOM_FLAG_CATALYST) != 0u8
+    assert mrcp2_recipes_for_input_count(rv, id_hash("ember:hydrogen")) == 1u32
+    assert mrcp2_recipes_for_input_count(rv, id_hash("ember:chlorine")) == 1u32
+    assert mrcp2_recipes_for_input_count(rv, id_hash("minecraft:glass_bottle")) == 1u32
+    assert mrcp2_recipes_for_input_count(rv, id_hash("minecraft:axes")) == 1u32
+
+    let r_req: RecipeRecord = t_find_rec(rv, "ember:react/sulfur")
+    assert r_req.energy_cost == 1500u32 && (r_req.flags & REC_FLAG_ENERGY_PER_TICK) == 0u8
+    let .Some(ro0) = mrcp2_output_at(rv, r_req.out_off) else { assert false; return }
+    assert ro0.kind == atom_kind_code(.Tag) && ro0.id_hash == id_hash("c:dusts/sulfur") && ro0.count == 2u32
+
+    let r_ptu: RecipeRecord = t_find_rec(rv, "ember:infuse/steel")
+    assert r_ptu.energy_cost == 16u32 && (r_ptu.flags & REC_FLAG_ENERGY_PER_TICK) != 0u8
+
+    let r_ptub: RecipeRecord = t_find_rec(rv, "ember:inject/shard")
+    assert r_ptub.energy_cost == 0u32 && (r_ptub.flags & REC_FLAG_ENERGY_PER_TICK) == 0u8
+
+    // Atom/output kind 5 must still fail closed.
+    let rn: u64 = std.bytes.load_u32_le(rv, 8u64).to_u64()
+    let sln: u64 = std.bytes.load_u32_le(rv, 12u64).to_u64()
+    let an: u64 = std.bytes.load_u32_le(rv, 16u64).to_u64()
+    let atoms_off: u64 = MRCP2_HEADER_BYTES + rn * MRCP2_RECIPE_BYTES + sln * MRCP2_SLOT_BYTES
+    let outs_off: u64 = atoms_off + an * MRCP2_ATOM_BYTES
+    let bad_a: Vec<u8> = dp_clone_vec_u8(rv)
+    bad_a[atoms_off + 8u64] = 5u8
+    assert !verify_mrcp2(bad_a.view_of())
+    let bad_o: Vec<u8> = dp_clone_vec_u8(rv)
+    bad_o[outs_off + 14u64] = 5u8
+    assert !verify_mrcp2(bad_o.view_of())
+}
+
+test "issue_4195_mrcc_encode_decode_determinism_and_rejection" {
+    assert parse_recipe_category_path("data/ember/marrow_recipe_category/crusher.json") == .Some("ember:crusher")
+    assert parse_recipe_category_path("data/ember/marrow_recipe_category/sub/mill.json") == .Some("ember:sub/mill")
+    assert parse_recipe_category_path("data/ember/marrow_recipe/crusher.json") is .None
+    assert parse_recipe_category_path("data//marrow_recipe_category/x.json") is .None
+    assert parse_recipe_category_path("data/ember/marrow_recipe_category/.json") is .None
+
+    let c1_json: str = r#"{
+      "id": "ember:crusher",
+      "title_key": "category.ember.crusher",
+      "title": "Crusher",
+      "icon": "ember:bronze_crusher",
+      "workstations": ["ember:bronze_crusher", "ember:electric_crusher", "ember:bronze_crusher"],
+      "layout": "processing",
+      "energy_unit": "FE",
+      "sort_order": -5,
+      "aliases": ["ember:steam_crusher", "ember:crusher", "ember:hand_crusher"]
+    }"#
+    let c2_json: str = r#"{"title": "Washer", "icon": "ember:washer"}"#
+
+    let warns: Vec<str> = Vec.new<str>()
+    let b1: RecipeCategoryBuilder = RecipeCategoryBuilder.new()
+    assert b1.add_json("ember:ignored", c1_json, mut warns)
+    assert b1.add_json("ember:washer", c2_json, mut warns)
+    let ch1: Vec<u8> = b1.finish()
+
+    // Reverse insertion order produces identical bytes.
+    let b2: RecipeCategoryBuilder = RecipeCategoryBuilder.new()
+    assert b2.add_json("ember:washer", c2_json, mut warns)
+    assert b2.add_json("ember:ignored", c1_json, mut warns)
+    let ch2: Vec<u8> = b2.finish()
+    assert warns.len() == 0u64
+    assert std.bytes.eq(ch1.view_of(), ch2.view_of())
+    assert verify_mrcc(ch1.view_of())
+
+    // Attach to a compiled MRC2 and verify roundtrip + detach.
+    let rc: RecipeCompiler = RecipeCompiler.new(wire.MC_26_4_1)
+    let empty_mtag: [u8; 0] = []
+    let mods: [u64; 1] = [id_hash("ember")]
+    assert rc.add_json("ember:r1", r#"{"type":"ember:crusher","input":{"item":"minecraft:cobblestone"},"output":{"item":"minecraft:gravel"}}"#, mods, empty_mtag, mut warns)
+    let base: Vec<u8> = rc.finish()
+    assert verify_mrcp2(base.view_of()) && mrcp2_category_count(base.view_of()) == 0u32
+
+    let .Some(with_cats) = mrcp2_attach_categories(base.view_of(), ch1.view_of()) else { assert false; return }
+    let wv: [u8] = with_cats.view_of()
+    assert verify_mrcp2(wv)
+    assert (mrcp2_flags(wv) & MRCP2_FLAG_HAS_CATEGORIES) != 0u32
+    assert mrcp2_category_count(wv) == 2u32
+
+    let .Some(ci) = mrcp2_find_category(wv, id_hash("ember:crusher")) else { assert false; return }
+    assert mrcp2_find_category(wv, id_hash("ember:steam_crusher")) is .None
+    assert mrcp2_find_category_or_alias(wv, id_hash("ember:steam_crusher")) == .Some(ci)
+    assert mrcp2_find_category_or_alias(wv, id_hash("ember:hand_crusher")) == .Some(ci)
+    assert mrcp2_find_category_or_alias(wv, id_hash("ember:missing")) is .None
+
+    let .Some(cat) = mrcp2_category_at(wv, ci) else { assert false; return }
+    assert cat.sort_order == -5i32
+    assert cat.icon_hash == id_hash("ember:bronze_crusher")
+    assert std.bytes.eq(mrcp2_category_str(wv, cat.id_off, cat.id_len), "ember:crusher")
+    assert std.bytes.eq(mrcp2_category_str(wv, cat.title_key_off, cat.title_key_len), "category.ember.crusher")
+    assert std.bytes.eq(mrcp2_category_str(wv, cat.title_off, cat.title_len), "Crusher")
+    assert std.bytes.eq(mrcp2_category_str(wv, cat.icon_off, cat.icon_len), "ember:bronze_crusher")
+    assert std.bytes.eq(mrcp2_category_str(wv, cat.layout_off, cat.layout_len), "processing")
+    assert std.bytes.eq(mrcp2_category_str(wv, cat.energy_unit_off, cat.energy_unit_len), "FE")
+    // Workstations preserve order and dedup; aliases exclude self and are sorted/deduped.
+    assert cat.ws_len == 2u16 && cat.alias_len == 2u16
+    assert mrcp2_category_workstation_at(wv, cat, 0u16) == .Some(id_hash("ember:bronze_crusher"))
+    assert mrcp2_category_workstation_at(wv, cat, 1u16) == .Some(id_hash("ember:electric_crusher"))
+    assert mrcp2_category_workstation_at(wv, cat, 2u16) is .None
+
+    // Detaching returns exact original base bytes.
+    let .Some(stripped) = mrcp2_attach_categories(wv, empty_mtag) else { assert false; return }
+    assert std.bytes.eq(stripped.view_of(), base.view_of())
+
+    // Fail-closed rejections: truncated, trailing garbage, missing flag, flag without chunk,
+    // bad magic, bad version, nonzero header flag, nonzero record flag, unsorted type_hash, bad UTF-8.
+    assert !verify_mrcp2(wv[0u64..wv.len() - 1u64])
+    let trail: Vec<u8> = dp_clone_vec_u8(wv)
+    trail.push(0u8)
+    assert !verify_mrcp2(trail.view_of())
+
+    let no_flag: Vec<u8> = dp_clone_vec_u8(wv)
+    let nfv = no_flag.view_of_mut()
+    let _ = prim.write_u32_le(mut nfv, 48u64, mrcp2_flags(wv) & (~MRCP2_FLAG_HAS_CATEGORIES))
+    assert !verify_mrcp2(no_flag.view_of())
+
+    let flag_only: Vec<u8> = dp_clone_vec_u8(base.view_of())
+    let fov = flag_only.view_of_mut()
+    let _ = prim.write_u32_le(mut fov, 48u64, mrcp2_flags(base.view_of()) | MRCP2_FLAG_HAS_CATEGORIES)
+    assert !verify_mrcp2(flag_only.view_of())
+
+    let bad_magic: Vec<u8> = dp_clone_vec_u8(ch1.view_of())
+    bad_magic[0u64] = 'X'
+    assert !verify_mrcc(bad_magic.view_of())
+
+    let bad_ver: Vec<u8> = dp_clone_vec_u8(ch1.view_of())
+    bad_ver[4u64] = 2u8
+    assert !verify_mrcc(bad_ver.view_of())
+
+    let bad_hflag: Vec<u8> = dp_clone_vec_u8(ch1.view_of())
+    bad_hflag[8u64] = 1u8
+    assert !verify_mrcc(bad_hflag.view_of())
+
+    let bad_rflag: Vec<u8> = dp_clone_vec_u8(ch1.view_of())
+    bad_rflag[MRCC_HEADER_BYTES + 20u64] = 1u8
+    assert !verify_mrcc(bad_rflag.view_of())
+
+    let bad_order: Vec<u8> = dp_clone_vec_u8(ch1.view_of())
+    let h0: u64 = std.bytes.load_u64_le(bad_order.view_of(), MRCC_HEADER_BYTES)
+    let bov = bad_order.view_of_mut()
+    let _ = prim.write_u64_le(mut bov, MRCC_HEADER_BYTES + MRCC_RECORD_BYTES, h0)
+    assert !verify_mrcc(bad_order.view_of())
+
+    let bad_utf8: Vec<u8> = dp_clone_vec_u8(ch1.view_of())
+    let last_i: u64 = bad_utf8.len() - 1u64
+    bad_utf8[last_i] = 0xFFu8
+    assert !verify_mrcc(bad_utf8.view_of())
+
+    // JSON validation rejects missing title_key+title and oversized energy_unit.
+    let bad_b: RecipeCategoryBuilder = RecipeCategoryBuilder.new()
+    assert !bad_b.add_json("ember:empty", r#"{"id":"ember:empty"}"#, mut warns)
+    assert !bad_b.add_json("ember:eu", r#"{"title":"X","energy_unit":"012345678901234567890123456789012"}"#, mut warns)
+    assert !bad_b.add_json("ember:so", r#"{"title":"X","sort_order":"fast"}"#, mut warns)
+    assert bad_b.len() == 0u32
+}

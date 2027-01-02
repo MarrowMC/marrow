@@ -19360,3 +19360,118 @@ test "issue_4060_runtime_save_list_blob_keys_store_and_vtable" {
         assert svc_op_uses_active_mod(abi_vtable.SVC_SAVE, marrow.OP_SAVE_LIST_BLOB_KEYS)
     }
 }
+
+priv fn lt_4195_build_mrcc_one(th: u64, id_s: str, title_s: str, ws: u64, alias_h: u64) -> Vec<u8> {
+    let wsn: u64 = if ws != 0u64 { 1u64 } else { 0u64 }
+    let aln: u64 = if alias_h != 0u64 { 1u64 } else { 0u64 }
+    let slen: u64 = id_s.len() + title_s.len()
+    let total: u64 = RT_MRCC_HDR + RT_MRCC_REC_STRIDE + (wsn + aln) * 8u64 + slen
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(RT_MRCC_MAGIC)
+    out.push_u32_le(RT_MRCC_VERSION)
+    out.push_u32_le(0u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(wsn.to_u32())
+    out.push_u32_le(aln.to_u32())
+    out.push_u32_le(slen.to_u32())
+    out.push_u32_le(total.to_u32())
+    out.push_u64_le(th)
+    out.push_u64_le(ws)
+    out.push_u32_le(3u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(id_s.len().to_u32())
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u16_le(id_s.len().to_u16())
+    out.push_u16_le(0u16)
+    out.push_u16_le(title_s.len().to_u16())
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u16_le(wsn.to_u16())
+    out.push_u16_le(aln.to_u16())
+    if ws != 0u64 { out.push_u64_le(ws) }
+    if alias_h != 0u64 { out.push_u64_le(alias_h) }
+    out.push_str(id_s)
+    out.push_str(title_s)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn lt_4195_attach_mrcc(base: [u8], mrcc: [u8]) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(base.len() + mrcc.len())
+    out.push_bytes(base)
+    let flags: u32 = std.bytes.load_u32_le(base, 48u64) | RT_MRC2_DP_FLAG_HAS_CATEGORIES
+    out.put_u32_le(48u64, flags)
+    out.push_bytes(mrcc)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "issue_4195_runtime_mrc2_mrcc_merge_and_signed_type_name" {
+    let base_a: Vec<u8> = lt_f1_build_compact_mrc2(20u64, 101u64, 201u64, "{\"type\":\"ember:crusher\"}", false)
+    let base_b: Vec<u8> = lt_f1_build_compact_mrc2(10u64, 102u64, 202u64, "{\"type\":\"ember:washer\"}", false)
+    let base_c: Vec<u8> = lt_f1_build_compact_mrc2(30u64, 103u64, 203u64, "{\"src\":\"notype\"}", false)
+
+    // Backwards-compatible compact MRC2 without MRCC still parses.
+    let .Some(ia0) = rt_mrc2_parse_compact(base_a.view_of()) else { assert false; return }
+    assert ia0.cat_len == 0u64
+
+    // Chemical kind (4) is accepted; kind 5 is rejected.
+    let chem_ok: Vec<u8> = base_a.clone()
+    chem_ok[ia0.atoms_off + 8u64] = 4u8
+    chem_ok[ia0.outputs_off + 14u64] = 4u8
+    assert rt_mrc2_parse_compact(chem_ok.view_of()).is_some()
+    let chem_bad: Vec<u8> = base_a.clone()
+    chem_bad[ia0.atoms_off + 8u64] = 5u8
+    assert rt_mrc2_parse_compact(chem_bad.view_of()).is_none()
+
+    // Attach MRCC: a has th=500 ("First"), b has th=500 ("Second", dup) + c has th=100 ("Washer").
+    let ma: Vec<u8> = lt_4195_attach_mrcc(base_a.view_of(), lt_4195_build_mrcc_one(500u64, "ember:crusher", "First", 701u64, 801u64).view_of())
+    let mb: Vec<u8> = lt_4195_attach_mrcc(base_b.view_of(), lt_4195_build_mrcc_one(500u64, "ember:crusher", "Second", 702u64, 0u64).view_of())
+    let mc: Vec<u8> = lt_4195_attach_mrcc(base_c.view_of(), lt_4195_build_mrcc_one(100u64, "ember:washer", "Washer", 703u64, 0u64).view_of())
+    assert rt_mrc2_parse_compact(ma.view_of()).is_some()
+
+    // Truncated and trailing-garbage MRCC fail closed.
+    assert rt_mrc2_parse_compact(ma.view_of()[0u64..ma.len() - 1u64]).is_none()
+    let ma_trail: Vec<u8> = ma.clone()
+    ma_trail.push(0u8)
+    assert rt_mrc2_parse_compact(ma_trail.view_of()).is_none()
+
+    let empty_excl: [u64; 0] = []
+    let merged_res: ContentMergeResult = rt_mrc2_merge_compact([ma, mb, mc], empty_excl)
+    let ContentMergeResult.Merged(merged) = merged_res else { assert false; return }
+    let mv: [u8] = merged.view_of()
+    let .Some(mi) = rt_mrc2_parse_compact(mv) else { assert false; return }
+    assert mi.rn == 3u64 && mi.cat_len > 0u64
+    assert (mi.hflags & RT_MRC2_DP_FLAG_HAS_CATEGORIES) != 0u32
+    let chunk: [u8] = mv[mi.cat_off..mi.cat_off + mi.cat_len]
+    assert rt_mrcc_validate(chunk)
+    assert std.bytes.load_u32_le(chunk, 12u64) == 2u32
+    assert std.bytes.load_u32_le(chunk, 16u64) == 2u32
+    assert std.bytes.load_u32_le(chunk, 20u64) == 1u32
+    // Sorted strictly ascending: 100 then 500; first-wins keeps "First" and ws=701.
+    assert std.bytes.load_u64_le(chunk, RT_MRCC_HDR) == 100u64
+    let r1: u64 = RT_MRCC_HDR + RT_MRCC_REC_STRIDE
+    assert std.bytes.load_u64_le(chunk, r1) == 500u64
+    let str_base: u64 = RT_MRCC_HDR + 2u64 * RT_MRCC_REC_STRIDE + 3u64 * 8u64
+    let t1_o: u64 = std.bytes.load_u32_le(chunk, r1 + 32u64).to_u64()
+    let t1_l: u64 = std.bytes.load_u16_le(chunk, r1 + 60u64).to_u64()
+    assert bytes_to_str(chunk[str_base + t1_o..str_base + t1_o + t1_l]) == "First"
+
+    // rt_mrc2_merge_signed preserves compact payload "type" in the signed name pool.
+    let empty_f: [marrow.SimRecipeFilterEntry; 0] = []
+    let sres: ContentMergeResult = rt_mrc2_merge_signed([base_a, base_c], [RT_MRC2_KIND_COMPACT, RT_MRC2_KIND_COMPACT], empty_excl, empty_f)
+    let ContentMergeResult.Merged(smerged) = sres else { assert false; return }
+    let sv: [u8] = smerged.view_of()
+    let .Some(si) = rt_mrc2_parse_signed(sv) else { assert false; return }
+    assert si.recipes_cnt == 2u64
+    let n0_o: u64 = std.bytes.load_u32_le(sv, si.recipes_off + 48u64).to_u64()
+    let n0_l: u64 = std.bytes.load_u32_le(sv, si.recipes_off + 52u64).to_u64()
+    assert bytes_to_str(sv[si.names_off + n0_o..si.names_off + n0_o + n0_l]) == "ember:crusher"
+    let n1_l: u64 = std.bytes.load_u32_le(sv, si.recipes_off + RT_MRC2_REC_STRIDE + 52u64).to_u64()
+    assert n1_l == 0u64
+}

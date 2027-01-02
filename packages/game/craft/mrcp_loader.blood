@@ -115,6 +115,122 @@ priv const MRCP_U32_MAX: u64 = 0xFFFF_FFFFu64
 priv const MRCP_ING_FLAGS_ALL: u8 = 7u8
 priv const MRCP_SPAN_COUNT: u64 = 7u64
 
+/// Compact `MRC2` header flag indicating an optional trailing `MRCC` v1 category metadata chunk.
+pub const MRCP_COMPACT_FLAG_HAS_CATEGORIES: u32 = 1u32 << 2u32
+
+/// Compact `MRC2` `RecipeRecord.flags` bit set when `energy_cost` is per tick rather than total energy.
+pub const MRCP_COMPACT_REC_FLAG_ENERGY_PER_TICK: u8 = 1u8 << 3u8
+
+/// Compact `MRC2` `IngredientAtom.flags` bit set when an ingredient is non-consumed (catalyst).
+pub const MRCP_ATOM_FLAG_CATALYST: u8 = 1u8 << 0u8
+
+/// Compact `MRC2` `IngredientAtom.flags` bit set when an ingredient carried extra components or NBT.
+pub const MRCP_ATOM_FLAG_HAS_EXTRA: u8 = 1u8 << 1u8
+
+/// Compact `MRC2` `RecipeIngredientSlot.flags` bit set when the slot is optional.
+pub const MRCP_SLOT_FLAG_OPTIONAL: u8 = 1u8 << 0u8
+
+/// Little-endian magic word `"MRCC"` (`0x4343524D`) for optional trailing `MRC2` category chunks.
+pub const MRCC_MAGIC: u32 = 0x4343524Du32
+
+/// Binary format version for `MRCC` category metadata chunks.
+pub const MRCC_VERSION: u32 = 1u32
+
+/// Resource kind of a compact `MRC2` ingredient atom or recipe output.
+@derive(Copy, Eq)
+pub enum MrcpResourceKind {
+    /// Exact item identifier (`0`).
+    Item
+    /// Tag identifier without leading `#` (`1`).
+    Tag
+    /// Fluid identifier (`2`); `count` is in millibuckets in `MRC2`.
+    Fluid
+    /// Custom ingredient object hashed from its compact JSON payload (`3`).
+    Custom
+    /// Chemical identifier (`4`); `count` is in millibuckets in `MRC2`.
+    Chemical
+}
+
+/// Converts an `MrcpResourceKind` to its `MRC2` wire code (`0..=4`).
+pub fn mrcp_resource_kind_code(kind: MrcpResourceKind) -> u8 {
+    match kind {
+        .Item => 0u8
+        .Tag => 1u8
+        .Fluid => 2u8
+        .Custom => 3u8
+        .Chemical => 4u8
+    }
+}
+
+/// Converts an `MRC2` wire code (`0..=4`) into an `MrcpResourceKind`, or `.None` if unknown.
+pub fn mrcp_resource_kind_from_code(code: u8) -> Option<MrcpResourceKind> {
+    match code {
+        0u8 => .Some(.Item)
+        1u8 => .Some(.Tag)
+        2u8 => .Some(.Fluid)
+        3u8 => .Some(.Custom)
+        4u8 => .Some(.Chemical)
+        _ => .None
+    }
+}
+
+/// Typed ingredient alternative decoded by `MrcpView.ingredient_alt_typed_at`.
+@derive(Copy, Eq)
+pub struct MrcpTypedIngredient {
+    /// Canonical `xxh64(id, 0)` identifier hash (or compact JSON hash for `Custom`).
+    pub key_or_tag: u64
+    /// Required stack count, or fluid/chemical amount in millibuckets for `MRC2`.
+    pub count: i64
+    /// Full resource kind (`Item`, `Tag`, `Fluid`, `Custom`, or `Chemical`).
+    pub kind: MrcpResourceKind
+    /// Raw compact `IngredientAtom.flags` (or synthesized `MRCP_ATOM_FLAG_*` on signed blobs).
+    pub flags: u8
+    /// Raw compact `RecipeIngredientSlot.flags` (`0` on signed blobs).
+    pub slot_flags: u8
+    /// Recipe-local slot index.
+    pub slot_idx: u8
+    /// `true` when the ingredient is non-consumed (`MRCP_ATOM_FLAG_CATALYST` / reusable).
+    pub is_catalyst: bool
+    /// `true` when the ingredient carried extra components, NBT, or metadata matching.
+    pub match_meta: bool
+    /// `true` when the enclosing slot is marked optional (`MRCP_SLOT_FLAG_OPTIONAL`).
+    pub is_optional: bool
+    /// Remainder item hash on signed `MRCP` blobs (`0` on compact `MRC2`).
+    pub remaining_item: u64
+}
+
+/// Typed recipe output decoded by `MrcpView.output_typed_at`.
+@derive(Copy, Eq)
+pub struct MrcpTypedOutput {
+    /// Canonical `xxh64(id, 0)` identifier hash of the produced resource.
+    pub key: u64
+    /// Output stack count, or fluid/chemical amount in millibuckets for `MRC2`.
+    pub count: i64
+    /// Output probability in basis points (`0..=10000`, where `10000` is 100%).
+    pub chance_bps: u16
+    /// Output probability in `0..=65535` (`65535` is 100%).
+    pub chance_q16: u16
+    /// Full resource kind (`Item`, `Tag`, `Fluid`, `Custom`, or `Chemical`).
+    pub kind: MrcpResourceKind
+    /// Raw compact `RecipeOutput.flags` (`0` on signed blobs).
+    pub flags: u8
+}
+
+/// Decoded category metadata header from an optional trailing `MRCC` v1 chunk.
+@derive(Copy, Eq)
+pub struct MrcpCategory {
+    /// `xxh64(id, 0)` matching `MrcpRecipe.cat_hash` (strictly ascending in `MRCC`).
+    pub type_hash: u64
+    /// `xxh64(icon, 0)` when an icon ID is set, otherwise `0`.
+    pub icon_hash: u64
+    /// Relative viewer tab sort order (lower values sort first).
+    pub sort_order: i32
+    /// Number of ordered workstation hashes on this category.
+    pub workstation_count: u16
+    /// Number of alias recipe type hashes routed into this category.
+    pub alias_count: u16
+}
+
 // Constants describing `datapack.RecipeCompiler`'s 64-byte compact `MRC2` payload-arena layout.
 priv const DP_MRCP_HEADER_BYTES: u64 = 64u64
 priv const DP_MRCP_RECIPE_STRIDE: u64 = 56u64
@@ -123,8 +239,21 @@ priv const DP_MRCP_ATOM_STRIDE: u64 = 16u64
 priv const DP_MRCP_OUTPUT_STRIDE: u64 = 16u64
 priv const DP_MRCP_SHAPED_STRIDE: u64 = 40u64
 priv const DP_ATOM_TAG: u8 = 1u8
+priv const DP_ATOM_MAX_KIND: u8 = 4u8
 priv const DP_ATOM_FLAG_CATALYST: u8 = 1u8
 priv const DP_ATOM_FLAG_HAS_EXTRA: u8 = 2u8
+priv const DP_MRCC_HEADER_BYTES: u64 = 32u64
+priv const DP_MRCC_RECORD_STRIDE: u64 = 72u64
+priv const DP_MRCC_MAX_CATEGORIES: u64 = 4096u64
+priv const DP_MRCC_MAX_WS_PER_CAT: u64 = 256u64
+priv const DP_MRCC_MAX_AL_PER_CAT: u64 = 64u64
+priv const DP_MRCC_MAX_WS_TOTAL: u64 = 65536u64
+priv const DP_MRCC_MAX_AL_TOTAL: u64 = 16384u64
+priv const DP_MRCC_MAX_STR_BYTES: u64 = 1048576u64
+priv const DP_MRCC_MAX_ID_BYTES: u64 = 256u64
+priv const DP_MRCC_MAX_TEXT_BYTES: u64 = 256u64
+priv const DP_MRCC_MAX_LAYOUT_BYTES: u64 = 64u64
+priv const DP_MRCC_MAX_ENERGY_UNIT_BYTES: u64 = 32u64
 
 /// Validation and decoding errors returned when opening or loading an `MRCP` v2 blob.
 @derive(Copy, Eq)
@@ -385,6 +514,9 @@ pub struct MrcpView {
     priv is_dp_compact: bool
     priv atoms_off: u32
     priv atoms_cnt: u32
+    priv cats_off: u32
+    priv cats_len: u32
+    priv cats_cnt: u32
 }
 
 /// Lightweight owned CSR lookup index extracted from an `MRCP` v2 blob for zero-allocation
@@ -830,6 +962,9 @@ priv fn parse_and_validate_mrcp(raw: [u8], check_digest: bool) -> Result<MrcpVie
         is_dp_compact: false
         atoms_off: 0u32
         atoms_cnt: 0u32
+        cats_off: 0u32
+        cats_len: 0u32
+        cats_cnt: 0u32
     }
     match validate_mrcp_records(raw, view) {
         .Err(e) => .Err(e)
@@ -954,9 +1089,27 @@ priv fn dp_parse_and_validate_mrcp(raw: [u8]) -> Result<MrcpView, MrcpError> {
     }
     let rem: u64 = n - payload_off
     if rem < pln { return .Err(MrcpError.Truncated) }
-    if rem > pln { return .Err(MrcpError.TrailingBytes) }
     if payload_off > MRCP_U32_MAX || ok_keys_off > MRCP_U32_MAX || ik_keys_off > MRCP_U32_MAX {
         return .Err(MrcpError.TableOutOfBounds)
+    }
+    let hflags: u32 = std.bytes.load_u32_le(raw, 48u64)
+    let has_cats: bool = (hflags & MRCP_COMPACT_FLAG_HAS_CATEGORIES) != 0u32
+    let cats_off: u64 = 0u64
+    let cats_len: u64 = 0u64
+    let cats_cnt: u32 = 0u32
+    if has_cats {
+        if rem == pln { return .Err(MrcpError.Truncated) }
+        cats_off = payload_off + pln
+        cats_len = rem - pln
+        if cats_off > MRCP_U32_MAX || cats_len > MRCP_U32_MAX {
+            return .Err(MrcpError.TableOutOfBounds)
+        }
+        cats_cnt = match dp_validate_mrcc(raw[cats_off..n]) {
+            .Ok(cn) => cn
+            .Err(e) => return .Err(e)
+        }
+    } else if rem > pln {
+        return .Err(MrcpError.TrailingBytes)
     }
 
     let prev_id: u64 = 0u64
@@ -1019,14 +1172,14 @@ priv fn dp_parse_and_validate_mrcp(raw: [u8]) -> Result<MrcpView, MrcpError> {
     }
     i = 0u64
     while i < an {
-        if raw[atoms_off + i * DP_MRCP_ATOM_STRIDE + 8u64] > 3u8 {
+        if raw[atoms_off + i * DP_MRCP_ATOM_STRIDE + 8u64] > DP_ATOM_MAX_KIND {
             return .Err(MrcpError.InvalidRecord)
         }
         i += 1u64
     }
     i = 0u64
     while i < on {
-        if raw[outputs_off + i * DP_MRCP_OUTPUT_STRIDE + 14u64] > 3u8 {
+        if raw[outputs_off + i * DP_MRCP_OUTPUT_STRIDE + 14u64] > DP_ATOM_MAX_KIND {
             return .Err(MrcpError.InvalidRecord)
         }
         i += 1u64
@@ -1069,7 +1222,123 @@ priv fn dp_parse_and_validate_mrcp(raw: [u8]) -> Result<MrcpView, MrcpError> {
         is_dp_compact: true
         atoms_off: atoms_off.to_u32()
         atoms_cnt: an.to_u32()
+        cats_off: cats_off.to_u32()
+        cats_len: cats_len.to_u32()
+        cats_cnt: cats_cnt
     })
+}
+
+priv fn dp_mrcc_check_str(chunk: [u8], str_off: u64, str_len: u64, off: u64, len: u64, max_len: u64) -> Result<(), MrcpError> {
+    if len > max_len || off > str_len || len > str_len - off {
+        return .Err(MrcpError.InvalidRecord)
+    }
+    if len == 0u64 {
+        if off != 0u64 { return .Err(MrcpError.InvalidRecord) }
+        return .Ok(())
+    }
+    if !std.bytes.is_valid_utf8(chunk[str_off + off..str_off + off + len]) {
+        return .Err(MrcpError.InvalidUtf8)
+    }
+    .Ok(())
+}
+
+priv fn dp_validate_mrcc(chunk: [u8]) -> Result<u32, MrcpError> {
+    let n: u64 = chunk.len()
+    if n < DP_MRCC_HEADER_BYTES {
+        return .Err(MrcpError.Truncated)
+    }
+    if std.bytes.load_u32_le(chunk, 0u64) != MRCC_MAGIC {
+        return .Err(MrcpError.MalformedHeader)
+    }
+    if std.bytes.load_u32_le(chunk, 4u64) != MRCC_VERSION {
+        return .Err(MrcpError.MalformedHeader)
+    }
+    if std.bytes.load_u32_le(chunk, 8u64) != 0u32 {
+        return .Err(MrcpError.MalformedHeader)
+    }
+    let cn: u64 = std.bytes.load_u32_le(chunk, 12u64).to_u64()
+    let wsn: u64 = std.bytes.load_u32_le(chunk, 16u64).to_u64()
+    let aln: u64 = std.bytes.load_u32_le(chunk, 20u64).to_u64()
+    let str_len: u64 = std.bytes.load_u32_le(chunk, 24u64).to_u64()
+    let total: u64 = std.bytes.load_u32_le(chunk, 28u64).to_u64()
+    if cn == 0u64 || cn > DP_MRCC_MAX_CATEGORIES
+        || wsn > DP_MRCC_MAX_WS_TOTAL
+        || aln > DP_MRCC_MAX_AL_TOTAL
+        || str_len > DP_MRCC_MAX_STR_BYTES
+    {
+        return .Err(MrcpError.TableOutOfBounds)
+    }
+    let ws_off: u64 = DP_MRCC_HEADER_BYTES + cn * DP_MRCC_RECORD_STRIDE
+    let al_off: u64 = ws_off + wsn * 8u64
+    let str_off: u64 = al_off + aln * 8u64
+    let expected: u64 = str_off + str_len
+    if total != expected {
+        return .Err(MrcpError.MalformedHeader)
+    }
+    if n < expected {
+        return .Err(MrcpError.Truncated)
+    }
+    if n > expected {
+        return .Err(MrcpError.TrailingBytes)
+    }
+    if str_len > 0u64 && !std.bytes.is_valid_utf8(chunk[str_off..str_off + str_len]) {
+        return .Err(MrcpError.InvalidUtf8)
+    }
+    let prev_th: u64 = 0u64
+    let ref_ws: u64 = 0u64
+    let ref_al: u64 = 0u64
+    let ref_str: u64 = 0u64
+    let i: u64 = 0u64
+    while i < cn {
+        let off: u64 = DP_MRCC_HEADER_BYTES + i * DP_MRCC_RECORD_STRIDE
+        let th: u64 = std.bytes.load_u64_le(chunk, off)
+        if i > 0u64 && th <= prev_th {
+            return .Err(MrcpError.InvalidRecord)
+        }
+        prev_th = th
+        if std.bytes.load_u32_le(chunk, off + 20u64) != 0u32 {
+            return .Err(MrcpError.InvalidRecord)
+        }
+        let id_o: u64 = std.bytes.load_u32_le(chunk, off + 24u64).to_u64()
+        let tk_o: u64 = std.bytes.load_u32_le(chunk, off + 28u64).to_u64()
+        let ti_o: u64 = std.bytes.load_u32_le(chunk, off + 32u64).to_u64()
+        let ic_o: u64 = std.bytes.load_u32_le(chunk, off + 36u64).to_u64()
+        let ly_o: u64 = std.bytes.load_u32_le(chunk, off + 40u64).to_u64()
+        let eu_o: u64 = std.bytes.load_u32_le(chunk, off + 44u64).to_u64()
+        let wo: u64 = std.bytes.load_u32_le(chunk, off + 48u64).to_u64()
+        let ao: u64 = std.bytes.load_u32_le(chunk, off + 52u64).to_u64()
+        let id_l: u64 = std.bytes.load_u16_le(chunk, off + 56u64).to_u64()
+        let tk_l: u64 = std.bytes.load_u16_le(chunk, off + 58u64).to_u64()
+        let ti_l: u64 = std.bytes.load_u16_le(chunk, off + 60u64).to_u64()
+        let ic_l: u64 = std.bytes.load_u16_le(chunk, off + 62u64).to_u64()
+        let ly_l: u64 = std.bytes.load_u16_le(chunk, off + 64u64).to_u64()
+        let eu_l: u64 = std.bytes.load_u16_le(chunk, off + 66u64).to_u64()
+        let wl: u64 = std.bytes.load_u16_le(chunk, off + 68u64).to_u64()
+        let al: u64 = std.bytes.load_u16_le(chunk, off + 70u64).to_u64()
+        if id_l == 0u64 {
+            return .Err(MrcpError.InvalidRecord)
+        }
+        if dp_mrcc_check_str(chunk, str_off, str_len, id_o, id_l, DP_MRCC_MAX_ID_BYTES) is .Err(e) { return .Err(e) }
+        if dp_mrcc_check_str(chunk, str_off, str_len, tk_o, tk_l, DP_MRCC_MAX_TEXT_BYTES) is .Err(e) { return .Err(e) }
+        if dp_mrcc_check_str(chunk, str_off, str_len, ti_o, ti_l, DP_MRCC_MAX_TEXT_BYTES) is .Err(e) { return .Err(e) }
+        if dp_mrcc_check_str(chunk, str_off, str_len, ic_o, ic_l, DP_MRCC_MAX_ID_BYTES) is .Err(e) { return .Err(e) }
+        if dp_mrcc_check_str(chunk, str_off, str_len, ly_o, ly_l, DP_MRCC_MAX_LAYOUT_BYTES) is .Err(e) { return .Err(e) }
+        if dp_mrcc_check_str(chunk, str_off, str_len, eu_o, eu_l, DP_MRCC_MAX_ENERGY_UNIT_BYTES) is .Err(e) { return .Err(e) }
+        if wl > DP_MRCC_MAX_WS_PER_CAT || wo > wsn || wl > wsn - wo || (wl == 0u64 && wo != 0u64) {
+            return .Err(MrcpError.InvalidRecord)
+        }
+        if al > DP_MRCC_MAX_AL_PER_CAT || ao > aln || al > aln - ao || (al == 0u64 && ao != 0u64) {
+            return .Err(MrcpError.InvalidRecord)
+        }
+        ref_str += id_l + tk_l + ti_l + ic_l + ly_l + eu_l
+        ref_ws += wl
+        ref_al += al
+        if ref_str > DP_MRCC_MAX_STR_BYTES || ref_ws > DP_MRCC_MAX_WS_TOTAL || ref_al > DP_MRCC_MAX_AL_TOTAL {
+            return .Err(MrcpError.TableOutOfBounds)
+        }
+        i += 1u64
+    }
+    .Ok(cn.to_u32())
 }
 
 /// Validates and opens an `MRCP` v2 blob (128-byte signed layout) including BLAKE3-256 verification. Zero heap allocation.
@@ -1567,6 +1836,383 @@ pub fn MrcpView.recipe_name_bytes(view: MrcpView, raw: [u8], recipe_index: u32) 
     }
     let start: u64 = view.names_off.to_u64() + name_off
     raw[start..start + name_len]
+}
+
+/// Returns the raw flags byte for recipe `index`, or `0` if out of bounds. Zero heap allocation.
+///
+/// On compact `MRC2` blobs this is `RecipeRecord.flags` (including `MRCP_COMPACT_REC_FLAG_ENERGY_PER_TICK`).
+/// On signed `MRCP` blobs this is the signed record flags byte (`MRCP_REC_FLAG_*`).
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.recipe_flags(view: MrcpView, raw: [u8], index: u32) -> u8 {
+    if index >= view.recipes_cnt || raw.len() != view.total {
+        return 0u8
+    }
+    if view.is_dp_compact {
+        let off: u64 = view.recipes_off.to_u64() + index.to_u64() * DP_MRCP_RECIPE_STRIDE
+        return raw[off + 51u64]
+    }
+    let off: u64 = view.recipes_off.to_u64() + index.to_u64() * MRCP_RECIPE_STRIDE
+    raw[off + 15u64]
+}
+
+/// Returns `true` when compact `MRC2` recipe `index` stores a per-tick `energy_cost`
+/// (`MRCP_COMPACT_REC_FLAG_ENERGY_PER_TICK`) rather than total recipe energy. Zero heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.recipe_is_energy_per_tick(view: MrcpView, raw: [u8], index: u32) -> bool {
+    if !view.is_dp_compact {
+        return false
+    }
+    (MrcpView.recipe_flags(view, raw, index) & MRCP_COMPACT_REC_FLAG_ENERGY_PER_TICK) != 0u8
+}
+
+/// Returns the 64-bit `recipe_id_hash` of compact `MRC2` recipe `index`, or `.None` on signed
+/// blobs or when out of bounds. Zero heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.recipe_id_hash(view: MrcpView, raw: [u8], index: u32) -> Option<u64> {
+    if !view.is_dp_compact || index >= view.recipes_cnt || raw.len() != view.total {
+        return .None
+    }
+    let off: u64 = view.recipes_off.to_u64() + index.to_u64() * DP_MRCP_RECIPE_STRIDE
+    .Some(std.bytes.load_u64_le(raw, off))
+}
+
+/// Decodes alternative `alt_index` of ingredient record `index` preserving its full
+/// `MrcpResourceKind`, `MRCP_ATOM_FLAG_CATALYST`, and slot flags. Zero heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.ingredient_alt_typed_at(
+    view: MrcpView,
+    raw: [u8],
+    index: u32,
+    alt_index: u16,
+) -> Option<MrcpTypedIngredient> {
+    if index >= view.ings_cnt || raw.len() != view.total {
+        return .None
+    }
+    if view.is_dp_compact {
+        let soff: u64 = view.ings_off.to_u64() + index.to_u64() * DP_MRCP_SLOT_STRIDE
+        let atom_off: u64 = std.bytes.load_u32_le(raw, soff).to_u64()
+        let atom_len: u16 = std.bytes.load_u16_le(raw, soff + 4u64)
+        let slot_idx: u8 = raw[soff + 6u64]
+        let sflags: u8 = raw[soff + 7u64]
+        let atoms_cnt: u64 = view.atoms_cnt.to_u64()
+        if alt_index >= atom_len || atom_off > atoms_cnt || atom_len.to_u64() > atoms_cnt - atom_off {
+            return .None
+        }
+        let aoff: u64 = view.atoms_off.to_u64() + (atom_off + alt_index.to_u64()) * DP_MRCP_ATOM_STRIDE
+        let .Some(kind) = mrcp_resource_kind_from_code(raw[aoff + 8u64]) else {
+            return .None
+        }
+        let aflags: u8 = raw[aoff + 9u64]
+        return .Some(MrcpTypedIngredient {
+            key_or_tag: std.bytes.load_u64_le(raw, aoff)
+            count: std.bytes.load_u32_le(raw, aoff + 12u64).to_i64()
+            kind: kind
+            flags: aflags
+            slot_flags: sflags
+            slot_idx: slot_idx
+            is_catalyst: (aflags & MRCP_ATOM_FLAG_CATALYST) != 0u8
+            match_meta: (aflags & MRCP_ATOM_FLAG_HAS_EXTRA) != 0u8
+            is_optional: (sflags & MRCP_SLOT_FLAG_OPTIONAL) != 0u8
+            remaining_item: 0u64
+        })
+    }
+    if alt_index != 0u16 {
+        return .None
+    }
+    let off: u64 = view.ings_off.to_u64() + index.to_u64() * MRCP_INGREDIENT_STRIDE
+    let iflags: u8 = raw[off + 16u64]
+    let is_tag: bool = (iflags & MRCP_ING_FLAG_IS_TAG) != 0u8
+    let match_meta: bool = (iflags & MRCP_ING_FLAG_MATCH_META) != 0u8
+    let is_cat: bool = (iflags & MRCP_ING_FLAG_REUSABLE) != 0u8
+    let aflags: u8 = (if is_cat { MRCP_ATOM_FLAG_CATALYST } else { 0u8 })
+        | (if match_meta { MRCP_ATOM_FLAG_HAS_EXTRA } else { 0u8 })
+    .Some(MrcpTypedIngredient {
+        key_or_tag: std.bytes.load_u64_le(raw, off)
+        count: std.bytes.load_i64_le(raw, off + 8u64)
+        kind: if is_tag { .Tag } else { .Item }
+        flags: aflags
+        slot_flags: 0u8
+        slot_idx: raw[off + 17u64]
+        is_catalyst: is_cat
+        match_meta: match_meta
+        is_optional: false
+        remaining_item: std.bytes.load_u64_le(raw, off + 24u64)
+    })
+}
+
+/// Returns the `MrcpResourceKind` of alternative `alt_index` of ingredient `index`, or `.None`
+/// if out of bounds. Zero heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.ingredient_alt_kind(
+    view: MrcpView,
+    raw: [u8],
+    index: u32,
+    alt_index: u16,
+) -> Option<MrcpResourceKind> {
+    match MrcpView.ingredient_alt_typed_at(view, raw, index, alt_index) {
+        .Some(ing) => .Some(ing.kind)
+        .None => .None
+    }
+}
+
+/// Decodes output record `index` preserving its full `MrcpResourceKind` and `chance_q16`.
+/// Zero heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.output_typed_at(view: MrcpView, raw: [u8], index: u32) -> Option<MrcpTypedOutput> {
+    if index >= view.outs_cnt || raw.len() != view.total {
+        return .None
+    }
+    if view.is_dp_compact {
+        let off: u64 = view.outs_off.to_u64() + index.to_u64() * DP_MRCP_OUTPUT_STRIDE
+        let q16: u16 = std.bytes.load_u16_le(raw, off + 12u64)
+        let .Some(kind) = mrcp_resource_kind_from_code(raw[off + 14u64]) else {
+            return .None
+        }
+        let bps: u16 = if q16 == 0u16 {
+            0u16
+        } else if q16 == 65535u16 {
+            CHANCE_FULL_BPS
+        } else {
+            let rounded: u64 = (q16.to_u64() * 10000u64 + 32767u64) / 65535u64
+            if rounded == 0u64 {
+                1u16
+            } else if rounded >= CHANCE_FULL_BPS.to_u64() {
+                CHANCE_FULL_BPS - 1u16
+            } else {
+                rounded.to_u16()
+            }
+        }
+        return .Some(MrcpTypedOutput {
+            key: std.bytes.load_u64_le(raw, off)
+            count: std.bytes.load_u32_le(raw, off + 8u64).to_i64()
+            chance_bps: bps
+            chance_q16: q16
+            kind: kind
+            flags: raw[off + 15u64]
+        })
+    }
+    let off: u64 = view.outs_off.to_u64() + index.to_u64() * MRCP_OUTPUT_STRIDE
+    let bps: u16 = std.bytes.load_u16_le(raw, off + 16u64)
+    let q16: u16 = if bps == 0u16 {
+        0u16
+    } else if bps >= CHANCE_FULL_BPS {
+        65535u16
+    } else {
+        let scaled: u64 = (bps.to_u64() * 65535u64 + 5000u64) / 10000u64
+        if scaled == 0u64 { 1u16 } else if scaled >= 65535u64 { 65534u16 } else { scaled.to_u16() }
+    }
+    .Some(MrcpTypedOutput {
+        key: std.bytes.load_u64_le(raw, off)
+        count: std.bytes.load_i64_le(raw, off + 8u64)
+        chance_bps: bps
+        chance_q16: q16
+        kind: .Item
+        flags: 0u8
+    })
+}
+
+/// Returns the `MrcpResourceKind` of output record `index`, or `.None` if out of bounds.
+/// Zero heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.output_kind(view: MrcpView, raw: [u8], index: u32) -> Option<MrcpResourceKind> {
+    match MrcpView.output_typed_at(view, raw, index) {
+        .Some(out) => .Some(out.kind)
+        .None => .None
+    }
+}
+
+/// Returns the number of `MRCC` category records attached to `view` (`0` when absent or signed).
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_count(view: MrcpView) -> u32 {
+    view.cats_cnt
+}
+
+priv fn dp_mrcc_chunk(view: MrcpView, raw: [u8]) -> [u8] from { raw } {
+    if !view.is_dp_compact || view.cats_cnt == 0u32 || raw.len() != view.total {
+        return raw[0u64..0u64]
+    }
+    let start: u64 = view.cats_off.to_u64()
+    let len: u64 = view.cats_len.to_u64()
+    if start > raw.len() || len > raw.len() - start {
+        return raw[0u64..0u64]
+    }
+    raw[start..start + len]
+}
+
+priv fn dp_mrcc_field_bytes(view: MrcpView, raw: [u8], index: u32, off_pos: u64, len_pos: u64) -> [u8] from { raw } {
+    if index >= view.cats_cnt {
+        return raw[0u64..0u64]
+    }
+    let chunk: [u8] = dp_mrcc_chunk(view, raw)
+    if chunk.len() < DP_MRCC_HEADER_BYTES {
+        return raw[0u64..0u64]
+    }
+    let cn: u64 = view.cats_cnt.to_u64()
+    let wsn: u64 = std.bytes.load_u32_le(chunk, 16u64).to_u64()
+    let aln: u64 = std.bytes.load_u32_le(chunk, 20u64).to_u64()
+    let str_len: u64 = std.bytes.load_u32_le(chunk, 24u64).to_u64()
+    let str_off: u64 = DP_MRCC_HEADER_BYTES + cn * DP_MRCC_RECORD_STRIDE + (wsn + aln) * 8u64
+    let roff: u64 = DP_MRCC_HEADER_BYTES + index.to_u64() * DP_MRCC_RECORD_STRIDE
+    let fo: u64 = std.bytes.load_u32_le(chunk, roff + off_pos).to_u64()
+    let fl: u64 = std.bytes.load_u16_le(chunk, roff + len_pos).to_u64()
+    if fl == 0u64 || fo > str_len || fl > str_len - fo || str_off + fo + fl > chunk.len() {
+        return raw[0u64..0u64]
+    }
+    let abs: u64 = view.cats_off.to_u64() + str_off + fo
+    raw[abs..abs + fl]
+}
+
+/// Decodes `MRCC` category record `index`, or `.None` if absent or out of bounds. Zero heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_at(view: MrcpView, raw: [u8], index: u32) -> Option<MrcpCategory> {
+    if index >= view.cats_cnt {
+        return .None
+    }
+    let chunk: [u8] = dp_mrcc_chunk(view, raw)
+    if chunk.len() < DP_MRCC_HEADER_BYTES {
+        return .None
+    }
+    let off: u64 = DP_MRCC_HEADER_BYTES + index.to_u64() * DP_MRCC_RECORD_STRIDE
+    .Some(MrcpCategory {
+        type_hash: std.bytes.load_u64_le(chunk, off)
+        icon_hash: std.bytes.load_u64_le(chunk, off + 8u64)
+        sort_order: std.bytes.load_i32_le(chunk, off + 16u64)
+        workstation_count: std.bytes.load_u16_le(chunk, off + 68u64)
+        alias_count: std.bytes.load_u16_le(chunk, off + 70u64)
+    })
+}
+
+/// Binary-searches the `MRCC` category table by primary `type_hash`. Zero heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.find_category(view: MrcpView, raw: [u8], type_hash: u64) -> Option<u32> {
+    let chunk: [u8] = dp_mrcc_chunk(view, raw)
+    if chunk.len() < DP_MRCC_HEADER_BYTES {
+        return .None
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = view.cats_cnt.to_u64()
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let h: u64 = std.bytes.load_u64_le(chunk, DP_MRCC_HEADER_BYTES + mid * DP_MRCC_RECORD_STRIDE)
+        if h == type_hash { return .Some(mid.to_u32()) }
+        if h < type_hash { lo = mid + 1u64 } else { hi = mid }
+    }
+    .None
+}
+
+/// Finds an `MRCC` category matching `type_hash` directly, or else via its `aliases` list.
+/// Zero heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.find_category_or_alias(view: MrcpView, raw: [u8], type_hash: u64) -> Option<u32> {
+    if MrcpView.find_category(view, raw, type_hash) is .Some(idx) {
+        return .Some(idx)
+    }
+    let chunk: [u8] = dp_mrcc_chunk(view, raw)
+    if chunk.len() < DP_MRCC_HEADER_BYTES {
+        return .None
+    }
+    let cn: u64 = view.cats_cnt.to_u64()
+    let wsn: u64 = std.bytes.load_u32_le(chunk, 16u64).to_u64()
+    let aln: u64 = std.bytes.load_u32_le(chunk, 20u64).to_u64()
+    let al_base: u64 = DP_MRCC_HEADER_BYTES + cn * DP_MRCC_RECORD_STRIDE + wsn * 8u64
+    let i: u64 = 0u64
+    while i < cn {
+        let roff: u64 = DP_MRCC_HEADER_BYTES + i * DP_MRCC_RECORD_STRIDE
+        let ao: u64 = std.bytes.load_u32_le(chunk, roff + 52u64).to_u64()
+        let al: u64 = std.bytes.load_u16_le(chunk, roff + 70u64).to_u64()
+        if ao <= aln && al <= aln - ao {
+            let j: u64 = 0u64
+            while j < al {
+                if std.bytes.load_u64_le(chunk, al_base + (ao + j) * 8u64) == type_hash {
+                    return .Some(i.to_u32())
+                }
+                j += 1u64
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns a zero-copy UTF-8 slice of category `index`'s canonical `id`, or empty if out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_id_bytes(view: MrcpView, raw: [u8], index: u32) -> [u8] from { raw } {
+    dp_mrcc_field_bytes(view, raw, index, 24u64, 56u64)
+}
+
+/// Returns a zero-copy UTF-8 slice of category `index`'s `title_key`, or empty if absent.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_title_key_bytes(view: MrcpView, raw: [u8], index: u32) -> [u8] from { raw } {
+    dp_mrcc_field_bytes(view, raw, index, 28u64, 58u64)
+}
+
+/// Returns a zero-copy UTF-8 slice of category `index`'s fallback `title`, or empty if absent.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_title_bytes(view: MrcpView, raw: [u8], index: u32) -> [u8] from { raw } {
+    dp_mrcc_field_bytes(view, raw, index, 32u64, 60u64)
+}
+
+/// Returns a zero-copy UTF-8 slice of category `index`'s `icon` identifier, or empty if absent.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_icon_bytes(view: MrcpView, raw: [u8], index: u32) -> [u8] from { raw } {
+    dp_mrcc_field_bytes(view, raw, index, 36u64, 62u64)
+}
+
+/// Returns a zero-copy UTF-8 slice of category `index`'s `layout` hint, or empty if absent.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_layout_bytes(view: MrcpView, raw: [u8], index: u32) -> [u8] from { raw } {
+    dp_mrcc_field_bytes(view, raw, index, 40u64, 64u64)
+}
+
+/// Returns a zero-copy UTF-8 slice of category `index`'s display-only `energy_unit`, or empty if absent.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_energy_unit_bytes(view: MrcpView, raw: [u8], index: u32) -> [u8] from { raw } {
+    dp_mrcc_field_bytes(view, raw, index, 44u64, 66u64)
+}
+
+/// Returns ordered workstation hash `ws_index` for category `index`, or `.None` if out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_workstation_at(view: MrcpView, raw: [u8], index: u32, ws_index: u16) -> Option<u64> {
+    if index >= view.cats_cnt {
+        return .None
+    }
+    let chunk: [u8] = dp_mrcc_chunk(view, raw)
+    if chunk.len() < DP_MRCC_HEADER_BYTES {
+        return .None
+    }
+    let cn: u64 = view.cats_cnt.to_u64()
+    let wsn: u64 = std.bytes.load_u32_le(chunk, 16u64).to_u64()
+    let roff: u64 = DP_MRCC_HEADER_BYTES + index.to_u64() * DP_MRCC_RECORD_STRIDE
+    let wo: u64 = std.bytes.load_u32_le(chunk, roff + 48u64).to_u64()
+    let wl: u16 = std.bytes.load_u16_le(chunk, roff + 68u64)
+    if ws_index >= wl || wo + ws_index.to_u64() >= wsn {
+        return .None
+    }
+    let ws_base: u64 = DP_MRCC_HEADER_BYTES + cn * DP_MRCC_RECORD_STRIDE
+    .Some(std.bytes.load_u64_le(chunk, ws_base + (wo + ws_index.to_u64()) * 8u64))
+}
+
+/// Returns alias recipe type hash `alias_index` for category `index`, or `.None` if out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn MrcpView.category_alias_at(view: MrcpView, raw: [u8], index: u32, alias_index: u16) -> Option<u64> {
+    if index >= view.cats_cnt {
+        return .None
+    }
+    let chunk: [u8] = dp_mrcc_chunk(view, raw)
+    if chunk.len() < DP_MRCC_HEADER_BYTES {
+        return .None
+    }
+    let cn: u64 = view.cats_cnt.to_u64()
+    let wsn: u64 = std.bytes.load_u32_le(chunk, 16u64).to_u64()
+    let aln: u64 = std.bytes.load_u32_le(chunk, 20u64).to_u64()
+    let roff: u64 = DP_MRCC_HEADER_BYTES + index.to_u64() * DP_MRCC_RECORD_STRIDE
+    let ao: u64 = std.bytes.load_u32_le(chunk, roff + 52u64).to_u64()
+    let al: u16 = std.bytes.load_u16_le(chunk, roff + 70u64)
+    if alias_index >= al || ao + alias_index.to_u64() >= aln {
+        return .None
+    }
+    let al_base: u64 = DP_MRCC_HEADER_BYTES + cn * DP_MRCC_RECORD_STRIDE + wsn * 8u64
+    .Some(std.bytes.load_u64_le(chunk, al_base + (ao + alias_index.to_u64()) * 8u64))
 }
 
 priv fn read_csr_into_vecs(

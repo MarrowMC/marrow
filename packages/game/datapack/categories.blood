@@ -1,0 +1,980 @@
+namespace datapack
+
+// Optional trailing `MRCC` v1 recipe category and workstation metadata chunk
+// appended to compact `MRC2` buffers (`.clot` section 11, `SECT_RECIPE_GRAPH`)
+// when `MRCP2_FLAG_HAS_CATEGORIES` is set in the 64-byte `MRC2` header.
+//
+// Wire layout (little-endian, offsets relative to the `MRCC` chunk start):
+//   Header (32 bytes):
+//     0..4   magic             u32 = 0x4343524D ("MRCC")
+//     4..8   version           u32 = 1
+//     8..12  flags             u32 = 0 (reserved, must be zero)
+//     12..16 cat_count         u32 (1..=MRCC_MAX_CATEGORIES)
+//     16..20 workstation_count u32 (0..=MRCC_MAX_WORKSTATIONS_TOTAL)
+//     20..24 alias_count       u32 (0..=MRCC_MAX_ALIASES_TOTAL)
+//     24..28 str_bytes         u32 (0..=MRCC_MAX_STR_BYTES)
+//     28..32 total_bytes       u32 (exact chunk byte length)
+//   Records (cat_count * 72 bytes, strictly ascending by type_hash):
+//     0..8   type_hash         u64
+//     8..16  icon_hash         u64 (0 when icon is empty)
+//     16..20 sort_order        i32
+//     20..24 flags             u32 = 0 (reserved, must be zero)
+//     24..28 id_off            u32
+//     28..32 title_key_off     u32
+//     32..36 title_off         u32
+//     36..40 icon_off          u32
+//     40..44 layout_off        u32
+//     44..48 energy_unit_off   u32
+//     48..52 ws_off            u32 (index into workstations u64 array)
+//     52..56 alias_off         u32 (index into aliases u64 array)
+//     56..58 id_len            u16 (1..=MRCC_MAX_ID_BYTES)
+//     58..60 title_key_len     u16 (0..=MRCC_MAX_TEXT_BYTES)
+//     60..62 title_len         u16 (0..=MRCC_MAX_TEXT_BYTES)
+//     62..64 icon_len          u16 (0..=MRCC_MAX_ID_BYTES)
+//     64..66 layout_len        u16 (0..=MRCC_MAX_LAYOUT_BYTES)
+//     66..68 energy_unit_len   u16 (0..=MRCC_MAX_ENERGY_UNIT_BYTES)
+//     68..70 ws_len            u16 (0..=MRCC_MAX_WORKSTATIONS_PER_CAT)
+//     70..72 alias_len         u16 (0..=MRCC_MAX_ALIASES_PER_CAT)
+//   Workstations: workstation_count * 8 bytes (ordered u64 xxh64 IDs)
+//   Aliases:      alias_count * 8 bytes (u64 xxh64 recipe type IDs)
+//   String pool:  str_bytes of UTF-8
+
+/// Little-endian magic word `"MRCC"` (`0x4343524D`) for optional `MRC2` category metadata chunks.
+pub const MRCC_MAGIC: u32 = 0x4343524Du32
+
+/// Binary format version for `MRCC` category metadata chunks.
+pub const MRCC_VERSION: u32 = 1u32
+
+/// Fixed header byte size of an `MRCC` v1 chunk (`32` bytes).
+pub const MRCC_HEADER_BYTES: u64 = 32u64
+
+/// Fixed byte stride of one `MRCC` v1 category record (`72` bytes).
+pub const MRCC_RECORD_BYTES: u64 = 72u64
+
+/// Maximum number of category records permitted in one `MRCC` chunk.
+pub const MRCC_MAX_CATEGORIES: u64 = 4096u64
+
+/// Maximum number of workstation IDs permitted on a single category record.
+pub const MRCC_MAX_WORKSTATIONS_PER_CAT: u64 = 256u64
+
+/// Maximum number of alias recipe type IDs permitted on a single category record.
+pub const MRCC_MAX_ALIASES_PER_CAT: u64 = 64u64
+
+/// Maximum total workstation entries permitted across one `MRCC` chunk.
+pub const MRCC_MAX_WORKSTATIONS_TOTAL: u64 = 65536u64
+
+/// Maximum total alias entries permitted across one `MRCC` chunk.
+pub const MRCC_MAX_ALIASES_TOTAL: u64 = 16384u64
+
+/// Maximum UTF-8 string pool size (and total referenced string bytes) in one `MRCC` chunk.
+pub const MRCC_MAX_STR_BYTES: u64 = 1048576u64
+
+/// Maximum UTF-8 byte length of a category `id` or `icon` identifier.
+pub const MRCC_MAX_ID_BYTES: u64 = 256u64
+
+/// Maximum UTF-8 byte length of a category `title_key` or fallback `title`.
+pub const MRCC_MAX_TEXT_BYTES: u64 = 256u64
+
+/// Maximum UTF-8 byte length of a category `layout` hint.
+pub const MRCC_MAX_LAYOUT_BYTES: u64 = 64u64
+
+/// Maximum UTF-8 byte length of a category display-only `energy_unit` label.
+pub const MRCC_MAX_ENERGY_UNIT_BYTES: u64 = 32u64
+
+/// Owned declarative recipe category definition accepted by `RecipeCategoryBuilder`
+/// and `RecipeCompiler.add_category`.
+pub struct RecipeCategoryDef {
+    /// Canonical recipe type ID (`"<ns>:<type>"`), normalized and hashed to `type_hash`.
+    pub id: str,
+    /// Translation key resolved via `MLOC2` (may be empty when `title` is set).
+    pub title_key: str,
+    /// Optional fallback display label when `title_key` is absent or untranslated.
+    pub title: str,
+    /// Optional primary icon item, block, or texture ID.
+    pub icon: str,
+    /// Optional viewer layout hint (for example `"processing"` or `"fluid_processing"`).
+    pub layout: str,
+    /// Optional display-only energy unit label (for example `"FE"`, `"EU"`, or `"J"`).
+    pub energy_unit: str,
+    /// Relative tab sort order (lower values sort first; default `0`).
+    pub sort_order: i32,
+    /// Ordered `xxh64(id, 0)` hashes of workstation block or item IDs.
+    pub workstations: Vec<u64>,
+    /// Alternate `xxh64(type_id, 0)` recipe type hashes routed into this category.
+    pub aliases: Vec<u64>,
+}
+
+/// Creates a `RecipeCategoryDef` with `id` and `title_key` and empty optional fields.
+pub fn RecipeCategoryDef.new(id: str, title_key: str) -> RecipeCategoryDef {
+    RecipeCategoryDef {
+        id: id.clone(),
+        title_key: title_key.clone(),
+        title: "",
+        icon: "",
+        layout: "",
+        energy_unit: "",
+        sort_order: 0i32,
+        workstations: Vec.new<u64>(),
+        aliases: Vec.new<u64>(),
+    }
+}
+
+/// Fixed 72-byte category metadata record decoded from an `MRCC` v1 chunk.
+@derive(Copy, Eq)
+pub struct RecipeCategoryRecord {
+    /// `xxh64(id, 0)` matching `RecipeRecord.type_hash` (strictly ascending in `MRCC`).
+    pub type_hash: u64,
+    /// `xxh64(icon, 0)` when `icon_len > 0`, otherwise `0`.
+    pub icon_hash: u64,
+    /// Relative viewer tab sort order.
+    pub sort_order: i32,
+    /// Reserved flags (always `0` in `MRCC` v1).
+    pub flags: u32,
+    /// Byte offset of `id` in the `MRCC` string pool.
+    pub id_off: u32,
+    /// Byte offset of `title_key` in the `MRCC` string pool.
+    pub title_key_off: u32,
+    /// Byte offset of fallback `title` in the `MRCC` string pool.
+    pub title_off: u32,
+    /// Byte offset of `icon` in the `MRCC` string pool.
+    pub icon_off: u32,
+    /// Byte offset of `layout` in the `MRCC` string pool.
+    pub layout_off: u32,
+    /// Byte offset of display-only `energy_unit` in the `MRCC` string pool.
+    pub energy_unit_off: u32,
+    /// Start index into the `MRCC` workstation hash array.
+    pub ws_off: u32,
+    /// Start index into the `MRCC` alias hash array.
+    pub alias_off: u32,
+    /// Byte length of `id` (`1..=256`).
+    pub id_len: u16,
+    /// Byte length of `title_key` (`0..=256`).
+    pub title_key_len: u16,
+    /// Byte length of fallback `title` (`0..=256`).
+    pub title_len: u16,
+    /// Byte length of `icon` (`0..=256`).
+    pub icon_len: u16,
+    /// Byte length of `layout` (`0..=64`).
+    pub layout_len: u16,
+    /// Byte length of `energy_unit` (`0..=32`).
+    pub energy_unit_len: u16,
+    /// Number of ordered workstation hashes (`0..=256`).
+    pub ws_len: u16,
+    /// Number of alias recipe type hashes (`0..=64`).
+    pub alias_len: u16,
+}
+
+priv struct MrccEntry {
+    pub type_hash: u64,
+    pub icon_hash: u64,
+    pub sort_order: i32,
+    pub id: str,
+    pub title_key: str,
+    pub title: str,
+    pub icon: str,
+    pub layout: str,
+    pub energy_unit: str,
+    pub workstations: Vec<u64>,
+    pub aliases: Vec<u64>,
+}
+
+/// Deterministic builder encoding `RecipeCategoryDef` values and
+/// `data/<ns>/marrow_recipe_category/*.json` files into an `MRCC` v1 chunk.
+pub struct RecipeCategoryBuilder {
+    priv entries: Vec<MrccEntry>,
+    priv index: Map<u64, u64>,
+}
+
+/// Creates an empty `RecipeCategoryBuilder`.
+pub fn RecipeCategoryBuilder.new() -> RecipeCategoryBuilder {
+    RecipeCategoryBuilder {
+        entries: Vec.new<MrccEntry>(),
+        index: Map.new<u64, u64>(),
+    }
+}
+
+/// Returns the number of unique categories currently staged in `b`.
+pub fn RecipeCategoryBuilder.len(b: RecipeCategoryBuilder) -> u32 {
+    b.entries.len().to_u32()
+}
+
+/// Parses `data/<ns>/marrow_recipe_category/<rest>.json` into `"<ns>:<rest>"`, or `.None`.
+pub fn parse_recipe_category_path(path: str) -> Option<str> {
+    let raw: [u8] = path
+    let n: u64 = raw.len()
+    if !std.bytes.starts_with(raw, "data/") || !std.bytes.ends_with(raw, ".json") {
+        return .None
+    }
+    let ns_end: u64 = match dp_find_byte_from(raw, 5u64, '/') {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if ns_end <= 5u64 {
+        return .None
+    }
+    let ns: [u8] = raw[5u64..ns_end]
+    if !dp_is_valid_ident_bytes(ns) {
+        return .None
+    }
+    let after_ns: u64 = ns_end + 1u64
+    let no_ext: u64 = n - 5u64
+    if after_ns >= no_ext {
+        return .None
+    }
+    let tail: [u8] = raw[after_ns..no_ext]
+    if !std.bytes.starts_with(tail, "marrow_recipe_category/") {
+        return .None
+    }
+    let skip: u64 = 23u64
+    if skip >= tail.len() {
+        return .None
+    }
+    let rest: [u8] = tail[skip..tail.len()]
+    if rest[0u64] == '/' || rest[rest.len() - 1u64] == '/' {
+        return .None
+    }
+    .Some(dp_make_ns_id(ns, rest))
+}
+
+priv fn mrcc_insert_entry(mut b: RecipeCategoryBuilder, move entry: MrccEntry, overwrite: bool) -> bool {
+    let th: u64 = entry.type_hash
+    let pos_opt: Option<u64> = try { Option<u64>.Some(b.index.get(th)?) } catch { std.NotFound { .. } => Option<u64>.None }
+    if pos_opt is .Some(pos) {
+        if overwrite {
+            b.entries[pos] = move entry
+        }
+        return true
+    }
+    if b.entries.len() >= MRCC_MAX_CATEGORIES {
+        return false
+    }
+    let pos: u64 = b.entries.len()
+    b.entries.push(move entry)
+    b.index.insert(th, pos)
+    true
+}
+
+priv fn mrcc_normalize_def(def: RecipeCategoryDef) -> Option<MrccEntry> {
+    if def.id.len() == 0u64 {
+        return .None
+    }
+    let id_norm: str = dp_norm_id(def.id)
+    if id_norm.len() == 0u64 || id_norm.len() > MRCC_MAX_ID_BYTES {
+        return .None
+    }
+    if def.title_key.len() == 0u64 && def.title.len() == 0u64 {
+        return .None
+    }
+    if def.title_key.len() > MRCC_MAX_TEXT_BYTES || def.title.len() > MRCC_MAX_TEXT_BYTES {
+        return .None
+    }
+    let icon_norm: str = if def.icon.len() > 0u64 { dp_norm_id(def.icon) } else { "" }
+    if icon_norm.len() > MRCC_MAX_ID_BYTES {
+        return .None
+    }
+    if def.layout.len() > MRCC_MAX_LAYOUT_BYTES || def.energy_unit.len() > MRCC_MAX_ENERGY_UNIT_BYTES {
+        return .None
+    }
+    let th: u64 = id_hash(id_norm)
+    let ih: u64 = if icon_norm.len() > 0u64 { id_hash(icon_norm) } else { 0u64 }
+
+    let ws: Vec<u64> = Vec.new<u64>()
+    let wi: u64 = 0u64
+    while wi < def.workstations.len() {
+        let wh: u64 = def.workstations[wi]
+        if wh != 0u64 && !dp_contains_u64(ws.view_of(), wh) {
+            if ws.len() >= MRCC_MAX_WORKSTATIONS_PER_CAT {
+                return .None
+            }
+            ws.push(wh)
+        }
+        wi += 1u64
+    }
+
+    let al: Vec<u64> = Vec.new<u64>()
+    let ai: u64 = 0u64
+    while ai < def.aliases.len() {
+        let ah: u64 = def.aliases[ai]
+        if ah != 0u64 && ah != th {
+            al.push(ah)
+        }
+        ai += 1u64
+    }
+    dp_sort_dedup_u64(mut al)
+    if al.len() > MRCC_MAX_ALIASES_PER_CAT {
+        return .None
+    }
+
+    .Some(MrccEntry {
+        type_hash: th,
+        icon_hash: ih,
+        sort_order: def.sort_order,
+        id: move id_norm,
+        title_key: def.title_key.clone(),
+        title: def.title.clone(),
+        icon: move icon_norm,
+        layout: def.layout.clone(),
+        energy_unit: def.energy_unit.clone(),
+        workstations: move ws,
+        aliases: move al,
+    })
+}
+
+/// Validates and adds `def` to `b` (last-write-wins on duplicate `type_hash`).
+/// Returns `false` when `def` violates field bounds or `MRCC_MAX_CATEGORIES`.
+pub fn RecipeCategoryBuilder.add(mut b: RecipeCategoryBuilder, def: RecipeCategoryDef) -> bool {
+    match mrcc_normalize_def(def) {
+        .Some(entry) => mrcc_insert_entry(mut b, move entry, true),
+        .None => false,
+    }
+}
+
+/// Validates and adds `def` to `b`, keeping any earlier entry with the same `type_hash`.
+/// Returns `false` when `def` violates field bounds or `MRCC_MAX_CATEGORIES`.
+pub fn RecipeCategoryBuilder.add_first_wins(mut b: RecipeCategoryBuilder, def: RecipeCategoryDef) -> bool {
+    match mrcc_normalize_def(def) {
+        .Some(entry) => mrcc_insert_entry(mut b, move entry, false),
+        .None => false,
+    }
+}
+
+priv fn mrcc_cursor_as_i32(c: std.json.Cursor) -> Option<i32> {
+    let kind: std.json.Kind = try { c.kind()? } catch { std.json.Bad { .. } => return .None }
+    if !(kind is .Number) {
+        return .None
+    }
+    let v: i64 = try { c.as_i64()? } catch { std.json.Bad { .. } => return .None }
+    if v < -2147483648i64 || v > 2147483647i64 {
+        return .None
+    }
+    .Some(v.to_i32())
+}
+
+priv fn mrcc_parse_id_array(cur: std.json.Cursor, max_len: u64, mut out: Vec<u64>) -> bool {
+    let kind: std.json.Kind = try { cur.kind()? } catch { std.json.Bad { .. } => return false }
+    if !(kind is .Array) {
+        return false
+    }
+    let it: std.json.Cursor = cur
+    loop {
+        let el_opt: Option<std.json.Cursor> = try { it.next_elem()? } catch { std.json.Bad { .. } => return false }
+        match el_opt {
+            .None => break,
+            .Some(el) => {
+                let ek: std.json.Kind = try { el.kind()? } catch { std.json.Bad { .. } => return false }
+                if !(ek is .Str) {
+                    return false
+                }
+                let s: str = try { el.as_str()? } catch { std.json.Bad { .. } => return false }
+                if s.len() == 0u64 || s.len() > MRCC_MAX_ID_BYTES {
+                    return false
+                }
+                let h: u64 = dp_hash_norm_id(s)
+                if !dp_contains_u64(out.view_of(), h) {
+                    if out.len() >= max_len {
+                        return false
+                    }
+                    out.push(h)
+                }
+            },
+        }
+    }
+    true
+}
+
+/// Parses one `data/<ns>/marrow_recipe_category/*.json` document and adds it to `b`
+/// (last-write-wins on duplicate `type_hash`). Uses `fallback_id` when `"id"` is omitted.
+/// Returns `false` and pushes a diagnostic into `warnings` on invalid input.
+pub fn RecipeCategoryBuilder.add_json(
+    mut b: RecipeCategoryBuilder,
+    fallback_id: str,
+    raw: [u8],
+    mut warnings: Vec<str>,
+) -> bool {
+    mrcc_add_json_inner(mut b, fallback_id, raw, true, mut warnings)
+}
+
+/// Parses one `data/<ns>/marrow_recipe_category/*.json` document and adds it to `b`
+/// with first-wins semantics on duplicate `type_hash`.
+pub fn RecipeCategoryBuilder.add_json_first_wins(
+    mut b: RecipeCategoryBuilder,
+    fallback_id: str,
+    raw: [u8],
+    mut warnings: Vec<str>,
+) -> bool {
+    mrcc_add_json_inner(mut b, fallback_id, raw, false, mut warnings)
+}
+
+priv fn mrcc_add_json_inner(
+    mut b: RecipeCategoryBuilder,
+    fallback_id: str,
+    raw: [u8],
+    overwrite: bool,
+    mut warnings: Vec<str>,
+) -> bool {
+    if !dp_is_valid_json_object(raw) {
+        warnings.push(dp_concat("skipped malformed recipe category JSON: ", fallback_id))
+        return false
+    }
+    let body: [u8] = dp_strip_utf8_bom(raw)
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+    let def: RecipeCategoryDef = RecipeCategoryDef.new(fallback_id, "")
+    let it: std.json.Cursor = root
+    loop {
+        let f_opt: Option<std.json.Field> = try { it.next_field()? } catch { std.json.Bad { .. } => {
+            warnings.push(dp_concat("skipped malformed recipe category JSON: ", fallback_id))
+            return false
+        } }
+        match f_opt {
+            .None => break,
+            .Some(f) => {
+                if f.key_eq("id") {
+                    let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => {
+                        warnings.push(dp_concat("recipe category id must be a string: ", fallback_id))
+                        return false
+                    } }
+                    if s.len() == 0u64 {
+                        warnings.push(dp_concat("recipe category id is empty: ", fallback_id))
+                        return false
+                    }
+                    def.id = move s
+                } else if f.key_eq("title_key") {
+                    let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => {
+                        warnings.push(dp_concat("recipe category title_key must be a string: ", fallback_id))
+                        return false
+                    } }
+                    def.title_key = move s
+                } else if f.key_eq("title") {
+                    let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => {
+                        warnings.push(dp_concat("recipe category title must be a string: ", fallback_id))
+                        return false
+                    } }
+                    def.title = move s
+                } else if f.key_eq("icon") {
+                    let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => {
+                        warnings.push(dp_concat("recipe category icon must be a string: ", fallback_id))
+                        return false
+                    } }
+                    def.icon = move s
+                } else if f.key_eq("layout") {
+                    let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => {
+                        warnings.push(dp_concat("recipe category layout must be a string: ", fallback_id))
+                        return false
+                    } }
+                    def.layout = move s
+                } else if f.key_eq("energy_unit") {
+                    let s: str = try { f.value.as_str()? } catch { std.json.Bad { .. } => {
+                        warnings.push(dp_concat("recipe category energy_unit must be a string: ", fallback_id))
+                        return false
+                    } }
+                    def.energy_unit = move s
+                } else if f.key_eq("sort_order") {
+                    match mrcc_cursor_as_i32(f.value) {
+                        .Some(v) => { def.sort_order = v },
+                        .None => {
+                            warnings.push(dp_concat("recipe category sort_order must be an i32: ", fallback_id))
+                            return false
+                        },
+                    }
+                } else if f.key_eq("workstations") {
+                    if !mrcc_parse_id_array(f.value, MRCC_MAX_WORKSTATIONS_PER_CAT, mut def.workstations) {
+                        warnings.push(dp_concat("recipe category workstations invalid or too large: ", fallback_id))
+                        return false
+                    }
+                } else if f.key_eq("aliases") {
+                    if !mrcc_parse_id_array(f.value, MRCC_MAX_ALIASES_PER_CAT, mut def.aliases) {
+                        warnings.push(dp_concat("recipe category aliases invalid or too large: ", fallback_id))
+                        return false
+                    }
+                }
+            },
+        }
+    }
+    match mrcc_normalize_def(def) {
+        .Some(entry) => {
+            if !mrcc_insert_entry(mut b, move entry, overwrite) {
+                warnings.push(dp_concat("recipe category limit exceeded at: ", fallback_id))
+                return false
+            }
+            true
+        },
+        .None => {
+            warnings.push(dp_concat("recipe category missing id/title or exceeds field bounds: ", fallback_id))
+            false
+        },
+    }
+}
+
+/// Copies all categories from a verified compact `MRC2` buffer `raw` into `b`
+/// using first-wins deduplication on `type_hash`. Returns `false` if `raw` is invalid
+/// or `MRCC_MAX_CATEGORIES` would be exceeded.
+pub fn RecipeCategoryBuilder.add_from_mrcp2_first_wins(mut b: RecipeCategoryBuilder, raw: [u8]) -> bool {
+    let chunk: [u8] = mrcp2_category_chunk(raw)
+    if chunk.len() == 0u64 {
+        return true
+    }
+    if !verify_mrcc(chunk) {
+        return false
+    }
+    let cn: u32 = std.bytes.load_u32_le(chunk, 12u64)
+    let i: u32 = 0u32
+    while i < cn {
+        let .Some(rec) = mrcc_record_at(chunk, i) else { return false }
+        if !b.index.contains(rec.type_hash) {
+            let .Some(id_s) = dp_try_slice_to_str(mrcc_str_slice(chunk, rec.id_off, rec.id_len)) else { return false }
+            let .Some(tk_s) = dp_try_slice_to_str(mrcc_str_slice(chunk, rec.title_key_off, rec.title_key_len)) else { return false }
+            let .Some(ti_s) = dp_try_slice_to_str(mrcc_str_slice(chunk, rec.title_off, rec.title_len)) else { return false }
+            let .Some(ic_s) = dp_try_slice_to_str(mrcc_str_slice(chunk, rec.icon_off, rec.icon_len)) else { return false }
+            let .Some(ly_s) = dp_try_slice_to_str(mrcc_str_slice(chunk, rec.layout_off, rec.layout_len)) else { return false }
+            let .Some(eu_s) = dp_try_slice_to_str(mrcc_str_slice(chunk, rec.energy_unit_off, rec.energy_unit_len)) else { return false }
+            let ws: Vec<u64> = Vec.with_capacity<u64>(rec.ws_len.to_u64())
+            let wi: u16 = 0u16
+            while wi < rec.ws_len {
+                let .Some(wh) = mrcc_ws_at(chunk, rec, wi) else { return false }
+                ws.push(wh)
+                wi += 1u16
+            }
+            let al: Vec<u64> = Vec.with_capacity<u64>(rec.alias_len.to_u64())
+            let ai: u16 = 0u16
+            while ai < rec.alias_len {
+                let .Some(ah) = mrcc_alias_at(chunk, rec, ai) else { return false }
+                al.push(ah)
+                ai += 1u16
+            }
+            let entry: MrccEntry = MrccEntry {
+                type_hash: rec.type_hash,
+                icon_hash: rec.icon_hash,
+                sort_order: rec.sort_order,
+                id: move id_s,
+                title_key: move tk_s,
+                title: move ti_s,
+                icon: move ic_s,
+                layout: move ly_s,
+                energy_unit: move eu_s,
+                workstations: move ws,
+                aliases: move al,
+            }
+            if !mrcc_insert_entry(mut b, move entry, false) {
+                return false
+            }
+        }
+        i += 1u32
+    }
+    true
+}
+
+priv fn mrcc_push_str(mut pool: std.bytes.Bytes, s: str) -> (u32, u16) {
+    let b: [u8] = s
+    if b.len() == 0u64 {
+        return (0u32, 0u16)
+    }
+    let off: u32 = pool.len().to_u32()
+    pool.push_bytes(b)
+    (off, b.len().to_u16())
+}
+
+/// Encodes all staged categories into a deterministic `MRCC` v1 chunk sorted strictly
+/// ascending by `type_hash`. Returns an empty `Vec<u8>` when no categories are staged
+/// or when aggregate chunk limits (`MRCC_MAX_*`) are exceeded.
+pub fn RecipeCategoryBuilder.finish(move b: RecipeCategoryBuilder) -> Vec<u8> {
+    let cn: u64 = b.entries.len()
+    if cn == 0u64 || cn > MRCC_MAX_CATEGORIES {
+        return Vec.new<u8>()
+    }
+    let order: Vec<u64> = Vec.with_capacity<u64>(cn)
+    let i: u64 = 0u64
+    while i < cn {
+        order.push(i)
+        i += 1u64
+    }
+    if cn > 1u64 {
+        let os = order.view_of_mut()
+        let entries_v: [MrccEntry] = b.entries.view_of()
+        std.slice.sort_by(mut os, |a: u64, c: u64| -> Ordering {
+            let ha: u64 = entries_v[a].type_hash
+            let hc: u64 = entries_v[c].type_hash
+            if ha < hc { Ordering.Less }
+            else if ha > hc { Ordering.Greater }
+            else { Ordering.Equal }
+        })
+    }
+    let ws_total: u64 = 0u64
+    let al_total: u64 = 0u64
+    let str_total: u64 = 0u64
+    i = 0u64
+    while i < cn {
+        let e_idx: u64 = order[i]
+        ws_total += b.entries[e_idx].workstations.len()
+        al_total += b.entries[e_idx].aliases.len()
+        str_total += b.entries[e_idx].id.len()
+            + b.entries[e_idx].title_key.len()
+            + b.entries[e_idx].title.len()
+            + b.entries[e_idx].icon.len()
+            + b.entries[e_idx].layout.len()
+            + b.entries[e_idx].energy_unit.len()
+        if ws_total > MRCC_MAX_WORKSTATIONS_TOTAL
+            || al_total > MRCC_MAX_ALIASES_TOTAL
+            || str_total > MRCC_MAX_STR_BYTES
+        {
+            return Vec.new<u8>()
+        }
+        i += 1u64
+    }
+    let total: u64 = MRCC_HEADER_BYTES
+        + cn * MRCC_RECORD_BYTES
+        + ws_total * 8u64
+        + al_total * 8u64
+        + str_total
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    let pool: std.bytes.Bytes = std.bytes.Bytes.with_capacity(str_total)
+    out.push_u32_le(MRCC_MAGIC)
+    out.push_u32_le(MRCC_VERSION)
+    out.push_u32_le(0u32)
+    out.push_u32_le(cn.to_u32())
+    out.push_u32_le(ws_total.to_u32())
+    out.push_u32_le(al_total.to_u32())
+    out.push_u32_le(str_total.to_u32())
+    out.push_u32_le(total.to_u32())
+
+    let ws_cur: u32 = 0u32
+    let al_cur: u32 = 0u32
+    i = 0u64
+    while i < cn {
+        let e_idx: u64 = order[i]
+        let (id_o, id_l): (u32, u16) = mrcc_push_str(mut pool, b.entries[e_idx].id)
+        let (tk_o, tk_l): (u32, u16) = mrcc_push_str(mut pool, b.entries[e_idx].title_key)
+        let (ti_o, ti_l): (u32, u16) = mrcc_push_str(mut pool, b.entries[e_idx].title)
+        let (ic_o, ic_l): (u32, u16) = mrcc_push_str(mut pool, b.entries[e_idx].icon)
+        let (ly_o, ly_l): (u32, u16) = mrcc_push_str(mut pool, b.entries[e_idx].layout)
+        let (eu_o, eu_l): (u32, u16) = mrcc_push_str(mut pool, b.entries[e_idx].energy_unit)
+        let wl: u16 = b.entries[e_idx].workstations.len().to_u16()
+        let al: u16 = b.entries[e_idx].aliases.len().to_u16()
+        let wo: u32 = if wl > 0u16 { ws_cur } else { 0u32 }
+        let ao: u32 = if al > 0u16 { al_cur } else { 0u32 }
+        ws_cur += wl.to_u32()
+        al_cur += al.to_u32()
+
+        out.push_u64_le(b.entries[e_idx].type_hash)
+        out.push_u64_le(b.entries[e_idx].icon_hash)
+        let so: i32 = b.entries[e_idx].sort_order
+        let so_bits: u32 = if so < 0i32 { (so.to_i64() + 4294967296i64).to_u32() } else { so.to_u32() }
+        out.push_u32_le(so_bits)
+        out.push_u32_le(0u32)
+        out.push_u32_le(id_o)
+        out.push_u32_le(tk_o)
+        out.push_u32_le(ti_o)
+        out.push_u32_le(ic_o)
+        out.push_u32_le(ly_o)
+        out.push_u32_le(eu_o)
+        out.push_u32_le(wo)
+        out.push_u32_le(ao)
+        out.push_u16_le(id_l)
+        out.push_u16_le(tk_l)
+        out.push_u16_le(ti_l)
+        out.push_u16_le(ic_l)
+        out.push_u16_le(ly_l)
+        out.push_u16_le(eu_l)
+        out.push_u16_le(wl)
+        out.push_u16_le(al)
+        i += 1u64
+    }
+    i = 0u64
+    while i < cn {
+        let e_idx: u64 = order[i]
+        let wi: u64 = 0u64
+        while wi < b.entries[e_idx].workstations.len() {
+            out.push_u64_le(b.entries[e_idx].workstations[wi])
+            wi += 1u64
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < cn {
+        let e_idx: u64 = order[i]
+        let ai: u64 = 0u64
+        while ai < b.entries[e_idx].aliases.len() {
+            out.push_u64_le(b.entries[e_idx].aliases[ai])
+            ai += 1u64
+        }
+        i += 1u64
+    }
+    if pool.len() > 0u64 {
+        out.push_bytes(pool.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+@derive(Copy, Eq)
+priv struct MrccLayout {
+    pub cn: u64,
+    pub wsn: u64,
+    pub aln: u64,
+    pub str_len: u64,
+    pub ws_off: u64,
+    pub al_off: u64,
+    pub str_off: u64,
+}
+
+priv fn mrcc_layout(chunk: [u8]) -> Option<MrccLayout> {
+    let n: u64 = chunk.len()
+    if n < MRCC_HEADER_BYTES { return .None }
+    if std.bytes.load_u32_le(chunk, 0u64) != MRCC_MAGIC { return .None }
+    if std.bytes.load_u32_le(chunk, 4u64) != MRCC_VERSION { return .None }
+    if std.bytes.load_u32_le(chunk, 8u64) != 0u32 { return .None }
+    let cn: u64 = std.bytes.load_u32_le(chunk, 12u64).to_u64()
+    let wsn: u64 = std.bytes.load_u32_le(chunk, 16u64).to_u64()
+    let aln: u64 = std.bytes.load_u32_le(chunk, 20u64).to_u64()
+    let str_len: u64 = std.bytes.load_u32_le(chunk, 24u64).to_u64()
+    let total: u64 = std.bytes.load_u32_le(chunk, 28u64).to_u64()
+    if cn == 0u64 || cn > MRCC_MAX_CATEGORIES { return .None }
+    if wsn > MRCC_MAX_WORKSTATIONS_TOTAL || aln > MRCC_MAX_ALIASES_TOTAL || str_len > MRCC_MAX_STR_BYTES {
+        return .None
+    }
+    let ws_off: u64 = MRCC_HEADER_BYTES + cn * MRCC_RECORD_BYTES
+    let al_off: u64 = ws_off + wsn * 8u64
+    let str_off: u64 = al_off + aln * 8u64
+    let expected: u64 = str_off + str_len
+    if total != expected || n != expected { return .None }
+    .Some(MrccLayout {
+        cn: cn, wsn: wsn, aln: aln, str_len: str_len,
+        ws_off: ws_off, al_off: al_off, str_off: str_off,
+    })
+}
+
+priv fn mrcc_check_str(chunk: [u8], str_off: u64, str_len: u64, off: u64, len: u64, max_len: u64) -> bool {
+    if len > max_len || off > str_len || len > str_len - off {
+        return false
+    }
+    if len == 0u64 {
+        return off == 0u64
+    }
+    std.bytes.is_valid_utf8(chunk[str_off + off..str_off + off + len])
+}
+
+/// Validates a standalone `MRCC` v1 chunk with zero heap allocations.
+/// Fails closed on bad magic/version, nonzero reserved flags, unsorted or duplicate
+/// `type_hash`, out-of-bounds or amplified slices, invalid UTF-8, truncation, or trailing bytes.
+@budget(max_heap_allocs: 0)
+pub fn verify_mrcc(chunk: [u8]) -> bool {
+    let lay: MrccLayout = match mrcc_layout(chunk) { .Some(v) => v, .None => return false }
+    if lay.str_len > 0u64 && !std.bytes.is_valid_utf8(chunk[lay.str_off..lay.str_off + lay.str_len]) {
+        return false
+    }
+    let prev_th: u64 = 0u64
+    let ref_ws: u64 = 0u64
+    let ref_al: u64 = 0u64
+    let ref_str: u64 = 0u64
+    let i: u64 = 0u64
+    while i < lay.cn {
+        let off: u64 = MRCC_HEADER_BYTES + i * MRCC_RECORD_BYTES
+        let th: u64 = std.bytes.load_u64_le(chunk, off)
+        if i > 0u64 && th <= prev_th { return false }
+        prev_th = th
+        if std.bytes.load_u32_le(chunk, off + 20u64) != 0u32 { return false }
+        let id_o: u64 = std.bytes.load_u32_le(chunk, off + 24u64).to_u64()
+        let tk_o: u64 = std.bytes.load_u32_le(chunk, off + 28u64).to_u64()
+        let ti_o: u64 = std.bytes.load_u32_le(chunk, off + 32u64).to_u64()
+        let ic_o: u64 = std.bytes.load_u32_le(chunk, off + 36u64).to_u64()
+        let ly_o: u64 = std.bytes.load_u32_le(chunk, off + 40u64).to_u64()
+        let eu_o: u64 = std.bytes.load_u32_le(chunk, off + 44u64).to_u64()
+        let wo: u64 = std.bytes.load_u32_le(chunk, off + 48u64).to_u64()
+        let ao: u64 = std.bytes.load_u32_le(chunk, off + 52u64).to_u64()
+        let id_l: u64 = std.bytes.load_u16_le(chunk, off + 56u64).to_u64()
+        let tk_l: u64 = std.bytes.load_u16_le(chunk, off + 58u64).to_u64()
+        let ti_l: u64 = std.bytes.load_u16_le(chunk, off + 60u64).to_u64()
+        let ic_l: u64 = std.bytes.load_u16_le(chunk, off + 62u64).to_u64()
+        let ly_l: u64 = std.bytes.load_u16_le(chunk, off + 64u64).to_u64()
+        let eu_l: u64 = std.bytes.load_u16_le(chunk, off + 66u64).to_u64()
+        let wl: u64 = std.bytes.load_u16_le(chunk, off + 68u64).to_u64()
+        let al: u64 = std.bytes.load_u16_le(chunk, off + 70u64).to_u64()
+        if id_l == 0u64 { return false }
+        if !mrcc_check_str(chunk, lay.str_off, lay.str_len, id_o, id_l, MRCC_MAX_ID_BYTES)
+            || !mrcc_check_str(chunk, lay.str_off, lay.str_len, tk_o, tk_l, MRCC_MAX_TEXT_BYTES)
+            || !mrcc_check_str(chunk, lay.str_off, lay.str_len, ti_o, ti_l, MRCC_MAX_TEXT_BYTES)
+            || !mrcc_check_str(chunk, lay.str_off, lay.str_len, ic_o, ic_l, MRCC_MAX_ID_BYTES)
+            || !mrcc_check_str(chunk, lay.str_off, lay.str_len, ly_o, ly_l, MRCC_MAX_LAYOUT_BYTES)
+            || !mrcc_check_str(chunk, lay.str_off, lay.str_len, eu_o, eu_l, MRCC_MAX_ENERGY_UNIT_BYTES)
+        {
+            return false
+        }
+        if wl > MRCC_MAX_WORKSTATIONS_PER_CAT || wo > lay.wsn || wl > lay.wsn - wo || (wl == 0u64 && wo != 0u64) {
+            return false
+        }
+        if al > MRCC_MAX_ALIASES_PER_CAT || ao > lay.aln || al > lay.aln - ao || (al == 0u64 && ao != 0u64) {
+            return false
+        }
+        ref_str += id_l + tk_l + ti_l + ic_l + ly_l + eu_l
+        ref_ws += wl
+        ref_al += al
+        if ref_str > MRCC_MAX_STR_BYTES || ref_ws > MRCC_MAX_WORKSTATIONS_TOTAL || ref_al > MRCC_MAX_ALIASES_TOTAL {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn mrcc_record_at(chunk: [u8], idx: u32) -> Option<RecipeCategoryRecord> {
+    let lay: MrccLayout = match mrcc_layout(chunk) { .Some(v) => v, .None => return .None }
+    let i: u64 = idx.to_u64()
+    if i >= lay.cn { return .None }
+    let off: u64 = MRCC_HEADER_BYTES + i * MRCC_RECORD_BYTES
+    .Some(RecipeCategoryRecord {
+        type_hash: std.bytes.load_u64_le(chunk, off),
+        icon_hash: std.bytes.load_u64_le(chunk, off + 8u64),
+        sort_order: std.bytes.load_i32_le(chunk, off + 16u64),
+        flags: std.bytes.load_u32_le(chunk, off + 20u64),
+        id_off: std.bytes.load_u32_le(chunk, off + 24u64),
+        title_key_off: std.bytes.load_u32_le(chunk, off + 28u64),
+        title_off: std.bytes.load_u32_le(chunk, off + 32u64),
+        icon_off: std.bytes.load_u32_le(chunk, off + 36u64),
+        layout_off: std.bytes.load_u32_le(chunk, off + 40u64),
+        energy_unit_off: std.bytes.load_u32_le(chunk, off + 44u64),
+        ws_off: std.bytes.load_u32_le(chunk, off + 48u64),
+        alias_off: std.bytes.load_u32_le(chunk, off + 52u64),
+        id_len: std.bytes.load_u16_le(chunk, off + 56u64),
+        title_key_len: std.bytes.load_u16_le(chunk, off + 58u64),
+        title_len: std.bytes.load_u16_le(chunk, off + 60u64),
+        icon_len: std.bytes.load_u16_le(chunk, off + 62u64),
+        layout_len: std.bytes.load_u16_le(chunk, off + 64u64),
+        energy_unit_len: std.bytes.load_u16_le(chunk, off + 66u64),
+        ws_len: std.bytes.load_u16_le(chunk, off + 68u64),
+        alias_len: std.bytes.load_u16_le(chunk, off + 70u64),
+    })
+}
+
+priv fn mrcc_str_slice(chunk: [u8], off: u32, len: u16) -> [u8] from { chunk } {
+    if len == 0u16 { return chunk[0u64..0u64] }
+    let lay: MrccLayout = match mrcc_layout(chunk) { .Some(v) => v, .None => return chunk[0u64..0u64] }
+    let o: u64 = off.to_u64()
+    let l: u64 = len.to_u64()
+    if o > lay.str_len || l > lay.str_len - o { return chunk[0u64..0u64] }
+    chunk[lay.str_off + o..lay.str_off + o + l]
+}
+
+priv fn mrcc_ws_at(chunk: [u8], cat: RecipeCategoryRecord, idx: u16) -> Option<u64> {
+    if idx >= cat.ws_len { return .None }
+    let lay: MrccLayout = match mrcc_layout(chunk) { .Some(v) => v, .None => return .None }
+    let pos: u64 = cat.ws_off.to_u64() + idx.to_u64()
+    if pos >= lay.wsn { return .None }
+    .Some(std.bytes.load_u64_le(chunk, lay.ws_off + pos * 8u64))
+}
+
+priv fn mrcc_alias_at(chunk: [u8], cat: RecipeCategoryRecord, idx: u16) -> Option<u64> {
+    if idx >= cat.alias_len { return .None }
+    let lay: MrccLayout = match mrcc_layout(chunk) { .Some(v) => v, .None => return .None }
+    let pos: u64 = cat.alias_off.to_u64() + idx.to_u64()
+    if pos >= lay.aln { return .None }
+    .Some(std.bytes.load_u64_le(chunk, lay.al_off + pos * 8u64))
+}
+
+/// Returns the trailing `MRCC` v1 chunk slice of a compact `MRC2` buffer, or empty when absent.
+@budget(max_heap_allocs: 0)
+pub fn mrcp2_category_chunk(raw: [u8]) -> [u8] from { raw } {
+    let lay: RcLayout = match rc_layout(raw) { .Some(v) => v, .None => return raw[0u64..0u64] }
+    if lay.cat_len == 0u64 {
+        return raw[0u64..0u64]
+    }
+    raw[lay.cat_off..lay.cat_off + lay.cat_len]
+}
+
+/// Returns the number of `MRCC` category records stored in `raw`, or `0` when absent or invalid.
+@budget(max_heap_allocs: 0)
+pub fn mrcp2_category_count(raw: [u8]) -> u32 {
+    let chunk: [u8] = mrcp2_category_chunk(raw)
+    match mrcc_layout(chunk) { .Some(l) => l.cn.to_u32(), .None => 0u32 }
+}
+
+/// Reads the `RecipeCategoryRecord` at dense index `idx` from a compact `MRC2` buffer.
+@budget(max_heap_allocs: 0)
+pub fn mrcp2_category_at(raw: [u8], idx: u32) -> Option<RecipeCategoryRecord> {
+    mrcc_record_at(mrcp2_category_chunk(raw), idx)
+}
+
+/// Binary-searches `raw`'s `MRCC` category table by exact primary `type_hash`.
+@budget(max_heap_allocs: 0)
+pub fn mrcp2_find_category(raw: [u8], type_hash: u64) -> Option<u32> {
+    let chunk: [u8] = mrcp2_category_chunk(raw)
+    let lay: MrccLayout = match mrcc_layout(chunk) { .Some(v) => v, .None => return .None }
+    let lo: u64 = 0u64
+    let hi: u64 = lay.cn
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let h: u64 = std.bytes.load_u64_le(chunk, MRCC_HEADER_BYTES + mid * MRCC_RECORD_BYTES)
+        if h == type_hash { return .Some(mid.to_u32()) }
+        if h < type_hash { lo = mid + 1u64 } else { hi = mid }
+    }
+    .None
+}
+
+/// Finds a category in `raw` matching `type_hash` directly, or else via its `aliases` list.
+@budget(max_heap_allocs: 0)
+pub fn mrcp2_find_category_or_alias(raw: [u8], type_hash: u64) -> Option<u32> {
+    if mrcp2_find_category(raw, type_hash) is .Some(idx) {
+        return .Some(idx)
+    }
+    let chunk: [u8] = mrcp2_category_chunk(raw)
+    let lay: MrccLayout = match mrcc_layout(chunk) { .Some(v) => v, .None => return .None }
+    let i: u64 = 0u64
+    while i < lay.cn {
+        let off: u64 = MRCC_HEADER_BYTES + i * MRCC_RECORD_BYTES
+        let ao: u64 = std.bytes.load_u32_le(chunk, off + 52u64).to_u64()
+        let al: u64 = std.bytes.load_u16_le(chunk, off + 70u64).to_u64()
+        if ao <= lay.aln && al <= lay.aln - ao {
+            let j: u64 = 0u64
+            while j < al {
+                if std.bytes.load_u64_le(chunk, lay.al_off + (ao + j) * 8u64) == type_hash {
+                    return .Some(i.to_u32())
+                }
+                j += 1u64
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns a zero-copy UTF-8 slice from `raw`'s `MRCC` string pool, or empty if out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn mrcp2_category_str(raw: [u8], off: u32, len: u16) -> [u8] from { raw } {
+    mrcc_str_slice(mrcp2_category_chunk(raw), off, len)
+}
+
+/// Returns workstation hash `idx` of `cat` from `raw`'s `MRCC` chunk, or `.None` if out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn mrcp2_category_workstation_at(raw: [u8], cat: RecipeCategoryRecord, idx: u16) -> Option<u64> {
+    mrcc_ws_at(mrcp2_category_chunk(raw), cat, idx)
+}
+
+/// Returns alias recipe type hash `idx` of `cat` from `raw`'s `MRCC` chunk, or `.None` if out of bounds.
+@budget(max_heap_allocs: 0)
+pub fn mrcp2_category_alias_at(raw: [u8], cat: RecipeCategoryRecord, idx: u16) -> Option<u64> {
+    mrcc_alias_at(mrcp2_category_chunk(raw), cat, idx)
+}
+
+/// Returns a copy of valid compact `MRC2` buffer `mrcp` with its trailing `MRCC` chunk set to
+/// `mrcc` (or cleared when `mrcc` is empty). Returns `.None` if `mrcp` or a non-empty `mrcc`
+/// fails validation.
+pub fn mrcp2_attach_categories(mrcp: [u8], mrcc: [u8]) -> Option<Vec<u8>> {
+    if !verify_mrcp2(mrcp) {
+        return .None
+    }
+    if mrcc.len() > 0u64 && !verify_mrcc(mrcc) {
+        return .None
+    }
+    let lay: RcLayout = match rc_layout(mrcp) { .Some(v) => v, .None => return .None }
+    let base_len: u64 = lay.payload_off + lay.pln
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(base_len + mrcc.len())
+    out.push_bytes(mrcp[0u64..base_len])
+    let flags: u32 = std.bytes.load_u32_le(mrcp, 48u64)
+    let new_flags: u32 = if mrcc.len() > 0u64 {
+        flags | MRCP2_FLAG_HAS_CATEGORIES
+    } else {
+        flags & (~MRCP2_FLAG_HAS_CATEGORIES)
+    }
+    out.put_u32_le(48u64, new_flags)
+    if mrcc.len() > 0u64 {
+        out.push_bytes(mrcc)
+    }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
