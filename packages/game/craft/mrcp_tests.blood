@@ -958,7 +958,7 @@ test "mrcp_v2_compact_datapack_open_any_load_and_zero_alloc" {
     bad_utf[bad_utf.len() - 1u64] = 0xFFu8
     assert MrcpView.open_compact(bad_utf.view_of()) is .Err(MrcpError.InvalidUtf8)
     let bad_ak: Vec<u8> = blob.clone()
-    bad_ak[64u64 + 56u64 + 8u64 + 8u64] = 4u8
+    bad_ak[64u64 + 56u64 + 8u64 + 8u64] = 5u8
     assert MrcpView.open_compact(bad_ak.view_of()) is .Err(MrcpError.InvalidRecord)
     let bad_ps: Vec<u8> = blob.clone()
     mrcp_t_put_u32(mut bad_ps, 64u64 + 56u64 + 8u64 + 16u64 + 16u64 + 4u64, 9u32)
@@ -1524,4 +1524,200 @@ test "compact shaped recipe lets each cell pick its own alternative" {
     let same: CraftPlan = AutocraftSolver.plan(solver, idx, tags, [(dirt, 2i64)], pillar, 1i64)
     assert same.ok && CraftPlan.reserved_of(same, dirt) == 2i64
     assert !AutocraftSolver.plan(solver, idx, tags, [(stone, 1i64)], pillar, 1i64).ok
+}
+test "issue_4195_mrcp_view_typed_accessors_and_mrcc_categories" {
+    let rid: u64 = mrcp_t_hash("ember:crusher/ore")
+    let ty: u64 = mrcp_t_hash("ember:crusher")
+    let alias_ty: u64 = mrcp_t_hash("ember:steam_crusher")
+    let ws0: u64 = mrcp_t_hash("ember:bronze_crusher")
+    let ws1: u64 = mrcp_t_hash("ember:electric_crusher")
+    let k_item: u64 = mrcp_t_hash("ember:blade")
+    let k_tag: u64 = mrcp_t_hash("c:ores/copper")
+    let k_fluid: u64 = mrcp_t_hash("minecraft:water")
+    let k_custom: u64 = 0x9999u64
+    let k_chem: u64 = mrcp_t_hash("ember:oxygen")
+
+    // 1 recipe, 5 slots (1 atom each: Item/Tag/Fluid/Custom/Chemical), 5 outputs (same 5 kinds), 0 CSR keys, 0 payload.
+    let payload_off: u64 = 64u64 + 56u64 + 5u64 * 8u64 + 5u64 * 16u64 + 5u64 * 16u64 + 4u64 + 4u64
+    let id_s: str = "ember:crusher"
+    let tk_s: str = "category.ember.crusher"
+    let ti_s: str = "Crusher"
+    let ic_s: str = "ember:bronze_crusher"
+    let ly_s: str = "processing"
+    let eu_s: str = "EU"
+    let str_len: u64 = id_s.len() + tk_s.len() + ti_s.len() + ic_s.len() + ly_s.len() + eu_s.len()
+    let mrcc_total: u64 = 32u64 + 72u64 + 2u64 * 8u64 + 1u64 * 8u64 + str_len
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload_off + mrcc_total)
+    out.push_u32_le(MRCP_MAGIC)
+    out.push_u32_le(MRCP_VERSION)
+    out.push_u32_le(1u32) // rn
+    out.push_u32_le(5u32) // sln
+    out.push_u32_le(5u32) // an
+    out.push_u32_le(5u32) // on
+    out.push_u32_le(0u32) // shn
+    out.push_u32_le(0u32) // okn
+    out.push_u32_le(0u32) // oen
+    out.push_u32_le(0u32) // ikn
+    out.push_u32_le(0u32) // ien
+    out.push_u32_le(0u32) // pln
+    out.push_u32_le(MRCP_COMPACT_FLAG_HAS_CATEGORIES)
+    out.push_u32_le(260401u32)
+    out.push_u32_le(64u32)
+    out.push_u32_le(payload_off.to_u32())
+
+    // RecipeRecord (56 B), kind=9 (Custom), flags=MRCP_COMPACT_REC_FLAG_ENERGY_PER_TICK
+    out.push_u64_le(rid)
+    out.push_u64_le(ty)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(MRCP_NO_PATTERN)
+    out.push_u32_le(80u32)
+    out.push_u32_le(12u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_byte(9u8)
+    out.push_byte(5u8)
+    out.push_byte(5u8)
+    out.push_byte(MRCP_COMPACT_REC_FLAG_ENERGY_PER_TICK)
+    out.push_u32_le(0u32)
+
+    // 5 slots (slot 2 marked optional)
+    let si: u32 = 0u32
+    while si < 5u32 {
+        out.push_u32_le(si)
+        out.push_u16_le(1u16)
+        out.push_byte(si.to_u8())
+        out.push_byte(if si == 2u32 { MRCP_SLOT_FLAG_OPTIONAL } else { 0u8 })
+        si += 1u32
+    }
+    // 5 atoms: Item (catalyst), Tag, Fluid, Custom (extra), Chemical
+    let keys: [u64; 5] = [k_item, k_tag, k_fluid, k_custom, k_chem]
+    let counts: [u32; 5] = [1u32, 2u32, 250u32, 1u32, 50u32]
+    let aflags: [u8; 5] = [MRCP_ATOM_FLAG_CATALYST, 0u8, 0u8, MRCP_ATOM_FLAG_HAS_EXTRA, 0u8]
+    let ai: u64 = 0u64
+    while ai < 5u64 {
+        out.push_u64_le(keys[ai])
+        out.push_byte(ai.to_u8())
+        out.push_byte(aflags[ai])
+        out.push_u16_le(0u16)
+        out.push_u32_le(counts[ai])
+        ai += 1u64
+    }
+    // 5 outputs: same 5 kinds
+    let oi: u64 = 0u64
+    while oi < 5u64 {
+        out.push_u64_le(keys[oi])
+        out.push_u32_le(counts[oi])
+        out.push_u16_le(if oi == 4u64 { 32768u16 } else { 65535u16 })
+        out.push_byte(oi.to_u8())
+        out.push_byte(0u8)
+        oi += 1u64
+    }
+    // Empty CSR offset sentinels
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+
+    // Trailing MRCC v1 chunk (1 category, 2 workstations, 1 alias)
+    out.push_u32_le(MRCC_MAGIC)
+    out.push_u32_le(MRCC_VERSION)
+    out.push_u32_le(0u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(2u32)
+    out.push_u32_le(1u32)
+    out.push_u32_le(str_len.to_u32())
+    out.push_u32_le(mrcc_total.to_u32())
+    let o_id: u32 = 0u32
+    let o_tk: u32 = id_s.len().to_u32()
+    let o_ti: u32 = o_tk + tk_s.len().to_u32()
+    let o_ic: u32 = o_ti + ti_s.len().to_u32()
+    let o_ly: u32 = o_ic + ic_s.len().to_u32()
+    let o_eu: u32 = o_ly + ly_s.len().to_u32()
+    out.push_u64_le(ty)
+    out.push_u64_le(ws0)
+    out.push_u32_le(0xFFFF_FFF9u32)
+    out.push_u32_le(0u32)
+    out.push_u32_le(o_id)
+    out.push_u32_le(o_tk)
+    out.push_u32_le(o_ti)
+    out.push_u32_le(o_ic)
+    out.push_u32_le(o_ly)
+    out.push_u32_le(o_eu)
+    out.push_u32_le(0u32)
+    out.push_u32_le(0u32)
+    out.push_u16_le(id_s.len().to_u16())
+    out.push_u16_le(tk_s.len().to_u16())
+    out.push_u16_le(ti_s.len().to_u16())
+    out.push_u16_le(ic_s.len().to_u16())
+    out.push_u16_le(ly_s.len().to_u16())
+    out.push_u16_le(eu_s.len().to_u16())
+    out.push_u16_le(2u16)
+    out.push_u16_le(1u16)
+    out.push_u64_le(ws0)
+    out.push_u64_le(ws1)
+    out.push_u64_le(alias_ty)
+    out.push_str(id_s)
+    out.push_str(tk_s)
+    out.push_str(ti_s)
+    out.push_str(ic_s)
+    out.push_str(ly_s)
+    out.push_str(eu_s)
+
+    let blob: Vec<u8> = std.bytes.Bytes.into_vec(move out)
+    let rv: [u8] = blob.view_of()
+    let .Ok(view) = MrcpView.open_any(rv) else { assert false; return }
+    assert MrcpView.is_compact(view)
+    assert MrcpView.recipe_is_energy_per_tick(view, rv, 0u32)
+    assert MrcpView.recipe_id_hash(view, rv, 0u32) == .Some(rid)
+    assert MrcpView.recipe_flags(view, rv, 0u32) == MRCP_COMPACT_REC_FLAG_ENERGY_PER_TICK
+
+    // Legacy accessors stay intact.
+    let .Some(leg_i0) = MrcpView.ingredient_alt_at(view, rv, 0u32, 0u16) else { assert false; return }
+    assert leg_i0.reusable && !leg_i0.is_tag
+    let .Some(leg_o4) = MrcpView.output_at(view, rv, 4u32) else { assert false; return }
+    assert leg_o4.chance_bps == 5000u16
+
+    // Typed ingredient and output accessors preserve all 5 kinds.
+    let .Some(ti0) = MrcpView.ingredient_alt_typed_at(view, rv, 0u32, 0u16) else { assert false; return }
+    assert ti0.kind == .Item && ti0.is_catalyst && !ti0.is_optional
+    assert MrcpView.ingredient_alt_kind(view, rv, 1u32, 0u16) == .Some(.Tag)
+    let .Some(ti2) = MrcpView.ingredient_alt_typed_at(view, rv, 2u32, 0u16) else { assert false; return }
+    assert ti2.kind == .Fluid && ti2.count == 250i64 && ti2.is_optional
+    let .Some(ti3) = MrcpView.ingredient_alt_typed_at(view, rv, 3u32, 0u16) else { assert false; return }
+    assert ti3.kind == .Custom && ti3.match_meta
+    let .Some(ti4) = MrcpView.ingredient_alt_typed_at(view, rv, 4u32, 0u16) else { assert false; return }
+    assert ti4.kind == .Chemical && ti4.count == 50i64
+
+    assert MrcpView.output_kind(view, rv, 0u32) == .Some(.Item)
+    assert MrcpView.output_kind(view, rv, 1u32) == .Some(.Tag)
+    assert MrcpView.output_kind(view, rv, 2u32) == .Some(.Fluid)
+    assert MrcpView.output_kind(view, rv, 3u32) == .Some(.Custom)
+    let .Some(to4) = MrcpView.output_typed_at(view, rv, 4u32) else { assert false; return }
+    assert to4.kind == .Chemical && to4.chance_q16 == 32768u16 && to4.chance_bps == 5000u16
+
+    // Category metadata accessors.
+    assert MrcpView.category_count(view) == 1u32
+    assert MrcpView.find_category(view, rv, ty) == .Some(0u32)
+    assert MrcpView.find_category(view, rv, alias_ty) is .None
+    assert MrcpView.find_category_or_alias(view, rv, alias_ty) == .Some(0u32)
+    let .Some(cat) = MrcpView.category_at(view, rv, 0u32) else { assert false; return }
+    assert cat.type_hash == ty && cat.icon_hash == ws0 && cat.sort_order == -7i32
+    assert cat.workstation_count == 2u16 && cat.alias_count == 1u16
+    assert std.bytes.eq(MrcpView.category_id_bytes(view, rv, 0u32), id_s)
+    assert std.bytes.eq(MrcpView.category_title_key_bytes(view, rv, 0u32), tk_s)
+    assert std.bytes.eq(MrcpView.category_title_bytes(view, rv, 0u32), ti_s)
+    assert std.bytes.eq(MrcpView.category_icon_bytes(view, rv, 0u32), ic_s)
+    assert std.bytes.eq(MrcpView.category_layout_bytes(view, rv, 0u32), ly_s)
+    assert std.bytes.eq(MrcpView.category_energy_unit_bytes(view, rv, 0u32), eu_s)
+    assert MrcpView.category_workstation_at(view, rv, 0u32, 0u16) == .Some(ws0)
+    assert MrcpView.category_workstation_at(view, rv, 0u32, 1u16) == .Some(ws1)
+    assert MrcpView.category_alias_at(view, rv, 0u32, 0u16) == .Some(alias_ty)
+
+    // Reject truncation, trailing byte, and missing MRCC when flag is set.
+    assert MrcpView.open_compact(rv[0u64..rv.len() - 1u64]) == .Err(MrcpError.Truncated)
+    assert MrcpView.open_compact(rv[0u64..payload_off]) == .Err(MrcpError.Truncated)
+    let trail: Vec<u8> = blob.clone()
+    trail.push(0u8)
+    assert MrcpView.open_compact(trail.view_of()) == .Err(MrcpError.TrailingBytes)
 }

@@ -44,6 +44,9 @@ pub const MRCP2_FLAG_TAG_EXPANDED: u32 = 1u32 << 0u32
 /// Header flag indicating at least one recipe carries a preserved compact JSON payload.
 pub const MRCP2_FLAG_HAS_PAYLOADS: u32 = 1u32 << 1u32
 
+/// Header flag indicating an optional trailing `MRCC` v1 category metadata chunk follows `payload_arena`.
+pub const MRCP2_FLAG_HAS_CATEGORIES: u32 = 1u32 << 2u32
+
 /// `RecipeRecord.flags` bit set when `payload_len > 0`.
 pub const REC_FLAG_HAS_PAYLOAD: u8 = 1u8 << 0u8
 
@@ -52,6 +55,9 @@ pub const REC_FLAG_SHOW_NOTIFICATION: u8 = 1u8 << 1u8
 
 /// `RecipeRecord.flags` bit set when the recipe contains a non-vanilla custom ingredient.
 pub const REC_FLAG_HAS_CUSTOM_ING: u8 = 1u8 << 2u8
+
+/// `RecipeRecord.flags` bit set when `energy_cost` is per tick rather than total recipe energy.
+pub const REC_FLAG_ENERGY_PER_TICK: u8 = 1u8 << 3u8
 
 /// `IngredientAtom.flags` bit set when the ingredient is non-consumed (catalyst).
 pub const ATOM_FLAG_CATALYST: u8 = 1u8 << 0u8
@@ -71,6 +77,7 @@ priv const RC_ATOM_ITEM: u8 = 0u8
 priv const RC_ATOM_TAG: u8 = 1u8
 priv const RC_ATOM_FLUID: u8 = 2u8
 priv const RC_ATOM_CUSTOM: u8 = 3u8
+priv const RC_ATOM_CHEMICAL: u8 = 4u8
 priv const RC_MAX_ING_DEPTH: u64 = 16u64
 priv const RC_MAX_COND_DEPTH: u64 = 64u64
 
@@ -143,7 +150,7 @@ pub enum RecipeRoute {
     Malformed,
 }
 
-/// Kind of canonical `IngredientAtom`.
+/// Kind of canonical `IngredientAtom` or `RecipeOutput`.
 @derive(Copy, Eq)
 pub enum IngredientAtomKind {
     /// Exact item identifier (`0`).
@@ -154,25 +161,29 @@ pub enum IngredientAtomKind {
     Fluid,
     /// Custom ingredient object hashed from its compact JSON payload (`3`).
     Custom,
+    /// Chemical identifier (`4`).
+    Chemical,
 }
 
-/// Converts an `IngredientAtomKind` to its wire code (`0..=3`).
+/// Converts an `IngredientAtomKind` to its wire code (`0..=4`).
 pub fn atom_kind_code(k: IngredientAtomKind) -> u8 {
     match k {
         .Item => RC_ATOM_ITEM,
         .Tag => RC_ATOM_TAG,
         .Fluid => RC_ATOM_FLUID,
         .Custom => RC_ATOM_CUSTOM,
+        .Chemical => RC_ATOM_CHEMICAL,
     }
 }
 
-/// Converts a wire code (`0..=3`) into an `IngredientAtomKind`.
+/// Converts a wire code (`0..=4`) into an `IngredientAtomKind`.
 pub fn atom_kind_from_code(code: u8) -> Option<IngredientAtomKind> {
     match code {
         0u8 => .Some(.Item),
         1u8 => .Some(.Tag),
         2u8 => .Some(.Fluid),
         3u8 => .Some(.Custom),
+        4u8 => .Some(.Chemical),
         _ => .None,
     }
 }
@@ -182,13 +193,13 @@ pub fn atom_kind_from_code(code: u8) -> Option<IngredientAtomKind> {
 pub struct IngredientAtom {
     /// Canonical `xxh64(id, 0)` identifier hash (or `xxh64(compact_json, 0)` for `Custom`).
     pub id_hash: u64,
-    /// Wire code of `IngredientAtomKind` (`0..=3`).
+    /// Wire code of `IngredientAtomKind` (`0..=4`).
     pub kind: u8,
     /// Bitmask of `ATOM_FLAG_*`.
     pub flags: u8,
     /// Reserved padding (zero).
     pub pad: u16,
-    /// Required stack count or fluid amount (`1` when omitted).
+    /// Required stack count, or fluid/chemical amount in millibuckets (`1` when omitted).
     pub count: u32,
 }
 
@@ -208,13 +219,13 @@ pub struct RecipeIngredientSlot {
 /// One recipe output entry (`16` bytes).
 @derive(Copy, Eq)
 pub struct RecipeOutput {
-    /// Canonical `xxh64(id, 0)` identifier hash of the produced item or fluid.
+    /// Canonical `xxh64(id, 0)` identifier hash of the produced item, tag, fluid, or chemical.
     pub id_hash: u64,
-    /// Output stack count or fluid amount (`1` when omitted).
+    /// Output stack count, or fluid/chemical amount in millibuckets (`1` when omitted).
     pub count: u32,
     /// Output probability in `0..=65535` (`CHANCE_FULL_Q16` = 100%).
     pub chance_q16: u16,
-    /// Wire code of `IngredientAtomKind` (`0=Item, 1=Tag, 2=Fluid, 3=Custom`).
+    /// Wire code of `IngredientAtomKind` (`0=Item, 1=Tag, 2=Fluid, 3=Custom, 4=Chemical`).
     pub kind: u8,
     /// Reserved flags (zero).
     pub flags: u8,
@@ -1489,10 +1500,14 @@ priv fn rc_parse_ingredient(
         let has_item: bool = false
         let has_tag: bool = false
         let has_fluid: bool = false
+        let has_chemical: bool = false
         let has_nested: bool = false
+        let has_alts: bool = false
+        let is_catalyst: bool = false
         let item_s: str = ""
         let tag_s: str = ""
         let fluid_s: str = ""
+        let chemical_s: str = ""
         let cnt: u32 = default_count
         loop {
             let f_opt: Option<std.json.Field> = try { it.next_field()? } catch { std.json.Bad { .. } => break }
@@ -1520,9 +1535,54 @@ priv fn rc_parse_ingredient(
                             fluid_s = try { f.value.as_str()? } catch { std.json.Bad { .. } => continue }
                             has_fluid = fluid_s.len() > 0u64
                         }
+                    } else if f.key_eq("chemical") {
+                        let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
+                        if vk is .Str {
+                            chemical_s = try { f.value.as_str()? } catch { std.json.Bad { .. } => continue }
+                            has_chemical = chemical_s.len() > 0u64
+                        }
                     } else if f.key_eq("count") || f.key_eq("amount") {
                         let parsed: u32 = dp_cursor_as_u32_clamped(f.value, default_count)
                         cnt = if parsed == 0u32 { 1u32 } else { parsed }
+                    } else if f.key_eq("catalyst") {
+                        let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
+                        if vk is .Bool {
+                            if (try { f.value.as_bool()? } catch { std.json.Bad { .. } => false }) {
+                                is_catalyst = true
+                            }
+                        } else {
+                            has_extra = true
+                        }
+                    } else if f.key_eq("chance") {
+                        let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
+                        if vk is .Number {
+                            if rc_chance_to_q16(f.value) == 0u16 {
+                                is_catalyst = true
+                            }
+                        } else {
+                            has_extra = true
+                        }
+                    } else if f.key_eq("chance_bps") {
+                        let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
+                        if vk is .Number {
+                            if rc_chance_bps_to_q16(f.value) == 0u16 {
+                                is_catalyst = true
+                            }
+                        } else {
+                            has_extra = true
+                        }
+                    } else if f.key_eq("optional") {
+                        let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
+                        if !(vk is .Bool) {
+                            has_extra = true
+                        }
+                    } else if f.key_eq("alternatives") {
+                        let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
+                        if vk is .Array {
+                            has_alts = true
+                        } else {
+                            has_extra = true
+                        }
                     } else if f.key_eq("ingredient") {
                         has_nested = true
                     } else if f.key_eq("components") || f.key_eq("nbt") {
@@ -1536,16 +1596,40 @@ priv fn rc_parse_ingredient(
         if fcount == 0u64 {
             return .Plain
         }
+        let aflags: u8 = (if has_extra { ATOM_FLAG_HAS_EXTRA } else { 0u8 })
+            | (if is_catalyst { ATOM_FLAG_CATALYST } else { 0u8 })
         if has_type {
+            let before: u64 = out.len()
             rc_push_custom_atom(cur, cnt, mut out)
+            if is_catalyst {
+                rc_or_atom_flags(mut out, before, ATOM_FLAG_CATALYST)
+            }
             return .HasCustom
         }
-        if has_nested && !has_item && !has_tag && !has_fluid {
+        let has_direct: bool = has_item || has_tag || has_fluid || has_chemical
+        if has_nested && !has_direct {
             if (try { cur.opt_field("ingredient")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(inner) {
-                return rc_parse_ingredient(inner, depth + 1u64, cnt, mut out)
+                let before: u64 = out.len()
+                let res = rc_parse_ingredient(inner, depth + 1u64, cnt, mut out)
+                if is_catalyst {
+                    rc_or_atom_flags(mut out, before, ATOM_FLAG_CATALYST)
+                }
+                return res
             }
         }
-        let aflags: u8 = if has_extra { ATOM_FLAG_HAS_EXTRA } else { 0u8 }
+        if has_alts && !has_direct {
+            if (try { cur.opt_field("alternatives")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(alts) {
+                let before: u64 = out.len()
+                let res = rc_parse_ingredient(alts, depth + 1u64, cnt, mut out)
+                if aflags != 0u8 {
+                    rc_or_atom_flags(mut out, before, aflags)
+                }
+                if res is .DepthExceeded {
+                    return .DepthExceeded
+                }
+                return if (res is .HasCustom) || has_extra { .HasCustom } else { .Plain }
+            }
+        }
         if has_item {
             out.push(IngredientAtom {
                 id_hash: dp_hash_norm_id(item_s),
@@ -1580,10 +1664,32 @@ priv fn rc_parse_ingredient(
             })
             return if has_extra { .HasCustom } else { .Plain }
         }
+        if has_chemical {
+            out.push(IngredientAtom {
+                id_hash: dp_hash_norm_id(chemical_s),
+                kind: RC_ATOM_CHEMICAL,
+                flags: aflags,
+                pad: 0u16,
+                count: cnt,
+            })
+            return if has_extra { .HasCustom } else { .Plain }
+        }
+        let before: u64 = out.len()
         rc_push_custom_atom(cur, cnt, mut out)
+        if is_catalyst {
+            rc_or_atom_flags(mut out, before, ATOM_FLAG_CATALYST)
+        }
         return .HasCustom
     }
     .Plain
+}
+
+priv fn rc_or_atom_flags(mut out: Vec<IngredientAtom>, from: u64, mask: u8) {
+    let i: u64 = from
+    while i < out.len() {
+        out[i].flags = out[i].flags | mask
+        i += 1u64
+    }
 }
 
 priv fn rc_chance_to_q16(c: std.json.Cursor) -> u16 {
@@ -1595,6 +1701,24 @@ priv fn rc_chance_to_q16(c: std.json.Cursor) -> u16 {
     } else {
         let scaled: f32 = f * 65535.0f32 + 0.5f32
         if scaled >= 65535.0f32 { CHANCE_FULL_Q16 } else { scaled.to_u16() }
+    }
+}
+
+priv fn rc_chance_bps_to_q16(c: std.json.Cursor) -> u16 {
+    let bps: u32 = dp_cursor_as_u32_clamped(c, 10000u32)
+    if bps == 0u32 {
+        0u16
+    } else if bps >= 10000u32 {
+        CHANCE_FULL_Q16
+    } else {
+        let scaled: u64 = (bps.to_u64() * 65535u64 + 5000u64) / 10000u64
+        if scaled == 0u64 {
+            1u16
+        } else if scaled >= 65535u64 {
+            CHANCE_FULL_Q16 - 1u16
+        } else {
+            scaled.to_u16()
+        }
     }
 }
 
@@ -1668,6 +1792,14 @@ priv fn rc_parse_output_one_depth(cur: std.json.Cursor, depth: u64, mut out: Vec
                     } else if vk is .Object && f.key_eq("item") {
                         has_nested_result = true
                     }
+                } else if f.key_eq("tag") {
+                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
+                    if vk is .Str {
+                        id_s = try { f.value.as_str()? } catch { std.json.Bad { .. } => continue }
+                        let tb: [u8] = id_s
+                        has_id = if tb.len() > 0u64 && tb[0u64] == '#' { tb.len() > 1u64 } else { tb.len() > 0u64 }
+                        okind = RC_ATOM_TAG
+                    }
                 } else if f.key_eq("fluid") {
                     let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
                     if vk is .Str {
@@ -1675,11 +1807,20 @@ priv fn rc_parse_output_one_depth(cur: std.json.Cursor, depth: u64, mut out: Vec
                         has_id = id_s.len() > 0u64
                         okind = RC_ATOM_FLUID
                     }
+                } else if f.key_eq("chemical") {
+                    let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
+                    if vk is .Str {
+                        id_s = try { f.value.as_str()? } catch { std.json.Bad { .. } => continue }
+                        has_id = id_s.len() > 0u64
+                        okind = RC_ATOM_CHEMICAL
+                    }
                 } else if f.key_eq("count") || f.key_eq("amount") {
                     let v: u32 = dp_cursor_as_u32_clamped(f.value, 1u32)
                     count = if v == 0u32 { 1u32 } else { v }
                 } else if f.key_eq("chance") {
                     chance = rc_chance_to_q16(f.value)
+                } else if f.key_eq("chance_bps") {
+                    chance = rc_chance_bps_to_q16(f.value)
                 } else if f.key_eq("components") || f.key_eq("nbt") {
                     has_components = true
                 } else if f.key_eq("result") || f.key_eq("item_stack") {
@@ -1689,8 +1830,14 @@ priv fn rc_parse_output_one_depth(cur: std.json.Cursor, depth: u64, mut out: Vec
         }
     }
     if has_id {
+        let ib: [u8] = id_s
+        let id_bytes: [u8] = if okind == RC_ATOM_TAG && ib.len() > 0u64 && ib[0u64] == '#' {
+            ib[1u64..ib.len()]
+        } else {
+            ib
+        }
         out.push(RecipeOutput {
-            id_hash: dp_hash_norm_id(id_s),
+            id_hash: dp_hash_norm_id(id_bytes),
             count: count,
             chance_q16: chance,
             kind: okind,
@@ -1798,7 +1945,11 @@ priv fn rc_is_item_only_custom_type(ty_norm: [u8]) -> bool {
 }
 
 priv fn rc_custom_input_tag_flag(ty_norm: [u8], k: [u8]) -> u8 {
-    if rc_is_item_only_custom_type(ty_norm) || std.bytes.eq(k, "item_input") {
+    if rc_is_item_only_custom_type(ty_norm)
+        || std.bytes.eq(k, "item_input")
+        || std.bytes.eq(k, "container")
+        || std.bytes.eq(k, "tool")
+    {
         0u8
     } else if std.bytes.eq(k, "fluid_input") {
         RC_SLOT_INT_FLUID_TAG
@@ -1816,9 +1967,21 @@ priv fn rc_is_custom_input_key(k: [u8]) -> bool {
         || std.bytes.eq(k, "main_input")
         || std.bytes.eq(k, "extra_input")
         || std.bytes.eq(k, "secondary_input")
+        || std.bytes.eq(k, "left_input")
+        || std.bytes.eq(k, "right_input")
         || std.bytes.eq(k, "fluid_input")
         || std.bytes.eq(k, "chemical_input")
+        || std.bytes.eq(k, "container")
+        || std.bytes.eq(k, "tool")
         || std.bytes.eq(k, "catalyst")
+}
+
+priv fn rc_input_is_optional(cur: std.json.Cursor) -> bool {
+    let vk: std.json.Kind = try { cur.kind()? } catch { std.json.Bad { .. } => return false }
+    if !(vk is .Object) {
+        return false
+    }
+    try { cur.bool_or("optional", false)? } catch { std.json.Bad { .. } => false }
 }
 
 /// Returns `Some(slot_flags)` for Minecraft `26.1+` vanilla data-driven recipe types whose
@@ -1887,6 +2050,7 @@ pub struct RecipeCompiler {
     priv outputs: Vec<RecipeOutput>,
     priv shaped: Vec<ShapedPattern>,
     priv payload: std.bytes.Bytes,
+    priv categories: RecipeCategoryBuilder,
     priv filtered: u32,
     priv custom_n: u32,
 }
@@ -1902,9 +2066,43 @@ pub fn RecipeCompiler.new(mc_code: u32) -> RecipeCompiler {
         outputs: Vec.new<RecipeOutput>(),
         shaped: Vec.new<ShapedPattern>(),
         payload: std.bytes.Bytes.new(),
+        categories: RecipeCategoryBuilder.new(),
         filtered: 0u32,
         custom_n: 0u32,
     }
+}
+
+/// Returns the number of unique recipe categories staged in `c`.
+pub fn RecipeCompiler.category_count(c: RecipeCompiler) -> u32 {
+    c.categories.len()
+}
+
+/// Adds a typed `RecipeCategoryDef` to be emitted as a trailing `MRCC` chunk on `finish`
+/// (last-write-wins on duplicate `type_hash`).
+pub fn RecipeCompiler.add_category(mut c: RecipeCompiler, def: RecipeCategoryDef) -> bool {
+    c.categories.add(def)
+}
+
+/// Parses and adds one `data/<ns>/marrow_recipe_category/*.json` document to `c`
+/// (last-write-wins on duplicate `type_hash`).
+pub fn RecipeCompiler.add_category_json(
+    mut c: RecipeCompiler,
+    fallback_id: str,
+    raw: [u8],
+    mut warnings: Vec<str>,
+) -> bool {
+    c.categories.add_json(fallback_id, raw, mut warnings)
+}
+
+/// Parses and adds one `data/<ns>/marrow_recipe_category/*.json` document to `c`
+/// (first-wins on duplicate `type_hash`).
+pub fn RecipeCompiler.add_category_json_first_wins(
+    mut c: RecipeCompiler,
+    fallback_id: str,
+    raw: [u8],
+    mut warnings: Vec<str>,
+) -> bool {
+    c.categories.add_json_first_wins(fallback_id, raw, mut warnings)
 }
 
 /// Returns the number of recipes skipped because `neoforge:conditions` evaluated to `false`.
@@ -2446,7 +2644,9 @@ pub fn RecipeCompiler.add_json(
         .None => 0.0f32,
     }
     let duration: u32 = rc_default_cook_ticks(rkind)
-    if (try { root.opt_field("cookingtime")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(dc) {
+    if (try { root.opt_field("duration_ticks")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(dc) {
+        duration = dp_cursor_as_u32_clamped(dc, duration)
+    } else if (try { root.opt_field("cookingtime")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(dc) {
         duration = dp_cursor_as_u32_clamped(dc, duration)
     } else if (try { root.opt_field("duration")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(dc) {
         duration = dp_cursor_as_u32_clamped(dc, duration)
@@ -2456,10 +2656,21 @@ pub fn RecipeCompiler.add_json(
         duration = dp_cursor_as_u32_clamped(dc, duration)
     }
     let energy: u32 = 0u32
+    let energy_per_tick: bool = false
     if (try { root.opt_field("energy")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(ec) {
         energy = dp_cursor_as_u32_clamped(ec, 0u32)
     } else if (try { root.opt_field("energy_per_tick")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(ec) {
         energy = dp_cursor_as_u32_clamped(ec, 0u32)
+        energy_per_tick = true
+    } else if (try { root.opt_field("energy_required")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(ec) {
+        energy = dp_cursor_as_u32_clamped(ec, 0u32)
+    } else if (try { root.opt_field("per_tick_usage")? } catch { std.json.Bad { .. } => Option<std.json.Cursor>.None }) is .Some(ec) {
+        // Ignore boolean `per_tick_usage` flags (used for chemical input rate, not energy).
+        let ek: std.json.Kind = try { ec.kind()? } catch { std.json.Bad { .. } => .Null }
+        if ek is .Number {
+            energy = dp_cursor_as_u32_clamped(ec, 0u32)
+            energy_per_tick = true
+        }
     }
 
     let in_off: u32 = c.slots.len().to_u32()
@@ -2879,6 +3090,7 @@ pub fn RecipeCompiler.add_json(
                         let k: str = try { f.key_str()? } catch { std.json.Bad { .. } => continue }
                         if rc_is_custom_input_key(k) {
                             let tflag: u8 = rc_custom_input_tag_flag(ty_norm, k)
+                            let is_cat_key: bool = std.bytes.eq(k, "catalyst")
                             let vk: std.json.Kind = try { f.value.kind()? } catch { std.json.Bad { .. } => continue }
                             if vk is .Array && (std.bytes.eq(k, "ingredients") || std.bytes.eq(k, "inputs")) {
                                 let ait: std.json.Cursor = f.value
@@ -2888,7 +3100,8 @@ pub fn RecipeCompiler.add_json(
                                         .None => break,
                                         .Some(el) => {
                                             if sidx < 255u8 {
-                                                let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, el, sidx, tflag, mut ing_depth_exceeded)
+                                                let sflag: u8 = if rc_input_is_optional(el) { tflag | SLOT_FLAG_OPTIONAL } else { tflag }
+                                                let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, el, sidx, sflag, mut ing_depth_exceeded)
                                                 if ing_depth_exceeded { break }
                                                 if res.1 { has_custom_ing = true }
                                                 if res.0 { sidx += 1u8 }
@@ -2901,8 +3114,13 @@ pub fn RecipeCompiler.add_json(
                                 }
                                 if ing_depth_exceeded || input_limit_exceeded { break }
                             } else if sidx < 255u8 {
-                                let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, f.value, sidx, tflag, mut ing_depth_exceeded)
+                                let sflag: u8 = if rc_input_is_optional(f.value) { tflag | SLOT_FLAG_OPTIONAL } else { tflag }
+                                let abefore: u64 = c.atoms.len()
+                                let res: (bool, bool) = rc_push_slot(mut c.slots, mut c.atoms, f.value, sidx, sflag, mut ing_depth_exceeded)
                                 if ing_depth_exceeded { break }
+                                if is_cat_key && res.0 {
+                                    rc_or_atom_flags(mut c.atoms, abefore, ATOM_FLAG_CATALYST)
+                                }
                                 if res.1 { has_custom_ing = true }
                                 if res.0 { sidx += 1u8 }
                             } else {
@@ -3009,6 +3227,7 @@ pub fn RecipeCompiler.add_json(
     let rflags: u8 = 0u8
     if show_notif { rflags = rflags | REC_FLAG_SHOW_NOTIFICATION }
     if has_custom_ing { rflags = rflags | REC_FLAG_HAS_CUSTOM_ING }
+    if energy_per_tick && energy > 0u32 { rflags = rflags | REC_FLAG_ENERGY_PER_TICK }
     if need_payload {
         let pstart: u64 = c.payload.len()
         if rc_emit_payload(root, payload_extra.view_of(), mut c.payload) {
@@ -3244,7 +3463,12 @@ pub fn RecipeCompiler.finish_with_tags(move c: RecipeCompiler, mtag: [u8]) -> Ve
         + ikn * 8u64
         + (ikn + 1u64) * 4u64
         + ien * 4u64
-    let total: u64 = payload_off + pln
+    let cat_builder: RecipeCategoryBuilder = std.mem.replace(mut c.categories, RecipeCategoryBuilder.new())
+    let mrcc: Vec<u8> = cat_builder.finish()
+    if mrcc.len() > 0u64 {
+        hflags = hflags | MRCP2_FLAG_HAS_CATEGORIES
+    }
+    let total: u64 = payload_off + pln + mrcc.len()
 
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
     out.push_u32_le(MRCP2_MAGIC)
@@ -3341,6 +3565,9 @@ pub fn RecipeCompiler.finish_with_tags(move c: RecipeCompiler, mtag: [u8]) -> Ve
     if pln > 0u64 {
         out.push_bytes(out_payload.view_of())
     }
+    if mrcc.len() > 0u64 {
+        out.push_bytes(mrcc.view_of())
+    }
     std.bytes.Bytes.into_vec(move out)
 }
 
@@ -3371,6 +3598,8 @@ priv struct RcLayout {
     pub ik_offs_off: u64,
     pub ik_edges_off: u64,
     pub payload_off: u64,
+    pub cat_off: u64,
+    pub cat_len: u64,
 }
 
 priv fn rc_layout(raw: [u8]) -> Option<RcLayout> {
@@ -3413,8 +3642,18 @@ priv fn rc_layout(raw: [u8]) -> Option<RcLayout> {
     let ik_edges_off: u64 = ik_offs_off + (ikn + 1u64) * 4u64
     if ien > (n - ik_edges_off) / 4u64 { return .None }
     let payload_off: u64 = ik_edges_off + ien * 4u64
-    if pln != n - payload_off { return .None }
     if std.bytes.load_u32_le(raw, 60u64).to_u64() != payload_off { return .None }
+    let rem: u64 = n - payload_off
+    if pln > rem { return .None }
+    let hflags: u32 = std.bytes.load_u32_le(raw, 48u64)
+    let has_cats: bool = (hflags & MRCP2_FLAG_HAS_CATEGORIES) != 0u32
+    let cat_off: u64 = if has_cats { payload_off + pln } else { 0u64 }
+    let cat_len: u64 = if has_cats { rem - pln } else { 0u64 }
+    if has_cats {
+        if cat_len == 0u64 || mrcc_layout(raw[cat_off..n]) is .None { return .None }
+    } else if pln != rem {
+        return .None
+    }
 
     .Some(RcLayout {
         rn: rn, sln: sln, an: an, on: on, shn: shn,
@@ -3422,7 +3661,7 @@ priv fn rc_layout(raw: [u8]) -> Option<RcLayout> {
         slots_off: slots_off, atoms_off: atoms_off, outputs_off: outputs_off, shaped_off: shaped_off,
         ok_keys_off: ok_keys_off, ok_offs_off: ok_offs_off, ok_edges_off: ok_edges_off,
         ik_keys_off: ik_keys_off, ik_offs_off: ik_offs_off, ik_edges_off: ik_edges_off,
-        payload_off: payload_off,
+        payload_off: payload_off, cat_off: cat_off, cat_len: cat_len,
     })
 }
 
@@ -3504,13 +3743,13 @@ pub fn verify_mrcp2(raw: [u8]) -> bool {
     i = 0u64
     while i < lay.an {
         let akind: u8 = raw[lay.atoms_off + i * MRCP2_ATOM_BYTES + 8u64]
-        if akind > 3u8 { return false }
+        if akind > RC_ATOM_CHEMICAL { return false }
         i += 1u64
     }
     i = 0u64
     while i < lay.on {
         let okind: u8 = raw[lay.outputs_off + i * MRCP2_OUTPUT_BYTES + 14u64]
-        if okind > 3u8 { return false }
+        if okind > RC_ATOM_CHEMICAL { return false }
         i += 1u64
     }
     i = 0u64
@@ -3524,7 +3763,13 @@ pub fn verify_mrcp2(raw: [u8]) -> bool {
     if !rc_verify_csr(raw, lay.okn, lay.oen, lay.rn, lay.ok_keys_off, lay.ok_offs_off, lay.ok_edges_off) {
         return false
     }
-    rc_verify_csr(raw, lay.ikn, lay.ien, lay.rn, lay.ik_keys_off, lay.ik_offs_off, lay.ik_edges_off)
+    if !rc_verify_csr(raw, lay.ikn, lay.ien, lay.rn, lay.ik_keys_off, lay.ik_offs_off, lay.ik_edges_off) {
+        return false
+    }
+    if lay.cat_len > 0u64 && !verify_mrcc(raw[lay.cat_off..lay.cat_off + lay.cat_len]) {
+        return false
+    }
+    true
 }
 
 /// Returns the number of recipes stored in `raw`, or `0` if invalid.

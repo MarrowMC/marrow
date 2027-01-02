@@ -2756,6 +2756,8 @@ priv fn fuse_merge_mrcp2(inputs: Vec<Vec<u8>>, mtag: [u8], mc_code: u32) -> Vec<
     let refs: Vec<FuseMrcpRef> = Vec.new<FuseMrcpRef>()
     let nonempty_n: u64 = 0u64
     let first_nonempty: u64 = 0u64
+    let cat_src_n: u64 = 0u64
+    let first_cat_src: u64 = 0u64
     let any_valid: bool = false
     let first_valid: u64 = 0u64
 
@@ -2766,6 +2768,12 @@ priv fn fuse_merge_mrcp2(inputs: Vec<Vec<u8>>, mtag: [u8], mc_code: u32) -> Vec<
             if !any_valid {
                 any_valid = true
                 first_valid = si
+            }
+            if datapack.mrcp2_category_count(raw) > 0u32 {
+                if cat_src_n == 0u64 {
+                    first_cat_src = si
+                }
+                cat_src_n += 1u64
             }
             let rn: u32 = datapack.mrcp2_recipe_count(raw)
             if rn > 0u32 {
@@ -2794,10 +2802,16 @@ priv fn fuse_merge_mrcp2(inputs: Vec<Vec<u8>>, mtag: [u8], mc_code: u32) -> Vec<
     if !any_valid {
         return Vec.new<u8>()
     }
-    if nonempty_n == 0u64 {
+    if nonempty_n == 0u64 && cat_src_n == 0u64 {
         return fuse_clone_slice(inputs[first_valid].view_of())
     }
-    if nonempty_n == 1u64 && datapack.mtag_tag_count(mtag) == 0u32 {
+    if nonempty_n == 0u64 && cat_src_n == 1u64 {
+        return fuse_clone_slice(inputs[first_cat_src].view_of())
+    }
+    if nonempty_n == 1u64
+        && datapack.mtag_tag_count(mtag) == 0u32
+        && (cat_src_n == 0u64 || (cat_src_n == 1u64 && first_cat_src == first_nonempty))
+    {
         return fuse_clone_slice(inputs[first_nonempty].view_of())
     }
     if refs.len() > 1u64 {
@@ -2940,7 +2954,24 @@ priv fn fuse_merge_mrcp2(inputs: Vec<Vec<u8>>, mtag: [u8], mc_code: u32) -> Vec<
         + ikn * 8u64
         + (ikn + 1u64) * 4u64
         + ien * 4u64
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload_off + pln)
+    let mrcc: Vec<u8> = if cat_src_n > 0u64 {
+        let cat_b: datapack.RecipeCategoryBuilder = datapack.RecipeCategoryBuilder.new()
+        let csi: u64 = 0u64
+        while csi < inputs.len() {
+            let craw: [u8] = inputs[csi].view_of()
+            if datapack.verify_mrcp2(craw) {
+                let _ = cat_b.add_from_mrcp2_first_wins(craw)
+            }
+            csi += 1u64
+        }
+        cat_b.finish()
+    } else {
+        Vec.new<u8>()
+    }
+    if mrcc.len() > 0u64 {
+        hflags = hflags | datapack.MRCP2_FLAG_HAS_CATEGORIES
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload_off + pln + mrcc.len())
     out.push_u32_le(datapack.MRCP2_MAGIC)
     out.push_u32_le(datapack.MRCP2_VERSION)
     out.push_u32_le(rn.to_u32())
@@ -3034,6 +3065,9 @@ priv fn fuse_merge_mrcp2(inputs: Vec<Vec<u8>>, mtag: [u8], mc_code: u32) -> Vec<
     while i < ien { out.push_u32_le(ik_edges[i]); i += 1u64 }
     if pln > 0u64 {
         out.push_bytes(out_payload.view_of())
+    }
+    if mrcc.len() > 0u64 {
+        out.push_bytes(mrcc.view_of())
     }
     std.bytes.Bytes.into_vec(move out)
 }
@@ -3615,6 +3649,10 @@ priv struct FuseAssetStage {
     pub seen_marrow_recipes: Map<u64, bool>
     /// `recipe_id_hash` values in an earlier merged `.clot` `MRC2` backed solely by `data/<ns>/marrow_recipe/`.
     pub mrcp_marrow_recipes: Map<u64, bool>
+    /// Staged `data/<ns>/marrow_recipe_category/*.json` category metadata files (first-wins by path ID).
+    pub staged_recipe_categories: Vec<StagedRecipe>
+    /// Deduplication set of `id_hash` values claimed by `marrow_recipe_category/` paths.
+    pub seen_recipe_categories: Map<u64, bool>
     /// Model and blockstate compiler accumulating `assets/*/models|blockstates/**`.
     pub mc: datapack.ModelCompiler
     /// `true` once at least one model or blockstate JSON file was staged.
@@ -3785,6 +3823,8 @@ priv fn fuse_stage_new(seed_c_tags: bool) -> FuseAssetStage {
         staged_marrow_recipes: Vec.new<StagedRecipe>()
         seen_marrow_recipes: Map.new<u64, bool>()
         mrcp_marrow_recipes: Map.new<u64, bool>()
+        staged_recipe_categories: Vec.new<StagedRecipe>()
+        seen_recipe_categories: Map.new<u64, bool>()
         staged_recipe_graphs: Vec.new<StagedRecipeGraph>()
         mc: datapack.ModelCompiler.new()
         has_dp_models: false
@@ -5391,6 +5431,15 @@ priv fn fuse_stage_datapack_file_owned(mut st: FuseAssetStage, pack_path: str, r
                     raw: fuse_clone_slice(raw)
                 })
             }
+        } else if !fuse_is_tag_pack_path(pack_path) && datapack.parse_recipe_category_path(pack_path) is .Some(cat_id) {
+            let ch: u64 = datapack.id_hash(cat_id)
+            if !st.seen_recipe_categories.contains(ch) {
+                st.seen_recipe_categories.insert(ch, true)
+                st.staged_recipe_categories.push(StagedRecipe {
+                    recipe_id: move cat_id
+                    raw: fuse_clone_slice(raw)
+                })
+            }
         }
     } else if pack_path.starts_with("assets/") {
         if datapack.parse_model_path(pack_path) is .Some(model_id) {
@@ -5511,7 +5560,7 @@ priv fn fuse_stage_ingest_clot_bytes_inner(
         if datapack.verify_mrcp2(s11) {
             st.saw_mrcp = true
             let rn: u32 = datapack.mrcp2_recipe_count(s11)
-            if rn > 0u32 {
+            if rn > 0u32 || datapack.mrcp2_category_count(s11) > 0u32 {
                 let ri: u32 = 0u32
                 while ri < rn {
                     if datapack.mrcp2_recipe_at(s11, ri) is .Some(rec) {
@@ -7414,10 +7463,20 @@ priv fn fuse_stage_finalize_sections(
     let want_mrcp: bool = emit_empty_dp
         || st.staged_recipes.len() > 0u64
         || st.staged_marrow_recipes.len() > 0u64
+        || st.staged_recipe_categories.len() > 0u64
         || st.saw_mrcp
         || st.mrcps.len() > 0u64
     if want_mrcp {
         let rc: datapack.RecipeCompiler = datapack.RecipeCompiler.new(mc_code)
+        let rci: u64 = 0u64
+        while rci < st.staged_recipe_categories.len() {
+            let _ = rc.add_category_json_first_wins(
+                st.staged_recipe_categories[rci].recipe_id,
+                st.staged_recipe_categories[rci].raw.view_of(),
+                mut warnings,
+            )
+            rci += 1u64
+        }
         let ri: u64 = 0u64
         while ri < st.staged_recipes.len() {
             let _ = rc.add_json(
@@ -20691,4 +20750,51 @@ test "issue_3910_inspect_native_platforms_and_require_platform" {
         assert cmd_inspect(["inspect", p_lnx.clone(), "--bindings", "--require-platform", "linux", "--json"]) == 2u8
         let _ = install_capture_take(out_cap)
     }
+}
+
+test "issue_4195_cli_fuse_merge_mrcp2_and_packed_graph_preserve_mrcc" {
+    let empty_mtag: [u8; 0] = []
+    let loaded: [u64; 1] = [datapack.id_hash("ember")]
+    let warns: Vec<str> = Vec.new<str>()
+
+    // Category-only blob A (first-wins on ember:crusher) + recipe+category blob B.
+    let rc_a: datapack.RecipeCompiler = datapack.RecipeCompiler.new(wire.MC_26_4_1)
+    assert rc_a.add_category_json("ember:crusher", r#"{"title":"Crusher Override","icon":"ember:crusher_a","workstations":["ember:crusher_a"]}"#, mut warns)
+    let blob_a: Vec<u8> = rc_a.finish()
+    assert datapack.mrcp2_recipe_count(blob_a.view_of()) == 0u32
+    assert datapack.mrcp2_category_count(blob_a.view_of()) == 1u32
+    assert validate_packed_recipe_graph(blob_a.view_of(), "a") is .Ok(_)
+
+    // collect_generated_recipe_graph keeps a category-only MRC2 blob.
+    let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+    cb.set_section_bytes(pack.SECT_RECIPE_GRAPH, 1u32, blob_a.view_of())
+    let clot_a: Vec<u8> = cb.finish()
+    let gen: Vec<GeneratedAsset> = Vec.new<GeneratedAsset>()
+    assert collect_generated_recipe_graph(clot_a.view_of(), "ember", "ember", mut gen) == .Ok(true)
+    assert gen.len() == 1u64
+
+    let rc_b: datapack.RecipeCompiler = datapack.RecipeCompiler.new(wire.MC_26_4_1)
+    assert rc_b.add_json("ember:r1", r#"{"type":"ember:crusher","energy_per_tick":4,"inputs":[{"item":"minecraft:cobblestone"}],"outputs":[{"item":"minecraft:gravel"}]}"#, loaded, empty_mtag, mut warns)
+    assert rc_b.add_category_json("ember:crusher", r#"{"title":"Crusher Base","icon":"ember:crusher_b"}"#, mut warns)
+    assert rc_b.add_category_json("ember:washer", r#"{"title_key":"category.ember.washer","energy_unit":"FE"}"#, mut warns)
+    let blob_b: Vec<u8> = rc_b.finish()
+    assert validate_packed_recipe_graph(blob_b.view_of(), "b") is .Ok(_)
+
+    let merged: Vec<u8> = fuse_merge_mrcp2([blob_a.clone(), blob_b.clone()], empty_mtag, wire.MC_26_4_1)
+    let mv: [u8] = merged.view_of()
+    assert datapack.verify_mrcp2(mv)
+    assert datapack.mrcp2_recipe_count(mv) == 1u32
+    assert datapack.mrcp2_category_count(mv) == 2u32
+    let .Some(ci) = datapack.mrcp2_find_category(mv, datapack.id_hash("ember:crusher")) else { assert false; return }
+    let .Some(cat) = datapack.mrcp2_category_at(mv, ci) else { assert false; return }
+    assert std.bytes.eq(datapack.mrcp2_category_str(mv, cat.title_off, cat.title_len), "Crusher Override")
+    assert datapack.mrcp2_find_category(mv, datapack.id_hash("ember:washer")) is .Some(_)
+
+    // Staging data/<ns>/marrow_recipe_category/*.json is first-wins by path ID.
+    let st: FuseAssetStage = fuse_stage_new(false)
+    fuse_stage_datapack_file(mut st, "data/ember/marrow_recipe_category/crusher.json", r#"{"title":"First"}"#)
+    fuse_stage_datapack_file(mut st, "data/ember/marrow_recipe_category/crusher.json", r#"{"title":"Second"}"#)
+    assert st.staged_recipe_categories.len() == 1u64
+    assert std.bytes.eq(st.staged_recipe_categories[0u64].raw.view_of(), r#"{"title":"First"}"#)
+    assert warns.len() == 0u64
 }

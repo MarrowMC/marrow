@@ -961,7 +961,7 @@ priv fn validate_packed_recipe_graph(raw: [u8], label: str) -> Result<u64, str> 
     {
         return .Err("${label}: invalid MRC2 recipe graph header")
     }
-    let known_flags: u32 = datapack.MRCP2_FLAG_TAG_EXPANDED | datapack.MRCP2_FLAG_HAS_PAYLOADS
+    let known_flags: u32 = datapack.MRCP2_FLAG_TAG_EXPANDED | datapack.MRCP2_FLAG_HAS_PAYLOADS | datapack.MRCP2_FLAG_HAS_CATEGORIES
     let flags: u32 = std.bytes.load_u32_le(raw, 48u64)
     if (flags & (0xFFFF_FFFFu32 ^ known_flags)) != 0u32 {
         return .Err("${label}: invalid MRC2 recipe graph (unsupported header flags)")
@@ -1085,7 +1085,7 @@ priv fn collect_generated_recipe_graph(
         .Ok { value } => value,
         .Err { error } => return .Err(move error),
     }
-    if datapack.mrcp2_recipe_count(s11) == 0u32 {
+    if datapack.mrcp2_recipe_count(s11) == 0u32 && datapack.mrcp2_category_count(s11) == 0u32 {
         return .Ok(true)
     }
     let path: str = packed_recipe_graph_path(ns)
@@ -1158,7 +1158,7 @@ priv fn fuse_stage_apply_data_only_recipe_graphs(
         seen_ns.insert(move ns, true)
         st.saw_mrcp = true
         let rn: u32 = datapack.mrcp2_recipe_count(raw_vec.view_of())
-        if rn > 0u32 {
+        if rn > 0u32 || datapack.mrcp2_category_count(raw_vec.view_of()) > 0u32 {
             let ri: u32 = 0u32
             while ri < rn {
                 if datapack.mrcp2_recipe_at(raw_vec.view_of(), ri) is .Some(rec) {

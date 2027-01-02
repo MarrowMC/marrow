@@ -206,6 +206,7 @@ pub fn compile_pack_zip_with_options(
     // Partition archive entries by target section.
     let tag_idxs: Vec<u64> = Vec.new<u64>()
     let recipe_idxs: Vec<u64> = Vec.new<u64>()
+    let cat_idxs: Vec<u64> = Vec.new<u64>()
     let model_idxs: Vec<u64> = Vec.new<u64>()
     let bstate_idxs: Vec<u64> = Vec.new<u64>()
     let lang_idxs: Vec<u64> = Vec.new<u64>()
@@ -221,6 +222,8 @@ pub fn compile_pack_zip_with_options(
                     tag_idxs.push(idx)
                 } else if parse_recipe_path(name) is .Some(_) {
                     recipe_idxs.push(idx)
+                } else if parse_recipe_category_path(name) is .Some(_) {
+                    cat_idxs.push(idx)
                 } else if parse_model_path(name) is .Some(_) {
                     model_idxs.push(idx)
                 } else if parse_blockstate_path(name) is .Some(_) {
@@ -264,6 +267,19 @@ pub fn compile_pack_zip_with_options(
 
     // Pass 2: Recipes (section 11), evaluating `neoforge:conditions` against `loaded_mods` and `mtag`.
     let rc: RecipeCompiler = RecipeCompiler.new(mc_code)
+    let ci: u64 = 0u64
+    while ci < cat_idxs.len() {
+        let e: zip.ZipEntry = arch.entries[cat_idxs[ci]]
+        let name_bytes: [u8] = zip.entry_name(zip_bytes, e)
+        if dp_try_slice_to_str(name_bytes) is .Some(name) {
+            if parse_recipe_category_path(name) is .Some(cat_id) {
+                if dp_read_zip_checked(zip_bytes, e, name, mut warnings) is .Some(raw) {
+                    let _ = rc.add_category_json(cat_id, raw.view_of(), mut warnings)
+                }
+            }
+        }
+        ci += 1u64
+    }
     let ri: u64 = 0u64
     while ri < recipe_idxs.len() {
         let e: zip.ZipEntry = arch.entries[recipe_idxs[ri]]

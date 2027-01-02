@@ -264,6 +264,87 @@ pub fn on_init() needs { marrow.WorldWrite } {
 - **When it applies:** Evaluated when the server builds `RecipeMap` on startup and on every `/reload`, before syncing recipes to clients. Matches are removed from crafting tables, furnaces, blast furnaces, smokers, campfires, stonecutters, smithing, brewing, crafters, the recipe book, `WorldRead.match_crafting`, `WorldRead.match_cooking`, and the exported `MRC2` graph for recipe viewers (plus `Data.read_clot_section(11)` and `Data.recipe_count` for exact IDs and named signed `MRC2` records). `Registries.RECIPE` stays bound so `minecraft:recipe_unlocked` advancements still load cleanly, and each unmatched exact `ns:path` logs one warning per load without failing `/reload`.
 - **Scope and lifetime:** Allowed in `on_init`, `on_config_reload`, and server hooks on dedicated and integrated servers; denied in remote sessions and client-only hooks. Rules persist across singleplayer world loads and clear automatically on slot disable, quarantine, unload, pack swap, or shutdown.
 
+### Publish custom machine recipes and categories {#custom-machine-recipes}
+
+Recipe viewers (JEI, EMI) and graph consumers read custom machine recipes from one compiled source: `.clot` slot 11 (`SECT_RECIPE_GRAPH`, compact `MRC2` v2). Choose the authoring path that fits your recipe count:
+
+| Recipe set size | Recommended path | How `marrow fuse` handles it |
+| --- | --- | --- |
+| Small to medium (tens to a few thousand) | Canonical JSON in `data/<ns>/marrow_recipe/*.json` plus `data/<ns>/marrow_recipe_category/*.json` | Compiled into `MRC2` (and optional trailing `MRCC`) at fuse time; human-readable and pack-overridable. |
+| Large generated recipe sets (thousands to tens of thousands) | Emit `MRC2` (with categories via `datapack.RecipeCompiler.add_category` or `datapack.mrcp2_attach_categories`) from `build_<mod>_mcnt_clot` | `marrow pack` ships it as `assets/<ns>/data/marrow_recipe_graph.bin` (up to 64 MiB); `--no-export-content` builds validate and merge it into slot 11 without running mod code. |
+
+#### Canonical `marrow_recipe` JSON schema
+
+Write new custom machine recipes with explicit typed `inputs` and `outputs` so every viewer and solver sees exact resource kinds, catalysts, chances, and energy semantics without parsing raw JSON payloads:
+
+```json title=data/ember/marrow_recipe/crusher/raw_copper.json
+{
+  "type": "ember:crusher",
+  "duration_ticks": 100,
+  "energy_per_tick": 8,
+  "experience": 0.5,
+  "inputs": [
+    { "tag": "c:raw_materials/copper", "count": 1 },
+    { "item": "ember:steel_blade", "count": 1, "catalyst": true },
+    { "fluid": "minecraft:water", "amount": 250, "optional": true },
+    { "chemical": "ember:oxygen", "amount": 50 },
+    {
+      "count": 1,
+      "alternatives": [
+        { "item": "minecraft:flint" },
+        { "item": "minecraft:quartz" }
+      ]
+    }
+  ],
+  "outputs": [
+    { "item": "ember:copper_dust", "count": 2 },
+    { "tag": "c:dusts/gold", "count": 1, "chance": 0.1 },
+    { "chemical": "ember:steam", "amount": 100, "chance_bps": 5000 }
+  ]
+}
+```
+
+- **Resource kinds:** `item` (`0`), `tag` (`1`, leading `#` optional), `fluid` (`2`), `Custom` (`3`, hashed compact JSON for typed custom ingredients), and `chemical` (`4`). Both `count` and `amount` are accepted.
+- **Catalysts and optional slots:** `catalyst: true`, `chance: 0`, `chance_bps: 0`, and the legacy top-level `catalyst` key set `ATOM_FLAG_CATALYST` (non-consumed). `optional: true` sets `SLOT_FLAG_OPTIONAL`.
+- **Output chances:** Pass `chance` in `0.0..=1.0` or integer `chance_bps` in `0..=10000`. Both compile to `chance_q16` (`0..=65535`).
+- **Duration and energy:** `duration_ticks` takes precedence over legacy `cookingtime`, `duration`, `ticks`, and `time`. Use `energy` for total recipe energy, or `energy_per_tick` for per-tick draw (which sets `REC_FLAG_ENERGY_PER_TICK` when `energy_cost > 0`).
+- **Legacy compatibility:** Existing `marrow_recipe/` JSONs continue to compile, including generic `container`, `tool`, `left_input`, `right_input`, `energy_required` (total), and numeric `per_tick_usage` (per-tick; boolean `per_tick_usage` is ignored as an energy value).
+
+#### Category and workstation metadata (`MRCC`)
+
+Declare one JSON file per custom recipe type under `data/<ns>/marrow_recipe_category/<name>.json`. `marrow fuse` compiles these into an optional, backwards-compatible trailing `MRCC` v1 chunk inside slot 11 (gated by `MRCP2_FLAG_HAS_CATEGORIES`, sorted strictly ascending by `type_hash`, up to `4,096` categories, `256` workstations and `64` aliases per category, `1 MiB` string pool). Existing `MRC2` blobs without `MRCC` stay valid unchanged.
+
+```json title=data/ember/marrow_recipe_category/crusher.json
+{
+  "id": "ember:crusher",
+  "title_key": "category.ember.crusher",
+  "title": "Crusher",
+  "icon": "ember:bronze_crusher",
+  "workstations": ["ember:bronze_crusher", "ember:electric_crusher"],
+  "layout": "processing",
+  "energy_unit": "FE",
+  "sort_order": 10,
+  "aliases": ["ember:steam_crusher"]
+}
+```
+
+- `id` defaults to `<ns>:<name>` from the file path when omitted. At least one of `title_key` (resolved via `MLOC2`) or fallback `title` is required.
+- `workstations` preserves declaration order (deduplicated). `aliases` routes extra recipe `type` IDs into the same category tab.
+- `energy_unit` is a **display-only** label (for example `FE`, `EU`, or `J`, up to `32` bytes).
+- Builders generating `marrow_recipe_graph.bin` can attach the same table in Blood with `datapack.RecipeCompiler.add_category(def)` or `datapack.RecipeCategoryBuilder` + `datapack.mrcp2_attach_categories(mrcp, mrcc)`.
+- Viewers read full typed records and categories with zero heap allocation through additive `craft.MrcpView` methods (`ingredient_alt_typed_at`, `output_typed_at`, `recipe_is_energy_per_tick`, `category_count`, `category_at`, `find_category`, `find_category_or_alias`, `category_*_bytes`, `category_workstation_at`, `category_alias_at`). Existing `ingredient_alt_at` and `output_at` signatures are unchanged.
+
+#### Fluid, chemical, and energy units
+
+- **Fluids and chemicals in `MRC2`:** `count` / `amount` in `MRC2` is stored verbatim in **millibuckets (`mB`)** (`1,000 mB = 1 bucket`) to match existing `MRC2` recipe files and viewers. Runtime `PortBus` transfers (`PORT_DOMAIN_FLUID` and `PORT_DOMAIN_CHEMICAL`) use **droplets** (`81,000` per bucket, `81` per mB, `marrow.PORT_FLUID_UNITS_PER_MB`). Convert at the `PortBus` boundary with saturating `i64` math.
+- **Energy:** `RecipeRecord.energy_cost` is a `u32` tagged by `REC_FLAG_ENERGY_PER_TICK` (`0` = total, `1` = per tick). Runtime cross-mod energy transfer uses canonical `PORT_ENERGY_RESOURCE_HASH` semantics; `MRCC`'s `energy_unit` only controls viewer display text.
+
+#### Overrides, `recipe_filter`, and `marrow:custom_crafting` display
+
+- **Precedence:** During `marrow fuse`, vanilla `data/<ns>/recipe/` overrides `data/<ns>/marrow_recipe/` on the same recipe ID. Duplicate `marrow_recipe/` entries, merged `.clot` `MRC2` entries, and `MRCC` categories use deterministic first-wins merging (staged JSON files are placed ahead of pre-compiled `marrow_recipe_graph.bin` and merged `.clot` inputs, so a pack can override a category or recipe by ID).
+- **Runtime filtering:** `marrow.WorldWrite.recipe_filter` removes matching exact `ns:path` IDs from `Data.read_clot_section(11)` and `Data.recipe_count` for compact `MRC2` (including `marrow_recipe_graph.bin`), and both exact `ns:path` and `ns:*` wildcards for named signed `MRC2` records. When the runtime merges a compact `MRC2` slot with a signed `MRC2` slot, it preserves the compact payload's `"type"` string in the signed record's name field when present.
+- **`marrow:custom_crafting` display metadata:** Dynamic crafting recipes backed by `on_craft_eval` can include optional shaped `pattern`, `key`, and `result` fields so the recipe book and viewers display a sample recipe without restricting `on_craft_eval` matching. (Optional shapeless `ingredients` + `result` display metadata on `marrow:custom_crafting` is not yet wired in the host serializer.)
+
 ## 3. Build a weighted loot table {#loot}
 
 `content.LootTable` stores flat pools and entries rolled via SplitMix64 with zero heap allocations. Chances use basis points (`10000` = 100%). `LOOT_FLAG_FORTUNE_ORE` applies the vanilla ore multiplier when `silk` is `false`, while `LOOT_FLAG_SILK_ONLY` drops the intact ore block.

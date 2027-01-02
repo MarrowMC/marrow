@@ -8403,6 +8403,22 @@ priv const RT_MRC2_DP_SHAPED_STRIDE: u64 = 40u64
 priv const RT_MRC2_NO_PATTERN: u32 = 0xFFFF_FFFFu32
 priv const RT_MRC2_CHANCE_FULL_BPS: u16 = 10000u16
 priv const RT_MRC2_DP_FLAG_HAS_PAYLOADS: u32 = 1u32 << 1u32
+priv const RT_MRC2_DP_FLAG_HAS_CATEGORIES: u32 = 1u32 << 2u32
+priv const RT_MRC2_DP_ATOM_MAX_KIND: u8 = 4u8
+priv const RT_MRCC_MAGIC: u32 = 0x4343524Du32
+priv const RT_MRCC_VERSION: u32 = 1u32
+priv const RT_MRCC_HDR: u64 = 32u64
+priv const RT_MRCC_REC_STRIDE: u64 = 72u64
+priv const RT_MRCC_MAX_CATEGORIES: u64 = 4096u64
+priv const RT_MRCC_MAX_WS_PER_CAT: u64 = 256u64
+priv const RT_MRCC_MAX_AL_PER_CAT: u64 = 64u64
+priv const RT_MRCC_MAX_WS_TOTAL: u64 = 65536u64
+priv const RT_MRCC_MAX_AL_TOTAL: u64 = 16384u64
+priv const RT_MRCC_MAX_STR_BYTES: u64 = 1048576u64
+priv const RT_MRCC_MAX_ID_BYTES: u64 = 256u64
+priv const RT_MRCC_MAX_TEXT_BYTES: u64 = 256u64
+priv const RT_MRCC_MAX_LAYOUT_BYTES: u64 = 64u64
+priv const RT_MRCC_MAX_ENERGY_UNIT_BYTES: u64 = 32u64
 priv const RT_MRC2_U32_MAX: u64 = 0xFFFF_FFFFu64
 priv const RT_MRC2_KIND_SIGNED: u8 = 1u8
 priv const RT_MRC2_KIND_COMPACT: u8 = 2u8
@@ -8474,6 +8490,8 @@ priv struct RtMrc2CompactInfo {
     pub ik_offs_off: u64
     pub ik_edges_off: u64
     pub payload_off: u64
+    pub cat_off: u64
+    pub cat_len: u64
 }
 
 @derive(Copy, Eq)
@@ -8955,10 +8973,21 @@ priv fn rt_mrc2_parse_compact(raw: [u8]) -> Option<RtMrc2CompactInfo> {
     let ik_edges_off: u64 = ik_offs_off + (ikn + 1u64) * 4u64
     if ien > (n - ik_edges_off) / 4u64 { return .None }
     let payload_off: u64 = ik_edges_off + ien * 4u64
+    let rem: u64 = n - payload_off
     if std.bytes.load_u32_le(raw, 60u64).to_u64() != payload_off
-        || n - payload_off != pln
+        || pln > rem
         || payload_off > RT_MRC2_U32_MAX
     {
+        return .None
+    }
+    let has_cats: bool = (hflags & RT_MRC2_DP_FLAG_HAS_CATEGORIES) != 0u32
+    let cat_off: u64 = if has_cats { payload_off + pln } else { 0u64 }
+    let cat_len: u64 = if has_cats { rem - pln } else { 0u64 }
+    if has_cats {
+        if cat_len == 0u64 || !rt_mrcc_validate(raw[cat_off..n]) {
+            return .None
+        }
+    } else if rem != pln {
         return .None
     }
     let prev_id: u64 = 0u64
@@ -9018,14 +9047,14 @@ priv fn rt_mrc2_parse_compact(raw: [u8]) -> Option<RtMrc2CompactInfo> {
     }
     i = 0u64
     while i < an {
-        if raw[atoms_off + i * RT_MRC2_DP_ATOM_STRIDE + 8u64] > 3u8 {
+        if raw[atoms_off + i * RT_MRC2_DP_ATOM_STRIDE + 8u64] > RT_MRC2_DP_ATOM_MAX_KIND {
             return .None
         }
         i += 1u64
     }
     i = 0u64
     while i < on {
-        if raw[outputs_off + i * RT_MRC2_DP_OUT_STRIDE + 14u64] > 3u8 {
+        if raw[outputs_off + i * RT_MRC2_DP_OUT_STRIDE + 14u64] > RT_MRC2_DP_ATOM_MAX_KIND {
             return .None
         }
         i += 1u64
@@ -9071,7 +9100,243 @@ priv fn rt_mrc2_parse_compact(raw: [u8]) -> Option<RtMrc2CompactInfo> {
         ik_offs_off: ik_offs_off,
         ik_edges_off: ik_edges_off,
         payload_off: payload_off,
+        cat_off: cat_off,
+        cat_len: cat_len,
     })
+}
+
+priv fn rt_mrcc_check_str(chunk: [u8], str_off: u64, str_len: u64, off: u64, len: u64, max_len: u64) -> bool {
+    if len > max_len || off > str_len || len > str_len - off {
+        return false
+    }
+    if len == 0u64 {
+        return off == 0u64
+    }
+    std.bytes.is_valid_utf8(chunk[str_off + off..str_off + off + len])
+}
+
+priv fn rt_mrcc_validate(chunk: [u8]) -> bool {
+    let n: u64 = chunk.len()
+    if n < RT_MRCC_HDR { return false }
+    if std.bytes.load_u32_le(chunk, 0u64) != RT_MRCC_MAGIC
+        || std.bytes.load_u32_le(chunk, 4u64) != RT_MRCC_VERSION
+        || std.bytes.load_u32_le(chunk, 8u64) != 0u32
+    {
+        return false
+    }
+    let cn: u64 = std.bytes.load_u32_le(chunk, 12u64).to_u64()
+    let wsn: u64 = std.bytes.load_u32_le(chunk, 16u64).to_u64()
+    let aln: u64 = std.bytes.load_u32_le(chunk, 20u64).to_u64()
+    let str_len: u64 = std.bytes.load_u32_le(chunk, 24u64).to_u64()
+    let total: u64 = std.bytes.load_u32_le(chunk, 28u64).to_u64()
+    if cn == 0u64 || cn > RT_MRCC_MAX_CATEGORIES
+        || wsn > RT_MRCC_MAX_WS_TOTAL
+        || aln > RT_MRCC_MAX_AL_TOTAL
+        || str_len > RT_MRCC_MAX_STR_BYTES
+    {
+        return false
+    }
+    let ws_off: u64 = RT_MRCC_HDR + cn * RT_MRCC_REC_STRIDE
+    let al_off: u64 = ws_off + wsn * 8u64
+    let str_off: u64 = al_off + aln * 8u64
+    let expected: u64 = str_off + str_len
+    if total != expected || n != expected { return false }
+    if str_len > 0u64 && !std.bytes.is_valid_utf8(chunk[str_off..str_off + str_len]) {
+        return false
+    }
+    let prev_th: u64 = 0u64
+    let ref_ws: u64 = 0u64
+    let ref_al: u64 = 0u64
+    let ref_str: u64 = 0u64
+    let i: u64 = 0u64
+    while i < cn {
+        let off: u64 = RT_MRCC_HDR + i * RT_MRCC_REC_STRIDE
+        let th: u64 = std.bytes.load_u64_le(chunk, off)
+        if i > 0u64 && th <= prev_th { return false }
+        prev_th = th
+        if std.bytes.load_u32_le(chunk, off + 20u64) != 0u32 { return false }
+        let id_o: u64 = std.bytes.load_u32_le(chunk, off + 24u64).to_u64()
+        let tk_o: u64 = std.bytes.load_u32_le(chunk, off + 28u64).to_u64()
+        let ti_o: u64 = std.bytes.load_u32_le(chunk, off + 32u64).to_u64()
+        let ic_o: u64 = std.bytes.load_u32_le(chunk, off + 36u64).to_u64()
+        let ly_o: u64 = std.bytes.load_u32_le(chunk, off + 40u64).to_u64()
+        let eu_o: u64 = std.bytes.load_u32_le(chunk, off + 44u64).to_u64()
+        let wo: u64 = std.bytes.load_u32_le(chunk, off + 48u64).to_u64()
+        let ao: u64 = std.bytes.load_u32_le(chunk, off + 52u64).to_u64()
+        let id_l: u64 = std.bytes.load_u16_le(chunk, off + 56u64).to_u64()
+        let tk_l: u64 = std.bytes.load_u16_le(chunk, off + 58u64).to_u64()
+        let ti_l: u64 = std.bytes.load_u16_le(chunk, off + 60u64).to_u64()
+        let ic_l: u64 = std.bytes.load_u16_le(chunk, off + 62u64).to_u64()
+        let ly_l: u64 = std.bytes.load_u16_le(chunk, off + 64u64).to_u64()
+        let eu_l: u64 = std.bytes.load_u16_le(chunk, off + 66u64).to_u64()
+        let wl: u64 = std.bytes.load_u16_le(chunk, off + 68u64).to_u64()
+        let al: u64 = std.bytes.load_u16_le(chunk, off + 70u64).to_u64()
+        if id_l == 0u64 { return false }
+        if !rt_mrcc_check_str(chunk, str_off, str_len, id_o, id_l, RT_MRCC_MAX_ID_BYTES)
+            || !rt_mrcc_check_str(chunk, str_off, str_len, tk_o, tk_l, RT_MRCC_MAX_TEXT_BYTES)
+            || !rt_mrcc_check_str(chunk, str_off, str_len, ti_o, ti_l, RT_MRCC_MAX_TEXT_BYTES)
+            || !rt_mrcc_check_str(chunk, str_off, str_len, ic_o, ic_l, RT_MRCC_MAX_ID_BYTES)
+            || !rt_mrcc_check_str(chunk, str_off, str_len, ly_o, ly_l, RT_MRCC_MAX_LAYOUT_BYTES)
+            || !rt_mrcc_check_str(chunk, str_off, str_len, eu_o, eu_l, RT_MRCC_MAX_ENERGY_UNIT_BYTES)
+        {
+            return false
+        }
+        if wl > RT_MRCC_MAX_WS_PER_CAT || wo > wsn || wl > wsn - wo || (wl == 0u64 && wo != 0u64) {
+            return false
+        }
+        if al > RT_MRCC_MAX_AL_PER_CAT || ao > aln || al > aln - ao || (al == 0u64 && ao != 0u64) {
+            return false
+        }
+        ref_str += id_l + tk_l + ti_l + ic_l + ly_l + eu_l
+        ref_ws += wl
+        ref_al += al
+        if ref_str > RT_MRCC_MAX_STR_BYTES || ref_ws > RT_MRCC_MAX_WS_TOTAL || ref_al > RT_MRCC_MAX_AL_TOTAL {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn rt_mrcc_copy_str(chunk: [u8], str_off: u64, off: u32, len: u16, mut pool: std.bytes.Bytes) -> u32 {
+    if len == 0u16 {
+        return 0u32
+    }
+    let dst: u32 = pool.len().to_u32()
+    let s: u64 = str_off + off.to_u64()
+    pool.push_bytes(chunk[s..s + len.to_u64()])
+    dst
+}
+
+priv fn rt_mrcc_merge(blobs: [Vec<u8>], infos: [RtMrc2CompactInfo]) -> Option<Vec<u8>> {
+    let refs: Vec<RtCompactRef> = Vec.new<RtCompactRef>()
+    let bi: u64 = 0u64
+    while bi < infos.len() {
+        let clen: u64 = infos[bi].cat_len
+        if clen > 0u64 {
+            let coff: u64 = infos[bi].cat_off
+            let chunk: [u8] = blobs[bi].view_of()[coff..coff + clen]
+            let cn: u64 = std.bytes.load_u32_le(chunk, 12u64).to_u64()
+            let ci: u64 = 0u64
+            while ci < cn {
+                let th: u64 = std.bytes.load_u64_le(chunk, RT_MRCC_HDR + ci * RT_MRCC_REC_STRIDE)
+                refs.push(RtCompactRef { rid: th, blob_idx: bi.to_u32(), orig_r: ci.to_u32() })
+                ci += 1u64
+            }
+        }
+        bi += 1u64
+    }
+    if refs.len() == 0u64 {
+        return .Some(Vec.new<u8>())
+    }
+    rt_sort_compact_refs(mut refs)
+    let rec_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let ws_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let al_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let str_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let out_cn: u64 = 0u64
+    let out_ws: u64 = 0u64
+    let out_al: u64 = 0u64
+    let i: u64 = 0u64
+    while i < refs.len() {
+        let rf: RtCompactRef = refs[i]
+        if i == 0u64 || rf.rid != refs[i - 1u64].rid {
+            if out_cn >= RT_MRCC_MAX_CATEGORIES {
+                return .None
+            }
+            let bidx: u64 = rf.blob_idx.to_u64()
+            let coff: u64 = infos[bidx].cat_off
+            let clen: u64 = infos[bidx].cat_len
+            let chunk: [u8] = blobs[bidx].view_of()[coff..coff + clen]
+            let scn: u64 = std.bytes.load_u32_le(chunk, 12u64).to_u64()
+            let swsn: u64 = std.bytes.load_u32_le(chunk, 16u64).to_u64()
+            let saln: u64 = std.bytes.load_u32_le(chunk, 20u64).to_u64()
+            let sws_base: u64 = RT_MRCC_HDR + scn * RT_MRCC_REC_STRIDE
+            let sal_base: u64 = sws_base + swsn * 8u64
+            let sstr_base: u64 = sal_base + saln * 8u64
+            let roff: u64 = RT_MRCC_HDR + rf.orig_r.to_u64() * RT_MRCC_REC_STRIDE
+            let id_l: u16 = std.bytes.load_u16_le(chunk, roff + 56u64)
+            let tk_l: u16 = std.bytes.load_u16_le(chunk, roff + 58u64)
+            let ti_l: u16 = std.bytes.load_u16_le(chunk, roff + 60u64)
+            let ic_l: u16 = std.bytes.load_u16_le(chunk, roff + 62u64)
+            let ly_l: u16 = std.bytes.load_u16_le(chunk, roff + 64u64)
+            let eu_l: u16 = std.bytes.load_u16_le(chunk, roff + 66u64)
+            let wl: u16 = std.bytes.load_u16_le(chunk, roff + 68u64)
+            let al: u16 = std.bytes.load_u16_le(chunk, roff + 70u64)
+            let add_str: u64 = id_l.to_u64() + tk_l.to_u64() + ti_l.to_u64() + ic_l.to_u64() + ly_l.to_u64() + eu_l.to_u64()
+            if add_str > RT_MRCC_MAX_STR_BYTES - str_buf.len()
+                || wl.to_u64() > RT_MRCC_MAX_WS_TOTAL - out_ws
+                || al.to_u64() > RT_MRCC_MAX_AL_TOTAL - out_al
+            {
+                return .None
+            }
+            let nid_o: u32 = rt_mrcc_copy_str(chunk, sstr_base, std.bytes.load_u32_le(chunk, roff + 24u64), id_l, mut str_buf)
+            let ntk_o: u32 = rt_mrcc_copy_str(chunk, sstr_base, std.bytes.load_u32_le(chunk, roff + 28u64), tk_l, mut str_buf)
+            let nti_o: u32 = rt_mrcc_copy_str(chunk, sstr_base, std.bytes.load_u32_le(chunk, roff + 32u64), ti_l, mut str_buf)
+            let nic_o: u32 = rt_mrcc_copy_str(chunk, sstr_base, std.bytes.load_u32_le(chunk, roff + 36u64), ic_l, mut str_buf)
+            let nly_o: u32 = rt_mrcc_copy_str(chunk, sstr_base, std.bytes.load_u32_le(chunk, roff + 40u64), ly_l, mut str_buf)
+            let neu_o: u32 = rt_mrcc_copy_str(chunk, sstr_base, std.bytes.load_u32_le(chunk, roff + 44u64), eu_l, mut str_buf)
+            let nwo: u32 = if wl > 0u16 {
+                let swo: u64 = std.bytes.load_u32_le(chunk, roff + 48u64).to_u64()
+                let ws_s: u64 = sws_base + swo * 8u64
+                ws_buf.push_bytes(chunk[ws_s..ws_s + wl.to_u64() * 8u64])
+                let d: u32 = out_ws.to_u32()
+                out_ws += wl.to_u64()
+                d
+            } else {
+                0u32
+            }
+            let nao: u32 = if al > 0u16 {
+                let sao: u64 = std.bytes.load_u32_le(chunk, roff + 52u64).to_u64()
+                let al_s: u64 = sal_base + sao * 8u64
+                al_buf.push_bytes(chunk[al_s..al_s + al.to_u64() * 8u64])
+                let d: u32 = out_al.to_u32()
+                out_al += al.to_u64()
+                d
+            } else {
+                0u32
+            }
+            rec_buf.push_bytes(chunk[roff..roff + 24u64])
+            rec_buf.push_u32_le(nid_o)
+            rec_buf.push_u32_le(ntk_o)
+            rec_buf.push_u32_le(nti_o)
+            rec_buf.push_u32_le(nic_o)
+            rec_buf.push_u32_le(nly_o)
+            rec_buf.push_u32_le(neu_o)
+            rec_buf.push_u32_le(nwo)
+            rec_buf.push_u32_le(nao)
+            rec_buf.push_bytes(chunk[roff + 56u64..roff + 72u64])
+            out_cn += 1u64
+        }
+        i += 1u64
+    }
+    let total: u64 = RT_MRCC_HDR + rec_buf.len() + ws_buf.len() + al_buf.len() + str_buf.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    out.push_u32_le(RT_MRCC_MAGIC)
+    out.push_u32_le(RT_MRCC_VERSION)
+    out.push_u32_le(0u32)
+    out.push_u32_le(out_cn.to_u32())
+    out.push_u32_le(out_ws.to_u32())
+    out.push_u32_le(out_al.to_u32())
+    out.push_u32_le(str_buf.len().to_u32())
+    out.push_u32_le(total.to_u32())
+    out.push_bytes(rec_buf.view_of())
+    if ws_buf.len() > 0u64 { out.push_bytes(ws_buf.view_of()) }
+    if al_buf.len() > 0u64 { out.push_bytes(al_buf.view_of()) }
+    if str_buf.len() > 0u64 { out.push_bytes(str_buf.view_of()) }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+priv fn rt_mrc2_extract_payload_type(payload: [u8]) -> Option<str> {
+    if payload.len() == 0u64 {
+        return .None
+    }
+    let cur: std.json.Cursor = std.json.Cursor.new(payload)
+    let ty_opt: Option<str> = try { cur.opt_str("type")? } catch { std.json.Bad { .. } => Option<str>.None }
+    match ty_opt {
+        .Some(s) => if s.len() > 0u64 && s.len() <= RT_MRCC_MAX_ID_BYTES { .Some(move s) } else { .None },
+        .None => .None,
+    }
 }
 
 priv fn rt_mrc2_csr_lt(a: RtMrc2CsrItem, b: RtMrc2CsrItem, by_priority: bool) -> bool {
@@ -9634,9 +9899,26 @@ priv fn rt_mrc2_merge_signed(
                 rec_buf.push_u16_le(rec_in_len.to_u16())
                 rec_buf.push_u16_le(ol)
                 rec_buf.push_u32_le(if ol > 0u16 { (base_o + oo).to_u32() } else { 0u32 })
+                let c_name_off: u32 = 0u32
+                let c_name_len: u32 = 0u32
+                let c_po: u64 = std.bytes.load_u32_le(raw, off + 40u64).to_u64()
+                let c_pl: u64 = std.bytes.load_u32_le(raw, off + 44u64).to_u64()
+                if c_pl > 0u64 {
+                    if rt_mrc2_extract_payload_type(raw[info.payload_off + c_po..info.payload_off + c_po + c_pl]) is .Some(ty_s) {
+                        let ty_b: [u8] = ty_s
+                        if ty_b.len() <= RT_MRC2_U32_MAX - nam_buf.len()
+                            && nam_buf.len() <= MAX_CONTENT_SECTION_BYTES
+                            && ty_b.len() <= MAX_CONTENT_SECTION_BYTES - nam_buf.len()
+                        {
+                            c_name_off = nam_buf.len().to_u32()
+                            c_name_len = ty_b.len().to_u32()
+                            nam_buf.push_bytes(ty_b)
+                        }
+                    }
+                }
                 rec_buf.push_u32_le(pat_idx)
-                rec_buf.push_u32_le(0u32)
-                rec_buf.push_u32_le(0u32)
+                rec_buf.push_u32_le(c_name_off)
+                rec_buf.push_u32_le(c_name_len)
                 rec_buf.push_u32_le(rt_mrc2_exp_bits_to_x1000(std.bytes.load_u32_le(raw, off + 36u64)))
                 rec_buf.push_u32_le(0u32)
                 if excluded_hashes.len() > 0u64 {
@@ -9877,7 +10159,7 @@ priv fn rt_mrc2_merge_compact(blobs: Vec<Vec<u8>>, excluded_hashes: [u64]) -> Co
         let .Some(info) = rt_mrc2_parse_compact(blobs[bi].view_of()) else {
             return ContentMergeResult.Err(QUERY_STATUS_UNAVAILABLE)
         }
-        hflags = hflags | (info.hflags & (~RT_MRC2_DP_FLAG_HAS_PAYLOADS))
+        hflags = hflags | (info.hflags & (~(RT_MRC2_DP_FLAG_HAS_PAYLOADS | RT_MRC2_DP_FLAG_HAS_CATEGORIES)))
         if mc_code == 0u32 && info.mc_code != 0u32 {
             mc_code = info.mc_code
         }
@@ -10065,7 +10347,13 @@ priv fn rt_mrc2_merge_compact(blobs: Vec<Vec<u8>>, excluded_hashes: [u64]) -> Co
         + ikn * 8u64
         + ik_offs.len() * 4u64
         + ien * 4u64
-    let total: u64 = payload_off + pln
+    let .Some(mrcc) = rt_mrcc_merge(blobs.view_of(), infos.view_of()) else {
+        return ContentMergeResult.Err(QUERY_STATUS_TOO_LARGE)
+    }
+    if mrcc.len() > 0u64 {
+        hflags = hflags | RT_MRC2_DP_FLAG_HAS_CATEGORIES
+    }
+    let total: u64 = payload_off + pln + mrcc.len()
     if payload_off > RT_MRC2_U32_MAX || total > MAX_CONTENT_SECTION_BYTES {
         return ContentMergeResult.Err(QUERY_STATUS_TOO_LARGE)
     }
@@ -10104,6 +10392,7 @@ priv fn rt_mrc2_merge_compact(blobs: Vec<Vec<u8>>, excluded_hashes: [u64]) -> Co
     k = 0u64
     while k < ien { out.push_u32_le(ik_vals[k]); k += 1u64 }
     if pln > 0u64 { out.push_bytes(pay_buf.view_of()) }
+    if mrcc.len() > 0u64 { out.push_bytes(mrcc.view_of()) }
     ContentMergeResult.Merged(std.bytes.Bytes.into_vec(move out))
 }
 
