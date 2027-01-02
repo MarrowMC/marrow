@@ -176,6 +176,8 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_ENTITY_PICK_RADIUS = 463;
     /** Override client-side 6-DOF render pose of a registered posed space ({@code Gpu.posed_space_render_pose}). */
     public static final int SYNC_OP_POSED_SPACE_RENDER_POSE = 464;
+    /** Trigger a client-side {@code BlockEntity.triggerEvent(b0, b1)} inside a retained block scene ({@code Gpu.block_scene_block_event}). */
+    public static final int SYNC_OP_BLOCK_SCENE_BLOCK_EVENT = 465;
     /** Fixed request byte size for {@link #SYNC_OP_POSED_SPACE_RENDER_POSE} ({@code owner_slot:u32, space_id:u32, 48 B pose}). */
     public static final int POSED_SPACE_RENDER_POSE_REQ_BYTES = 56;
     /** Exact byte size of the reusable off-heap posed WRI pass context mailbox ({@code CFG_POSED_WRI_REGION}). */
@@ -396,6 +398,10 @@ public final class ClientVfxCodec {
     public static final int BLOCK_SCENE_BE_NBT_MAX_DEPTH = 64;
     /** Maximum posed-scene block entities submitted per rendered frame across all scenes. */
     public static final int BLOCK_SCENE_BE_MAX_PER_FRAME = 4096;
+    /** Fixed request byte size of {@link #SYNC_OP_BLOCK_SCENE_BLOCK_EVENT} ({@code slot: u32, scene_id: u32, x/y/z: i32, b0: i32, b1: i32}). */
+    public static final int BLOCK_SCENE_BE_EVENT_SYNC_BYTES = 28;
+    /** Maximum scene block entity client ticks executed per client tick across all active scenes. */
+    public static final int BLOCK_SCENE_BE_MAX_TICKS_PER_TICK = 4096;
     /** Header byte size of {@link #SYNC_OP_ENTITY_TEXTURE_SET} ({@code entity: u64, slot: u32, tex_len: u16, reserved: u16}). */
     public static final int ENTITY_TEXTURE_SET_SYNC_HDR_BYTES = 16;
     /** Header byte size of {@link #SYNC_OP_ENTITY_LAYERS_SET} ({@code entity: u64, slot: u32, count: u8, reserved: u8[3]}). */
@@ -537,7 +543,8 @@ public final class ClientVfxCodec {
             || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_WORLD_ENTITY_DRAW_EX)
             || op == SYNC_OP_RETARGET_BREAKING_OVERLAY
             || op == SYNC_OP_SET_BLOCK_QUADS
-            || op == SYNC_OP_POSED_SPACE_RENDER_POSE;
+            || op == SYNC_OP_POSED_SPACE_RENDER_POSE
+            || op == SYNC_OP_BLOCK_SCENE_BLOCK_EVENT;
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

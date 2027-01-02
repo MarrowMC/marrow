@@ -1067,6 +1067,9 @@ public final class SyncOpRegistryTest {
         check(mutatingOps.contains("SYNC_OP_POSED_SPACE_RENDER_POSE"), "posed_space_render_pose must be mutating");
         check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_POSED_SPACE_RENDER_POSE), "posed_space_render_pose routed to client ClientVfx");
         check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_POSED_SPACE_RENDER_POSE), "posed_space_render_pose not common");
+        check(mutatingOps.contains("SYNC_OP_BLOCK_SCENE_BLOCK_EVENT"), "block_scene_block_event must be mutating");
+        check(ClientVfxCodec.isClientSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_EVENT), "block_scene_block_event routed to client ClientVfx");
+        check(!ClientVfxCodec.isCommonSyncOp(ClientVfxCodec.SYNC_OP_BLOCK_SCENE_BLOCK_EVENT), "block_scene_block_event not common");
         check(!typedCalls.isEmpty(), "expected typed rt_host_sync_call_{read,mut} call sites");
         for (TypedSyncCall tc : typedCalls) {
             if ("read".equals(tc.kind())) {

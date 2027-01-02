@@ -4878,12 +4878,22 @@ pub shareable service Gpu {
     /// `nbt` is uncompressed binary NBT with a named root, at most `BLOCK_SCENE_BE_NBT_MAX_BYTES`
     /// (`65,536`) bytes and depth `64`, as returned by `WorldRead.block_entity_nbt` with
     /// `BE_NBT_CLIENT_VIEW`. An empty slice resets the block entity to a freshly placed default.
-    /// Data persists while the block at `(x, y, z)` keeps the same `BlockEntityType`, and is
+    /// Data persists while the block at `(x, y, z)` keeps the same `BlockEntityType` (updating
+    /// existing cached instances in place so live client-side animations survive NBT syncs), and is
     /// cleared on `SCENE_PATCH` removal or type change, full-scene replace, scene free, slot clear,
-    /// pack swap, client close, and uninstall. Scene block entities never tick. Returns `false` for
-    /// an unknown scene, a position without a block entity, or oversized/malformed NBT (without
-    /// dropping prior valid data). Client-only.
+    /// pack swap, client close, and uninstall. Returns `false` for an unknown scene, a position
+    /// without a block entity, or oversized/malformed NBT (without dropping prior valid data).
+    /// Client-only.
     fn block_scene_block_entity(scene_id: u32, x: i32, y: i32, z: i32, nbt: [u8]) -> bool
+    /// Triggers a client-side `BlockEntity.triggerEvent(b0, b1)` on the cached block entity at
+    /// scene-local `(x, y, z)` inside `scene_id` (for example ringing a `BellBlockEntity`, opening
+    /// a `ChestBlockEntity` / `ShulkerBoxBlockEntity`, or wobbling a `DecoratedPotBlockEntity`).
+    ///
+    /// Registered posed spaces with a linked `scene_id != 0` also forward server-side
+    /// `ClientboundBlockEventPacket` events automatically. Returns `false` for an unknown scene,
+    /// out-of-range coordinates, a position without a block entity, or when `triggerEvent` does not
+    /// handle `(b0, b1)`. Client-only.
+    fn block_scene_block_event(scene_id: u32, x: i32, y: i32, z: i32, b0: i32, b1: i32) -> bool
     /// Frees one retained `block_scene` owned by the calling mod slot (or all scenes owned by this mod
     /// slot when `scene_id == 0`). Returns `true` if at least one scene was removed. Client-only.
     fn block_scene_free(scene_id: u32) -> bool

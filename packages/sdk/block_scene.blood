@@ -71,6 +71,12 @@ pub const BLOCK_SCENE_BE_SYNC_HDR_BYTES: u64 = 20u64
 pub const BLOCK_SCENE_BE_NBT_MAX_BYTES: u64 = 65_536u64
 /// Maximum posed-scene block entities rendered per frame across all scenes.
 pub const BLOCK_SCENE_BE_MAX_PER_FRAME: u64 = 4096u64
+/// Fixed little-endian request size of `OP_GPU_BLOCK_SCENE_BLOCK_EVENT` (`24` bytes: `scene_id, x, y, z, b0, b1`).
+pub const BLOCK_SCENE_BE_EVENT_REQ_BYTES: u64 = 24u64
+/// Fixed little-endian request size of `SYNC_OP_BLOCK_SCENE_BLOCK_EVENT` (`28` bytes: `slot, scene_id, x, y, z, b0, b1`).
+pub const BLOCK_SCENE_BE_EVENT_SYNC_BYTES: u64 = 28u64
+/// Maximum scene block-entity client ticks executed per unpaused client tick across all active scenes.
+pub const BLOCK_SCENE_BE_MAX_TICKS_PER_TICK: u64 = 4096u64
 /// Fixed little-endian request size of `OP_GPU_BLOCK_SCENE_HOME` (`16` bytes: `scene_id, x, y, z`).
 pub const BLOCK_SCENE_HOME_REQ_BYTES: u64 = 16u64
 /// Maximum allowed `|len_sq(rot) - 1.0|` for a `BlockScenePose` unit quaternion.
@@ -899,6 +905,25 @@ pub struct SimBlockSceneDraw {
     pub flags: u32
 }
 
+/// Recorded `Gpu.block_scene_block_event` call in `SimBlockSceneState`.
+@derive(Copy, Eq)
+pub struct SimSceneBlockEvent {
+    /// Owning mod slot.
+    pub mod_slot: u32
+    /// Mod-local scene handle.
+    pub scene_id: u32
+    /// Scene-local X coordinate.
+    pub x: i16
+    /// Scene-local Y coordinate.
+    pub y: i16
+    /// Scene-local Z coordinate.
+    pub z: i16
+    /// Vanilla `BlockEntity.triggerEvent` first parameter (`b0`).
+    pub b0: i32
+    /// Vanilla `BlockEntity.triggerEvent` second parameter (`b1`).
+    pub b1: i32
+}
+
 /// Recorded `Ui.block_scene` call in `SimBlockSceneState`.
 @derive(Copy)
 pub struct SimUiBlockSceneDraw {
@@ -997,6 +1022,8 @@ pub struct SimBlockSceneState {
     pub ui_camera_draws: Vec<SimUiBlockSceneCameraDraw>
     /// Active client-side solid scene poses set via `InputWrite.block_scene_collide`, keyed by `(mod_slot, scene_id)`.
     pub colliders: Vec<SimBlockScenePoseDraw>
+    /// Recorded `Gpu.block_scene_block_event` calls since the last `sim_block_scene_clear_frame`.
+    pub block_events: Vec<SimSceneBlockEvent>
     /// When `true`, `sim_block_scene_draw_posed_locked` returns `0` (simulates a custom `core/terrain.vsh` or active Look).
     pub posed_unavailable: bool
 }
@@ -1016,6 +1043,7 @@ pub fn sim_block_scene_state_new() -> SimBlockSceneState {
         ui_draws: Vec.new<SimUiBlockSceneDraw>(),
         ui_camera_draws: Vec.new<SimUiBlockSceneCameraDraw>(),
         colliders: Vec.new<SimBlockScenePoseDraw>(),
+        block_events: Vec.new<SimSceneBlockEvent>(),
         posed_unavailable: false,
     }
 }
@@ -1028,6 +1056,7 @@ pub fn sim_block_scene_clear_frame(mut st: SimBlockSceneState) {
     st.posed_draws.clear()
     st.ui_draws.clear()
     st.ui_camera_draws.clear()
+    st.block_events.clear()
 }
 
 @budget(max_heap_allocs: 0)
@@ -1507,6 +1536,16 @@ pub fn sim_block_scene_clear_slot_locked(mut st: SimBlockSceneState, slot: u32) 
         }
     }
     sim_block_scene_collide_clear_slot_locked(mut st, slot)
+    let ei: u64 = 0u64
+    while ei < st.block_events.len() {
+        if st.block_events[ei].mod_slot == slot {
+            let _ = st.block_events.swap_remove(ei) ?? SimSceneBlockEvent {
+                mod_slot: 0u32, scene_id: 0u32, x: 0i16, y: 0i16, z: 0i16, b0: 0i32, b1: 0i32,
+            }
+        } else {
+            ei += 1u64
+        }
+    }
     removed_n
 }
 
@@ -1660,6 +1699,7 @@ pub fn sim_block_collider_clear_all_locked(mut st: SimBlockColliderState) {
     st.store.scene_bounds.clear()
     st.store.total_blocks = 0u64
     st.store.colliders.clear()
+    st.store.block_events.clear()
     st.poses.clear()
 }
 
@@ -1905,6 +1945,71 @@ pub fn sim_block_scene_block_entity_locked(
     }
     st.scene_bes[idx].push(SimSceneBlockEntity { pos_key: pk, state_id: found_sid, nbt: move copy })
     true
+}
+
+/// Locked `SimState` implementation of `Gpu.block_scene_block_event`.
+///
+/// Requires an existing scene owned by `slot` and a non-air `SceneBlock` at `(x, y, z)` (in
+/// `i16` range). When `st.be_state_ids` is non-empty, only `state_id`s registered via
+/// `sim_block_scene_register_be_state` are accepted as block-entity blocks.
+pub fn sim_block_scene_block_event_locked(
+    mut st: SimBlockSceneState,
+    slot: u32,
+    scene_id: u32,
+    x: i32,
+    y: i32,
+    z: i32,
+    b0: i32,
+    b1: i32,
+) -> bool {
+    if scene_id == 0u32 { return false }
+    if x < -32_768i32 || x > 32_767i32 || y < -32_768i32 || y > 32_767i32 || z < -32_768i32 || z > 32_767i32 {
+        return false
+    }
+    let .Some(idx) = sim_bs_find(st, slot, scene_id) else { return false }
+    let sx: i16 = x.to_i16()
+    let sy: i16 = y.to_i16()
+    let sz: i16 = z.to_i16()
+    let found_sid: u32 = 0u32
+    let bi: u64 = 0u64
+    let bn: u64 = st.scene_blocks[idx].len()
+    while bi < bn {
+        let b: SceneBlock = st.scene_blocks[idx][bi]
+        if b.x == sx && b.y == sy && b.z == sz {
+            found_sid = b.state_id
+        }
+        bi += 1u64
+    }
+    if found_sid == 0u32 { return false }
+    if !st.be_state_ids.is_empty() && !st.be_state_ids.contains(found_sid) {
+        return false
+    }
+    st.block_events.push(SimSceneBlockEvent {
+        mod_slot: slot,
+        scene_id: scene_id,
+        x: sx,
+        y: sy,
+        z: sz,
+        b0: b0,
+        b1: b1,
+    })
+    true
+}
+
+/// Returns a copy of all `Gpu.block_scene_block_event` calls recorded in `SimHost`.
+pub fn sim_block_scene_block_events(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+) -> Vec<SimSceneBlockEvent> {
+    std.sync.Shared.with_mutex<SimState, Vec<SimSceneBlockEvent>>(s, |mut st: SimState| -> Vec<SimSceneBlockEvent> {
+        let n: u64 = st.block_scene.block_events.len()
+        let out: Vec<SimSceneBlockEvent> = Vec.with_capacity<SimSceneBlockEvent>(n)
+        let i: u64 = 0u64
+        while i < n {
+            out.push(st.block_scene.block_events[i])
+            i += 1u64
+        }
+        out
+    })
 }
 
 /// Registers `state_id` as having a `BlockEntity` in `SimHost` (with optional `be_type` tag for

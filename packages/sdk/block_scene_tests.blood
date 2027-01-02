@@ -307,6 +307,19 @@ test "issue_1441_sim_block_scene_block_entity_and_be_nbt_client_view" {
         assert Gpu.block_scene_block_entity(1u32, 0i32, 0i32, 0i32, empty)
         assert sim_block_scene_block_entity_get(s, 0u32, 1u32, 0i16, 0i16, 0i16) is .None
 
+        // Gpu.block_scene_block_event: validates scene, coord bounds, and BE block state.
+        assert !Gpu.block_scene_block_event(0u32, 0i32, 0i32, 0i32, 1i32, 2i32)
+        assert !Gpu.block_scene_block_event(99u32, 0i32, 0i32, 0i32, 1i32, 2i32)
+        assert !Gpu.block_scene_block_event(1u32, 40_000i32, 0i32, 0i32, 1i32, 2i32)
+        assert !Gpu.block_scene_block_event(1u32, 1i32, 0i32, 0i32, 1i32, 2i32)
+        assert !Gpu.block_scene_block_event(1u32, 5i32, 0i32, 0i32, 1i32, 2i32)
+        assert Gpu.block_scene_block_event(1u32, 0i32, 0i32, 0i32, 1i32, 3i32)
+        let evs: Vec<SimSceneBlockEvent> = sim_block_scene_block_events(s)
+        assert evs.len() == 1u64
+        assert evs[0u64].scene_id == 1u32
+        assert evs[0u64].x == 0i16 && evs[0u64].y == 0i16 && evs[0u64].z == 0i16
+        assert evs[0u64].b0 == 1i32 && evs[0u64].b1 == 3i32
+
         // BE_NBT_CLIENT_VIEW in SimHost: never leaks full saved NBT; rejects combined flags & writes.
         assert WorldWrite.set_block_entity_nbt(0i32, 2i32, 64i32, 2i32, 0u32, tag)
         assert !WorldWrite.set_block_entity_nbt(0i32, 2i32, 64i32, 2i32, BE_NBT_CLIENT_VIEW, tag)

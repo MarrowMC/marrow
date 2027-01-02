@@ -299,6 +299,9 @@ public final class Mc264PosedBlockScene {
     private static final Object STATE_LOCK = new Object();
     private static final ArrayList<PoseCmd> QUEUED_POSES = new ArrayList<>();
     private static final ArrayList<ResolvedPose> RESOLVED_POSES = new ArrayList<>();
+    private static final ArrayList<ResolvedPose> TICKABLE_POSES = new ArrayList<>();
+    private static final ArrayList<ResolvedPose> LAST_TICKABLE_POSES = new ArrayList<>();
+    private static volatile boolean hasLastTickablePoses;
     private static final ArrayList<ShadowSection> SHADOW_SECTIONS = new ArrayList<>();
     private static boolean preparedHasTransWater;
     private static boolean preparedHasTransNonWater;
@@ -2520,6 +2523,9 @@ public final class Mc264PosedBlockScene {
         preparedHasTransWater = false;
         preparedHasTransNonWater = false;
         RESOLVED_POSES.clear();
+        synchronized (STATE_LOCK) {
+            TICKABLE_POSES.clear();
+        }
         SHADOW_SECTIONS.clear();
         TRANSLUCENT_CLASSIC_RUNS.clear();
         DIRECT_SOLID.clear();
@@ -2669,10 +2675,26 @@ public final class Mc264PosedBlockScene {
                 double cdz = wscz - camPos.z;
                 double maxD = maxRenderDist + sceneRadius;
                 double sceneDistSq = cdx * cdx + cdy * cdy + cdz * cdz;
-                boolean sceneInCam = (cdx * cdx + cdz * cdz <= maxD * maxD || sceneDistSq <= maxD * maxD)
+                boolean sceneInRange = cdx * cdx + cdz * cdz <= maxD * maxD || sceneDistSq <= maxD * maxD;
+                boolean sceneInCam = sceneInRange
                     && (frustum == null || frustum.isVisible(new AABB(
                         wscx - sceneRadius, wscy - sceneRadius, wscz - sceneRadius,
                         wscx + sceneRadius, wscy + sceneRadius, wscz + sceneRadius)));
+                ResolvedPose resolvedPose = null;
+                if (sceneInRange
+                    && (cmd.flags() & (ClientVfxCodec.SCENE_POSE_NO_BLOCK_ENTITIES | ClientVfxCodec.SCENE_POSE_PREPARE)) == 0
+                    && cmd.scale() > 0.0f && (cmd.tintRgba() & 0xFF) != 0) {
+                    resolvedPose = new ResolvedPose(
+                        cmd.slot(), cmd.sceneId(), cmd.flags(),
+                        pos3[0], pos3[1], pos3[2],
+                        cmd.pivotX(), cmd.pivotY(), cmd.pivotZ(),
+                        qx, qy, qz, qw,
+                        cmd.scale(), cmd.tintRgba(), cmd.instance()
+                    );
+                    synchronized (STATE_LOCK) {
+                        TICKABLE_POSES.add(resolvedPose);
+                    }
+                }
                 double shMaxD = MAX_SHADOW_COLLECT_DIST + sceneRadius;
                 boolean wantShadow = collectShadows && isShadowEligible(cmd.flags(), cmd.tintRgba())
                     && sceneDistSq <= shMaxD * shMaxD;
@@ -2684,7 +2706,7 @@ public final class Mc264PosedBlockScene {
                     st.lastVisibleFrame = frameCounter;
                 }
                 if (sceneInCam) {
-                    RESOLVED_POSES.add(new ResolvedPose(
+                    RESOLVED_POSES.add(resolvedPose != null ? resolvedPose : new ResolvedPose(
                         cmd.slot(), cmd.sceneId(), cmd.flags(),
                         pos3[0], pos3[1], pos3[2],
                         cmd.pivotX(), cmd.pivotY(), cmd.pivotZ(),
@@ -3438,6 +3460,31 @@ public final class Mc264PosedBlockScene {
         return Collections.unmodifiableList(RESOLVED_POSES);
     }
 
+    /** Returns a snapshot of the most recent frame's in-range poses eligible for scene BE ticking. */
+    static List<ResolvedPose> snapshotTickablePoses() {
+        synchronized (STATE_LOCK) {
+            ArrayList<ResolvedPose> src = !TICKABLE_POSES.isEmpty() ? TICKABLE_POSES : LAST_TICKABLE_POSES;
+            if (src.isEmpty()) {
+                return Collections.emptyList();
+            }
+            return new ArrayList<>(src);
+        }
+    }
+
+    /** Looks up the latest active resolved pose for {@code (slot, sceneId)}, or {@code null}. */
+    static ResolvedPose findTickablePose(int slot, int sceneId) {
+        synchronized (STATE_LOCK) {
+            ArrayList<ResolvedPose> src = !TICKABLE_POSES.isEmpty() ? TICKABLE_POSES : LAST_TICKABLE_POSES;
+            for (int i = 0; i < src.size(); i++) {
+                ResolvedPose p = src.get(i);
+                if (p.slot() == slot && p.sceneId() == sceneId) {
+                    return p;
+                }
+            }
+            return null;
+        }
+    }
+
     private static boolean warnedBeRenderFail;
 
     /**
@@ -3480,6 +3527,7 @@ public final class Mc264PosedBlockScene {
             ? mc.getDeltaTracker().getGameTimeDeltaPartialTick(false)
             : 0.0f;
         boolean anyHidden = Mc264HiddenBlocks.hasAnyHidden();
+        Mc264SceneLevel sceneLevel = Mc264BlockScene.acquireSceneLevel(level);
         com.mojang.blaze3d.vertex.PoseStack poseStack = null;
         BlockPos.MutableBlockPos mpos = null;
         org.joml.Quaternionf quat = null;
@@ -3521,59 +3569,73 @@ public final class Mc264PosedBlockScene {
             double rad = 1.75 * sc;
             double scaleDist = Math.max(1.0, sc);
 
-            for (Mc264BlockScene.SceneBeItem item : snap.entries()) {
-                if (drawn >= cap) break;
-                double ox = item.x() - pose.pivotX();
-                double oy = item.y() - pose.pivotY();
-                double oz = item.z() - pose.pivotZ();
-                double cx = ox + 0.5;
-                double cy = oy + 0.5;
-                double cz = oz + 0.5;
-                double wcx = pose.worldX() + (r00 * cx + r01 * cy + r02 * cz) * sc;
-                double wcy = pose.worldY() + (r10 * cx + r11 * cy + r12 * cz) * sc;
-                double wcz = pose.worldZ() + (r20 * cx + r21 * cy + r22 * cz) * sc;
+            if (sceneLevel != null) {
+                sceneLevel.bind(snap.frozenSections(), snap.beMap(), snap.hasBounds(), snap.maxY(), pose);
+            }
+            try {
+                for (Mc264BlockScene.SceneBeItem item : snap.entries()) {
+                    if (drawn >= cap) break;
+                    double ox = item.x() - pose.pivotX();
+                    double oy = item.y() - pose.pivotY();
+                    double oz = item.z() - pose.pivotZ();
+                    double cx = ox + 0.5;
+                    double cy = oy + 0.5;
+                    double cz = oz + 0.5;
+                    double wcx = pose.worldX() + (r00 * cx + r01 * cy + r02 * cz) * sc;
+                    double wcy = pose.worldY() + (r10 * cx + r11 * cy + r12 * cz) * sc;
+                    double wcz = pose.worldZ() + (r20 * cx + r21 * cy + r22 * cz) * sc;
 
-                BlockEntity be = item.be();
-                if (canReuseLive) {
-                    int hx = snap.homeX() + item.x();
-                    int hy = snap.homeY() + item.y();
-                    int hz = snap.homeZ() + item.z();
-                    if (Mc264HiddenBlocks.isHiddenBySlot(pose.slot(), dim, hx, hy, hz)) {
-                        BlockEntity live = level.getBlockEntity(mpos.set(hx, hy, hz));
-                        if (live != null && !live.isRemoved() && live.getType() == item.type()) {
-                            be = live;
+                    BlockEntity be = item.be();
+                    boolean reusedLive = false;
+                    if (canReuseLive) {
+                        int hx = snap.homeX() + item.x();
+                        int hy = snap.homeY() + item.y();
+                        int hz = snap.homeZ() + item.z();
+                        if (Mc264HiddenBlocks.isHiddenBySlot(pose.slot(), dim, hx, hy, hz)) {
+                            BlockEntity live = level.getBlockEntity(mpos.set(hx, hy, hz));
+                            if (live != null && !live.isRemoved() && live.getType() == item.type()) {
+                                be = live;
+                                reusedLive = true;
+                            }
                         }
                     }
-                }
-                if (be == null) continue;
-                var renderer = disp.getRenderer(be);
-                if (renderer == null) continue;
-                if (!renderer.shouldRenderOffScreen()) {
-                    double vd = renderer.getViewDistance() * scaleDist;
-                    double dx = wcx - camPos.x;
-                    double dy = wcy - camPos.y;
-                    double dz = wcz - camPos.z;
-                    if (dx * dx + dy * dy + dz * dz > vd * vd) continue;
-                    if (frustum != null && !frustum.isVisible(new AABB(
-                        wcx - rad, wcy - rad, wcz - rad, wcx + rad, wcy + rad, wcz + rad))) {
-                        continue;
+                    if (be == null) continue;
+                    if (!reusedLive && sceneLevel != null && be.getLevel() != sceneLevel) {
+                        be.setLevel(sceneLevel);
+                    }
+                    var renderer = disp.getRenderer(be);
+                    if (renderer == null) continue;
+                    if (!renderer.shouldRenderOffScreen()) {
+                        double vd = renderer.getViewDistance() * scaleDist;
+                        double dx = wcx - camPos.x;
+                        double dy = wcy - camPos.y;
+                        double dz = wcz - camPos.z;
+                        if (dx * dx + dy * dy + dz * dz > vd * vd) continue;
+                        if (frustum != null && !frustum.isVisible(new AABB(
+                            wcx - rad, wcy - rad, wcz - rad, wcx + rad, wcy + rad, wcz + rad))) {
+                            continue;
+                        }
+                    }
+                    int bePx = Mth.floor(wcx);
+                    int bePy = Mth.floor(wcy);
+                    int bePz = Mth.floor(wcz);
+                    boolean beHasSky = level.dimensionType().hasSkyLight();
+                    int beLv = level.hasChunk(bePx >> 4, bePz >> 4)
+                        ? sampleWorldLightLevels(level, mpos, bePx, bePy, bePz, level.getMinY(), level.getMaxY(), beHasSky)
+                        : (beHasSky ? (15 << 4) : 0);
+                    int light = net.minecraft.util.LightCoordsUtil.pack(beLv & 0xF, (beLv >>> 4) & 0xF);
+                    double wox = pose.worldX() + (r00 * ox + r01 * oy + r02 * oz) * sc;
+                    double woy = pose.worldY() + (r10 * ox + r11 * oy + r12 * oz) * sc;
+                    double woz = pose.worldZ() + (r20 * ox + r21 * oy + r22 * oz) * sc;
+                    if (submitSingleSceneBe(renderer, be, partialTick, camPos, light,
+                        wox - camPos.x, woy - camPos.y, woz - camPos.z, quat, scale,
+                        poseStack, collector, cam)) {
+                        drawn++;
                     }
                 }
-                int bePx = Mth.floor(wcx);
-                int bePy = Mth.floor(wcy);
-                int bePz = Mth.floor(wcz);
-                boolean beHasSky = level.dimensionType().hasSkyLight();
-                int beLv = level.hasChunk(bePx >> 4, bePz >> 4)
-                    ? sampleWorldLightLevels(level, mpos, bePx, bePy, bePz, level.getMinY(), level.getMaxY(), beHasSky)
-                    : (beHasSky ? (15 << 4) : 0);
-                int light = net.minecraft.util.LightCoordsUtil.pack(beLv & 0xF, (beLv >>> 4) & 0xF);
-                double wox = pose.worldX() + (r00 * ox + r01 * oy + r02 * oz) * sc;
-                double woy = pose.worldY() + (r10 * ox + r11 * oy + r12 * oz) * sc;
-                double woz = pose.worldZ() + (r20 * ox + r21 * oy + r22 * oz) * sc;
-                if (submitSingleSceneBe(renderer, be, partialTick, camPos, light,
-                    wox - camPos.x, woy - camPos.y, woz - camPos.z, quat, scale,
-                    poseStack, collector, cam)) {
-                    drawn++;
+            } finally {
+                if (sceneLevel != null) {
+                    sceneLevel.clearBinding();
                 }
             }
         }
@@ -3642,6 +3704,9 @@ public final class Mc264PosedBlockScene {
             int slot = (int) (sceneKey >>> 32);
             int sceneId = (int) sceneKey;
             QUEUED_POSES.removeIf(p -> p.slot() == slot && p.sceneId() == sceneId);
+            TICKABLE_POSES.removeIf(p -> p.slot() == slot && p.sceneId() == sceneId);
+            LAST_TICKABLE_POSES.removeIf(p -> p.slot() == slot && p.sceneId() == sceneId);
+            hasLastTickablePoses = !LAST_TICKABLE_POSES.isEmpty();
             EASED_LIGHT.values().removeIf(v -> v.slot == slot && v.sceneId == sceneId);
             if (QUEUED_POSES.isEmpty()) hasActivePoses = false;
         }
@@ -3664,6 +3729,9 @@ public final class Mc264PosedBlockScene {
                 }
             }
             QUEUED_POSES.removeIf(p -> p.slot() == slot);
+            TICKABLE_POSES.removeIf(p -> p.slot() == slot);
+            LAST_TICKABLE_POSES.removeIf(p -> p.slot() == slot);
+            hasLastTickablePoses = !LAST_TICKABLE_POSES.isEmpty();
             EASED_LIGHT.values().removeIf(v -> v.slot == slot);
             if (QUEUED_POSES.isEmpty()) hasActivePoses = false;
         }
@@ -3682,6 +3750,9 @@ public final class Mc264PosedBlockScene {
         synchronized (STATE_LOCK) {
             QUEUED_POSES.clear();
             RESOLVED_POSES.clear();
+            TICKABLE_POSES.clear();
+            LAST_TICKABLE_POSES.clear();
+            hasLastTickablePoses = false;
             SHADOW_SECTIONS.clear();
             preparedHasTransWater = false;
             preparedHasTransNonWater = false;
@@ -3691,6 +3762,7 @@ public final class Mc264PosedBlockScene {
             hasPreparedDraws = false;
             preparedThisFrame = false;
         }
+        Mc264BlockScene.clearSceneLevelCacheIfPopulated();
         POSES_SCRATCH.clear();
         SOLID_DRAWS_SCRATCH.clear();
         CUTOUT_DRAWS_SCRATCH.clear();
@@ -3699,12 +3771,19 @@ public final class Mc264PosedBlockScene {
 
     /** Clears per-frame pose queues and prepared draw state at the end of each rendered frame. */
     static void endFrame() {
-        if (!hasActivePoses && !hasPreparedDraws && !preparedThisFrame && PENDING_CLOSE.isEmpty()) {
+        if (!hasActivePoses && !hasPreparedDraws && !preparedThisFrame && PENDING_CLOSE.isEmpty()
+            && !hasLastTickablePoses) {
             return;
         }
         synchronized (STATE_LOCK) {
+            LAST_TICKABLE_POSES.clear();
+            if (!TICKABLE_POSES.isEmpty()) {
+                LAST_TICKABLE_POSES.addAll(TICKABLE_POSES);
+            }
+            hasLastTickablePoses = !LAST_TICKABLE_POSES.isEmpty();
             QUEUED_POSES.clear();
             RESOLVED_POSES.clear();
+            TICKABLE_POSES.clear();
             SHADOW_SECTIONS.clear();
             preparedHasTransWater = false;
             preparedHasTransNonWater = false;
@@ -3749,6 +3828,9 @@ public final class Mc264PosedBlockScene {
         synchronized (STATE_LOCK) {
             QUEUED_POSES.clear();
             RESOLVED_POSES.clear();
+            TICKABLE_POSES.clear();
+            LAST_TICKABLE_POSES.clear();
+            hasLastTickablePoses = false;
             SHADOW_SECTIONS.clear();
             LAST_POSE_PIVOTS.clear();
             preparedHasTransWater = false;
@@ -3802,6 +3884,7 @@ public final class Mc264PosedBlockScene {
             PENDING_CLOSE.add(rb.buffer());
         }
         RETIRED_BUFFERS.clear();
+        Mc264BlockScene.clearSceneLevelCacheIfPopulated();
         drainPendingClose();
     }
 

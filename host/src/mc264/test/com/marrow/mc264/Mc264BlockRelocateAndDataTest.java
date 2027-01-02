@@ -467,8 +467,9 @@ public final class Mc264BlockRelocateAndDataTest {
         syncRevStore.set(0x55L, 0, 4, 64, 4, new byte[]{2}, ServerPolicyCodec.BLOCK_DATA_FLAG_SYNC_CLIENT);
         check(syncRevStore.syncedRev(0x55L, 0, 4, 64, 4) == syncRevStore.rev(0x55L, 0, 4, 64, 4), "synced entry reports matching syncedRev");
 
-        // Branch 4 (current), Branch 3, Branch 2, Branch 1, main, 0.3.29, and 0.3.28 schema hashes must remain loadable.
-        check(VersionPolicy.SDK_SCHEMA_HASH == 0xFAD9F24E036A4D1FL, "Branch 4 canonical schema hash");
+        // Current (1085-op), Branch 4 (1084-op), Branch 3, Branch 2, Branch 1, main, 0.3.29, and 0.3.28 schema hashes must remain loadable.
+        check(VersionPolicy.SDK_SCHEMA_HASH == 0xA63AECBAA0AA30F5L, "current canonical schema hash");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xA63AECBAA0AA30F5L), "current schema hash compatible");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xFAD9F24E036A4D1FL), "Branch 4 schema hash compatible");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xB7B87DDD341AC2F6L), "Branch 3 schema hash compatible");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xA9D317B917B14730L), "Branch 2 schema hash compatible");

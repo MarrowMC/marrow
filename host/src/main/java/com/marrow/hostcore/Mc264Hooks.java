@@ -2549,7 +2549,17 @@ public final class Mc264Hooks {
                     "setBlockAndUpdate",
                     "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Z"),
                 SERVER_POLICY, "onPrecipSetBlockAndUpdate",
-                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Z")
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)Z"),
+            // Relay successful block events inside registered posed spaces to linked posed-scene clients.
+            Hook.redirectInvoke(
+                "runBlockEvents",
+                "()V",
+                InvokeMatch.first(
+                    "net/minecraft/server/players/PlayerList",
+                    "broadcast",
+                    "(Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V"),
+                SERVER_POLICY, "onServerBlockEventBroadcast",
+                "(Lnet/minecraft/server/players/PlayerList;Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V")
         )),
         Map.entry(CLS_NETHER_FUNGUS_BLOCK, List.of(
             Hook.redirectInvoke(
