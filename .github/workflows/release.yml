@@ -950,7 +950,7 @@ jobs:
               gh release download "$TAG" -p "${keep}" -D dist/ || true
             fi
           done
-          for f in workspace.blood LICENSE; do
+          for f in workspace.blood package.lock LICENSE; do
             [ -f "$f" ] && cp "$f" sdk-stage/
           done
           for d in packages kits examples cli host; do

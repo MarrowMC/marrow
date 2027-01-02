@@ -23,6 +23,7 @@ curl -fsSL https://marrowmc.com/install.sh | sh
 ```sh title=Terminal
 git clone https://github.com/MarrowMC/marrow.git
 cd marrow
+blood pkg fetch
 blood build cli.main -o ~/.local/bin/marrow --opt=2
 ```
 :::
