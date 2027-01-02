@@ -987,8 +987,13 @@ public final class Mc264StagedChunkGen {
 
     @SuppressWarnings("deprecation") // BlockEntity.setBlockState is Mojang's internal hook for chunk-section writers.
     private static void updateBlockEntity(ChunkAccess chunk, BlockPos pos, BlockState prev, BlockState next) {
-        if (prev.hasBlockEntity() && (!next.hasBlockEntity() || !prev.is(next.getBlock()))) {
-            chunk.removeBlockEntity(pos);
+        if (prev.hasBlockEntity() && !prev.is(next.getBlock())
+            && (!next.hasBlockEntity() || !next.shouldChangedStateKeepBlockEntity(prev))) {
+            if (chunk instanceof LevelChunk lc) {
+                Mc264Adapter.removeBlockEntityEvenIfUnloaded(lc, pos);
+            } else {
+                chunk.removeBlockEntity(pos);
+            }
         }
         if (next.hasBlockEntity() && next.getBlock() instanceof EntityBlock eb) {
             BlockEntity existing = chunk instanceof LevelChunk lc
@@ -997,7 +1002,13 @@ public final class Mc264StagedChunkGen {
             if (existing != null && !existing.isRemoved() && existing.getType().isValid(next)) {
                 existing.setBlockState(next);
             } else {
-                if (existing != null) chunk.removeBlockEntity(pos);
+                if (existing != null) {
+                    if (chunk instanceof LevelChunk lc) {
+                        Mc264Adapter.removeBlockEntityEvenIfUnloaded(lc, pos);
+                    } else {
+                        chunk.removeBlockEntity(pos);
+                    }
+                }
                 BlockEntity created = eb.newBlockEntity(pos, next);
                 if (created != null) {
                     chunk.setBlockEntity(created);
