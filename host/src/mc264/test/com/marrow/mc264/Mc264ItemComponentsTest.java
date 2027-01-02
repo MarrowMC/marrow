@@ -2387,23 +2387,33 @@ public final class Mc264ItemComponentsTest {
             }
         }
 
-        @SuppressWarnings("unchecked")
         private static void testExplicitRemainder(HostCoreRuntime rt, Item hammer) throws Exception {
             MarrowCustomRecipe recipe = new MarrowCustomRecipe(Identifier.parse("crtest:explicit"));
-            var ctor = Class.forName(MarrowCustomRecipe.class.getName() + "$CachedEval").getDeclaredConstructors()[0];
-            ctor.setAccessible(true);
-            Field last = MarrowCustomRecipe.class.getDeclaredField("LAST_EVAL");
-            last.setAccessible(true);
-            ThreadLocal<Object> cache = (ThreadLocal<Object>) last.get(null);
+            var server = Mc264Adapter.activeAdapter().server();
+            MarrowCustomRecipe.EvalCache cache = MarrowCustomRecipe.EvalCache.local();
             var slots = new HostCallCodec.CraftStack[] { new HostCallCodec.CraftStack(hashOf(hammer), 1, 0) };
             var explicit = new ItemStack[] { new ItemStack(Items.BOWL) };
             setField(rt, HostCoreRuntime.class, "activeHooksMask", HostCoreRuntime.EXT_HOOK_ACTIVE_BIT);
+            setField(rt, HostCoreRuntime.class, "activeExtHooksMask",
+                HostCoreRuntime.extHookBit(HostCoreRuntime.EXT_HOOK_ID_CRAFT_EVAL));
             try {
-                cache.set(ctor.newInstance(recipe.recipeHash(), 0, 1, 1, slots, new ItemStack(Items.STICK), true, explicit));
+                cache.syncEpoch(
+                    server.getTickCount(),
+                    System.identityHashCode(server),
+                    MarrowCustomRecipe.EvalCache.currentEpoch(),
+                    rt.packEpoch(),
+                    rt.lastDataRevision(),
+                    rt.componentBridgeEpoch()
+                );
+                cache.putHit(
+                    new MarrowCustomRecipe.EvalKey(recipe.recipeHash(), 1, 1, slots),
+                    new MarrowCustomRecipe.CachedEval(new ItemStack(Items.STICK), true, explicit)
+                );
                 var input = CraftingInput.of(1, 1, List.of(new ItemStack(hammer)));
                 check(recipe.getRemainingItems(input).get(0).getItem() == Items.BOWL, "explicit remainder overrides wear");
             } finally {
-                cache.remove();
+                MarrowCustomRecipe.EvalCache.invalidate();
+                setField(rt, HostCoreRuntime.class, "activeExtHooksMask", 0L);
                 setField(rt, HostCoreRuntime.class, "activeHooksMask", 0L);
             }
         }
