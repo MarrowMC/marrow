@@ -79,8 +79,13 @@ final class Mc264ServerState {
      * {@link ServerGamePacketListenerImpl} fields across threads.
      */
     private static volatile int primaryReadiness;
+    /** Refresh cadence (in server ticks, 1 Hz) for the {@code GET /bench} Java block-entity gauge (#4200). */
+    static final int BE_COUNT_REFRESH_TICKS = 20;
     private static final Object BE_COUNT_LOCK = new Object();
     private static final LongOpenHashSet SEEN_BE_CHUNKS = new LongOpenHashSet();
+    private static Object lastBeCountServer;
+    private static int lastBeCountTick = Integer.MIN_VALUE;
+    private static boolean beCountDirty = true;
 
     private Mc264ServerState() {}
 
@@ -97,6 +102,9 @@ final class Mc264ServerState {
         synchronized (BE_COUNT_LOCK) {
             SEEN_BE_CHUNKS.clear();
             SEEN_BE_CHUNKS.trim();
+            lastBeCountServer = null;
+            lastBeCountTick = Integer.MIN_VALUE;
+            beCountDirty = true;
         }
     }
 
@@ -246,18 +254,41 @@ final class Mc264ServerState {
             return;
         }
         runtime.publishServerStateJson(encode(srv, metaLookup));
-        runtime.publishJavaBlockEntities(
-            HostCoreRuntime.JAVA_BE_SCOPE_SERVER_TICKING,
-            countLoadedBlockEntities(srv)
-        );
+        int tick = srv.getTickCount();
+        if (shouldRefreshBlockEntityCount(srv, tick)) {
+            long count = countLoadedBlockEntities(srv);
+            if (runtime.publishJavaBlockEntities(HostCoreRuntime.JAVA_BE_SCOPE_SERVER_TICKING, count)) {
+                noteBlockEntityCountPublished(srv, tick);
+            }
+        }
+    }
+
+    /** Returns {@code true} when {@link #publish} should recompute {@link #countLoadedBlockEntities}. */
+    static boolean shouldRefreshBlockEntityCount(Object srv, int tick) {
+        synchronized (BE_COUNT_LOCK) {
+            if (beCountDirty || lastBeCountServer != srv || tick < lastBeCountTick) {
+                return true;
+            }
+            return (long) tick - (long) lastBeCountTick >= BE_COUNT_REFRESH_TICKS;
+        }
+    }
+
+    /** Records a successful {@link #publish} of the Java block-entity gauge for {@code (srv, tick)}. */
+    static void noteBlockEntityCountPublished(Object srv, int tick) {
+        synchronized (BE_COUNT_LOCK) {
+            lastBeCountServer = srv;
+            lastBeCountTick = tick;
+            beCountDirty = false;
+        }
     }
 
     /**
-     * Adds {@code beCount} to {@code total} if {@code packedChunkPos} has not yet been seen,
-     * saturating at {@link Long#MAX_VALUE}.
+     * Adds {@code beCount} to {@code total} if {@code beCount > 0} and {@code packedChunkPos} has
+     * not yet been seen, saturating at {@link Long#MAX_VALUE}. Empty chunks skip {@code seen.add}
+     * so high render-distance scans do not churn the deduplication set (#4200).
      */
     static long accumulateChunkBlockEntities(long total, LongOpenHashSet seen, long packedChunkPos, int beCount) {
-        if (seen == null || !seen.add(packedChunkPos) || beCount <= 0) {
+        if (beCount <= 0 || seen == null || !seen.add(packedChunkPos)) {
             return total;
         }
         return total > Long.MAX_VALUE - beCount ? Long.MAX_VALUE : total + beCount;
@@ -282,8 +313,10 @@ final class Mc264ServerState {
                     return;
                 }
                 Map<?, ?> bes = chunk.getBlockEntities();
-                int n = bes != null ? bes.size() : 0;
-                total[0] = accumulateChunkBlockEntities(total[0], SEEN_BE_CHUNKS, chunk.getPos().pack(), n);
+                if (bes == null || bes.isEmpty()) {
+                    return;
+                }
+                total[0] = accumulateChunkBlockEntities(total[0], SEEN_BE_CHUNKS, chunk.getPos().pack(), bes.size());
             };
             try {
                 for (ServerLevel level : levels) {
@@ -294,12 +327,16 @@ final class Mc264ServerState {
                     if (source == null || source.chunkMap == null) {
                         continue;
                     }
-                    SEEN_BE_CHUNKS.clear();
+                    if (!SEEN_BE_CHUNKS.isEmpty()) {
+                        SEEN_BE_CHUNKS.clear();
+                    }
                     source.chunkMap.forEachReadyToSendChunk(visit);
                     source.chunkMap.forEachBlockTickingChunk(visit);
                 }
             } finally {
-                SEEN_BE_CHUNKS.clear();
+                if (!SEEN_BE_CHUNKS.isEmpty()) {
+                    SEEN_BE_CHUNKS.clear();
+                }
             }
         }
         return total[0];
