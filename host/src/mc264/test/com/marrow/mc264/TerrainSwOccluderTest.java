@@ -1120,8 +1120,230 @@ public final class TerrainSwOccluderTest {
         check(Mc264Atmosphere.mapFogType(net.minecraft.world.level.material.FogType.LAVA) == 2, "i360: LAVA=2");
         check(Mc264Atmosphere.mapFogType(net.minecraft.world.level.material.FogType.POWDER_SNOW) == 3, "i360: POWDER_SNOW=3");
         check(Mc264Atmosphere.mapFogType(net.minecraft.world.level.material.FogType.ATMOSPHERIC) == 4, "i360: ATMOSPHERIC=4");
+        testIssue4199IncrementalSeamMask();
         System.out.println("[TerrainSwOccluderTest] issue 360 atmosphere, fog, seam mask & shader guards PASS");
     }
+
+    private static long i4199Key(int cx, int cz) {
+        return (((long) cx) << 32) | (cz & 0xFFFF_FFFFL);
+    }
+
+    private static void i4199RefFullScan(
+        long[] out, int ccx, int ccz, int rad, int viewDist, int lowBit, int highBit,
+        boolean guard, int gcx, int gcz,
+        Mc264SeamMask.ColumnSampler sampler
+    ) {
+        java.util.Arrays.fill(out, 0L);
+        if (lowBit > highBit) {
+            return;
+        }
+        boolean[] f = new boolean[1];
+        for (int dz = -rad; dz <= rad; dz++) {
+            int cz = ccz + dz;
+            int rowBase = (dz + 64) * 128;
+            for (int dx = -rad; dx <= rad; dx++) {
+                int cx = ccx + dx;
+                if (Mc264SeamMask.isColumnReachable(ccx, ccz, viewDist, guard, gcx, gcz, cx, cz)) {
+                    f[0] = false;
+                    out[rowBase + dx + 64] = sampler.sample(cx, cz, f);
+                }
+            }
+        }
+    }
+
+    private static void testIssue4199IncrementalSeamMask() {
+        // 1. RD-64 (rad = 63, viewDist = 64) exact scan-count and idle-tracking invariants.
+        check(!Mc264SeamMask.isTrackingActiveForTest(), "i4199: tracking idle before first sync");
+        java.util.HashMap<Long, Long> world = new java.util.HashMap<>();
+        java.util.HashSet<Long> fading = new java.util.HashSet<>();
+        int[] samples = new int[1];
+        Mc264SeamMask.ColumnSampler sampler = (cx, cz, fOut) -> {
+            samples[0]++;
+            long k = i4199Key(cx, cz);
+            boolean isF = fading.contains(k);
+            fOut[0] = isF;
+            Long v = world.get(k);
+            if (v != null) {
+                return isF ? (v & ~1L) : v;
+            }
+            long base = ((cx * 0x9E3779B1L) ^ (cz * 0x85EBCA77L)) & 0x00FF_FFFFL;
+            return isF ? (base & ~1L) : base;
+        };
+        Mc264SeamMask.ColumnSampler refSampler = (cx, cz, fOut) -> {
+            long k = i4199Key(cx, cz);
+            boolean isF = fading.contains(k);
+            fOut[0] = isF;
+            Long v = world.get(k);
+            if (v != null) {
+                return isF ? (v & ~1L) : v;
+            }
+            long base = ((cx * 0x9E3779B1L) ^ (cz * 0x85EBCA77L)) & 0x00FF_FFFFL;
+            return isF ? (base & ~1L) : base;
+        };
+        long[] ref = new long[128 * 128];
+
+        try (Mc264SeamMask sm = new Mc264SeamMask()) {
+            // Initial full scan at RD 64.
+            samples[0] = 0;
+            check(sm.syncWindow(null, 0, 0, 0, -4, 24, 63, 64, 0, 23, false, 0, 0, 500L, 1L, sampler),
+                "i4199: initial RD-64 sync advances epoch");
+            int fullCount = samples[0];
+            check(fullCount > 12_000, "i4199: initial RD-64 full scan covers cylinder (" + fullCount + ")");
+            check(Mc264SeamMask.isTrackingActiveForTest(), "i4199: tracking active after sync");
+            long ep = sm.epoch();
+
+            // Unrelated meshUploadEpoch bump (e.g. onUberFree / upload callback): 0 columns sampled.
+            samples[0] = 0;
+            check(!sm.syncWindow(null, 0, 0, 0, -4, 24, 63, 64, 0, 23, false, 0, 0, 500L, 2L, sampler),
+                "i4199: unrelated meshEpoch bump does not advance epoch");
+            check(samples[0] == 0 && sm.epoch() == ep, "i4199: unrelated meshEpoch bump samples 0 columns");
+
+            // 5 dirty columns, each marked 24 times (all 24 vertical sections): deduplicated to 5 samples.
+            for (int i = 0; i < 5; i++) {
+                world.put(i4199Key(i - 2, i), 0x00AA_5500L | i);
+                for (int sy = 0; sy < 24; sy++) {
+                    Mc264SeamMask.markColumnDirty(i - 2, i);
+                }
+            }
+            samples[0] = 0;
+            check(sm.syncWindow(null, 0, 0, 0, -4, 24, 63, 64, 0, 23, false, 0, 0, 500L, 3L, sampler),
+                "i4199: 5 dirty columns advance epoch");
+            check(samples[0] == 5, "i4199: 5x24 dirty marks deduplicate to 5 samples (got " + samples[0] + ")");
+            ep = sm.epoch();
+
+            // Dirty column whose 64-bit mask did not change: 1 sample, no epoch bump.
+            Mc264SeamMask.markColumnDirty(0, 2);
+            samples[0] = 0;
+            check(!sm.syncWindow(null, 0, 0, 0, -4, 24, 63, 64, 0, 23, false, 0, 0, 500L, 4L, sampler),
+                "i4199: unchanged dirty column does not bump epoch");
+            check(samples[0] == 1 && sm.epoch() == ep, "i4199: unchanged dirty column sampled once");
+
+            // 2 fading columns: only those 2 are re-sampled each frame until fade completes.
+            world.put(i4199Key(10, -10), 0x0000_00FFL);
+            world.put(i4199Key(-15, 7), 0x0000_00FFL);
+            fading.add(i4199Key(10, -10));
+            fading.add(i4199Key(-15, 7));
+            Mc264SeamMask.markColumnDirty(10, -10);
+            Mc264SeamMask.markColumnDirty(-15, 7);
+            samples[0] = 0;
+            sm.syncWindow(null, 0, 0, 0, -4, 24, 63, 64, 0, 23, false, 0, 0, 500L, 5L, sampler);
+            check(samples[0] == 2, "i4199: initial fading update samples 2");
+            ep = sm.epoch();
+            // Still fading, no mask change -> 2 samples, no epoch bump.
+            samples[0] = 0;
+            check(!sm.syncWindow(null, 0, 0, 0, -4, 24, 63, 64, 0, 23, false, 0, 0, 500L, 5L, sampler),
+                "i4199: still-fading frame skips epoch bump");
+            check(samples[0] == 2 && sm.epoch() == ep, "i4199: still-fading samples only 2 columns");
+            // Fade finishes -> 2 samples, epoch bumps, then next frame samples 0.
+            fading.clear();
+            samples[0] = 0;
+            check(sm.syncWindow(null, 0, 0, 0, -4, 24, 63, 64, 0, 23, false, 0, 0, 500L, 5L, sampler),
+                "i4199: completed fade bumps epoch");
+            check(samples[0] == 2, "i4199: completed fade samples 2");
+            samples[0] = 0;
+            check(!sm.syncWindow(null, 0, 0, 0, -4, 24, 63, 64, 0, 23, false, 0, 0, 500L, 5L, sampler),
+                "i4199: post-fade idle frame skips epoch bump");
+            check(samples[0] == 0, "i4199: post-fade idle frame samples 0");
+
+            // +1 chunk move at RD 64 with horizGuardActive (pending async Octree): only the 25 columns at
+            // cx = 64 (inside viewDist = 64 of 0, but outside the prior rad = 63 MRS2 window) are newly sampled.
+            samples[0] = 0;
+            check(sm.syncWindow(null, 0, 1, 0, -4, 24, 63, 64, 0, 23, true, 0, 0, 500L, 6L, sampler),
+                "i4199: +1 move with horizGuard advances epoch");
+            int guardedMoveSamples = samples[0];
+            check(guardedMoveSamples == 25, "i4199: +1 move with horizGuard samples 25 (got " + guardedMoveSamples + ")");
+            i4199RefFullScan(ref, 1, 0, 63, 64, 0, 23, true, 0, 0, refSampler);
+            check(java.util.Arrays.equals(sm.masksForTest(), ref), "i4199: +1 guarded move matches full scan");
+
+            // Async Octree catches up (horizGuard clears): only newly-reachable crescent is sampled.
+            samples[0] = 0;
+            sm.syncWindow(null, 0, 1, 0, -4, 24, 63, 64, 0, 23, false, 1, 0, 500L, 6L, sampler);
+            int crescentSamples = samples[0];
+            check(crescentSamples > 0 && crescentSamples <= 200,
+                "i4199: horizGuard release samples only crescent (got " + crescentSamples + " vs " + fullCount + ")");
+            i4199RefFullScan(ref, 1, 0, 63, 64, 0, 23, false, 1, 0, refSampler);
+            check(java.util.Arrays.equals(sm.masksForTest(), ref), "i4199: horizGuard release matches full scan");
+
+            // Direct +1 chunk move without horizGuard: only border strip sampled.
+            samples[0] = 0;
+            sm.syncWindow(null, 0, 2, 0, -4, 24, 63, 64, 0, 23, false, 2, 0, 500L, 7L, sampler);
+            int stepSamples = samples[0];
+            check(stepSamples > 0 && stepSamples <= 200,
+                "i4199: +1 unguarded move samples only border strip (got " + stepSamples + ")");
+            i4199RefFullScan(ref, 2, 0, 63, 64, 0, 23, false, 2, 0, refSampler);
+            check(java.util.Arrays.equals(sm.masksForTest(), ref), "i4199: +1 unguarded move matches full scan");
+
+            // onWorldChanged disables tracking and clears active state.
+            sm.onWorldChanged(null);
+            check(!sm.isActive() && !Mc264SeamMask.isTrackingActiveForTest(),
+                "i4199: onWorldChanged disables tracking");
+            System.out.println("[TerrainSwOccluderTest] i4199 RD-64 samples: full=" + fullCount
+                + " guardedStep=" + guardedMoveSamples + " crescent=" + crescentSamples + " step=" + stepSamples);
+        }
+        check(!Mc264SeamMask.isTrackingActiveForTest(), "i4199: close disables tracking");
+
+        // 2. Deterministic randomized parity fuzz vs brute-force full scan (60 steps, negative coords,
+        //    shifts, horizGuard toggles, fading, toroidal aliasing, teleports, meta changes, resets).
+        world.clear();
+        fading.clear();
+        java.util.SplittableRandom rng = new java.util.SplittableRandom(0x4199_C0DEL);
+        try (Mc264SeamMask sm = new Mc264SeamMask()) {
+            int ccx = -130, ccz = 255, dim = 0, minSy = -4, rad = 12, vd = 12, lo = 0, hi = 23;
+            boolean guard = false;
+            int gcx = ccx, gcz = ccz;
+            long fadeMs = 500L;
+            for (int step = 0; step < 60; step++) {
+                int kind = rng.nextInt(10);
+                if (kind < 4) {
+                    // Dirty edits + occasional out-of-window toroidal alias (cx + 128) + fade toggles.
+                    int n = 1 + rng.nextInt(8);
+                    for (int i = 0; i < n; i++) {
+                        int cx = ccx + rng.nextInt(-rad - 2, rad + 3);
+                        int cz = ccz + rng.nextInt(-rad - 2, rad + 3);
+                        long k = i4199Key(cx, cz);
+                        world.put(k, rng.nextLong() & 0x00FF_FFFFL);
+                        if (rng.nextInt(3) == 0) fading.add(k); else fading.remove(k);
+                        Mc264SeamMask.markColumnDirty(cx, cz);
+                    }
+                    Mc264SeamMask.markColumnDirty(ccx + 128, ccz - 128);
+                } else if (kind < 7) {
+                    // Small camera move +/- 3 chunks, sometimes with async Octree horizGuard.
+                    int prevX = ccx, prevZ = ccz;
+                    ccx += rng.nextInt(-3, 4);
+                    ccz += rng.nextInt(-3, 4);
+                    guard = rng.nextBoolean();
+                    gcx = guard ? prevX : ccx;
+                    gcz = guard ? prevZ : ccz;
+                    // Also mutate a column in the same frame as the move.
+                    int cx = ccx + rng.nextInt(-rad, rad + 1);
+                    int cz = ccz + rng.nextInt(-rad, rad + 1);
+                    world.put(i4199Key(cx, cz), rng.nextLong() & 0x00FF_FFFFL);
+                    Mc264SeamMask.markColumnDirty(cx, cz);
+                } else if (kind == 7) {
+                    // Complete some fades.
+                    fading.removeIf(k -> (k & 1L) == 0L);
+                    if (rng.nextBoolean()) fading.clear();
+                } else if (kind == 8) {
+                    // Teleport or vertical/fade/dim/radius change.
+                    int sub = rng.nextInt(4);
+                    if (sub == 0) { ccx += 500; ccz -= 500; guard = false; gcx = ccx; gcz = ccz; }
+                    else if (sub == 1) { lo = rng.nextBoolean() ? 0 : 4; hi = rng.nextBoolean() ? 23 : 18; }
+                    else if (sub == 2) { fadeMs = fadeMs == 0L ? 500L : 0L; }
+                    else { dim = dim == 0 ? -1 : 0; }
+                } else {
+                    // World change reset (mutate while idle to ensure next sync does a full scan).
+                    sm.onWorldChanged(null);
+                    world.put(i4199Key(ccx, ccz), rng.nextLong() & 0x00FF_FFFFL);
+                    Mc264SeamMask.markColumnDirty(ccx, ccz);
+                }
+                sm.syncWindow(null, dim, ccx, ccz, minSy, 24, rad, vd, lo, hi, guard, gcx, gcz, fadeMs, step + 1L, sampler);
+                i4199RefFullScan(ref, ccx, ccz, rad, vd, lo, hi, guard, gcx, gcz, refSampler);
+                check(java.util.Arrays.equals(sm.masksForTest(), ref), "i4199: fuzz parity mismatch at step " + step);
+            }
+        }
+        check(!Mc264SeamMask.isTrackingActiveForTest(), "i4199: fuzz close disables tracking");
+    }
+
     private static void testIssue2059EntityDdaContract() {
         // 1. Bytecode zero-allocation audit on EntityCullBridge DDA sampling methods (runs on 18-JAR CP).
         try (var is = TerrainSwOccluderTest.class.getClassLoader()

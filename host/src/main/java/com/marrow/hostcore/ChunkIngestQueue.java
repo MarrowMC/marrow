@@ -251,11 +251,12 @@ public final class ChunkIngestQueue {
      *
      * <p>For vanilla render distances ({@code <= 32}), this returns
      * {@link #defaultMaxMirrorSections(boolean)}. When extended render distances are enabled via
-     * {@link Mc264RenderDistanceHooks#PROP_MAX_RENDER_DISTANCE}, the default scales up to cover a
-     * {@code (2 * rd + 5)^2 * 24} Overworld-height neighborhood (clamped to
-     * {@link #MAX_CONFIGURABLE_MIRROR_SECTIONS}) so high-RD worlds do not enter
-     * {@link #DIAG_CHUNK_MIRROR_FULL} eviction thrashing out of the box. Native storage starts at
-     * 64 slots and grows on demand.
+     * {@link Mc264RenderDistanceHooks#PROP_MAX_RENDER_DISTANCE}, the default scales up to cover
+     * {@code 1.5 * (2 * rd + 5)^2 * 24} sections (an Overworld-height neighborhood plus 50%
+     * headroom for moving-frontier overlap, spawn/ticketed chunks, and multi-dimension residency,
+     * clamped to {@link #MAX_CONFIGURABLE_MIRROR_SECTIONS}) so high-RD worlds do not enter
+     * {@link #DIAG_CHUNK_MIRROR_FULL} eviction thrashing while moving. Native storage starts at
+     * 64 slots and grows on demand, so unused headroom adds no upfront memory.
      */
     public static int defaultMaxMirrorSections(boolean dedicatedServer, int maxRenderDistance) {
         int base = defaultMaxMirrorSections(dedicatedServer);
@@ -264,7 +265,8 @@ public final class ChunkIngestQueue {
         }
         int cappedRd = Math.min(maxRenderDistance, Mc264RenderDistanceHooks.HARD_MAX_RENDER_DISTANCE);
         long side = 2L * cappedRd + 5L;
-        long needed = side * side * 24L;
+        long footprint = side * side * 24L;
+        long needed = footprint + (footprint >>> 1);
         if (needed <= base) {
             return base;
         }
