@@ -14173,6 +14173,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 if (cx == targetPos.x() && cz == targetPos.z()) {
                     // Write straight to the promoting LevelChunk; lvl.setBlock calls getChunkAt and
                     // would deadlock before ChunkStatusTasks.full completes.
+                    clearReplacedBlockEntity(target, pos, state);
                     BlockState prev = target.setBlockState(pos, state, Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
                     if (prev != null && this.activeChunkGenNotifyClients) {
                         lvl.getChunkSource().blockChanged(pos);
@@ -14223,9 +14224,65 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             // Never call ServerLevel.setBlock here: it can load/generate chunks via getChunkAt or
             // push UPDATE_NEIGHBORS into unloaded neighbors and cascade worldgen.
+            clearReplacedBlockEntity(chunk, pos, w.state());
             BlockState prev = chunk.setBlockState(pos, w.state(), Block.UPDATE_SKIP_ALL_SIDEEFFECTS);
             if (prev != null && notifyClients) {
                 sl.getChunkSource().blockChanged(pos);
+            }
+        }
+    }
+
+    /**
+     * Clears an incompatible {@link BlockEntity} (and any pending block-entity NBT) at {@code pos}
+     * before calling {@link LevelChunk#setBlockState(BlockPos, BlockState, int)} with
+     * {@link Block#UPDATE_SKIP_ALL_SIDEEFFECTS}.
+     *
+     * <p>Clearing before {@code setBlockState} matches vanilla's replacement predicate and prevents
+     * both stale entries (when replacing with a non-{@code EntityBlock}) and the
+     * {@code Found mismatched block entity} warning (when replacing with a different
+     * {@code EntityBlock}) on a promoting ({@code !LevelChunk.isInLevel()}) chunk.
+     */
+    static void clearReplacedBlockEntity(LevelChunk chunk, BlockPos pos, BlockState next) {
+        BlockState prev = chunk.getBlockState(pos);
+        if (prev != next && prev.hasBlockEntity()
+            && !prev.is(next.getBlock())
+            && !next.shouldChangedStateKeepBlockEntity(prev)) {
+            removeBlockEntityEvenIfUnloaded(chunk, pos);
+        }
+    }
+
+    /**
+     * Removes any {@link BlockEntity} (and any pending block-entity NBT) at {@code pos} on
+     * {@code chunk}, including while {@code chunk} is promoting ({@code !LevelChunk.isInLevel()}).
+     *
+     * <p>In Minecraft {@code 26.4.1}, {@link LevelChunk#removeBlockEntity(BlockPos)} skips
+     * {@code blockEntities.remove(pos)} and {@link BlockEntity#setRemoved()} when
+     * {@code !isInLevel()}, while {@link LevelChunk#addAndRegisterBlockEntity(BlockEntity)} still
+     * inserts into {@code blockEntities}. Calling {@code removeBlockEntity} first handles loaded
+     * chunks (listeners, debug synchronizers, tickers); removing any remaining entry from
+     * {@link LevelChunk#getBlockEntities()} cleans up unloaded/promoting chunks without reflection.
+     */
+    static void removeBlockEntityEvenIfUnloaded(LevelChunk chunk, BlockPos pos) {
+        chunk.removeBlockEntity(pos);
+        BlockEntity stale = chunk.getBlockEntities().remove(pos);
+        if (stale != null) {
+            stale.setRemoved();
+        }
+        if (chunk.getBlockEntityNbt(pos) != null) {
+            // ChunkAccess.pendingBlockEntities is protected with no public remove method; replace
+            // with a DUMMY tag so getBlockEntity(CHECK) pops it without deserializing stale NBT,
+            // then drop the promoted instance.
+            CompoundTag dummy = new CompoundTag();
+            dummy.putInt("x", pos.getX());
+            dummy.putInt("y", pos.getY());
+            dummy.putInt("z", pos.getZ());
+            dummy.putString("id", "DUMMY");
+            chunk.setBlockEntityNbt(dummy);
+            chunk.getBlockEntity(pos, LevelChunk.EntityCreationType.CHECK);
+            chunk.removeBlockEntity(pos);
+            BlockEntity promoted = chunk.getBlockEntities().remove(pos);
+            if (promoted != null) {
+                promoted.setRemoved();
             }
         }
     }
