@@ -2211,6 +2211,32 @@ priv fn find_free_clot_bmod_base_slot(core: RuntimeCore, clot_slot: u32) -> u32 
     find_free_clot_bmod_base_slot_from(core, clot_slot, BUILTIN_MOD_COUNT).0 ?? BUILTIN_MOD_COUNT
 }
 
+/// Returns `true` when `clot_slot` has a non-empty `MCAT` v1 subtable and every record is
+/// `side: .Client`. Missing/empty `MCAT` tables (legacy `.clot`s) and mixed packs containing any
+/// `.Both` or `.Server` record return `false`.
+priv fn rt_clot_mcat_is_client_only(core: RuntimeCore, clot_slot: u32) -> bool needs { sys.SysC } {
+    let .Some(tbl) = rt_read_clot_slot_mcat(core, clot_slot) else {
+        return false
+    }
+    if tbl.records.len() == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < tbl.records.len() {
+        if !(tbl.records[i].side is manifest.Side.Client) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when a dedicated server (`HOST_FLAG_SERVER`) should skip extracting and loading
+/// the embedded `.bmod` for `clot_slot` while leaving the `.clot` mounted for PackSync and catalog.
+priv fn rt_should_skip_clot_bmod_for_server(core: RuntimeCore, clot_slot: u32) -> bool needs { sys.SysC } {
+    (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32 && rt_clot_mcat_is_client_only(core, clot_slot)
+}
+
 priv fn rt_load_clot_bmod_slot_with_dyn(
     mut core: RuntimeCore,
     clot_slot: u32,
@@ -2232,6 +2258,31 @@ priv fn rt_load_clot_bmod_slot_with_dyn_hint(
     let (cand_opt, cand_run_len): (Option<u32>, u32) = find_free_clot_bmod_base_slot_from(core, clot_slot, start_hint)
     let next_slot: u32 = cand_opt ?? BUILTIN_MOD_COUNT
     let (pre_label, is_fused): (str, bool) = compute_clot_dispatch_label(core, clot_slot, next_slot)
+    if rt_should_skip_clot_bmod_for_server(core, clot_slot) {
+        let cidx: u64 = clot_slot.to_u64()
+        let has_bmod: bool = match locate_clot_bmod_subtable(core.clot_addrs[cidx], core.clot_lens[cidx]) {
+            .Some((sa, sl)) => sa != 0u64 && sl > 0u64,
+            .None => false,
+        }
+        if has_bmod {
+            let msg: str = "Skipping client-only .bmod for ${pre_label} (slot ${clot_slot}) on dedicated server; keeping .clot mounted."
+            let _d: bool = rt_emit_diag(core, DIAG_SEV_INFO, DIAG_NO_MOD_SLOT, "MOD_SKIPPED_SIDE", msg)
+            let bh_log: u64 = bridge_handle()
+            if bh_log != 0u64 {
+                let b_bx_log: std.Box<HostBridge> = rt_box_take<HostBridge>(bh_log)
+                defer rt_box_put<HostBridge>(bh_log, move b_bx_log)
+                let b_sl_log: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx_log)
+                b_sl_log[0u64].pending_logs.push(PendingLog {
+                    level: DIAG_SEV_INFO,
+                    mod_id: pre_label.clone(),
+                    msg: move msg,
+                    diag_emitted: true,
+                })
+            }
+        }
+        let base_hint: u32 = if start_hint > BUILTIN_MOD_COUNT { start_hint } else { BUILTIN_MOD_COUNT }
+        return (LOADER_ERR_NOT_FOUND, base_hint)
+    }
     set_active_mod_id(pre_label)
     let prev_err: str = std.mem.replace<str>(mut core.loader.last_error, "")
     let loaded_slot: i32 = extract_and_load_clot_bmod_with_dyn_hint(

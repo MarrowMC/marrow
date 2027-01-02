@@ -1414,3 +1414,250 @@ test "query_clot_slot_spans_reports_verified_mmap_sections_and_clears_on_unmap" 
         }
     }
 }
+
+priv fn sp_build_mcat_bmod_clot(
+    ids: [str],
+    sides: [manifest.Side],
+    include_mcat: bool,
+    empty_mcat: bool,
+) -> Vec<u8> {
+    let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+    let recs: Vec<manifest.CatalogRecord> = Vec.new<manifest.CatalogRecord>()
+    let i: u64 = 0u64
+    while i < ids.len() && i < sides.len() {
+        let side_u8: u8 = manifest.side_to_u8(sides[i])
+        let _idx: u32 = pack.ClotBuilder.add_mod(mut cb, ids[i], "1.0.0", side_u8, 0u64, wire.HOOK_INIT)
+        if !empty_mcat {
+            let rec: manifest.CatalogRecord = manifest.catalog_record_minimal(ids[i], ids[i], "1.0.0")
+            rec.side = sides[i]
+            rec.hooks_mask = wire.HOOK_INIT
+            recs.push(move rec)
+        }
+        i += 1u64
+    }
+    let bmod_payload: [u8] = "fake-side-bmod"
+    let bt: std.bytes.Bytes = std.bytes.Bytes.new()
+    if include_mcat {
+        let no_prov: [manifest.CatalogConfigProvider; 0] = []
+        let mcat_bytes: Vec<u8> = manifest.encode_mcat_v1(recs.view_of(), no_prov)
+        let bmod_off: u32 = 48u32
+        let bmod_len: u32 = bmod_payload.len().to_u32()
+        let mcat_off: u32 = (bmod_off + bmod_len + 7u32) & (~7u32)
+        let pad_n: u32 = mcat_off - (bmod_off + bmod_len)
+        bt.push_u32_le(2u32)
+        bt.push_u32_le(0u32)
+        bt.push_u32_le(0u32)
+        bt.push_u32_le(0u32)
+        bt.push_u32_le(FOURCC_BMOD)
+        bt.push_u32_le(bmod_off)
+        bt.push_u32_le(bmod_len)
+        bt.push_u32_le(0u32)
+        bt.push_u32_le(wire.FOURCC_MCAT)
+        bt.push_u32_le(mcat_off)
+        bt.push_u32_le(mcat_bytes.len().to_u32())
+        bt.push_u32_le(0u32)
+        bt.push_bytes(bmod_payload)
+        let pi: u32 = 0u32
+        while pi < pad_n {
+            bt.push_byte(0u8)
+            pi += 1u32
+        }
+        bt.push_bytes(mcat_bytes.view_of())
+    } else {
+        bt.push_u32_le(1u32)
+        bt.push_u32_le(0u32)
+        bt.push_u32_le(0u32)
+        bt.push_u32_le(0u32)
+        bt.push_u32_le(FOURCC_BMOD)
+        bt.push_u32_le(32u32)
+        bt.push_u32_le(bmod_payload.len().to_u32())
+        bt.push_u32_le(0u32)
+        bt.push_bytes(bmod_payload)
+    }
+    pack.ClotBuilder.set_bin_tables(mut cb, bt.view_of())
+    pack.ClotBuilder.finish(move cb)
+}
+
+priv fn sp_new_mock_fused_state() -> std.sync.Shared<std.sync.Mutex<MockFusedState>> {
+    std.sync.Shared.new_mutex<MockFusedState>(MockFusedState {
+        hdr_hooks: wire.HOOK_INIT,
+        hdr_caps: abi_vtable.SVC_BIT_CORE,
+        mode: 0u32,
+        fail_init: false,
+        loaded_slots: Vec.new<u32>(),
+        retired_slots: Vec.new<u32>(),
+        init_calls: 0u32,
+        init_ok: false,
+        ui_owner_seen: "",
+        ui_owner_restored: false,
+        init_sibling_denied_rc: 0i32,
+    })
+}
+
+priv fn sp_mock_init_and_load_counts(mst: std.sync.Shared<std.sync.Mutex<MockFusedState>>) -> (u32, u64) {
+    std.sync.Shared.with_mutex<MockFusedState, (u32, u64)>(mst, |mut s: MockFusedState| -> (u32, u64) {
+        (s.init_calls, s.loaded_slots.len())
+    })
+}
+
+test "spine_dedicated_server_skips_client_only_clot_bmod" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemEnv } {
+        let _res: bool = try {
+            let td: std.r#test.TempDir = std.r#test.TempDir.with_prefix("marrow_srv_side_")?
+            let dir: str = td.path().clone()
+            defer std.r#test.TempDir.close_quiet(move td)
+
+            let p_cli: str = path_join(dir, "cli.clot")
+            let p_cli2: str = path_join(dir, "cli2.clot")
+            let p_both: str = path_join(dir, "both.clot")
+            let p_srv: str = path_join(dir, "srv.clot")
+            let p_mix: str = path_join(dir, "mix.clot")
+            let p_nomcat: str = path_join(dir, "nomcat.clot")
+            let p_empty: str = path_join(dir, "empty_mcat.clot")
+
+            std.sys.Fs.write_atomic(p_cli, sp_build_mcat_bmod_clot(["modmenu"], [manifest.Side.Client], true, false).view_of())?
+            std.sys.Fs.write_atomic(p_cli2, sp_build_mcat_bmod_clot(["cli_a", "cli_b"], [manifest.Side.Client, manifest.Side.Client], true, false).view_of())?
+            std.sys.Fs.write_atomic(p_both, sp_build_mcat_bmod_clot(["bothmod"], [manifest.Side.Both], true, false).view_of())?
+            std.sys.Fs.write_atomic(p_srv, sp_build_mcat_bmod_clot(["srvmod"], [manifest.Side.Server], true, false).view_of())?
+            std.sys.Fs.write_atomic(p_mix, sp_build_mcat_bmod_clot(["mix_cli", "mix_both"], [manifest.Side.Client, manifest.Side.Both], true, false).view_of())?
+            std.sys.Fs.write_atomic(p_nomcat, sp_build_mcat_bmod_clot(["legacymod"], [manifest.Side.Client], false, false).view_of())?
+            std.sys.Fs.write_atomic(p_empty, sp_build_mcat_bmod_clot(["emptymod"], [manifest.Side.Client], true, true).view_of())?
+
+            let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+            defer RtC.mrt_free(f_addr)
+            rt_shutdown()
+            sp_reset_clean_core_flags()
+            // Registered after mrt_free so LIFO runs rt_shutdown before freeing f_addr.
+            defer {
+                rt_shutdown()
+                sp_reset_clean_core_flags()
+            }
+
+            let srv_flags: u32 = wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER
+            test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, srv_flags)
+            assert test_set_cfg(srv_flags.to_u64(), "game_dir", dir) == 0i32
+            assert rt_init(f_addr, 0u64) == 0i32
+
+            // Stage mounts without invoking LiveLoaderDyn so we can inspect MockFusedDyn deterministically.
+            {
+                let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                c_sl[0u64].pack_swap_staging = true
+                c_sl[0u64].loader.failed_mod_ids.clear()
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            assert test_mmap(0u64, p_cli) > 0i64
+            assert test_mmap(1u64, p_cli2) > 0i64
+            assert test_mmap(2u64, p_both) > 0i64
+            assert test_mmap(3u64, p_srv) > 0i64
+            assert test_mmap(4u64, p_mix) > 0i64
+            assert test_mmap(5u64, p_nomcat) > 0i64
+            assert test_mmap(6u64, p_empty) > 0i64
+            {
+                let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                c_sl[0u64].pack_swap_staging = false
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+
+            let cache_dir: str = path_join(dir, BMOD_CACHE_LEAF)
+
+            // 1 & 2. Single and multi-mod client-only .clots are skipped on HOST_FLAG_SERVER,
+            // stay mounted, sync MCAT, emit Info log, and are never marked failed or quarantined.
+            let mst_skip: std.sync.Shared<std.sync.Mutex<MockFusedState>> = sp_new_mock_fused_state()
+            defer std.sync.Shared.release_mutex<MockFusedState>(move mst_skip)
+            {
+                let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                assert rt_should_skip_clot_bmod_for_server(c_sl[0u64], 0u32)
+                assert rt_should_skip_clot_bmod_for_server(c_sl[0u64], 1u32)
+                let (rc0, nh0): (i32, u32) = provide { MockFusedDyn(mst_skip) } {
+                    rt_load_clot_bmod_slot_with_dyn_hint(mut c_sl[0u64], 0u32, cache_dir, f_addr, abi_vtable.SVC_ALL_MASK, BUILTIN_MOD_COUNT)
+                }
+                let rc1: i32 = provide { MockFusedDyn(mst_skip) } {
+                    rt_load_clot_bmod_slot_with_dyn(mut c_sl[0u64], 1u32, cache_dir, f_addr, abi_vtable.SVC_ALL_MASK)
+                }
+                assert rc0 == LOADER_ERR_NOT_FOUND && nh0 == BUILTIN_MOD_COUNT
+                assert rc1 == LOADER_ERR_NOT_FOUND
+                assert c_sl[0u64].clot_addrs[0u64] != 0u64 && c_sl[0u64].clot_lens[0u64] > 0u64
+                assert c_sl[0u64].clot_addrs[1u64] != 0u64 && c_sl[0u64].clot_lens[1u64] > 0u64
+                assert c_sl[0u64].loader.failed_mod_ids.len() == 0u64
+                assert c_sl[0u64].loader.quarantined_count == 0u32
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            assert sp_mock_init_and_load_counts(mst_skip) == (0u32, 0u64)
+            {
+                let bh: u64 = bridge_handle()
+                let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+                let saw_mcat: bool = false
+                let ri: u64 = 0u64
+                while ri < b_sl[0u64].screen_meta.mcat.records.len() {
+                    if b_sl[0u64].screen_meta.mcat.records[ri].id == "modmenu" {
+                        saw_mcat = true
+                    }
+                    ri += 1u64
+                }
+                let saw_info: bool = false
+                let li: u64 = 0u64
+                while li < b_sl[0u64].pending_logs.len() {
+                    if b_sl[0u64].pending_logs[li].level == DIAG_SEV_INFO
+                        && b_sl[0u64].pending_logs[li].msg.contains("Skipping client-only .bmod")
+                    {
+                        saw_info = true
+                    }
+                    li += 1u64
+                }
+                rt_box_put<HostBridge>(bh, move b_bx)
+                assert saw_mcat && saw_info
+            }
+
+            // 3..6. .Both, .Server, mixed (.Client + .Both), missing MCAT, and empty MCAT all load on HOST_FLAG_SERVER.
+            let load_slots: [u32; 5] = [2u32, 3u32, 4u32, 5u32, 6u32]
+            let si: u64 = 0u64
+            while si < load_slots.len() {
+                let cs: u32 = load_slots[si]
+                let mst_ok: std.sync.Shared<std.sync.Mutex<MockFusedState>> = sp_new_mock_fused_state()
+                let rc: i32 = {
+                    let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+                    let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                    let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                    assert !rt_should_skip_clot_bmod_for_server(c_sl[0u64], cs)
+                    let r: i32 = provide { MockFusedDyn(mst_ok) } {
+                        rt_load_clot_bmod_slot_with_dyn(mut c_sl[0u64], cs, cache_dir, f_addr, abi_vtable.SVC_ALL_MASK)
+                    }
+                    rt_box_put<RuntimeCore>(ch, move c_bx)
+                    r
+                }
+                let (inits, loads): (u32, u64) = sp_mock_init_and_load_counts(mst_ok)
+                std.sync.Shared.release_mutex<MockFusedState>(move mst_ok)
+                assert rc >= 0i32 && inits == 1u32 && loads == 1u64
+                si += 1u64
+            }
+
+            // 7. When HOST_FLAG_SERVER is clear, the client-only .clot loads normally.
+            let mst_cli: std.sync.Shared<std.sync.Mutex<MockFusedState>> = sp_new_mock_fused_state()
+            defer std.sync.Shared.release_mutex<MockFusedState>(move mst_cli)
+            {
+                let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+                let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+                c_sl[0u64].host_flags = c_sl[0u64].host_flags & (~wire.HOST_FLAG_SERVER)
+                c_sl[0u64].host_svc_caps_mask = abi_vtable.SVC_ALL_MASK
+                assert !rt_should_skip_clot_bmod_for_server(c_sl[0u64], 0u32)
+                let rc_cli: i32 = provide { MockFusedDyn(mst_cli) } {
+                    rt_load_clot_bmod_slot_with_dyn(mut c_sl[0u64], 0u32, cache_dir, f_addr, abi_vtable.SVC_ALL_MASK)
+                }
+                assert rc_cli >= 0i32
+                rt_box_put<RuntimeCore>(ch, move c_bx)
+            }
+            assert sp_mock_init_and_load_counts(mst_cli) == (1u32, 1u64)
+            true
+        } catch {
+            _ => { assert false; false },
+        }
+    }
+}
