@@ -375,6 +375,10 @@ jobs:
           $env:BLOOD_TOOLCHAIN = 'local'
           $env:BLOOD_TOOLCHAIN_AUTO = '0'
           $env:NO_COLOR = '1'
+          if (Test-Path -LiteralPath 'package.lock' -PathType Leaf) {
+            & $bloodBin --no-color pkg fetch
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
           $pkg = Join-Path $env:RUNNER_TEMP "pkg-$($env:TARGET)"
           $out = Join-Path $env:RUNNER_TEMP 'rel-out'
           New-Item -ItemType Directory -Force -Path (Join-Path $pkg 'bin'), (Join-Path $pkg 'lib'), $out | Out-Null
@@ -1081,6 +1085,9 @@ jobs:
           export BLOOD_TOOLCHAIN=local
           export BLOOD_TOOLCHAIN_AUTO=0
           export NO_COLOR=1
+          if [ -f package.lock ]; then
+            "$blood_bin" --no-color pkg fetch
+          fi
           pkg="$RUNNER_TEMP/pkg-macos-arm64"
           out="$RUNNER_TEMP/rel-out"
           mkdir -p "$pkg/bin" "$pkg/lib" "$out"

@@ -1025,7 +1025,7 @@ test "cli_issue_2956_mcp_tools_project_profile" {
         defer { std.sync.Shared.release_mutex(move out_cap) }
         let err_cap: std.sync.Shared<std.sync.Mutex<std.bytes.Bytes>> = std.sync.Shared.new_mutex<std.bytes.Bytes>(std.bytes.Bytes.new())
         defer { std.sync.Shared.release_mutex(move err_cap) }
-        provide { InstallCaptureStdio(out_cap, err_cap) } {
+        provide { std.Log.Null, InstallCaptureStdio(out_cap, err_cap) } {
             assert cmd_mcp(["mcp", "--tools", "project"]) == 2u8
             assert install_capture_take(err_cap).contains("--tools project requires --project")
             assert cmd_mcp(["mcp", "--tools", "bogus"]) == 2u8

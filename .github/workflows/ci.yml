@@ -773,6 +773,7 @@ jobs:
           "MARROW_BLOOD=$bloodBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "BLOOD_DB=$bloodDb" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "BLOOD_CACHE_DIR=$bloodCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BLOOD_PKG_CACHE=$(Join-Path $env:RUNNER_TEMP 'blood-pkg-cache')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "BLOOD_TOOLCHAIN=local" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "BLOOD_TOOLCHAIN_AUTO=0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "NO_COLOR=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -783,6 +784,23 @@ jobs:
           Write-Host "MARROW_BLOOD=$bloodBin"
           & $bloodBin --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Cache Blood packages
+        if: steps.blood-cfg.outputs.available == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/blood-pkg-cache
+          key: blood-pkgs-${{ runner.os }}-${{ hashFiles('package.lock') }}
+
+      - name: Fetch locked Blood packages
+        if: steps.blood-cfg.outputs.available == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath 'package.lock' -PathType Leaf) {
+            & $env:MARROW_BLOOD --no-color pkg fetch
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Build marrow CLI
         if: steps.blood-cfg.outputs.available == 'true'

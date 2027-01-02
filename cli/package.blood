@@ -26,5 +26,9 @@ Package {
         Dep { name: "net", caps: [] },
         Dep { name: "storage", caps: [] },
         Dep { name: "marrow", caps: [] },
+        Dep { name: "mcp", source: .Blood },
+        Dep { name: "jsonrpc", source: .Blood },
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] },
     ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

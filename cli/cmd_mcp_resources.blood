@@ -7,7 +7,7 @@ namespace cli
 // taking `game_dir`, touching `control.json`, opening sockets, or exposing
 // arbitrary filesystem paths.
 
-priv const MCP_ERR_RESOURCE_NOT_FOUND: i32 = -32002i32
+priv const MCP_ERR_RESOURCE_NOT_FOUND: i32 = mcp.ERROR_RESOURCE_NOT_FOUND
 priv const MCP_RES_PAGE_SIZE: u64 = 32u64
 priv const MCP_RES_MAX_URI_BYTES: u64 = 512u64
 priv const MCP_RES_PREFIX: str = "marrow://sdk/"
