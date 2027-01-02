@@ -11380,13 +11380,14 @@ test "issue_1252_bmod_world_spawn_wire_and_gates" {
             assert nz.yaw.to_bits() == 0u32 && nz.pitch.to_bits() == 0u32
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(c206) } { assert WorldRead.world_spawn() is .None }
-        let errs: Vec<SdkCallFailure> = mock_errors(s)
-        assert errs.len() == 1u64 && errs[0u64].op == OP_WR_WORLD_SPAWN && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+        // Runtime SVC_ERR_DENIED (client hook / remote_session) soft-denies to .None without on_error (#4197).
+        assert mock_errors(s).len() == 0u64
 
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } { assert WorldRead.world_spawn() is .None }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } { assert WorldRead.world_spawn() is .None }
         assert mock_call_count(s) == before_no
+        assert mock_errors(s).len() == 2u64
     }
 }
 
@@ -15025,15 +15026,54 @@ test "issue_2041_bmod_server_tick_state_wire_and_gates" {
         provide { marrow.WorldRead = BmodWorldReadLayer(c_short) } {
             assert WorldRead.server_tick_state() is .None
         }
+        let errs_before_deny: u64 = mock_errors(s).len()
         let c_deny: VtableCallCtx = VtableCallCtx { vtable_addr: ctx.vtable_addr, host_ctx: ctx.host_ctx, mod_slot: 220u32, granted_caps: ctx.granted_caps }
         provide { marrow.WorldRead = BmodWorldReadLayer(c_deny) } {
             assert WorldRead.server_tick_state() is .None
         }
+        assert mock_errors(s).len() == errs_before_deny
         let before_no: u64 = mock_call_count(s)
         provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
             assert WorldRead.server_tick_state() is .None
         }
         assert mock_call_count(s) == before_no
+        assert mock_errors(s).len() == errs_before_deny + 1u64
+    }
+}
+
+priv layer DenyAllTrappingInvoker: VtableInvoker {
+    fn call(_ctx: VtableCallCtx, _svc_id: u32, _op: u32, _in_bytes: [u8], mut _out_buf: [u8]) -> i32 {
+        abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+test "issue_4197_bmod_soft_deny_server_only_ops_return_none_without_trapping" {
+    let ctx_wr: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_ww: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let eid: ai.EntityId = ai.EntityId { bits: 42u64 }
+    let nodes: [Vec3i; 2] = [Vec3i { x: 0i32, y: 0i32, z: 0i32 }; 2]
+    let offers: [TradePriceOffer; 1] = [trade_price_offer_empty()]
+    // Uses VtableInvoker's default trapping on_error: any unexpected on_error call aborts the test.
+    provide { marrow.VtableInvoker = DenyAllTrappingInvoker } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_wr) } {
+            assert WorldRead.server_tick_state() is .None
+            assert WorldRead.player_known_movement(1u32) is .None
+            assert WorldRead.player_movement_sample(1u32) is .None
+            assert WorldRead.player_respawn(1u32) is .None
+            assert WorldRead.dragon_killed_before() is .None
+            assert WorldRead.weather_timers(0i32) is .None
+            assert WorldRead.world_spawn() is .None
+            assert WorldRead.entity_navigation(eid, mut nodes) is .None
+            assert WorldRead.trade_price_offers(mut offers) == 0u32
+            assert WorldRead.player_score(1u32) == 0i32
+            assert WorldRead.block_loot_table(1u32, 0i32, 0i32, 64i32, 0i32) is .None
+            assert WorldRead.entity_loot_table(1u32, eid) is .None
+            assert WorldRead.command_block_preview(1u32, 0i32, 0i32, 64i32, 0i32) is .None
+            assert WorldRead.entity_has_pending_loot(eid) is .None
+        }
+        provide { marrow.WorldWrite = BmodWorldWriteLayer(ctx_ww) } {
+            assert WorldWrite.player_consume_stack(1u32, 0x1234u64, 0u32) is .None
+        }
     }
 }
 

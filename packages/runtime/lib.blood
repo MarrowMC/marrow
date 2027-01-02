@@ -7777,6 +7777,17 @@ priv fn rt_clear_consumed_escape_keys(mut core: RuntimeCore) needs { RtC } {
     rt_clear_consumed_key(mut core, marrow.KEY_ESCAPE)
 }
 
+priv fn rt_bridge_is_remote_session() -> bool needs { RtC } {
+    let bh: u64 = bridge_handle()
+    if bh == 0u64 {
+        return false
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    defer rt_box_put<HostBridge>(bh, move b_bx)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    b_sl[0u64].mod_cfg.remote_session
+}
+
 priv fn dispatch_dynamic_mods_with(
     mut core: RuntimeCore,
     frame_addr: u64,
@@ -7835,6 +7846,12 @@ priv fn dispatch_dynamic_mods_mode(
         || hook_bit == wire.HOOK_CLIENT_TICK
         || hook_bit == wire.HOOK_HUD_2D
     let bridge_cancel_seen: bool = if track_cancel { rt_bridge_cancel_event_set() } else { false }
+    // Remote multiplayer clients fire HOOK_WORLD_LOAD / HOOK_WORLD_SAVE for per-server client Save
+    // isolation (.Client and .Both mods). Skip side: .Server mods while remote_session is active so
+    // they do not run server-only ops against a remote server and trap (#4197).
+    let skip_server_only_remote: bool = (hook_bit == wire.HOOK_WORLD_LOAD || hook_bit == wire.HOOK_WORLD_SAVE)
+        && (core.host_flags & wire.HOST_FLAG_SERVER) == 0u32
+        && rt_bridge_is_remote_session()
     let dyn_ns: u64 = 0u64
     let trap_buf: [u8; 256] = [0u8; 256]
 
@@ -7908,6 +7925,9 @@ priv fn dispatch_dynamic_mods_mode(
             && !core.loader.slots[li].quarantined
             && (core.loader.slots[li].hooks_mask & hook_bit) != 0u64
         {
+            if skip_server_only_remote && (rt_cfg_reload_slot_side(core, slot_u) is manifest.Side.Server) {
+                continue
+            }
             let (dslot, dispatch_a1): (u32, u64) = loader_dispatch_target(core.loader, slot_u, hook_bit)
             let pop_before: u64 = 0u64
             let nodes_before: u64 = 0u64

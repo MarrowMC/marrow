@@ -754,6 +754,46 @@ priv fn bmod_call_fixed(
     .Some(written)
 }
 
+// Calls a fixed-reply vtable op whose SDK contract maps a runtime `SVC_ERR_DENIED` (for example on
+// a client hook or `remote_session`) to `.None` / `0` without invoking `VtableInvoker.on_error`
+// (#4197). Missing service capabilities, invalid vtable contexts, and all other negative codes
+// still fail loud through `VtableInvoker.on_error`.
+priv fn bmod_call_fixed_soft_deny(
+    ctx: VtableCallCtx,
+    svc_id: u32,
+    op: u32,
+    in_bytes: [u8],
+    mut out_buf: [u8],
+) -> Option<u64> needs { VtableInvoker } {
+    if !vtable_call_ctx_allows(ctx, svc_id) {
+        VtableInvoker.on_error(ctx, svc_id, op, abi_vtable.SVC_ERR_DENIED)
+        return .None
+    }
+    let pre: i32 = vtable_call_ctx_check(ctx, svc_id, op)
+    if pre != abi_vtable.SVC_ERR_OK {
+        VtableInvoker.on_error(ctx, svc_id, op, pre)
+        return .None
+    }
+    let rc: i32 = VtableInvoker.call(ctx, svc_id, op, in_bytes, mut out_buf)
+    if rc == abi_vtable.SVC_ERR_DENIED {
+        return .None
+    }
+    if rc < 0i32 {
+        if rc != abi_vtable.SVC_ERR_TOO_SMALL {
+            VtableInvoker.on_error(ctx, svc_id, op, rc)
+        }
+        return .None
+    }
+    if rc == 0i32 {
+        return .Some(out_buf.len())
+    }
+    let written: u64 = rc.to_u64()
+    if written > out_buf.len() {
+        return .None
+    }
+    .Some(written)
+}
+
 priv fn bmod_text_edit_resp_cap(val_len: u64, max_bytes: u32) -> u64 {
     let max_payload_cap: u64 = BMOD_MAX_RESP_BYTES - BMOD_TEXT_EDIT_HDR_BYTES
     let raw_limit: u64 = if max_bytes == 0u32 {
@@ -8178,7 +8218,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let req: [u8; 4] = [0u8; 4]
         wire.put_u32_le(mut req, 0u64, player_id)
         let resp: [u8; 4] = [0u8; 4]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_SCORE, req, mut resp) else {
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_SCORE, req, mut resp) else {
             return 0i32
         }
         if n < 4u64 { return 0i32 }
@@ -8194,7 +8234,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_u32_le(mut req, 0u64, want.to_u32())
         let need: u64 = 4u64 + want * TRADE_PRICE_OFFER_WIRE_BYTES
         let resp: [u8; 2052] = [0u8; 2052]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_TRADE_PRICE_OFFERS, req, mut resp[0u64..need]) else {
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_TRADE_PRICE_OFFERS, req, mut resp[0u64..need]) else {
             return 0u32
         }
         if n < 4u64 { return 0u32 }
@@ -8224,7 +8264,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_u32_le(mut req, 8u64, want.to_u32())
         let need: u64 = ENTITY_NAV_HDR_WIRE_BYTES + want * ENTITY_NAV_NODE_WIRE_BYTES
         let resp: [u8; 1564] = [0u8; 1564]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_NAVIGATION, req, mut resp[0u64..need]) else {
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_NAVIGATION, req, mut resp[0u64..need]) else {
             return .None
         }
         decode_entity_navigation_resp(resp[0u64..n], mut nodes)
@@ -8815,7 +8855,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_i32_le(mut req, 12u64, y)
         wire.put_i32_le(mut req, 16u64, z)
         let resp: [u8; 525] = [0u8; 525]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_LOOT_TABLE, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_LOOT_TABLE, req, mut resp) else { return .None }
         decode_block_loot_table_resp(resp[0u64..n])
     }
     fn entity_loot_table(player_id: u32, entity: ai.EntityId) -> Option<str> {
@@ -8824,7 +8864,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_u32_le(mut req, 0u64, player_id)
         wire.put_u64_le(mut req, 4u64, entity.bits)
         let resp: [u8; 517] = [0u8; 517]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_LOOT_TABLE, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_LOOT_TABLE, req, mut resp) else { return .None }
         decode_entity_loot_table_resp(resp[0u64..n])
     }
     fn command_block_preview(player_id: u32, dim: i32, x: i32, y: i32, z: i32) -> Option<str> {
@@ -8836,7 +8876,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         wire.put_i32_le(mut req, 12u64, y)
         wire.put_i32_le(mut req, 16u64, z)
         let resp: [u8; 125] = [0u8; 125]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_COMMAND_BLOCK_PREVIEW, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_COMMAND_BLOCK_PREVIEW, req, mut resp) else { return .None }
         decode_command_block_preview_resp(resp[0u64..n])
     }
     fn entity_has_pending_loot(entity: ai.EntityId) -> Option<bool> {
@@ -8844,7 +8884,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let req: [u8; 8] = [0u8; 8]
         wire.put_u64_le(mut req, 0u64, entity.bits)
         let resp: [u8; 2] = [0u8; 2]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_HAS_PENDING_LOOT, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_ENTITY_HAS_PENDING_LOOT, req, mut resp) else { return .None }
         decode_entity_has_pending_loot_resp(resp[0u64..n])
     }
     fn sign_is_waxed(dim: i32, x: i32, y: i32, z: i32) -> Option<bool> {
@@ -10496,7 +10536,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
     fn world_spawn() -> Option<WorldSpawn> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let resp: [u8; 25] = [0u8; 25]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_WORLD_SPAWN, "", mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_WORLD_SPAWN, "", mut resp) else { return .None }
         match decode_world_spawn_resp(resp[0u64..n]) {
             .Some(sp) => sp,
             .None => .None,
@@ -10555,7 +10595,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let req: [u8; 0] = []
         let resp: [u8; 1] = [0u8; 1]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_DRAGON_KILLED_BEFORE, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_DRAGON_KILLED_BEFORE, req, mut resp) else { return .None }
         if n != 1u64 { return .None }
         decode_dragon_killed_before_resp(resp)
     }
@@ -10596,7 +10636,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let req: [u8; 4] = [0u8; 4]
         wire.put_i32_le(mut req, 0u64, dim)
         let resp: [u8; 16] = [0u8; 16]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_WEATHER_TIMERS, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_WEATHER_TIMERS, req, mut resp) else { return .None }
         if n != WEATHER_TIMERS_RESP_BYTES { return .None }
         decode_weather_timers_resp(resp)
     }
@@ -10643,7 +10683,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let req: [u8; 4] = [0u8; 4]
         if !encode_player_known_movement_req(mut req, player_id) { return .None }
         let resp: [u8; 32] = [0u8; 32]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_KNOWN_MOVEMENT, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_KNOWN_MOVEMENT, req, mut resp) else { return .None }
         if n != PLAYER_KNOWN_MOVEMENT_RESP_BYTES { return .None }
         decode_player_known_movement_resp(resp)
     }
@@ -10652,7 +10692,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let req: [u8; 4] = [0u8; 4]
         if !encode_player_movement_sample_req(mut req, player_id) { return .None }
         let resp: [u8; 48] = [0u8; 48]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_MOVEMENT_SAMPLE, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_MOVEMENT_SAMPLE, req, mut resp) else { return .None }
         if n != PLAYER_MOVEMENT_SAMPLE_RESP_BYTES { return .None }
         decode_player_movement_sample_resp(resp)
     }
@@ -10660,7 +10700,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
         let req: [u8; 0] = []
         let resp: [u8; 8] = [0u8; 8]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_SERVER_TICK_STATE, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_SERVER_TICK_STATE, req, mut resp) else { return .None }
         if n != SERVER_TICK_STATE_RESP_BYTES { return .None }
         decode_server_tick_state_resp(resp)
     }
@@ -10684,7 +10724,7 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         let req: [u8; 4] = [0u8; 4]
         wire.put_u32_le(mut req, 0u64, player_id)
         let resp: [u8; 26] = [0u8; 26]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_RESPAWN, req, mut resp) else { return .None }
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_PLAYER_RESPAWN, req, mut resp) else { return .None }
         match decode_player_respawn_resp(resp[0u64..n]) {
             .Some(r) => r,
             .None => .None,
@@ -14579,7 +14619,7 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let req: [u8; 16] = [0u8; 16]
         if !encode_player_consume_stack_req(mut req, player_id, item_hash, meta_id) { return .None }
         let resp: [u8; 25] = [0u8; 25]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_CONSUME_STACK, req, mut resp) else {
+        let .Some(n) = bmod_call_fixed_soft_deny(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_CONSUME_STACK, req, mut resp) else {
             return .None
         }
         if n < PLAYER_CONSUME_STACK_RESP_BYTES { return .None }

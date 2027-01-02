@@ -636,3 +636,181 @@ test "save_load_blob_is_not_confirmed_absent_before_the_world_is_loaded" {
         rt_return_live_world(mut other, mut b7)
     }
 }
+
+@derive(Copy, Eq)
+priv struct Rct4197Counts {
+    pub cli_load: u32
+    pub cli_save: u32
+    pub srv_load: u32
+    pub srv_save: u32
+    pub both_load: u32
+    pub both_save: u32
+    pub fused_srv_load: u32
+    pub fused_srv_save: u32
+    pub fused_both_load: u32
+    pub fused_both_save: u32
+}
+
+priv fn rct_4197_zero() -> Rct4197Counts {
+    Rct4197Counts {
+        cli_load: 0u32, cli_save: 0u32,
+        srv_load: 0u32, srv_save: 0u32,
+        both_load: 0u32, both_save: 0u32,
+        fused_srv_load: 0u32, fused_srv_save: 0u32,
+        fused_both_load: 0u32, fused_both_save: 0u32,
+    }
+}
+
+priv layer Rct4197MockDyn(sh: u64): LoaderDyn needs { RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { 0i32 }
+    fn retire_slot(_slot: u32) -> str { "" }
+    fn call(_slot: u32, op: u64, _a0: u64, _a1: u64, mut trap_out: [u8]) -> i64 {
+        if trap_out.len() > 0u64 {
+            trap_out[0u64] = 0u8
+        }
+        if op != wire.BMOD_OP_DISPATCH {
+            return 0i64
+        }
+        let bh: u64 = bridge_handle()
+        let (active_slot, hook_id): (u32, u16) = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            (b_sl[0u64].active_mod_slot, b_sl[0u64].active_hook_id)
+        }
+        let is_load: bool = hook_id == rt_hook_arg_to_diag_id(wire.HOOK_WORLD_LOAD)
+        let is_save: bool = hook_id == rt_hook_arg_to_diag_id(wire.HOOK_WORLD_SAVE)
+        if !is_load && !is_save {
+            return 0i64
+        }
+        let st: Rct4197Counts = std.hot.box_take<Rct4197Counts>(sh)
+        if active_slot == BUILTIN_MOD_COUNT {
+            if is_load { st.cli_load += 1u32 } else { st.cli_save += 1u32 }
+        } else if active_slot == BUILTIN_MOD_COUNT + 1u32 {
+            if is_load { st.srv_load += 1u32 } else { st.srv_save += 1u32 }
+        } else if active_slot == BUILTIN_MOD_COUNT + 2u32 {
+            if is_load { st.both_load += 1u32 } else { st.both_save += 1u32 }
+        } else if active_slot == BUILTIN_MOD_COUNT + 3u32 {
+            if is_load { st.fused_both_load += 1u32 } else { st.fused_both_save += 1u32 }
+        } else if active_slot == BUILTIN_MOD_COUNT + 4u32 {
+            if is_load { st.fused_srv_load += 1u32 } else { st.fused_srv_save += 1u32 }
+        }
+        std.hot.box_put<Rct4197Counts>(sh, move st)
+        0i64
+    }
+}
+
+test "remote_session_skips_server_only_world_load_and_save" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        defer RtC.mrt_free(f_addr)
+        let sh: u64 = std.hot.box_new<Rct4197Counts>(rct_4197_zero())
+        defer { let _ = std.hot.box_take<Rct4197Counts>(sh) }
+        rt_shutdown()
+        sp_reset_clean_core_flags()
+        // Registered after mrt_free so LIFO runs rt_shutdown before freeing f_addr.
+        defer {
+            rt_shutdown()
+            sp_reset_clean_core_flags()
+        }
+        test_init_offheap_frame(f_addr, 0u64, 0u64, 0u64, wire.MC_26_4_1, wire.HOST_FLAG_HEADLESS)
+        assert rt_init(f_addr, 0u64) == 0i32
+
+        let wl_ws: u64 = wire.HOOK_WORLD_LOAD | wire.HOOK_WORLD_SAVE
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        {
+            let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            let ids: [str; 5] = ["cli_m", "srv_m", "both_m", "fused_both", "fused_srv"]
+            let sides: [manifest.Side; 5] = [
+                manifest.Side.Client,
+                manifest.Side.Server,
+                manifest.Side.Both,
+                manifest.Side.Both,
+                manifest.Side.Server,
+            ]
+            let i: u64 = 0u64
+            while i < 5u64 {
+                let su: u32 = BUILTIN_MOD_COUNT + i.to_u32()
+                uit_mount_named_mod(mut c_sl[0u64], mut b_sl[0u64], su, ids[i], wl_ws)
+                let rec: manifest.CatalogRecord = manifest.catalog_record_minimal(ids[i], ids[i], "0.1.0")
+                rec.side = sides[i]
+                b_sl[0u64].screen_meta.mcat.records.push(move rec)
+                i += 1u64
+            }
+            // Configure slots +3 and +4 as a per-slot-dispatched mixed fused .clot (root = +3, sibling = +4)
+            // with agent.mod_ids cleared on the sibling so resolve_dynamic_mod_label uses slots[root].mods.
+            let froot: u32 = BUILTIN_MOD_COUNT + 3u32
+            let fsib: u32 = BUILTIN_MOD_COUNT + 4u32
+            loader_ensure_slot_len(mut c_sl[0u64].loader, (fsib + 1u32).to_u64())
+            c_sl[0u64].loader.per_slot_dispatch[froot.to_u64()] = true
+            c_sl[0u64].loader.sibling_count[froot.to_u64()] = 2u16
+            c_sl[0u64].loader.parent_slot[fsib.to_u64()] = (froot + 1u32).to_u16()
+            c_sl[0u64].loader.slots[froot.to_u64()].mods.clear()
+            c_sl[0u64].loader.slots[froot.to_u64()].mods.push(FusedSiblingEntry { id: "fused_both", caps_mask: 0u64, hooks_mask: wl_ws })
+            c_sl[0u64].loader.slots[froot.to_u64()].mods.push(FusedSiblingEntry { id: "fused_srv", caps_mask: 0u64, hooks_mask: wl_ws })
+            c_sl[0u64].agent.mod_ids[fsib.to_u64()] = ""
+            c_sl[0u64].loader.active_hooks_mask = wl_ws
+            c_sl[0u64].active_dyn_slots_valid = false
+            rt_box_put<HostBridge>(bh, move b_bx)
+            rt_box_put<RuntimeCore>(ch, move c_bx)
+        }
+
+        // 1. Remote session: side: .Server (standalone and fused sibling) skipped; .Client and .Both run.
+        assert sp_call_c_set_config(0u64, "marrow.ctl.session_state", "local_sp=0;remote=1") == CTL_OK
+        provide { Rct4197MockDyn(sh) } {
+            let _wl1: u32 = rt_dispatch_inner(f_addr, wire.HOOK_WORLD_LOAD)
+            let _ws1: u32 = rt_dispatch_inner(f_addr, wire.HOOK_WORLD_SAVE)
+        }
+        let c1: Rct4197Counts = std.hot.box_take<Rct4197Counts>(sh)
+        std.hot.box_put<Rct4197Counts>(sh, rct_4197_zero())
+        assert c1 == Rct4197Counts {
+            cli_load: 1u32, cli_save: 1u32,
+            srv_load: 0u32, srv_save: 0u32,
+            both_load: 1u32, both_save: 1u32,
+            fused_srv_load: 0u32, fused_srv_save: 0u32,
+            fused_both_load: 1u32, fused_both_save: 1u32,
+        }
+
+        // 2. Disconnect back to integrated singleplayer: side: .Server mods run normally again.
+        assert sp_call_c_set_config(0u64, "marrow.ctl.session_state", "local_sp=1;remote=0") == CTL_OK
+        provide { Rct4197MockDyn(sh) } {
+            let _wl2: u32 = rt_dispatch_inner(f_addr, wire.HOOK_WORLD_LOAD)
+            let _ws2: u32 = rt_dispatch_inner(f_addr, wire.HOOK_WORLD_SAVE)
+        }
+        let c2: Rct4197Counts = std.hot.box_take<Rct4197Counts>(sh)
+        std.hot.box_put<Rct4197Counts>(sh, rct_4197_zero())
+        assert c2 == Rct4197Counts {
+            cli_load: 1u32, cli_save: 1u32,
+            srv_load: 1u32, srv_save: 1u32,
+            both_load: 1u32, both_save: 1u32,
+            fused_srv_load: 1u32, fused_srv_save: 1u32,
+            fused_both_load: 1u32, fused_both_save: 1u32,
+        }
+
+        // 3. Dedicated server (HOST_FLAG_SERVER): never skips side: .Server mods.
+        {
+            let c_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let c_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut c_bx)
+            c_sl[0u64].host_flags = c_sl[0u64].host_flags | wire.HOST_FLAG_SERVER
+            rt_box_put<RuntimeCore>(ch, move c_bx)
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            b_sl[0u64].mod_cfg.remote_session = true
+            rt_box_put<HostBridge>(bh, move b_bx)
+        }
+        raw_write_u32(f_addr + wire.HF_HOST_FLAGS, wire.HOST_FLAG_HEADLESS | wire.HOST_FLAG_SERVER)
+        provide { Rct4197MockDyn(sh) } {
+            let _wl3: u32 = rt_dispatch_inner(f_addr, wire.HOOK_WORLD_LOAD)
+            let _ws3: u32 = rt_dispatch_inner(f_addr, wire.HOOK_WORLD_SAVE)
+        }
+        let c3: Rct4197Counts = std.hot.box_take<Rct4197Counts>(sh)
+        std.hot.box_put<Rct4197Counts>(sh, rct_4197_zero())
+        assert c3.srv_load == 1u32 && c3.srv_save == 1u32
+        assert c3.fused_srv_load == 1u32 && c3.fused_srv_save == 1u32
+        assert c3.both_load == 1u32 && c3.both_save == 1u32
+    }
+}
