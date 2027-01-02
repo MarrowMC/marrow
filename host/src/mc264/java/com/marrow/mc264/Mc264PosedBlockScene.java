@@ -301,6 +301,7 @@ public final class Mc264PosedBlockScene {
     private static final ArrayList<ResolvedPose> RESOLVED_POSES = new ArrayList<>();
     private static final ArrayList<ResolvedPose> TICKABLE_POSES = new ArrayList<>();
     private static final ArrayList<ResolvedPose> LAST_TICKABLE_POSES = new ArrayList<>();
+    private static volatile boolean hasLastTickablePoses;
     private static final ArrayList<ShadowSection> SHADOW_SECTIONS = new ArrayList<>();
     private static boolean preparedHasTransWater;
     private static boolean preparedHasTransNonWater;
@@ -2522,7 +2523,9 @@ public final class Mc264PosedBlockScene {
         preparedHasTransWater = false;
         preparedHasTransNonWater = false;
         RESOLVED_POSES.clear();
-        TICKABLE_POSES.clear();
+        synchronized (STATE_LOCK) {
+            TICKABLE_POSES.clear();
+        }
         SHADOW_SECTIONS.clear();
         TRANSLUCENT_CLASSIC_RUNS.clear();
         DIRECT_SOLID.clear();
@@ -2688,7 +2691,9 @@ public final class Mc264PosedBlockScene {
                         qx, qy, qz, qw,
                         cmd.scale(), cmd.tintRgba(), cmd.instance()
                     );
-                    TICKABLE_POSES.add(resolvedPose);
+                    synchronized (STATE_LOCK) {
+                        TICKABLE_POSES.add(resolvedPose);
+                    }
                 }
                 double shMaxD = MAX_SHADOW_COLLECT_DIST + sceneRadius;
                 boolean wantShadow = collectShadows && isShadowEligible(cmd.flags(), cmd.tintRgba())
@@ -3701,6 +3706,7 @@ public final class Mc264PosedBlockScene {
             QUEUED_POSES.removeIf(p -> p.slot() == slot && p.sceneId() == sceneId);
             TICKABLE_POSES.removeIf(p -> p.slot() == slot && p.sceneId() == sceneId);
             LAST_TICKABLE_POSES.removeIf(p -> p.slot() == slot && p.sceneId() == sceneId);
+            hasLastTickablePoses = !LAST_TICKABLE_POSES.isEmpty();
             EASED_LIGHT.values().removeIf(v -> v.slot == slot && v.sceneId == sceneId);
             if (QUEUED_POSES.isEmpty()) hasActivePoses = false;
         }
@@ -3725,6 +3731,7 @@ public final class Mc264PosedBlockScene {
             QUEUED_POSES.removeIf(p -> p.slot() == slot);
             TICKABLE_POSES.removeIf(p -> p.slot() == slot);
             LAST_TICKABLE_POSES.removeIf(p -> p.slot() == slot);
+            hasLastTickablePoses = !LAST_TICKABLE_POSES.isEmpty();
             EASED_LIGHT.values().removeIf(v -> v.slot == slot);
             if (QUEUED_POSES.isEmpty()) hasActivePoses = false;
         }
@@ -3745,6 +3752,7 @@ public final class Mc264PosedBlockScene {
             RESOLVED_POSES.clear();
             TICKABLE_POSES.clear();
             LAST_TICKABLE_POSES.clear();
+            hasLastTickablePoses = false;
             SHADOW_SECTIONS.clear();
             preparedHasTransWater = false;
             preparedHasTransNonWater = false;
@@ -3764,7 +3772,7 @@ public final class Mc264PosedBlockScene {
     /** Clears per-frame pose queues and prepared draw state at the end of each rendered frame. */
     static void endFrame() {
         if (!hasActivePoses && !hasPreparedDraws && !preparedThisFrame && PENDING_CLOSE.isEmpty()
-            && LAST_TICKABLE_POSES.isEmpty()) {
+            && !hasLastTickablePoses) {
             return;
         }
         synchronized (STATE_LOCK) {
@@ -3772,6 +3780,7 @@ public final class Mc264PosedBlockScene {
             if (!TICKABLE_POSES.isEmpty()) {
                 LAST_TICKABLE_POSES.addAll(TICKABLE_POSES);
             }
+            hasLastTickablePoses = !LAST_TICKABLE_POSES.isEmpty();
             QUEUED_POSES.clear();
             RESOLVED_POSES.clear();
             TICKABLE_POSES.clear();
@@ -3821,6 +3830,7 @@ public final class Mc264PosedBlockScene {
             RESOLVED_POSES.clear();
             TICKABLE_POSES.clear();
             LAST_TICKABLE_POSES.clear();
+            hasLastTickablePoses = false;
             SHADOW_SECTIONS.clear();
             LAST_POSE_PIVOTS.clear();
             preparedHasTransWater = false;
@@ -3874,6 +3884,7 @@ public final class Mc264PosedBlockScene {
             PENDING_CLOSE.add(rb.buffer());
         }
         RETIRED_BUFFERS.clear();
+        Mc264BlockScene.clearSceneLevelCacheIfPopulated();
         drainPendingClose();
     }
 

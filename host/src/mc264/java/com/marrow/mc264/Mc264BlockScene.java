@@ -241,11 +241,34 @@ final class Mc264BlockScene {
         return Mc264SceneLevel.forClientLevel(level);
     }
 
-    /** Clears the cached {@link Mc264SceneLevel} only if it was ever populated. */
+    /**
+     * Clears the cached {@link Mc264SceneLevel} and drops live {@link BlockEntity} instances across
+     * all retained scenes (preserving stored NBT) so an old {@link ClientLevel} is never retained
+     * across world swap or disconnect. Avoids {@code be.setLevel(null)} (which NPEs in
+     * {@code BeaconBlockEntity.setLevel}).
+     */
     static void clearSceneLevelCacheIfPopulated() {
         if (sceneLevelCachePopulated) {
             sceneLevelCachePopulated = false;
             Mc264SceneLevel.clearCache();
+            dropCachedBlockEntitiesPreserveNbt();
+        }
+    }
+
+    /** Drops cached {@link BlockEntity} instances and snapshots while preserving stored {@code nbt}. */
+    static void dropCachedBlockEntitiesPreserveNbt() {
+        synchronized (LOCK) {
+            for (RetainedScene sc : SCENES.values()) {
+                if (sc.blockEntities != null && !sc.blockEntities.isEmpty()) {
+                    for (SceneBeEntry e : sc.blockEntities.values()) {
+                        e.cachedBe = null;
+                        e.cachedRegs = null;
+                        e.invalidateTicker();
+                    }
+                    sc.invalidateBeSnapshot();
+                    sc.beRevision++;
+                }
+            }
         }
     }
 
@@ -2059,11 +2082,14 @@ final class Mc264BlockScene {
         int b0,
         int b1
     ) {
-        if (ownerSlot < 0 || spaceId == 0) {
+        if (ownerSlot < 0 || spaceId == 0 || blockId < 0) {
             return false;
         }
         Mc264PosedSpaceRegistry.PosedSpace sp = Mc264PosedSpaceRegistry.CLIENT.findById(spaceId);
-        if (sp == null || sp.ownerSlot != ownerSlot || sp.sceneId == 0) {
+        if (sp == null || sp.ownerSlot != ownerSlot || sp.sceneId == 0
+            || srcX < sp.minX || srcX > sp.maxX
+            || srcY < sp.minY || srcY > sp.maxY
+            || srcZ < sp.minZ || srcZ > sp.maxZ) {
             return false;
         }
         int[] off = Mc264PosedBlockScene.resolveSceneSrcOriginOffset(ownerSlot, sp.sceneId, sp);
@@ -2159,8 +2185,16 @@ final class Mc264BlockScene {
                 be = fresh;
             }
             targetBe = be;
-            frozenSections = sc.freezeSectionSnapshot();
-            beMapCopy = sc.blockEntities.clone();
+            SceneBeSnapshot cachedSnap = sc.cachedBeSnapshot;
+            if (cachedSnap != null
+                && sc.cachedBeRev == sc.beRevision
+                && sc.cachedBeSceneRev == sc.revision) {
+                frozenSections = cachedSnap.frozenSections();
+                beMapCopy = cachedSnap.beMap();
+            } else {
+                frozenSections = sc.freezeSectionSnapshot();
+                beMapCopy = sc.blockEntities.clone();
+            }
             hasBounds = sc.hasBounds;
             maxY = sc.maxY;
             sc.eventTickUntilClientTick = clientTickCounter + EVENT_TICK_GRACE_TICKS;
@@ -2207,6 +2241,7 @@ final class Mc264BlockScene {
             return;
         }
         long tickId = ++clientTickCounter;
+        Mc264PosedSpaceRegistry.beginClientBlockEventTick();
         List<Mc264PosedBlockScene.ResolvedPose> poses = Mc264PosedBlockScene.snapshotTickablePoses();
         ArrayList<Long> eventOnlyKeys = null;
         synchronized (LOCK) {
@@ -2356,9 +2391,20 @@ final class Mc264BlockScene {
             if (rawBe instanceof EnchantingTableBlockEntity et && sceneLevel.hasActivePose()) {
                 Player nearest = sceneLevel.consumeLastNearestPlayer();
                 if (nearest != null) {
-                    et.tRot = sceneLevel.worldToLocalYaw(
+                    float localTarget = sceneLevel.worldToLocalYaw(
                         nearest.getX(), nearest.getY(), nearest.getZ(),
                         entry.x + 0.5, entry.y + 0.5, entry.z + 0.5);
+                    et.tRot = localTarget;
+                    float r = et.oRot;
+                    while (r >= (float) Math.PI) r -= (float) (Math.PI * 2.0);
+                    while (r < (float) -Math.PI) r += (float) (Math.PI * 2.0);
+                    float tr = localTarget;
+                    while (tr >= (float) Math.PI) tr -= (float) (Math.PI * 2.0);
+                    while (tr < (float) -Math.PI) tr += (float) (Math.PI * 2.0);
+                    float delta = tr - r;
+                    while (delta >= (float) Math.PI) delta -= (float) (Math.PI * 2.0);
+                    while (delta < (float) -Math.PI) delta += (float) (Math.PI * 2.0);
+                    et.rot = r + delta * 0.4f;
                 }
             }
             return true;

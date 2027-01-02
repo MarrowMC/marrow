@@ -38,6 +38,7 @@ import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.ChunkSource;
@@ -46,6 +47,7 @@ import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.entity.LevelEntityGetter;
 import net.minecraft.world.level.gameevent.GameEvent;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.saveddata.maps.MapId;
@@ -205,7 +207,8 @@ final class Mc264SceneLevel extends Level {
         this.boundHasBounds = hasBounds;
         this.boundMaxY = maxY;
         this.lastNearestPlayer = null;
-        if (pose != null && pose.scale() > 0.0f
+        if (pose != null && Float.isFinite(pose.scale()) && pose.scale() > 0.0f
+            && Float.isFinite(pose.pivotX()) && Float.isFinite(pose.pivotY()) && Float.isFinite(pose.pivotZ())
             && Double.isFinite(pose.worldX()) && Double.isFinite(pose.worldY()) && Double.isFinite(pose.worldZ())
             && Double.isFinite(pose.qx()) && Double.isFinite(pose.qy())
             && Double.isFinite(pose.qz()) && Double.isFinite(pose.qw())) {
@@ -404,6 +407,17 @@ final class Mc264SceneLevel extends Level {
     public void removeBlockEntity(BlockPos pos) {}
 
     @Override
+    public void blockEntityChanged(BlockPos pos) {}
+
+    @Override
+    public void addBlockEntityTicker(TickingBlockEntity ticker) {}
+
+    @Override
+    public LevelLightEngine getLightEngine() {
+        return delegate != null ? delegate.getLightEngine() : LevelLightEngine.EMPTY;
+    }
+
+    @Override
     public void levelEvent(Entity entity, int type, BlockPos pos, int data) {}
 
     @Override
@@ -553,8 +567,24 @@ final class Mc264SceneLevel extends Level {
         float pitch,
         long seed
     ) {
-        if (sound != null && sound.isBound()) {
-            playLocalSound(x, y, z, sound.value(), source, volume, pitch, false);
+        if (sound == null || !sound.isBound() || source == null || !hasPose) {
+            return;
+        }
+        double wx = localToWorldX(x, y, z);
+        double wy = localToWorldY(x, y, z);
+        double wz = localToWorldZ(x, y, z);
+        if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz)) {
+            return;
+        }
+        SoundSink sink = testSoundSink;
+        if (sink != null) {
+            sink.onSound(wx, wy, wz, sound.value(), source, volume, pitch);
+            return;
+        }
+        // Match ClientLevel.playSeededSound: only plays when except == minecraft.player so
+        // server-broadcast sounds (except == null) are not double-played locally.
+        if (delegate != null) {
+            delegate.playSeededSound(except, wx, wy, wz, sound, source, volume, pitch, seed);
         }
     }
 
@@ -577,7 +607,11 @@ final class Mc264SceneLevel extends Level {
         double wx = localToWorldX(x, y, z);
         double wy = localToWorldY(x, y, z);
         double wz = localToWorldZ(x, y, z);
-        return delegate.hasNearbyAlivePlayer(wx, wy, wz, range * Math.max(1.0, poseScale));
+        double scaledRange = range * Math.max(1.0d, (double) poseScale);
+        if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz) || !Double.isFinite(scaledRange)) {
+            return false;
+        }
+        return delegate.hasNearbyAlivePlayer(wx, wy, wz, scaledRange);
     }
 
     @Override
@@ -588,7 +622,10 @@ final class Mc264SceneLevel extends Level {
         double wx = localToWorldX(x, y, z);
         double wy = localToWorldY(x, y, z);
         double wz = localToWorldZ(x, y, z);
-        double scaledDist = maxDistance < 0.0 ? maxDistance : maxDistance * Math.max(1.0, poseScale);
+        double scaledDist = maxDistance < 0.0d ? maxDistance : maxDistance * Math.max(1.0d, (double) poseScale);
+        if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz) || !Double.isFinite(scaledDist)) {
+            return null;
+        }
         Player p = delegate.getNearestPlayer(wx, wy, wz, scaledDist, predicate);
         lastNearestPlayer = p;
         return p;
@@ -608,12 +645,12 @@ final class Mc264SceneLevel extends Level {
 
     @Override
     public LevelTickAccess<Block> getBlockTicks() {
-        return delegate != null ? delegate.getBlockTicks() : BlackholeTickAccess.emptyLevelList();
+        return BlackholeTickAccess.emptyLevelList();
     }
 
     @Override
     public LevelTickAccess<Fluid> getFluidTicks() {
-        return delegate != null ? delegate.getFluidTicks() : BlackholeTickAccess.emptyLevelList();
+        return BlackholeTickAccess.emptyLevelList();
     }
 
     @Override

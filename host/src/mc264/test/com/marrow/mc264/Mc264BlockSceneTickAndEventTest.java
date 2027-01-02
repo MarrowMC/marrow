@@ -145,12 +145,28 @@ public final class Mc264BlockSceneTickAndEventTest {
         check(decoded[2] == -42 && decoded[3] == 65 && decoded[4] == 1024, "decoded src pos");
         check(decoded[5] == 512 && decoded[6] == 1 && decoded[7] == 4, "decoded blockId/b0/b1");
 
-        // Reject invalid MBS1 frames (short, negative slot, zero spaceId).
+        // Reject invalid MBS1 frames (short, negative slot, zero spaceId, negative blockId).
         check(!Mc264PosedSpaceRegistry.decodeMbs1BlockEvent(new byte[39], decoded), "short MBS1 rejected");
         byte[] badSlot = Mc264PosedSpaceRegistry.encodeMbs1BlockEvent(-1, 19, 0, 0, 0, 1, 1, 0);
         check(!Mc264PosedSpaceRegistry.decodeMbs1BlockEvent(badSlot, decoded), "negative slot rejected");
         byte[] zeroSpace = Mc264PosedSpaceRegistry.encodeMbs1BlockEvent(1, 0, 0, 0, 0, 1, 1, 0);
         check(!Mc264PosedSpaceRegistry.decodeMbs1BlockEvent(zeroSpace, decoded), "zero spaceId rejected");
+        byte[] negBlock = Mc264PosedSpaceRegistry.encodeMbs1BlockEvent(1, 19, 0, 0, 0, -1, 1, 0);
+        check(!Mc264PosedSpaceRegistry.decodeMbs1BlockEvent(negBlock, decoded), "negative blockId rejected");
+
+        // Per-tick relay and client-apply budgets cap bursts cleanly and reset on next tick.
+        Mc264PosedSpaceRegistry.clearAll();
+        int cap = HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT_MAX_PER_TICK;
+        for (int i = 0; i < cap; i++) {
+            check(Mc264PosedSpaceRegistry.tryConsumeServerBlockEventBudget(100), "server budget slot " + i);
+            check(Mc264PosedSpaceRegistry.tryConsumeClientBlockEventBudget(), "client budget slot " + i);
+        }
+        check(!Mc264PosedSpaceRegistry.tryConsumeServerBlockEventBudget(100), "server budget exhausted on tick 100");
+        check(Mc264PosedSpaceRegistry.tryConsumeServerBlockEventBudget(101), "server budget resets on tick 101");
+        check(!Mc264PosedSpaceRegistry.tryConsumeClientBlockEventBudget(), "client budget exhausted");
+        Mc264PosedSpaceRegistry.beginClientBlockEventTick();
+        check(Mc264PosedSpaceRegistry.tryConsumeClientBlockEventBudget(), "client budget resets on next tick");
+        Mc264PosedSpaceRegistry.clearAll();
 
         // SYNC_OP_BLOCK_SCENE_BLOCK_EVENT rejects malformed lengths and unknown scenes cleanly.
         byte[] out = new byte[1];
@@ -451,6 +467,46 @@ public final class Mc264BlockSceneTickAndEventTest {
             check(Mc264BlockScene.triggerSceneBlockEvent(
                 sceneLevel, regs, 1, 10, 0, 0, 0, bellBlockId, 1, Direction.WEST.get3DDataValue(), null),
                 "matching blockId accepted on bell cell");
+
+            // 9. onPosedSpaceBlockEvent rejects negative blockId and out-of-AABB source coords.
+            int spaceId = Mc264PosedSpaceRegistry.CLIENT.upsert(
+                1, 42, 0, 0, 0,
+                100, 64, 200, 105, 69, 205,
+                100.0d, 64.0d, 200.0d,
+                0.0d, 70.0d, 0.0d,
+                0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 10);
+            check(spaceId == 42, "client posed space upserted");
+            check(!Mc264BlockScene.onPosedSpaceBlockEvent(null, 1, 42, 100, 64, 200, -1, 1, 0),
+                "onPosedSpaceBlockEvent rejects negative blockId");
+            check(!Mc264BlockScene.onPosedSpaceBlockEvent(null, 1, 42, 99, 64, 200, bellBlockId, 1, 0),
+                "onPosedSpaceBlockEvent rejects out-of-AABB srcX");
+
+            // 10. Mc264SceneLevel safety: setChanged/blockEntityChanged, getLightEngine, and non-finite poses.
+            check(sceneLevel.getLightEngine() == net.minecraft.world.level.lighting.LevelLightEngine.EMPTY,
+                "getLightEngine returns EMPTY when delegate == null");
+            bell.setChanged(); // invokes Level.blockEntityChanged without NPE or touching real chunks
+            sceneLevel.addBlockEntityTicker(null);
+            Mc264PosedBlockScene.ResolvedPose nanPivot = new Mc264PosedBlockScene.ResolvedPose(
+                1, 30, 0, 0.0d, 0.0d, 0.0d, Float.NaN, 0.0f, 0.0f, 0.0d, 0.0d, 0.0d, 1.0d, 1.0f, 0xFFFFFFFF, 0);
+            sceneLevel.bind(null, null, false, 0, nanPivot);
+            check(!sceneLevel.hasActivePose(), "NaN pivot disables active pose");
+            sceneLevel.clearBinding();
+
+            // 11. World-swap cache clear drops cachedBe instances while preserving stored custom NBT.
+            CompoundTag customTag = new CompoundTag();
+            customTag.putString("CustomName", "\"ShipBell\"");
+            byte[] customIn = encodeBeNbt(1, 10, 0, 0, 0, customTag);
+            check(Mc264BlockScene.syncBlockSceneBlockEntity(regs, customIn, customIn.length, nbtOut, 1) == 1 && nbtOut[0] == 1,
+                "store custom NBT before world-swap clear");
+            check(Mc264BlockScene.sceneBlockEntityAt(1, 10, 0, 0, 0) != null, "cachedBe present before world-swap clear");
+            Mc264BlockScene.dropCachedBlockEntitiesPreserveNbt();
+            check(Mc264BlockScene.sceneBlockEntityAt(1, 10, 0, 0, 0) == null,
+                "world-swap clear drops cachedBe to avoid ClientLevel retention");
+            check(Mc264BlockScene.sceneHasCustomBeNbt(1, 10, 0, 0, 0),
+                "world-swap clear preserves stored NBT for lazy rematerialization");
+            check(Mc264BlockScene.snapshotBlockEntities(1, 10, regs) != null
+                && Mc264BlockScene.sceneBlockEntityAt(1, 10, 0, 0, 0) != null,
+                "snapshot rematerializes BE cleanly after world-swap clear");
         }
     }
 }

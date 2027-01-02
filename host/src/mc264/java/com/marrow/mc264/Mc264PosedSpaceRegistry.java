@@ -2007,6 +2007,7 @@ public final class Mc264PosedSpaceRegistry {
     static void clearRemoteClient(Mc264Adapter ad) {
         synchronized (CLIENT_SYNC_LOCK) {
             CLIENT.clearAll();
+            clientBlockEventCount = 0;
             mirrorClientToNative(ad, new byte[] { HostCoreRuntime.POSED_SPACE_CLIENT_SYNC_CLEAR_ALL });
         }
     }
@@ -2022,9 +2023,12 @@ public final class Mc264PosedSpaceRegistry {
         LAST_POSE_BROADCAST_TICK.clear();
         PENDING_POSE_PREV_DIM.clear();
         hasPendingPoseBroadcasts = false;
+        serverBlockEventTick = -1;
+        serverBlockEventCount = 0;
         SERVER.clearAll();
         synchronized (CLIENT_SYNC_LOCK) {
             CLIENT.clearAll();
+            clientBlockEventCount = 0;
         }
         LAST_SYNCED_DIM.clear();
     }
@@ -2172,6 +2176,41 @@ public final class Mc264PosedSpaceRegistry {
         return b;
     }
 
+    private static int serverBlockEventTick = -1;
+    private static int serverBlockEventCount;
+    private static int clientBlockEventCount;
+
+    /** Resets the per-client-tick cap on incoming {@code MBS1_POSED_SPACE_BLOCK_EVENT} frames. */
+    static void beginClientBlockEventTick() {
+        synchronized (CLIENT_SYNC_LOCK) {
+            clientBlockEventCount = 0;
+        }
+    }
+
+    /** Consumes one slot from the per-server-tick relay budget; returns {@code false} when exhausted. */
+    static boolean tryConsumeServerBlockEventBudget(int serverTick) {
+        if (serverTick != serverBlockEventTick) {
+            serverBlockEventTick = serverTick;
+            serverBlockEventCount = 0;
+        }
+        if (serverBlockEventCount >= HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT_MAX_PER_TICK) {
+            return false;
+        }
+        serverBlockEventCount++;
+        return true;
+    }
+
+    /** Consumes one slot from the per-client-tick apply budget; returns {@code false} when exhausted. */
+    static boolean tryConsumeClientBlockEventBudget() {
+        synchronized (CLIENT_SYNC_LOCK) {
+            if (clientBlockEventCount >= HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT_MAX_PER_TICK) {
+                return false;
+            }
+            clientBlockEventCount++;
+            return true;
+        }
+    }
+
     /** Pure decoder for {@link HostCallCodec#MBS1_POSED_SPACE_BLOCK_EVENT} (8 ints into {@code out8}). */
     static boolean decodeMbs1BlockEvent(byte[] data, int[] out8) {
         if (data == null || data.length != HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT_BYTES
@@ -2180,7 +2219,8 @@ public final class Mc264PosedSpaceRegistry {
         }
         int ownerSlot = HostCallCodec.getLe32(data, 8);
         int spaceId = HostCallCodec.getLe32(data, 12);
-        if (ownerSlot < 0 || spaceId == 0) {
+        int blockId = HostCallCodec.getLe32(data, 28);
+        if (ownerSlot < 0 || spaceId == 0 || blockId < 0) {
             return false;
         }
         out8[0] = ownerSlot;
@@ -2188,7 +2228,7 @@ public final class Mc264PosedSpaceRegistry {
         out8[2] = HostCallCodec.getLe32(data, 16);
         out8[3] = HostCallCodec.getLe32(data, 20);
         out8[4] = HostCallCodec.getLe32(data, 24);
-        out8[5] = HostCallCodec.getLe32(data, 28);
+        out8[5] = blockId;
         out8[6] = HostCallCodec.getLe32(data, 32);
         out8[7] = HostCallCodec.getLe32(data, 36);
         return true;
@@ -2199,7 +2239,7 @@ public final class Mc264PosedSpaceRegistry {
         if (!decodeMbs1BlockEvent(data, f)) {
             return false;
         }
-        if (ad == null) {
+        if (ad == null || !tryConsumeClientBlockEventBudget()) {
             return false;
         }
         ad.dispatchLocalPosedSpaceBlockEvent(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
@@ -2245,10 +2285,14 @@ public final class Mc264PosedSpaceRegistry {
             return;
         }
         int blockId = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getId(pkt.getBlock());
+        if (blockId < 0) {
+            return;
+        }
         int b0 = pkt.getB0();
         int b1 = pkt.getB1();
         double radBase = Double.isFinite(baseRadius) && baseRadius > 0.0d ? baseRadius : 64.0d;
         boolean dedicated = ad.runtime().isDedicatedServer();
+        int serverTick = srv.getTickCount();
         List<ServerPlayer> players = playerList.getPlayers();
         for (int i = 0; i < snap.length; i++) {
             PosedSpace sp = snap[i];
@@ -2257,6 +2301,9 @@ public final class Mc264PosedSpaceRegistry {
                 || by < sp.minY || by > sp.maxY
                 || bz < sp.minZ || bz > sp.maxZ) {
                 continue;
+            }
+            if (!tryConsumeServerBlockEventBudget(serverTick)) {
+                return;
             }
             double wx = sp.srcToWorldX(bx + 0.5d, by + 0.5d, bz + 0.5d);
             double wy = sp.srcToWorldY(bx + 0.5d, by + 0.5d, bz + 0.5d);

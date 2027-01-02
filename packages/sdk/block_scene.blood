@@ -1536,6 +1536,16 @@ pub fn sim_block_scene_clear_slot_locked(mut st: SimBlockSceneState, slot: u32) 
         }
     }
     sim_block_scene_collide_clear_slot_locked(mut st, slot)
+    let ei: u64 = 0u64
+    while ei < st.block_events.len() {
+        if st.block_events[ei].mod_slot == slot {
+            let _ = st.block_events.swap_remove(ei) ?? SimSceneBlockEvent {
+                mod_slot: 0u32, scene_id: 0u32, x: 0i16, y: 0i16, z: 0i16, b0: 0i32, b1: 0i32,
+            }
+        } else {
+            ei += 1u64
+        }
+    }
     removed_n
 }
 
