@@ -11402,6 +11402,13 @@ public final class Mc264HooksTest {
                 && hook.targetOwner().equals(Mc264Hooks.GAME_RULES)
                 && hook.targetName().equals("computeSavedDataWithDefaults")),
             "server hooks MinecraftServer.<init> computeIfAbsent redirectInvoke");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_LEVEL, true).stream().anyMatch(hook ->
+            hook.methodName().equals("levelEvent")
+                && hook.methodDesc().equals("(Lnet/minecraft/world/entity/Entity;ILnet/minecraft/core/BlockPos;I)V")
+                && hook.point() == ClassFileHooker.Point.REDIRECT_INVOKE
+                && hook.targetOwner().equals(Mc264Hooks.SERVER_POLICY)
+                && hook.targetName().equals("onServerLevelEventBroadcast")),
+            "server hooks ServerLevel.levelEvent PlayerList.broadcast redirectInvoke");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RECIPE_MANAGER, true),
             "server targets RecipeManager");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_RECIPE_MANAGER, false, false, false),

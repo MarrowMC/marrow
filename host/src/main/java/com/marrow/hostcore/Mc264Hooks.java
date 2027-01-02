@@ -2559,6 +2559,16 @@ public final class Mc264Hooks {
                     "broadcast",
                     "(Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V"),
                 SERVER_POLICY, "onServerBlockEventBroadcast",
+                "(Lnet/minecraft/server/players/PlayerList;Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V"),
+            // Relay local level events inside posed spaces (AUDIO_PARTICLES) to world_dim.
+            Hook.redirectInvoke(
+                "levelEvent",
+                "(Lnet/minecraft/world/entity/Entity;ILnet/minecraft/core/BlockPos;I)V",
+                InvokeMatch.first(
+                    "net/minecraft/server/players/PlayerList",
+                    "broadcast",
+                    "(Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V"),
+                SERVER_POLICY, "onServerLevelEventBroadcast",
                 "(Lnet/minecraft/server/players/PlayerList;Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V")
         )),
         Map.entry(CLS_NETHER_FUNGUS_BLOCK, List.of(
