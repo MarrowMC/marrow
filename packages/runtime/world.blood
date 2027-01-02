@@ -7332,11 +7332,15 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_break_progress(mut b_sl[0u64])
     }
-    fn block_placement_state(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64) -> Option<u32> {
+    fn block_placement_state(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        rtw_block_placement_state(b_sl[0u64], player_id, dim, x, y, z, face, hit_x, hit_y, hit_z, item_hash)
+        if flags == 0u32 {
+            rtw_block_placement_state(b_sl[0u64], player_id, dim, x, y, z, face, hit_x, hit_y, hit_z, item_hash)
+        } else {
+            rtw_block_placement_state_ex(b_sl[0u64], player_id, dim, x, y, z, face, hit_x, hit_y, hit_z, item_hash, flags)
+        }
     }
     fn block_placement_state_ex(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -9367,11 +9371,16 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
             let _ok: bool = rt_bridge_cmd_push(b_sl66[0u64], wire.CMD_MARK_SECTION_DIRTY, dim.to_u16(), payload)
         }
     }
-    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
         let b_bx67: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx67)
         let b_sl67: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx67)
-        rtw_open_screen(mut b_sl67[0u64], player_id, screen_id, dim, x, y, z)
+        if flags == 0u32 {
+            rtw_open_screen(mut b_sl67[0u64], player_id, screen_id, dim, x, y, z)
+        } else {
+            let slot: u32 = b_sl67[0u64].active_mod_slot
+            rtw_open_screen_ex_for(mut b_sl67[0u64], slot, player_id, screen_id, dim, x, y, z, flags)
+        }
     }
     fn region_clone(src: marrow.BlockRegion, dst_dim: i32, dx: i32, dy: i32, dz: i32, rotation: u8, flags: u32) -> marrow.RegionCloneResult {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -9590,8 +9599,12 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl78: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx78)
         svc_ww_component_intern(mut b_sl78[0u64], meta_id, payload)
     }
-    fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
-        provide { RuntimeWorld(h) } { RtWorld.player_add_xp(player_id, delta_points) }
+    fn player_add_xp(player_id: u32, delta_points: i32, flags: u32) -> i32 {
+        if flags == 0u32 {
+            provide { RuntimeWorld(h) } { RtWorld.player_add_xp(player_id, delta_points) }
+        } else {
+            rtw_player_add_xp_ex(h, player_id, delta_points, flags)
+        }
     }
     fn player_add_xp_ex(player_id: u32, delta_points: i32, flags: u32) -> i32 {
         rtw_player_add_xp_ex(h, player_id, delta_points, flags)
@@ -11307,11 +11320,19 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_block_event_reply(mut b_sl[0u64], flags, damage, shrink)
     }
-    fn apply_bonemeal(dim: i32, x: i32, y: i32, z: i32) -> bool {
-        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
-        defer rt_box_put<HostBridge>(h, move b_bx)
-        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        rtw_apply_bonemeal(b_sl[0u64], dim, x, y, z)
+    fn apply_bonemeal(dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
+        if flags == 0u32 {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+            defer rt_box_put<HostBridge>(h, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rtw_apply_bonemeal(b_sl[0u64], dim, x, y, z)
+        } else {
+            if h == 0u64 { return false }
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+            defer rt_box_put<HostBridge>(h, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rtw_apply_bonemeal_ex(mut b_sl[0u64], dim, x, y, z, flags)
+        }
     }
     fn set_block_mining(ov: marrow.BlockMiningOverride) -> bool {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

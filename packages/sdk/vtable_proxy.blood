@@ -4471,11 +4471,35 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
         })
     }
-    fn item(id: str, stack: ItemView, r: Rect) {
-        if !rect_is_finite(r) {
+    fn item(id: str, stack: ItemView, r: Rect, tint_rgba: u32, flags: u8) {
+        if tint_rgba == 0xFFFFFFFFu32 && flags == 0u8 {
+            if !rect_is_finite(r) {
+                return
+            }
+            std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+                st.draw_count += 1u64
+                if !st.record_draws { return }
+                st.item_draws.push(ItemDraw {
+                    id: id.clone()
+                    stack: item_view_clone(stack)
+                    bounds: r
+                    layer: st.current_layer
+                })
+                if st.hud_phase_ctx is .Some(pc) {
+                    st.hud_phase_draws.push(HudPhaseDraw {
+                        phase: pc.phase, kind: HUD_PHASE_DRAW_ITEM, flags: if stack.glint { 1u8 } else { 0u8 },
+                        key: stack.key, rect: r, rgba: 0u32,
+                    })
+                }
+            })
+            return
+        }
+        if (flags & (~UI_ITEM_FLAG_MASK)) != 0u8 || !rect_is_finite(r) || !(r.w > 0.0f32) || !(r.h > 0.0f32) {
             return
         }
         std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return }
+            if (tint_rgba & 0xFFu32) == 0u32 { return }
             st.draw_count += 1u64
             if !st.record_draws { return }
             st.item_draws.push(ItemDraw {
@@ -4486,8 +4510,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             })
             if st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
-                    phase: pc.phase, kind: HUD_PHASE_DRAW_ITEM, flags: if stack.glint { 1u8 } else { 0u8 },
-                    key: stack.key, rect: r, rgba: 0u32,
+                    phase: pc.phase, kind: HUD_PHASE_DRAW_ITEM_EX, flags,
+                    key: stack.key, rect: r, rgba: tint_rgba,
                 })
             }
         })
@@ -4511,21 +4535,52 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             })
         })
     }
-    fn sprite(sprite_key: u64, src: Rect, dst: Rect, tint: u32) -> bool {
+    fn sprite(sprite_key: u64, src: Rect, dst: Rect, tint: u32, transform: u8) -> bool {
+        if transform == 0u8 {
+            if sprite_key == 0u64 || !rect_is_finite(src) || !rect_is_finite(dst) {
+                return false
+            }
+            if (tint & 0xFFu32) == 0u32 {
+                return true
+            }
+            return std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+                st.draw_count += 1u64
+                if !st.record_draws { return true }
+                st.sprite_draws.push(SpriteDraw { sprite_key, src, dst, tint, layer: st.current_layer, transform: 0u8 })
+                if st.hud_phase_ctx is .Some(pc) {
+                    st.hud_phase_draws.push(HudPhaseDraw {
+                        phase: pc.phase, kind: HUD_PHASE_DRAW_SPRITE, flags: 0u8,
+                        key: sprite_key, rect: dst, rgba: tint,
+                    })
+                }
+                true
+            })
+        }
+        if (transform & (~SPRITE_TRANSFORM_MASK)) != 0u8 {
+            return false
+        }
         if sprite_key == 0u64 || !rect_is_finite(src) || !rect_is_finite(dst) {
             return false
         }
-        if (tint & 0xFFu32) == 0u32 {
+        let invert: bool = (transform & SPRITE_BLEND_INVERT) != 0u8
+        if !invert && (tint & 0xFFu32) == 0u32 {
             return true
         }
+        let eff_tint: u32 = if invert { 0xFFFF_FFFFu32 } else { tint }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 {
+                return false
+            }
+            if invert && st.hud_phase_ctx.is_none() {
+                return false
+            }
             st.draw_count += 1u64
             if !st.record_draws { return true }
-            st.sprite_draws.push(SpriteDraw { sprite_key, src, dst, tint, layer: st.current_layer, transform: 0u8 })
+            st.sprite_draws.push(SpriteDraw { sprite_key, src, dst, tint: eff_tint, layer: st.current_layer, transform })
             if st.hud_phase_ctx is .Some(pc) {
                 st.hud_phase_draws.push(HudPhaseDraw {
-                    phase: pc.phase, kind: HUD_PHASE_DRAW_SPRITE, flags: 0u8,
-                    key: sprite_key, rect: dst, rgba: tint,
+                    phase: pc.phase, kind: HUD_PHASE_DRAW_SPRITE, flags: transform,
+                    key: sprite_key, rect: dst, rgba: eff_tint,
                 })
             }
             true
@@ -4661,9 +4716,9 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             point_in_rect(st.pointer_x, st.pointer_y, clipped)
         })
     }
-    fn slot(id: str, stack: ItemView, r: Rect) -> SlotAction {
+    fn slot(id: str, stack: ItemView, r: Rect, flags: u8) -> SlotAction {
         std.sync.Shared.with_mutex<SimState, SlotAction>(s, |mut st: SimState| -> SlotAction {
-            sim_slot_locked(mut st, id, stack, r, SLOT_FLAG_DARK)
+            sim_slot_locked(mut st, id, stack, r, flags)
         })
     }
     fn slot_ex(id: str, stack: ItemView, r: Rect, flags: u8) -> SlotAction {
@@ -5346,10 +5401,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             }
         })
     }
-    fn post_pass(priority: i32, blend: u8, reads_depth: bool, frag_spv: [u8], push_bytes: [u8]) -> u32 {
+    fn post_pass(priority: i32, blend: u8, reads_depth: bool, frag_spv: [u8], push_bytes: [u8], bindings: [GpuBinding]) -> u32 {
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             let owner: u32 = st.active_mod_slot.to_u32()
-            let (id, _is_new): (u32, bool) = SimGpuVfxState.push_post_pass_ex_cached(mut st.vfx, owner, priority, blend, reads_depth, frag_spv, push_bytes, 0u8, gpu_bindings_empty())
+            if bindings.len() == 0u64 {
+                let (id, _is_new): (u32, bool) = SimGpuVfxState.push_post_pass_ex_cached(mut st.vfx, owner, priority, blend, reads_depth, frag_spv, push_bytes, 0u8, gpu_bindings_empty())
+                return id
+            }
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
+            if st.active_state_domain == STATE_DOMAIN_SERVER { return 0u32 }
+            let (id, _is_new, _layout): (u32, bool, u8) = sim_gpu_push_post_pass_ex(
+                mut st, owner, priority, blend, reads_depth, frag_spv, push_bytes, bindings,
+            )
             id
         })
     }
@@ -5955,12 +6018,34 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_set_entity_layers_locked(mut st.expl_animal, slot, resolved, layers)
         })
     }
-    fn world_entity_draw(instances: [WorldEntityInstance]) -> u32 {
+    fn world_entity_draw(instances: [WorldEntityInstance], previews: [u32]) -> u32 {
         if instances.len() == 0u64 { return 0u32 }
+        if previews.len() == 0u64 {
+            return std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
+                if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
+                let accepted: u32 = if st.record_draws {
+                    sim_world_entity_draw_locked(mut st.crop_query, instances)
+                } else {
+                    let base_n: u64 = st.crop_query.world_entities.len()
+                    let cnt: u32 = 0u32
+                    let i: u64 = 0u64
+                    while i < instances.len() && base_n + cnt.to_u64() < WORLD_ENTITY_MAX_PER_FRAME {
+                        if world_entity_instance_valid(instances[i]) {
+                            cnt += 1u32
+                        }
+                        i += 1u64
+                    }
+                    cnt
+                }
+                if accepted > 0u32 { st.draw_count += 1u64 }
+                accepted
+            })
+        }
+        if instances.len() != previews.len() { return 0u32 }
         std.sync.Shared.with_mutex<SimState, u32>(s, |mut st: SimState| -> u32 {
             if (st.host_caps_mask & abi_vtable.SVC_BIT_GPU) == 0u64 { return 0u32 }
             let accepted: u32 = if st.record_draws {
-                sim_world_entity_draw_locked(mut st.crop_query, instances)
+                sim_world_entity_draw_ex_locked(mut st.crop_query, 0u32, instances, previews)
             } else {
                 let base_n: u64 = st.crop_query.world_entities.len()
                 let cnt: u32 = 0u32
@@ -6037,8 +6122,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.dropped_beam_calls.lookup(slot) ?? 0u32
         })
     }
-    fn player_arm_draw(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3]) -> bool {
-        if !player_arm_args_valid(pos, quat, scale) {
+    fn player_arm_draw(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3], flags: u32) -> bool {
+        if (flags & (~PLAYER_ARM_DRAW_FLAG_MASK)) != 0u32 || !player_arm_args_valid(pos, quat, scale) {
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
@@ -6056,7 +6141,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 pos: pos,
                 quat: quat,
                 scale: scale,
-                flags: 0u32,
+                flags: flags,
             })
             true
         })
@@ -9247,13 +9332,21 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.block_ops.break_progress
         })
     }
-    fn block_placement_state(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64) -> Option<u32> {
+    fn block_placement_state(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32> {
         let _pid: u32 = player_id
         if !std.f32.is_finite(hit_x) || !std.f32.is_finite(hit_y) || !std.f32.is_finite(hit_z) {
             return .None
         }
+        if flags == 0u32 {
+            return std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
+                sim_block_placement_locked(st, dim, x, y, z, face, item_hash)
+            })
+        }
+        if (flags & (~PLACEMENT_FLAGS_MASK)) != 0u32 {
+            return .None
+        }
         std.sync.Shared.with_mutex<SimState, Option<u32>>(s, |mut st: SimState| -> Option<u32> {
-            sim_block_placement_locked(st, dim, x, y, z, face, item_hash)
+            sim_block_placement_ex_locked(st, dim, x, y, z, face, item_hash, flags)
         })
     }
     fn block_placement_state_ex(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32> {
@@ -10149,17 +10242,42 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.dirty_chunks.push((dim, sx, sy, sz))
         })
     }
-    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
         if screen_id >= 0xFF00u16 {
             return false
         }
+        if flags == 0u32 {
+            return std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+                let .Some(idx) = find_player_idx(st, player_id) else {
+                    return false
+                }
+                let owner_hash: u64 = sim_active_mod_hash_locked(st)
+                let _rec: bool = sim_record_open_menu_locked(mut st, player_id, owner_hash, screen_id, false, true, dim, x, y, z)
+                let _keep_idx: u64 = idx
+                st.screens.push(ScreenEvent { player_id, screen_id, dim, x, y, z, opened: true })
+                sim_reset_screen_owner_locked(mut st)
+                st.screen_meta.active_screen_owner = st.active_mod_slot.to_u32()
+                st.screen_meta.active_screen_owner_hash = owner_hash
+                st.screen_meta.has_parent_screen = false
+                st.screen_meta.suspended_for_vanilla_child = false
+                st.screen_meta.accept_mod_drop = false
+                st.screen_meta.screen_flags = 0u32
+                st.screen_menu_flags = 0u32
+                st.screen_menu_carried = item_view_empty()
+                st.gui_screen_open = true
+                st.gui_screen_id = screen_id.to_u32()
+                st.cursor_grabbed = false
+                true
+            })
+        }
+        if !server_screen_flags_valid(flags) {
+            return false
+        }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            let .Some(idx) = find_player_idx(st, player_id) else {
+            let owner_hash: u64 = sim_active_mod_hash_locked(st)
+            if !sim_open_screen_ex_locked(mut st, player_id, owner_hash, screen_id, dim, x, y, z, flags) {
                 return false
             }
-            let owner_hash: u64 = sim_active_mod_hash_locked(st)
-            let _rec: bool = sim_record_open_menu_locked(mut st, player_id, owner_hash, screen_id, false, true, dim, x, y, z)
-            let _keep_idx: u64 = idx
             st.screens.push(ScreenEvent { player_id, screen_id, dim, x, y, z, opened: true })
             sim_reset_screen_owner_locked(mut st)
             st.screen_meta.active_screen_owner = st.active_mod_slot.to_u32()
@@ -10455,28 +10573,86 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             SimPortBus.sync_state(mut st.port_bus, key, owner, resource_hash, meta_id, amount)
         })
     }
-    fn open_local_screen(screen_id: u16) -> bool {
+    fn open_local_screen(screen_id: u16, flags: u32) -> bool {
+        if flags == 0u32 {
+            return std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+                if screen_id == 0u16 || screen_id >= 0xFF00u16 { return false }
+                let in_open_cfg: bool = match st.screen_meta.current_screen_event {
+                    .Some(ev) => ev.kind == SCREEN_EVENT_OPEN_CONFIG,
+                    .None => false,
+                }
+                let next_flags: u32 = if in_open_cfg { SCREEN_FLAG_NO_OVERLAYS } else { 0u32 }
+                if in_open_cfg && st.gui_screen_id != 0u32 {
+                    if st.screen_meta.screen_stack.len() >= MAX_SCREEN_STACK_DEPTH { return false }
+                    let prev_flags: u32 = st.screen_meta.screen_flags
+                    st.screen_meta.screen_stack.push(st.gui_screen_id)
+                    st.screen_meta.screen_stack_flags.push(prev_flags)
+                    st.screen_meta.screen_stack_owners.push(st.screen_meta.active_screen_owner)
+                    st.screen_meta.screen_stack_owner_hashes.push(st.screen_meta.active_screen_owner_hash)
+                    next_flags = (prev_flags & (SCREEN_FLAG_PAUSE | SCREEN_FLAG_MENU_BG)) | SCREEN_FLAG_NO_OVERLAYS
+                    st.focused_id = ""
+                    st.ui_focused_id = 0u64
+                    st.mouse_buttons = 0u32
+                } else if sim_screen_open(st) {
+                    return false
+                } else {
+                    st.screen_meta.host_screen_acked = false
+                }
+                st.screen_meta.active_screen_owner = st.active_mod_slot.to_u32()
+                st.screen_meta.active_screen_owner_hash = sim_active_mod_hash_locked(st)
+                st.screen_meta.active_screen_orphaned = false
+                st.gui_screen_open = true
+                st.gui_screen_id = screen_id.to_u32()
+                st.screen_meta.screen_flags = next_flags
+                st.screen_menu_flags = 0u32
+                st.screen_menu_carried = item_view_empty()
+                st.cursor_grabbed = false
+                true
+            })
+        }
+        if screen_id == 0u16 || screen_id >= 0xFF00u16 || (flags & (~SCREEN_FLAG_VALID_MASK)) != 0u32 {
+            return false
+        }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            if screen_id == 0u16 || screen_id >= 0xFF00u16 { return false }
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_UI) == 0u64 { return false }
             let in_open_cfg: bool = match st.screen_meta.current_screen_event {
                 .Some(ev) => ev.kind == SCREEN_EVENT_OPEN_CONFIG,
                 .None => false,
             }
-            let next_flags: u32 = if in_open_cfg { SCREEN_FLAG_NO_OVERLAYS } else { 0u32 }
-            if in_open_cfg && st.gui_screen_id != 0u32 {
-                if st.screen_meta.screen_stack.len() >= MAX_SCREEN_STACK_DEPTH { return false }
+            if st.screen_meta.pending_local_close { return false }
+            let stored_flags: u32 = flags
+            if st.gui_screen_id != 0u32 {
+                if !in_open_cfg || st.screen_meta.screen_stack.len() >= MAX_SCREEN_STACK_DEPTH {
+                    return false
+                }
                 let prev_flags: u32 = st.screen_meta.screen_flags
                 st.screen_meta.screen_stack.push(st.gui_screen_id)
                 st.screen_meta.screen_stack_flags.push(prev_flags)
                 st.screen_meta.screen_stack_owners.push(st.screen_meta.active_screen_owner)
                 st.screen_meta.screen_stack_owner_hashes.push(st.screen_meta.active_screen_owner_hash)
-                next_flags = (prev_flags & (SCREEN_FLAG_PAUSE | SCREEN_FLAG_MENU_BG)) | SCREEN_FLAG_NO_OVERLAYS
+                let inherited: u32 = prev_flags & (SCREEN_FLAG_PAUSE | SCREEN_FLAG_MENU_BG)
+                stored_flags = flags | inherited | SCREEN_FLAG_NO_OVERLAYS
                 st.focused_id = ""
                 st.ui_focused_id = 0u64
                 st.mouse_buttons = 0u32
-            } else if sim_screen_open(st) {
-                return false
+            } else if st.gui_screen_open {
+                let allow_menu: bool = ((flags & SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32 || in_open_cfg)
+                    && is_menu_screen_kind_allowed_over(st.screen_meta.vanilla_parent_screen)
+                let allow_editor: bool = (flags & SCREEN_FLAG_ALLOW_OVER_MENU) != 0u32
+                    && sim_has_editor_screen_locked(st)
+                    && sim_in_cancelled_left_click_locked(st)
+                if !allow_menu && !allow_editor {
+                    return false
+                }
+                st.screen_meta.has_parent_screen = true
+                if in_open_cfg || (flags & (SCREEN_FLAG_PAUSE | SCREEN_FLAG_MENU_BG)) == 0u32 {
+                    stored_flags = stored_flags | SCREEN_FLAG_NO_OVERLAYS
+                }
+                st.screen_meta.host_screen_acked = false
             } else {
+                if in_open_cfg {
+                    stored_flags = stored_flags | SCREEN_FLAG_NO_OVERLAYS
+                }
                 st.screen_meta.host_screen_acked = false
             }
             st.screen_meta.active_screen_owner = st.active_mod_slot.to_u32()
@@ -10484,7 +10660,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             st.screen_meta.active_screen_orphaned = false
             st.gui_screen_open = true
             st.gui_screen_id = screen_id.to_u32()
-            st.screen_meta.screen_flags = next_flags
+            st.screen_meta.screen_flags = stored_flags
             st.screen_menu_flags = 0u32
             st.screen_menu_carried = item_view_empty()
             st.cursor_grabbed = false
@@ -11298,8 +11474,8 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_component_preview_client_locked(mut st, slot, mcp1)
         })
     }
-    fn entity(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32) -> bool {
-        if id.len() > UI_ENTITY_MAX_ID_BYTES || !ui_entity_args_valid(entity, type_hash, r, scale, yaw_deg, pitch_deg) {
+    fn entity(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32, flags: u32) -> bool {
+        if !ui_entity_flags_valid(flags) || !ui_entity_preview_valid(entity, type_hash, flags) || id.len() > UI_ENTITY_MAX_ID_BYTES || !ui_entity_args_valid(entity, type_hash, r, scale, yaw_deg, pitch_deg) {
             return false
         }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
@@ -11319,7 +11495,7 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
                 scale: scale,
                 yaw_deg: yaw_deg,
                 pitch_deg: pitch_deg,
-                flags: 0u32,
+                flags: flags,
             })
             true
         })
@@ -12880,9 +13056,20 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
-    fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
+    fn player_add_xp(player_id: u32, delta_points: i32, flags: u32) -> i32 {
+        if flags == 0u32 {
+            return std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
+                sim_player_add_xp_ex_locked(mut st, player_id, delta_points, XP_FLAG_NONE)
+            })
+        }
+        if (flags & (~XP_FLAGS_MASK)) != 0u32 {
+            return 0i32
+        }
         std.sync.Shared.with_mutex<SimState, i32>(s, |mut st: SimState| -> i32 {
-            sim_player_add_xp_ex_locked(mut st, player_id, delta_points, XP_FLAG_NONE)
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 {
+                return 0i32
+            }
+            sim_player_add_xp_ex_locked(mut st, player_id, delta_points, flags)
         })
     }
     fn player_add_xp_ex(player_id: u32, delta_points: i32, flags: u32) -> i32 {
@@ -13496,9 +13683,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_block_event_reply_locked(mut st, flags, damage, shrink)
         })
     }
-    fn apply_bonemeal(dim: i32, x: i32, y: i32, z: i32) -> bool {
+    fn apply_bonemeal(dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
+        if flags == 0u32 {
+            return std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+                sim_apply_bonemeal_locked(mut st, dim, x, y, z)
+            })
+        }
+        if (flags & (~BONEMEAL_FLAGS_MASK)) != 0u32 { return false }
         std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
-            sim_apply_bonemeal_locked(mut st, dim, x, y, z)
+            if (st.host_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) == 0u64 { return false }
+            if get_block_locked(st, dim, x, y, z) == 0u32 { return false }
+            sim_record_crop_op_locked(mut st.crop_query, dim, x, y, z, flags, true)
         })
     }
     fn set_block_mining(ov: BlockMiningOverride) -> bool {

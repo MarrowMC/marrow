@@ -15982,3 +15982,213 @@ test "issue_2376_bmod_player_movement_sample_wire_and_gates" {
         }
     }
 }
+
+test "issue_4191_default_service_op_params_bmod_opcode_routing" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let all_caps: u64 = abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_GPU | abi_vtable.SVC_BIT_WORLD_READ | abi_vtable.SVC_BIT_WORLD_WRITE
+    let ctx: VtableCallCtx = mock_ctx(all_caps)
+    let r0: Rect = rect(0.0f32, 0.0f32, 18.0f32, 18.0f32)
+    let r1: Rect = rect(4.0f32, 4.0f32, 16.0f32, 16.0f32)
+    let iv: ItemView = ItemView { id: "minecraft:stone", count: 1u32, ..item_view_empty() }
+    let sheep: u64 = std.hash.xxh64("minecraft:sheep", 0u64)
+    let stone: u64 = std.hash.xxh64("minecraft:stone", 0u64)
+    let spv: [u8; 20] = [
+        0x03u8, 0x02u8, 0x23u8, 0x07u8,
+        0x00u8, 0x00u8, 0x01u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let wi: WorldEntityInstance = WorldEntityInstance {
+        type_hash: sheep, pos: [1.0f64, 64.0f64, 2.0f64],
+        yaw_deg: 15.0f32, pitch_deg: 0.0f32, scale: 1.0f32, flags: WORLD_ENTITY_FLAG_SPAWNER_FIT,
+    }
+    let arm_pos: [f32; 3] = [0.3f32, -0.4f32, -0.6f32]
+    let arm_quat: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let arm_scale: [f32; 3] = [1.0f32, 1.0f32, 1.0f32]
+
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide {
+            marrow.Ui = BmodUiLayer(ctx),
+            marrow.Gpu = BmodGpuLayer(ctx),
+            marrow.WorldRead = BmodWorldReadLayer(ctx),
+            marrow.WorldWrite = BmodWorldWriteLayer(ctx),
+        } {
+            // 1. Ui.item: omitted default -> OP_UI_ITEM; non-default -> OP_UI_ITEM_EX; alias -> OP_UI_ITEM_EX.
+            Ui.item("i0", iv, r0)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_ITEM)
+            Ui.item("i1", iv, r0, 0xFFFFFFFFu32, 0u8)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_ITEM)
+            Ui.item("i2", iv, r0, 0xFF000080u32, UI_ITEM_FLAG_EXACT_SIZE)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_ITEM_EX)
+            Ui.item_ex("i3", iv, r0, 0xFFFFFFFFu32, 0u8)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_ITEM_EX)
+
+            // 2. Ui.sprite
+            let _ = Ui.sprite(7u64, r0, r1, 0xFFFF_FFFFu32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SPRITE)
+            let _ = Ui.sprite(7u64, r0, r1, 0xFFFF_FFFFu32, SPRITE_FLIP_X)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SPRITE_EX)
+            let _ = Ui.sprite_ex(7u64, r0, r1, 0xFFFF_FFFFu32, 0u8)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SPRITE_EX)
+
+            // 3. Ui.slot (default is SLOT_FLAG_DARK)
+            let _ = Ui.slot("s0", iv, r0)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SLOT)
+            let _ = Ui.slot("s1", iv, r0, SLOT_FLAG_DARK)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SLOT)
+            let _ = Ui.slot("s2", iv, r0, SLOT_FLAG_GHOST)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SLOT_EX)
+            let _ = Ui.slot_ex("s3", iv, r0, SLOT_FLAG_DARK)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_SLOT_EX)
+
+            // 4. Ui.open_local_screen
+            let _ = Ui.open_local_screen(42u16)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_OPEN_LOCAL_SCREEN)
+            let _ = Ui.open_local_screen(42u16, SCREEN_FLAG_NO_OVERLAYS)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_OPEN_LOCAL_SCREEN_EX)
+            let _ = Ui.open_local_screen_ex(42u16, 0u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_OPEN_LOCAL_SCREEN_EX)
+
+            // 5. Ui.entity
+            let _ = Ui.entity("e0", ai.ENTITY_NULL, sheep, r0, 16.0f32, 0.0f32, 0.0f32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_ENTITY)
+            let _ = Ui.entity("e1", ai.ENTITY_NULL, sheep, r0, 16.0f32, 0.0f32, 0.0f32, ENTITY_UI_KEEP_LOOK)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_ENTITY_EX)
+            let _ = Ui.entity_ex("e2", ai.ENTITY_NULL, sheep, r0, 16.0f32, 0.0f32, 0.0f32, 0u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_ENTITY_EX)
+
+            // 6. Gpu.post_pass
+            let _ = Gpu.post_pass(10i32, 0u8, false, spv, [])
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_POST_PASS)
+            let _ = Gpu.post_pass(10i32, 0u8, false, spv, [], [gpu_bind_texture(3u8, 5u32)])
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_POST_PASS_EX)
+            let _ = Gpu.post_pass_ex(10i32, 0u8, false, spv, [], [])
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_POST_PASS_EX)
+
+            // 7. Gpu.world_entity_draw
+            let _ = Gpu.world_entity_draw([wi])
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_WORLD_ENTITY_DRAW)
+            let _ = Gpu.world_entity_draw([wi], [77u32])
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_WORLD_ENTITY_DRAW_EX)
+            let _ = Gpu.world_entity_draw_ex([wi], [77u32])
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_WORLD_ENTITY_DRAW_EX)
+
+            // 8. Gpu.player_arm_draw
+            let _ = Gpu.player_arm_draw(true, arm_pos, arm_quat, arm_scale)
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_PLAYER_ARM_DRAW)
+            let _ = Gpu.player_arm_draw(true, arm_pos, arm_quat, arm_scale, PLAYER_ARM_FOLLOW_HAND)
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_PLAYER_ARM_DRAW_EX)
+            let _ = Gpu.player_arm_draw_ex(true, arm_pos, arm_quat, arm_scale, 0u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_GPU, OP_GPU_PLAYER_ARM_DRAW_EX)
+
+            // 9. WorldRead.block_placement_state
+            let _ = WorldRead.block_placement_state(1u32, 0i32, 0i32, 64i32, 0i32, 1u8, 0.5f32, 1.0f32, 0.5f32, stone)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE)
+            let _ = WorldRead.block_placement_state(1u32, 0i32, 0i32, 64i32, 0i32, 1u8, 0.5f32, 1.0f32, 0.5f32, stone, PLACEMENT_IGNORE_CELL)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE_EX)
+            let _ = WorldRead.block_placement_state_ex(1u32, 0i32, 0i32, 64i32, 0i32, 1u8, 0.5f32, 1.0f32, 0.5f32, stone, 0u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE_EX)
+
+            // 10. WorldWrite.open_screen
+            let _ = WorldWrite.open_screen(1u32, 9u16, 0i32, 0i32, 64i32, 0i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_SCREEN)
+            let _ = WorldWrite.open_screen(1u32, 9u16, 0i32, 0i32, 64i32, 0i32, SERVER_SCREEN_FLAG_RETURN_CARRIED)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_SCREEN_EX)
+            let _ = WorldWrite.open_screen_ex(1u32, 9u16, 0i32, 0i32, 64i32, 0i32, 0u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_SCREEN_EX)
+
+            // 11. WorldWrite.player_add_xp
+            let _ = WorldWrite.player_add_xp(7u32, 25i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP)
+            let _ = WorldWrite.player_add_xp(7u32, -10i32, XP_KEEP_SCORE)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP_EX)
+            let _ = WorldWrite.player_add_xp_ex(7u32, 25i32, XP_FLAG_NONE)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP_EX)
+
+            // 12. WorldWrite.apply_bonemeal
+            let _ = WorldWrite.apply_bonemeal(0i32, 1i32, 64i32, 2i32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_APPLY_BONEMEAL)
+            let _ = WorldWrite.apply_bonemeal(0i32, 1i32, 64i32, 2i32, BONEMEAL_FORCE_SUCCESS)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_APPLY_BONEMEAL_EX)
+            let _ = WorldWrite.apply_bonemeal_ex(0i32, 1i32, 64i32, 2i32, 0u32)
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_WRITE, OP_WW_APPLY_BONEMEAL_EX)
+        }
+    }
+}
+
+test "issue_4191_default_service_op_params_sim_host" {
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let r0: Rect = rect(0.0f32, 0.0f32, 18.0f32, 18.0f32)
+    let r1: Rect = rect(4.0f32, 4.0f32, 16.0f32, 16.0f32)
+    let iv: ItemView = ItemView { id: "minecraft:stone", count: 1u32, ..item_view_empty() }
+    let sheep: u64 = std.hash.xxh64("minecraft:sheep", 0u64)
+    let wi: WorldEntityInstance = WorldEntityInstance {
+        type_hash: sheep, pos: [1.0f64, 64.0f64, 2.0f64],
+        yaw_deg: 15.0f32, pitch_deg: 0.0f32, scale: 1.0f32, flags: WORLD_ENTITY_FLAG_SPAWNER_FIT,
+    }
+    let arm_pos: [f32; 3] = [0.3f32, -0.4f32, -0.6f32]
+    let arm_quat: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    let arm_scale: [f32; 3] = [1.0f32, 1.0f32, 1.0f32]
+    let spv: [u8; 20] = [
+        0x03u8, 0x02u8, 0x23u8, 0x07u8,
+        0x00u8, 0x00u8, 0x01u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+
+    let _ = sim_add_player(s, 7u32, 0i32, Vec3d { x: 0.0f64, y: 64.0f64, z: 0.0f64 })
+
+    provide { SimHost(s) } {
+        // Ui.sprite default vs transform
+        assert Ui.sprite(7u64, r0, r1, 0xFFFF_FFFFu32)
+        assert Ui.sprite(7u64, r0, r1, 0xFFFF_FFFFu32, SPRITE_FLIP_X)
+        // Ui.entity default vs flags
+        assert Ui.entity("e0", ai.ENTITY_NULL, sheep, r0, 16.0f32, 0.0f32, 0.0f32)
+        assert Ui.entity("e1", ai.ENTITY_NULL, sheep, r0, 16.0f32, 0.0f32, 0.0f32, ENTITY_UI_KEEP_LOOK)
+        // Ui.item default vs tint/flags
+        Ui.item("i0", iv, r0)
+        Ui.item("i1", iv, r0, 0xFF000080u32, UI_ITEM_FLAG_EXACT_SIZE)
+        // Ui.slot default vs explicit flags
+        let _ = Ui.slot("s0", iv, r0)
+        let _ = Ui.slot("s1", iv, r0, SLOT_FLAG_GHOST)
+        // Ui.open_local_screen default vs flags
+        assert Ui.open_local_screen(42u16, SCREEN_FLAG_NO_OVERLAYS)
+        assert Ui.close_local_screen()
+        assert Ui.open_local_screen(43u16)
+        assert Ui.close_local_screen()
+        // Gpu.post_pass default vs bindings
+        let tex: u32 = Gpu.texture_upload_rgba8(1u32, 1u32, [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8], 0u32)
+        assert Gpu.post_pass(10i32, 0u8, false, spv, []) >= 16u32
+        assert Gpu.post_pass(11i32, 0u8, false, spv, [], [gpu_bind_texture(3u8, tex)]) >= 16u32
+        // Gpu.world_entity_draw default vs previews
+        let pv: u32 = Gpu.entity_preview_intern(sheep, "{Color:14b}")
+        assert Gpu.world_entity_draw([wi]) == 1u32
+        assert Gpu.world_entity_draw([wi], [pv]) == 1u32
+        // Gpu.player_arm_draw default vs flags
+        assert Gpu.player_arm_draw(true, arm_pos, arm_quat, arm_scale)
+        assert Gpu.player_arm_draw(true, arm_pos, arm_quat, arm_scale, PLAYER_ARM_FOLLOW_HAND)
+        // WorldWrite.player_add_xp default vs XP_KEEP_SCORE
+        assert WorldWrite.player_add_xp(7u32, 50i32) == 50i32
+        assert WorldWrite.player_add_xp(7u32, -10i32, XP_KEEP_SCORE) == 40i32
+        // WorldWrite.open_screen default vs flags
+        assert WorldWrite.open_screen(7u32, 5u16, 0i32, 0i32, 64i32, 0i32)
+        assert WorldWrite.open_screen(7u32, 6u16, 0i32, 0i32, 64i32, 0i32, SERVER_SCREEN_FLAG_RETURN_CARRIED)
+    }
+
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        assert st.sprite_draws.len() == 2u64
+        assert st.sprite_draws[0u64].transform == 0u8
+        assert st.sprite_draws[1u64].transform == SPRITE_FLIP_X
+        assert st.ui_entity_draws.len() == 2u64
+        assert st.ui_entity_draws[0u64].flags == 0u32
+        assert st.ui_entity_draws[1u64].flags == ENTITY_UI_KEEP_LOOK
+        assert st.item_draws.len() == 4u64
+        assert st.player_arm_draws.len() == 2u64
+        assert st.player_arm_draws[0u64].flags == 0u32
+        assert st.player_arm_draws[1u64].flags == PLAYER_ARM_FOLLOW_HAND
+    })
+}
