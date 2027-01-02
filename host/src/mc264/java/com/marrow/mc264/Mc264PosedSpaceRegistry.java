@@ -4,9 +4,13 @@ import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.ServerPolicyCodec;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -2008,6 +2012,8 @@ public final class Mc264PosedSpaceRegistry {
         synchronized (CLIENT_SYNC_LOCK) {
             CLIENT.clearAll();
             clientBlockEventCount = 0;
+            clientBeDataCount = 0;
+            clientBeDataBytes = 0;
             mirrorClientToNative(ad, new byte[] { HostCoreRuntime.POSED_SPACE_CLIENT_SYNC_CLEAR_ALL });
         }
     }
@@ -2023,12 +2029,20 @@ public final class Mc264PosedSpaceRegistry {
         LAST_POSE_BROADCAST_TICK.clear();
         PENDING_POSE_PREV_DIM.clear();
         hasPendingPoseBroadcasts = false;
+        PENDING_BE_DATA_BY_DIM.clear();
+        pendingBeDataQueuedCount = 0;
+        hasPendingBeDataUpdates = false;
         serverBlockEventTick = -1;
         serverBlockEventCount = 0;
+        serverBeDataTick = -1;
+        serverBeDataCount = 0;
+        serverBeDataBytes = 0;
         SERVER.clearAll();
         synchronized (CLIENT_SYNC_LOCK) {
             CLIENT.clearAll();
             clientBlockEventCount = 0;
+            clientBeDataCount = 0;
+            clientBeDataBytes = 0;
         }
         LAST_SYNCED_DIM.clear();
     }
@@ -2046,6 +2060,9 @@ public final class Mc264PosedSpaceRegistry {
         LAST_POSE_BROADCAST_TICK.clear();
         PENDING_POSE_PREV_DIM.clear();
         hasPendingPoseBroadcasts = false;
+        PENDING_BE_DATA_BY_DIM.clear();
+        pendingBeDataQueuedCount = 0;
+        hasPendingBeDataUpdates = false;
         PosedSpace[] prevServer = SERVER.clearForRewindLocked();
         PosedSpace[] prevClient;
         synchronized (CLIENT_SYNC_LOCK) {
@@ -2338,6 +2355,366 @@ public final class Mc264PosedSpaceRegistry {
                 }
                 if (netPkt == null) {
                     byte[] frame = encodeMbs1BlockEvent(sp.ownerSlot, sp.spaceId, bx, by, bz, blockId, b0, b1);
+                    netPkt = new ClientboundCustomPayloadPacket(
+                        new MarrowPayload(MarrowPayload.typeFor(HostCallCodec.CHANNEL_BLOCK_SYNC), frame)
+                    );
+                }
+                player.connection.send(netPkt);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Automatic posed-space ClientboundBlockEntityDataPacket relay (MBS1 29)
+    // -----------------------------------------------------------------------
+
+    private static final int PENDING_BE_DATA_MAX_QUEUED =
+        HostCallCodec.MBS1_POSED_SPACE_BE_DATA_MAX_PER_TICK * 2;
+    private static final HashMap<Integer, LinkedHashSet<Long>> PENDING_BE_DATA_BY_DIM = new HashMap<>();
+    private static int pendingBeDataQueuedCount;
+    private static volatile boolean hasPendingBeDataUpdates;
+
+    private static int serverBeDataTick = -1;
+    private static int serverBeDataCount;
+    private static int serverBeDataBytes;
+    private static int clientBeDataCount;
+    private static int clientBeDataBytes;
+
+    /** Byte output stream that fails closed once written bytes exceed {@code maxBytes}. */
+    private static final class BoundedByteArrayOutputStream extends ByteArrayOutputStream {
+        private final int maxBytes;
+
+        BoundedByteArrayOutputStream(int maxBytes) {
+            super(Math.min(256, maxBytes));
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public void write(int b) {
+            if (this.count + 1 > maxBytes) {
+                throw new IllegalStateException("NBT exceeds max byte bound");
+            }
+            super.write(b);
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) {
+            if (len < 0 || this.count > maxBytes - len) {
+                throw new IllegalStateException("NBT exceeds max byte bound");
+            }
+            super.write(b, off, len);
+        }
+    }
+
+    /**
+     * Serializes a {@link net.minecraft.nbt.CompoundTag} to uncompressed named-root binary NBT
+     * bounded by {@link ClientVfxCodec#BLOCK_SCENE_BE_NBT_MAX_BYTES} ({@code 65_536} bytes).
+     * Returns {@code null} on null, empty, oversized, or I/O failure.
+     */
+    static byte[] encodeBeDataNbt(net.minecraft.nbt.CompoundTag tag) {
+        if (tag == null) {
+            return null;
+        }
+        BoundedByteArrayOutputStream baos =
+            new BoundedByteArrayOutputStream(ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES);
+        try (DataOutputStream dos = new DataOutputStream(baos)) {
+            net.minecraft.nbt.NbtIo.write(tag, dos);
+            dos.flush();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+        byte[] bytes = baos.toByteArray();
+        if (bytes.length <= 0 || bytes.length > ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES) {
+            return null;
+        }
+        return bytes;
+    }
+
+    /** Resets the per-client-tick cap on incoming {@code MBS1_POSED_SPACE_BE_DATA} frames. */
+    static void beginClientBeDataTick() {
+        synchronized (CLIENT_SYNC_LOCK) {
+            clientBeDataCount = 0;
+            clientBeDataBytes = 0;
+        }
+    }
+
+    /** Consumes one slot and {@code nbtBytes} from the per-server-tick BE-data relay budget. */
+    static boolean tryConsumeServerBeDataBudget(int serverTick, int nbtBytes) {
+        if (nbtBytes <= 0 || nbtBytes > ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES) {
+            return false;
+        }
+        if (serverTick != serverBeDataTick) {
+            serverBeDataTick = serverTick;
+            serverBeDataCount = 0;
+            serverBeDataBytes = 0;
+        }
+        if (serverBeDataCount >= HostCallCodec.MBS1_POSED_SPACE_BE_DATA_MAX_PER_TICK
+            || serverBeDataBytes > HostCallCodec.MBS1_POSED_SPACE_BE_DATA_MAX_BYTES_PER_TICK - nbtBytes) {
+            return false;
+        }
+        serverBeDataCount++;
+        serverBeDataBytes += nbtBytes;
+        return true;
+    }
+
+    /** Consumes one slot and {@code nbtBytes} from the per-client-tick BE-data apply budget. */
+    static boolean tryConsumeClientBeDataBudget(int nbtBytes) {
+        if (nbtBytes <= 0 || nbtBytes > ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES) {
+            return false;
+        }
+        synchronized (CLIENT_SYNC_LOCK) {
+            if (clientBeDataCount >= HostCallCodec.MBS1_POSED_SPACE_BE_DATA_MAX_PER_TICK
+                || clientBeDataBytes > HostCallCodec.MBS1_POSED_SPACE_BE_DATA_MAX_BYTES_PER_TICK - nbtBytes) {
+                return false;
+            }
+            clientBeDataCount++;
+            clientBeDataBytes += nbtBytes;
+            return true;
+        }
+    }
+
+    /** Encodes an {@link HostCallCodec#MBS1_POSED_SPACE_BE_DATA} frame, or {@code null} if invalid. */
+    static byte[] encodeMbs1BeData(
+        int ownerSlot, int spaceId, int srcX, int srcY, int srcZ, int beTypeId, byte[] nbtBytes
+    ) {
+        if (ownerSlot < 0 || spaceId == 0 || beTypeId < 0
+            || nbtBytes == null || nbtBytes.length <= 0
+            || nbtBytes.length > ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES) {
+            return null;
+        }
+        byte[] b = new byte[HostCallCodec.MBS1_POSED_SPACE_BE_DATA_HDR_BYTES + nbtBytes.length];
+        writeMbs1Header(b, HostCallCodec.MBS1_POSED_SPACE_BE_DATA);
+        HostCallCodec.putLe32(b, 8, ownerSlot);
+        HostCallCodec.putLe32(b, 12, spaceId);
+        HostCallCodec.putLe32(b, 16, srcX);
+        HostCallCodec.putLe32(b, 20, srcY);
+        HostCallCodec.putLe32(b, 24, srcZ);
+        HostCallCodec.putLe32(b, 28, beTypeId);
+        HostCallCodec.putLe32(b, 32, nbtBytes.length);
+        System.arraycopy(nbtBytes, 0, b, HostCallCodec.MBS1_POSED_SPACE_BE_DATA_HDR_BYTES, nbtBytes.length);
+        return b;
+    }
+
+    /**
+     * Pure decoder for {@link HostCallCodec#MBS1_POSED_SPACE_BE_DATA}. Writes 6 ints
+     * {@code [ownerSlot, spaceId, srcX, srcY, srcZ, beTypeId]} into {@code out6} and returns a
+     * defensive copy of the NBT payload bytes, or {@code null} on any validation error.
+     */
+    static byte[] decodeMbs1BeData(byte[] data, int[] out6) {
+        if (data == null || data.length < HostCallCodec.MBS1_POSED_SPACE_BE_DATA_HDR_BYTES
+            || out6 == null || out6.length < 6) {
+            return null;
+        }
+        int ownerSlot = HostCallCodec.getLe32(data, 8);
+        int spaceId = HostCallCodec.getLe32(data, 12);
+        int beTypeId = HostCallCodec.getLe32(data, 28);
+        int nbtLen = HostCallCodec.getLe32(data, 32);
+        if (ownerSlot < 0 || spaceId == 0 || beTypeId < 0
+            || nbtLen <= 0 || nbtLen > ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES) {
+            return null;
+        }
+        if (data.length != HostCallCodec.MBS1_POSED_SPACE_BE_DATA_HDR_BYTES + nbtLen) {
+            return null;
+        }
+        out6[0] = ownerSlot;
+        out6[1] = spaceId;
+        out6[2] = HostCallCodec.getLe32(data, 16);
+        out6[3] = HostCallCodec.getLe32(data, 20);
+        out6[4] = HostCallCodec.getLe32(data, 24);
+        out6[5] = beTypeId;
+        return Arrays.copyOfRange(
+            data,
+            HostCallCodec.MBS1_POSED_SPACE_BE_DATA_HDR_BYTES,
+            HostCallCodec.MBS1_POSED_SPACE_BE_DATA_HDR_BYTES + nbtLen);
+    }
+
+    static boolean applyRemoteBeDataFrame(Mc264Adapter ad, byte[] data) {
+        int[] f = new int[6];
+        byte[] nbtBytes = decodeMbs1BeData(data, f);
+        if (nbtBytes == null || ad == null || !tryConsumeClientBeDataBudget(nbtBytes.length)) {
+            return false;
+        }
+        ad.dispatchLocalPosedSpaceBeData(f[0], f[1], f[2], f[3], f[4], f[5], nbtBytes);
+        return true;
+    }
+
+    /**
+     * Records a server-side {@code sendBlockUpdated} position inside a registered posed space with
+     * {@code sceneId != 0} so its {@code ClientboundBlockEntityDataPacket} visual NBT is coalesced
+     * and relayed at end of server tick.
+     */
+    static void noteServerBlockEntityUpdated(ServerLevel level, net.minecraft.core.BlockPos pos) {
+        if (timelineRewindInProgress || level == null || pos == null) {
+            return;
+        }
+        MinecraftServer srv = level.getServer();
+        if (srv == null || !srv.isSameThread()) {
+            return;
+        }
+        noteServerBlockEntityPosForDim(
+            Mc264Adapter.dimensionId(level), pos.getX(), pos.getY(), pos.getZ(), pos.asLong());
+    }
+
+    /** Pure package-private helper for queuing and deduplicating dirty posed-space BE positions. */
+    static boolean noteServerBlockEntityPosForDim(int srcDim, int bx, int by, int bz, long packedPos) {
+        if (timelineRewindInProgress || pendingBeDataQueuedCount >= PENDING_BE_DATA_MAX_QUEUED) {
+            return false;
+        }
+        PosedSpace[] snap = SERVER.snapshotAll();
+        boolean insideSceneSpace = false;
+        for (int i = 0; i < snap.length; i++) {
+            PosedSpace sp = snap[i];
+            if (sp.srcDim == srcDim && sp.sceneId != 0
+                && bx >= sp.minX && bx <= sp.maxX
+                && by >= sp.minY && by <= sp.maxY
+                && bz >= sp.minZ && bz <= sp.maxZ) {
+                insideSceneSpace = true;
+                break;
+            }
+        }
+        if (!insideSceneSpace) {
+            return false;
+        }
+        LinkedHashSet<Long> set = PENDING_BE_DATA_BY_DIM.computeIfAbsent(
+            Integer.valueOf(srcDim), k -> new LinkedHashSet<>());
+        if (set.add(Long.valueOf(packedPos))) {
+            pendingBeDataQueuedCount++;
+            hasPendingBeDataUpdates = true;
+            return true;
+        }
+        return false;
+    }
+
+    /** Returns the current number of queued dirty posed-space BE positions (for unit tests). */
+    static int pendingBeDataCountForTest() {
+        return pendingBeDataQueuedCount;
+    }
+
+    /**
+     * Flushes same-tick coalesced posed-space block-entity visual NBT updates at end of server
+     * tick. Dedicated-server safe: never touches client classes directly.
+     */
+    static void flushPendingBeDataUpdates(Mc264Adapter ad, MinecraftServer srv) {
+        if (!hasPendingBeDataUpdates || timelineRewindInProgress || ad == null || srv == null) {
+            return;
+        }
+        hasPendingBeDataUpdates = false;
+        pendingBeDataQueuedCount = 0;
+        if (PENDING_BE_DATA_BY_DIM.isEmpty()) {
+            return;
+        }
+        HashMap<Integer, LinkedHashSet<Long>> drained = new HashMap<>(PENDING_BE_DATA_BY_DIM);
+        PENDING_BE_DATA_BY_DIM.clear();
+        if (SERVER.activeSpaceCount() == 0) {
+            return;
+        }
+        for (Map.Entry<Integer, LinkedHashSet<Long>> entry : drained.entrySet()) {
+            int srcDim = entry.getKey().intValue();
+            ServerLevel srcLevel = ad.levelForDim(srcDim);
+            if (srcLevel == null) {
+                continue;
+            }
+            for (Long packed : entry.getValue()) {
+                net.minecraft.core.BlockPos pos = net.minecraft.core.BlockPos.of(packed.longValue());
+                if (!srcLevel.isLoaded(pos)) {
+                    continue;
+                }
+                net.minecraft.world.level.block.entity.BlockEntity be = srcLevel.getBlockEntity(pos);
+                if (be == null) {
+                    continue;
+                }
+                net.minecraft.network.protocol.Packet<?> rawPkt = be.getUpdatePacket();
+                if (!(rawPkt instanceof net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket pkt)) {
+                    continue;
+                }
+                relayBlockEntityData(ad, srv, srcDim, pkt);
+            }
+        }
+    }
+
+    /**
+     * Relays a server-side {@code ClientboundBlockEntityDataPacket} to clients in
+     * {@code sp.worldDim} for every registered posed space containing {@code (srcDim, pos)} with a
+     * linked {@code sceneId != 0}. Dedicated-server safe: never touches client classes directly.
+     */
+    static void relayBlockEntityData(
+        Mc264Adapter ad,
+        MinecraftServer srv,
+        int srcDim,
+        net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket pkt
+    ) {
+        if (timelineRewindInProgress || ad == null || srv == null || pkt == null) {
+            return;
+        }
+        net.minecraft.core.BlockPos pos = pkt.getPos();
+        net.minecraft.world.level.block.entity.BlockEntityType<?> beType = pkt.getType();
+        net.minecraft.nbt.CompoundTag tag = pkt.getTag();
+        if (pos == null || beType == null || tag == null) {
+            return;
+        }
+        int beTypeId = net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE.getId(beType);
+        if (beTypeId < 0) {
+            return;
+        }
+        PosedSpace[] snap = SERVER.snapshotAll();
+        if (snap.length == 0) {
+            return;
+        }
+        net.minecraft.server.players.PlayerList playerList = srv.getPlayerList();
+        if (playerList == null) {
+            return;
+        }
+        List<ServerPlayer> players = playerList.getPlayers();
+        if (players.isEmpty()) {
+            return;
+        }
+        int bx = pos.getX();
+        int by = pos.getY();
+        int bz = pos.getZ();
+        boolean dedicated = ad.runtime().isDedicatedServer();
+        int serverTick = srv.getTickCount();
+        byte[] nbtBytes = null;
+        for (int i = 0; i < snap.length; i++) {
+            PosedSpace sp = snap[i];
+            if (sp.srcDim != srcDim || sp.sceneId == 0
+                || bx < sp.minX || bx > sp.maxX
+                || by < sp.minY || by > sp.maxY
+                || bz < sp.minZ || bz > sp.maxZ) {
+                continue;
+            }
+            ServerLevel worldLevel = ad.levelForDim(sp.worldDim);
+            if (worldLevel == null) {
+                continue;
+            }
+            if (nbtBytes == null) {
+                nbtBytes = encodeBeDataNbt(tag);
+                if (nbtBytes == null) {
+                    return;
+                }
+            }
+            if (!tryConsumeServerBeDataBudget(serverTick, nbtBytes.length)) {
+                return;
+            }
+            ClientboundCustomPayloadPacket netPkt = null;
+            for (int pi = 0; pi < players.size(); pi++) {
+                ServerPlayer player = players.get(pi);
+                if (player == null || player.level() != worldLevel) {
+                    continue;
+                }
+                if (!dedicated && srv.isSingleplayerOwner(player.nameAndId())) {
+                    ad.dispatchLocalPosedSpaceBeData(
+                        sp.ownerSlot, sp.spaceId, bx, by, bz, beTypeId, nbtBytes);
+                    continue;
+                }
+                if (player.connection == null) {
+                    continue;
+                }
+                if (netPkt == null) {
+                    byte[] frame = encodeMbs1BeData(
+                        sp.ownerSlot, sp.spaceId, bx, by, bz, beTypeId, nbtBytes);
+                    if (frame == null) {
+                        break;
+                    }
                     netPkt = new ClientboundCustomPayloadPacket(
                         new MarrowPayload(MarrowPayload.typeFor(HostCallCodec.CHANNEL_BLOCK_SYNC), frame)
                     );

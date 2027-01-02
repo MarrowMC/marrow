@@ -6685,6 +6685,28 @@ public final class Mc264ServerPolicy {
     }
 
     /**
+     * {@code HEAD} hook on {@code ServerLevel.sendBlockUpdated(BlockPos, BlockState, BlockState, int)}.
+     * Records block-entity positions inside registered posed spaces (with {@code sceneId != 0}) so
+     * their {@code ClientboundBlockEntityDataPacket} visual NBT is flushed to posed-scene clients
+     * at end of server tick, even when no player tracks the source chunk. Single volatile read
+     * when no posed spaces exist.
+     */
+    public static void onServerSendBlockUpdated(
+        net.minecraft.server.level.ServerLevel level,
+        net.minecraft.core.BlockPos pos,
+        net.minecraft.world.level.block.state.BlockState newState
+    ) {
+        if (Mc264PosedSpaceRegistry.SERVER.activeSpaceCount() == 0
+            || level == null
+            || pos == null
+            || newState == null
+            || !newState.hasBlockEntity()) {
+            return;
+        }
+        Mc264PosedSpaceRegistry.noteServerBlockEntityUpdated(level, pos);
+    }
+
+    /**
      * {@code HEAD} hook on {@code ServerLevel.gameEvent(Holder, Vec3, GameEvent$Context)}.
      * Single volatile read and zero allocation when no mod has registered a listener.
      */

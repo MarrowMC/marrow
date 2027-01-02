@@ -132,6 +132,111 @@ public final class Mc264BlockSceneTickAndEventTest {
 
         check(HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT == 28, "MBS1_POSED_SPACE_BLOCK_EVENT == 28");
         check(HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT_BYTES == 40, "MBS1_POSED_SPACE_BLOCK_EVENT_BYTES == 40");
+        check(HostCallCodec.MBS1_POSED_SPACE_BE_DATA == 29, "MBS1_POSED_SPACE_BE_DATA == 29");
+        check(HostCallCodec.MBS1_POSED_SPACE_BE_DATA_HDR_BYTES == 36, "MBS1_POSED_SPACE_BE_DATA_HDR_BYTES == 36");
+        check(HostCallCodec.MBS1_POSED_SPACE_BE_DATA_MAX_PER_TICK == 256, "MBS1_POSED_SPACE_BE_DATA_MAX_PER_TICK == 256");
+        check(HostCallCodec.MBS1_POSED_SPACE_BE_DATA_MAX_BYTES_PER_TICK == 1024 * 1024,
+            "MBS1_POSED_SPACE_BE_DATA_MAX_BYTES_PER_TICK == 1 MiB");
+
+        byte[] sampleNbt = new byte[] { 10, 0, 0, 0 };
+        byte[] beFrame = Mc264PosedSpaceRegistry.encodeMbs1BeData(3, 19, -42, 65, 1024, 7, sampleNbt);
+        check(beFrame != null && beFrame.length == HostCallCodec.MBS1_POSED_SPACE_BE_DATA_HDR_BYTES + sampleNbt.length,
+            "MBS1 BE data frame length");
+        check(HostCallCodec.getLe32(beFrame, 0) == HostCallCodec.MBS1_MAGIC, "MBS1 BE data magic");
+        check(HostCallCodec.getLe16(beFrame, 4) == HostCallCodec.MBS1_VERSION, "MBS1 BE data version");
+        check(HostCallCodec.getLe16(beFrame, 6) == HostCallCodec.MBS1_POSED_SPACE_BE_DATA, "MBS1 BE data kind");
+        int[] beDec = new int[6];
+        byte[] decNbt = Mc264PosedSpaceRegistry.decodeMbs1BeData(beFrame, beDec);
+        check(decNbt != null && java.util.Arrays.equals(decNbt, sampleNbt), "decodeMbs1BeData payload round-trip");
+        check(beDec[0] == 3 && beDec[1] == 19, "decodeMbs1BeData slot/spaceId");
+        check(beDec[2] == -42 && beDec[3] == 65 && beDec[4] == 1024 && beDec[5] == 7,
+            "decodeMbs1BeData src pos and beTypeId");
+
+        // Reject invalid MBS1 BE data encode/decode inputs.
+        check(Mc264PosedSpaceRegistry.encodeMbs1BeData(-1, 19, 0, 0, 0, 1, sampleNbt) == null,
+            "encodeMbs1BeData rejects negative slot");
+        check(Mc264PosedSpaceRegistry.encodeMbs1BeData(1, 0, 0, 0, 0, 1, sampleNbt) == null,
+            "encodeMbs1BeData rejects zero spaceId");
+        check(Mc264PosedSpaceRegistry.encodeMbs1BeData(1, 19, 0, 0, 0, -1, sampleNbt) == null,
+            "encodeMbs1BeData rejects negative beTypeId");
+        check(Mc264PosedSpaceRegistry.encodeMbs1BeData(1, 19, 0, 0, 0, 1, new byte[0]) == null,
+            "encodeMbs1BeData rejects empty nbt");
+        check(Mc264PosedSpaceRegistry.encodeMbs1BeData(
+            1, 19, 0, 0, 0, 1, new byte[ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES + 1]) == null,
+            "encodeMbs1BeData rejects oversized nbt");
+        check(Mc264PosedSpaceRegistry.decodeMbs1BeData(new byte[35], beDec) == null,
+            "decodeMbs1BeData rejects short frame");
+        byte[] truncatedBe = java.util.Arrays.copyOf(beFrame, beFrame.length - 1);
+        check(Mc264PosedSpaceRegistry.decodeMbs1BeData(truncatedBe, beDec) == null,
+            "decodeMbs1BeData rejects truncated payload");
+        byte[] trailingBe = java.util.Arrays.copyOf(beFrame, beFrame.length + 1);
+        check(Mc264PosedSpaceRegistry.decodeMbs1BeData(trailingBe, beDec) == null,
+            "decodeMbs1BeData rejects trailing bytes");
+        byte[] zeroNbtLen = java.util.Arrays.copyOf(beFrame, HostCallCodec.MBS1_POSED_SPACE_BE_DATA_HDR_BYTES);
+        HostCallCodec.putLe32(zeroNbtLen, 32, 0);
+        check(Mc264PosedSpaceRegistry.decodeMbs1BeData(zeroNbtLen, beDec) == null,
+            "decodeMbs1BeData rejects nbtLen == 0");
+
+        // Per-tick BE-data budgets enforce both frame-count and total-byte caps and reset cleanly.
+        Mc264PosedSpaceRegistry.clearAll();
+        check(!Mc264PosedSpaceRegistry.tryConsumeServerBeDataBudget(200, 0), "server BE budget rejects 0 bytes");
+        check(!Mc264PosedSpaceRegistry.tryConsumeServerBeDataBudget(200, ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES + 1),
+            "server BE budget rejects oversize bytes");
+        check(!Mc264PosedSpaceRegistry.tryConsumeClientBeDataBudget(0), "client BE budget rejects 0 bytes");
+        check(!Mc264PosedSpaceRegistry.tryConsumeClientBeDataBudget(ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES + 1),
+            "client BE budget rejects oversize bytes");
+        int beCap = HostCallCodec.MBS1_POSED_SPACE_BE_DATA_MAX_PER_TICK;
+        for (int i = 0; i < beCap; i++) {
+            check(Mc264PosedSpaceRegistry.tryConsumeServerBeDataBudget(200, 16), "server BE frame slot " + i);
+            check(Mc264PosedSpaceRegistry.tryConsumeClientBeDataBudget(16), "client BE frame slot " + i);
+        }
+        check(!Mc264PosedSpaceRegistry.tryConsumeServerBeDataBudget(200, 16), "server BE frame cap exhausted");
+        check(Mc264PosedSpaceRegistry.tryConsumeServerBeDataBudget(201, 16), "server BE frame cap resets next tick");
+        check(!Mc264PosedSpaceRegistry.tryConsumeClientBeDataBudget(16), "client BE frame cap exhausted");
+        Mc264PosedSpaceRegistry.beginClientBeDataTick();
+        check(Mc264PosedSpaceRegistry.tryConsumeClientBeDataBudget(16), "client BE frame cap resets on tick");
+
+        // Total byte budget cap (1 MiB/tick = 16 * 65536 B) and clearRemoteClient reset.
+        Mc264PosedSpaceRegistry.clearAll();
+        int maxSingle = ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES;
+        int fullChunks = HostCallCodec.MBS1_POSED_SPACE_BE_DATA_MAX_BYTES_PER_TICK / maxSingle;
+        for (int i = 0; i < fullChunks; i++) {
+            check(Mc264PosedSpaceRegistry.tryConsumeServerBeDataBudget(300, maxSingle), "server BE byte chunk " + i);
+            check(Mc264PosedSpaceRegistry.tryConsumeClientBeDataBudget(maxSingle), "client BE byte chunk " + i);
+        }
+        check(!Mc264PosedSpaceRegistry.tryConsumeServerBeDataBudget(300, 1), "server BE byte cap exhausted");
+        check(!Mc264PosedSpaceRegistry.tryConsumeClientBeDataBudget(1), "client BE byte cap exhausted");
+        Mc264PosedSpaceRegistry.clearRemoteClient();
+        check(Mc264PosedSpaceRegistry.tryConsumeClientBeDataBudget(1), "clearRemoteClient resets client BE budget");
+
+        // Server pending BE-data queue filters by srcDim/AABB/sceneId, deduplicates, and clears on reset/rewind.
+        Mc264PosedSpaceRegistry.clearAll();
+        int srvLinked = Mc264PosedSpaceRegistry.SERVER.upsert(
+            1, 50, 0, 2, 0,
+            10, 64, 20, 15, 69, 25,
+            10.0d, 64.0d, 20.0d, 0.0d, 70.0d, 0.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 10);
+        int srvUnlinked = Mc264PosedSpaceRegistry.SERVER.upsert(
+            1, 51, 0, 2, 0,
+            30, 64, 20, 35, 69, 25,
+            30.0d, 64.0d, 20.0d, 0.0d, 70.0d, 0.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0);
+        check(srvLinked == 50 && srvUnlinked == 51, "server posed spaces upserted");
+        check(!Mc264PosedSpaceRegistry.noteServerBlockEntityPosForDim(0, 12, 65, 22, 1L),
+            "wrong srcDim not queued");
+        check(!Mc264PosedSpaceRegistry.noteServerBlockEntityPosForDim(2, 9, 65, 22, 2L),
+            "out-of-AABB pos not queued");
+        check(!Mc264PosedSpaceRegistry.noteServerBlockEntityPosForDim(2, 32, 65, 22, 3L),
+            "sceneId == 0 space not queued");
+        check(Mc264PosedSpaceRegistry.noteServerBlockEntityPosForDim(2, 12, 65, 22, 4L),
+            "in-AABB scene-linked pos queued");
+        check(!Mc264PosedSpaceRegistry.noteServerBlockEntityPosForDim(2, 12, 65, 22, 4L),
+            "duplicate packed pos coalesced");
+        check(Mc264PosedSpaceRegistry.pendingBeDataCountForTest() == 1, "pending count == 1 after dedup");
+        Mc264PosedSpaceRegistry.RewindBackup rb = Mc264PosedSpaceRegistry.beginTimelineRewind();
+        check(Mc264PosedSpaceRegistry.pendingBeDataCountForTest() == 0, "beginTimelineRewind clears pending BE queue");
+        Mc264PosedSpaceRegistry.rollbackTimelineRewind(rb);
+        Mc264PosedSpaceRegistry.clearAll();
 
         byte[] frame = Mc264PosedSpaceRegistry.encodeMbs1BlockEvent(3, 19, -42, 65, 1024, 512, 1, 4);
         check(frame.length == HostCallCodec.MBS1_POSED_SPACE_BLOCK_EVENT_BYTES, "MBS1 frame length");
@@ -507,6 +612,109 @@ public final class Mc264BlockSceneTickAndEventTest {
             check(Mc264BlockScene.snapshotBlockEntities(1, 10, regs) != null
                 && Mc264BlockScene.sceneBlockEntityAt(1, 10, 0, 0, 0) != null,
                 "snapshot rematerializes BE cleanly after world-swap clear");
+
+            // 12. Posed-space BE-data relay: encodeBeDataNbt oversize guard, client apply on Sign,
+            //     bounds/type/malformed rejection, animation-state preservation on Bell, and world-swap retention.
+            CompoundTag oversizeTag = new CompoundTag();
+            oversizeTag.putByteArray("blob", new byte[ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES + 128]);
+            check(Mc264PosedSpaceRegistry.encodeBeDataNbt(oversizeTag) == null,
+                "encodeBeDataNbt rejects NBT exceeding 65536 bytes");
+
+            // Upsert an oak sign at local (0, 0, 0) in scene 40 linked to posed space 43 at src (200, 64, 300).
+            int signStateId = Block.getId(Blocks.OAK_SIGN.defaultBlockState());
+            check(upsertBlocks(1, 40, 0, new int[][] { { 0, 0, 0, signStateId } }), "upsert sign scene");
+            int signSpaceId = Mc264PosedSpaceRegistry.CLIENT.upsert(
+                1, 43, 0, 0, 0,
+                200, 64, 300, 205, 69, 305,
+                200.0d, 64.0d, 300.0d,
+                0.0d, 70.0d, 0.0d,
+                0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 40);
+            check(signSpaceId == 43, "sign posed space upserted");
+
+            // Build real SignBlockEntity update NBT with custom front text.
+            net.minecraft.world.level.block.entity.SignBlockEntity srcSign =
+                new net.minecraft.world.level.block.entity.SignBlockEntity(
+                    new net.minecraft.core.BlockPos(200, 64, 300), Blocks.OAK_SIGN.defaultBlockState());
+            srcSign.setLevel(sceneLevel);
+            List<net.minecraft.network.chat.Component> signLines = List.of(
+                net.minecraft.network.chat.Component.literal("Ship Ahoy"),
+                net.minecraft.network.chat.Component.empty(),
+                net.minecraft.network.chat.Component.empty(),
+                net.minecraft.network.chat.Component.empty());
+            srcSign.setText(
+                new net.minecraft.world.level.block.entity.SignText(
+                    signLines, signLines, net.minecraft.world.item.DyeColor.BLACK, false),
+                net.minecraft.world.level.block.entity.SignTextSlot.FRONT);
+            int signBeTypeId = BuiltInRegistries.BLOCK_ENTITY_TYPE.getId(srcSign.getType());
+            int bellBeTypeId = BuiltInRegistries.BLOCK_ENTITY_TYPE.getId(bell.getType());
+            int chestBeTypeId = BuiltInRegistries.BLOCK_ENTITY_TYPE.getId(
+                new ChestBlockEntity(new net.minecraft.core.BlockPos(0, 0, 0), Blocks.CHEST.defaultBlockState()).getType());
+            CompoundTag signTag = srcSign.getUpdateTag(regs);
+            byte[] signNbtBytes = Mc264PosedSpaceRegistry.encodeBeDataNbt(signTag);
+            check(signNbtBytes != null && signNbtBytes.length > 0, "encodeBeDataNbt serialized sign tag");
+
+            // Rejection checks: bad owner, bad spaceId, out-of-AABB, type mismatch, malformed NBT, oversized NBT.
+            check(!Mc264BlockScene.applyPosedSpaceBeData(regs, -1, 43, 200, 64, 300, signBeTypeId, signNbtBytes),
+                "applyPosedSpaceBeData rejects negative ownerSlot");
+            check(!Mc264BlockScene.applyPosedSpaceBeData(regs, 2, 43, 200, 64, 300, signBeTypeId, signNbtBytes),
+                "applyPosedSpaceBeData rejects mismatched ownerSlot");
+            check(!Mc264BlockScene.applyPosedSpaceBeData(regs, 1, 0, 200, 64, 300, signBeTypeId, signNbtBytes),
+                "applyPosedSpaceBeData rejects spaceId == 0");
+            check(!Mc264BlockScene.applyPosedSpaceBeData(regs, 1, 43, 199, 64, 300, signBeTypeId, signNbtBytes),
+                "applyPosedSpaceBeData rejects out-of-AABB srcX");
+            check(!Mc264BlockScene.applyPosedSpaceBeData(regs, 1, 43, 200, 64, 300, chestBeTypeId, signNbtBytes),
+                "applyPosedSpaceBeData rejects mismatched beTypeId");
+            check(!Mc264BlockScene.applyPosedSpaceBeData(regs, 1, 43, 200, 64, 300, signBeTypeId, new byte[] { 1, 2, 3 }),
+                "applyPosedSpaceBeData rejects malformed NBT");
+            check(!Mc264BlockScene.applyPosedSpaceBeData(
+                regs, 1, 43, 200, 64, 300, signBeTypeId, new byte[ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES + 1]),
+                "applyPosedSpaceBeData rejects oversized NBT");
+
+            // Valid apply updates the SignBlockEntity's front text in scene 40.
+            check(Mc264BlockScene.applyPosedSpaceBeData(regs, 1, 43, 200, 64, 300, signBeTypeId, signNbtBytes),
+                "applyPosedSpaceBeData applies Sign NBT");
+            BlockEntity sceneSignBe = Mc264BlockScene.sceneBlockEntityAt(1, 40, 0, 0, 0);
+            check(sceneSignBe instanceof net.minecraft.world.level.block.entity.SignBlockEntity,
+                "scene sign BE materialized");
+            check("Ship Ahoy".equals(
+                ((net.minecraft.world.level.block.entity.SignBlockEntity) sceneSignBe)
+                    .getText(net.minecraft.world.level.block.entity.SignTextSlot.FRONT)
+                    .getMessages(false).get(0).getString()),
+                "scene sign front line 0 updated to 'Ship Ahoy'");
+
+            // Same-type applyPosedSpaceBeData preserves live cached BlockEntity instance and animation state.
+            BlockEntity liveBellBe = Mc264BlockScene.sceneBlockEntityAt(1, 10, 0, 0, 0);
+            check(liveBellBe instanceof BellBlockEntity, "bell BE present in scene 10");
+            BellBlockEntity liveBell = (BellBlockEntity) liveBellBe;
+            check(Mc264BlockScene.triggerSceneBlockEvent(
+                sceneLevel, regs, 1, 10, 0, 0, 0, bellBlockId, 1, Direction.EAST.get3DDataValue(), null),
+                "ring bell before BE data relay");
+            levelData.setGameTime(400L);
+            Mc264BlockScene.tickSceneBlockEntitiesForTest(sceneLevel, regs, 1, 10, null);
+            int bellTicksBefore = liveBell.ticks;
+            check(liveBell.shaking && bellTicksBefore > 0, "bell is shaking before BE data relay");
+            byte[] bellUpdateBytes = Mc264PosedSpaceRegistry.encodeBeDataNbt(new CompoundTag());
+            check(bellUpdateBytes != null, "empty bell update NBT encoded");
+            check(Mc264BlockScene.applyPosedSpaceBeData(regs, 1, 42, 100, 64, 200, bellBeTypeId, bellUpdateBytes),
+                "applyPosedSpaceBeData on ringing bell succeeds");
+            check(Mc264BlockScene.sceneBlockEntityAt(1, 10, 0, 0, 0) == liveBell,
+                "same-type BE data relay preserves live BlockEntity instance");
+            check(liveBell.shaking && liveBell.ticks == bellTicksBefore,
+                "same-type BE data relay preserves bell animation state");
+
+            // World-swap cleanup drops cached sign BE and rematerializes relayed sign text cleanly.
+            Mc264BlockScene.dropCachedBlockEntitiesPreserveNbt();
+            check(Mc264BlockScene.sceneBlockEntityAt(1, 40, 0, 0, 0) == null,
+                "world-swap clear drops cached sign BE");
+            check(Mc264BlockScene.snapshotBlockEntities(1, 40, regs) != null,
+                "snapshot rematerializes sign BE after world-swap");
+            BlockEntity rematSign = Mc264BlockScene.sceneBlockEntityAt(1, 40, 0, 0, 0);
+            check(rematSign instanceof net.minecraft.world.level.block.entity.SignBlockEntity
+                && "Ship Ahoy".equals(
+                    ((net.minecraft.world.level.block.entity.SignBlockEntity) rematSign)
+                        .getText(net.minecraft.world.level.block.entity.SignTextSlot.FRONT)
+                        .getMessages(false).get(0).getString()),
+                "relayed sign text survives world-swap rematerialization");
         }
     }
 }
