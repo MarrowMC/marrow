@@ -20,6 +20,7 @@ import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.HostDiagRing;
 import com.marrow.hostcore.InputDpiNormalizer;
 import com.marrow.hostcore.ItemDef88;
+import com.marrow.hostcore.Mc264RenderDistanceHooks;
 import com.marrow.hostcore.McntDefs;
 import com.marrow.hostcore.Msh2ShapeReader;
 import com.marrow.hostcore.OffHeapRegion;
@@ -1052,15 +1053,97 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private volatile ClientLevel lastClientLevel;
     volatile boolean clientHadSession;
     private volatile boolean warnedChunkQueueOverflow;
-    private static final int MAX_PENDING_CHUNK_GEN = 8_192;
+    /** Default soft pending {@code HOOK_CHUNK_GEN} queue cap for vanilla render distances ({@code RD <= 32}). */
+    static final int DEFAULT_MAX_PENDING_CHUNK_GEN = 8_192;
+    /** Hard upper bound on queued {@code HOOK_CHUNK_GEN} chunk references across all render distances. */
+    static final int HARD_MAX_PENDING_CHUNK_GEN = 131_072;
     /** Default per-tick wall-time budget (6 ms) shared by inline and deferred {@code HOOK_CHUNK_GEN}. */
     static final long DEFAULT_CHUNK_GEN_BUDGET_NANOS = 6_000_000L;
     /** Default maximum {@code HOOK_CHUNK_GEN} chunks dispatched per server tick (excluding unload/load/stop). */
     static final int DEFAULT_MAX_CHUNK_GEN_PER_TICK = 16;
+    /** Elevated per-tick wall-time budget (20 ms) reached under sustained backlog pressure. */
+    static final long PRESSURE_CHUNK_GEN_BUDGET_NANOS = 20_000_000L;
+    /** Elevated maximum {@code HOOK_CHUNK_GEN} chunks per tick reached under sustained backlog pressure. */
+    static final int PRESSURE_MAX_CHUNK_GEN_PER_TICK = 64;
 
     /** Pure, wrap-safe per-tick {@code HOOK_CHUNK_GEN} budget helpers (no Minecraft class init). */
     static final class ChunkGenBudget {
         private ChunkGenBudget() {}
+
+        /**
+         * Returns the soft pending {@code HOOK_CHUNK_GEN} queue cap for {@code maxRenderDistance}.
+         * Unchanged ({@value #DEFAULT_MAX_PENDING_CHUNK_GEN}) for {@code RD <= 32}; for extended
+         * render distances ({@code RD > 32}), scales to {@code 1.5x} of {@code (2 * rd + 5)^2}
+         * (exact integer arithmetic) to cover the loaded footprint plus moving-frontier overlap,
+         * clamped to {@code [8_192, 131_072]}.
+         */
+        static int maxPendingForRenderDistance(int maxRenderDistance) {
+            if (maxRenderDistance <= Mc264RenderDistanceHooks.DEFAULT_MAX_RENDER_DISTANCE) {
+                return DEFAULT_MAX_PENDING_CHUNK_GEN;
+            }
+            int cappedRd = Math.min(maxRenderDistance, Mc264RenderDistanceHooks.HARD_MAX_RENDER_DISTANCE);
+            long side = 2L * cappedRd + 5L;
+            long footprint = side * side;
+            long withHeadroom = footprint + (footprint >>> 1);
+            if (withHeadroom <= DEFAULT_MAX_PENDING_CHUNK_GEN) {
+                return DEFAULT_MAX_PENDING_CHUNK_GEN;
+            }
+            return (int) Math.min(withHeadroom, HARD_MAX_PENDING_CHUNK_GEN);
+        }
+
+        /**
+         * Returns the hard overflow ceiling above {@code maxPending} ({@code 2x}, clamped to
+         * {@value #HARD_MAX_PENDING_CHUNK_GEN}) so bursts past the soft cap absorb under the
+         * pressure budget instead of flipping immediately to unbounded inline {@code runChunkGen}.
+         */
+        static int hardMaxPending(int maxPending) {
+            long base = Math.max(1L, maxPending);
+            return (int) Math.min(base * 2L, HARD_MAX_PENDING_CHUNK_GEN);
+        }
+
+        /**
+         * Returns the effective per-tick chunk cap for {@code deferredSize}: flat
+         * {@value #DEFAULT_MAX_CHUNK_GEN_PER_TICK} up to {@code maxPending / 4}, then linearly
+         * ramped to {@value #PRESSURE_MAX_CHUNK_GEN_PER_TICK} at {@code maxPending}.
+         */
+        static int effectiveMaxChunks(int deferredSize, int maxPending) {
+            if (maxPending <= 0 || deferredSize <= 0) {
+                return DEFAULT_MAX_CHUNK_GEN_PER_TICK;
+            }
+            int softStart = maxPending >>> 2;
+            if (deferredSize <= softStart) {
+                return DEFAULT_MAX_CHUNK_GEN_PER_TICK;
+            }
+            if (deferredSize >= maxPending) {
+                return PRESSURE_MAX_CHUNK_GEN_PER_TICK;
+            }
+            long span = (long) maxPending - softStart;
+            long over = (long) deferredSize - softStart;
+            long delta = PRESSURE_MAX_CHUNK_GEN_PER_TICK - DEFAULT_MAX_CHUNK_GEN_PER_TICK;
+            return DEFAULT_MAX_CHUNK_GEN_PER_TICK + (int) ((delta * over) / span);
+        }
+
+        /**
+         * Returns the effective per-tick wall-time budget (ns) for {@code deferredSize}: flat
+         * {@value #DEFAULT_CHUNK_GEN_BUDGET_NANOS} up to {@code maxPending / 4}, then linearly
+         * ramped to {@value #PRESSURE_CHUNK_GEN_BUDGET_NANOS} at {@code maxPending}.
+         */
+        static long effectiveBudgetNanos(int deferredSize, int maxPending) {
+            if (maxPending <= 0 || deferredSize <= 0) {
+                return DEFAULT_CHUNK_GEN_BUDGET_NANOS;
+            }
+            int softStart = maxPending >>> 2;
+            if (deferredSize <= softStart) {
+                return DEFAULT_CHUNK_GEN_BUDGET_NANOS;
+            }
+            if (deferredSize >= maxPending) {
+                return PRESSURE_CHUNK_GEN_BUDGET_NANOS;
+            }
+            long span = (long) maxPending - softStart;
+            long over = (long) deferredSize - softStart;
+            long delta = PRESSURE_CHUNK_GEN_BUDGET_NANOS - DEFAULT_CHUNK_GEN_BUDGET_NANOS;
+            return DEFAULT_CHUNK_GEN_BUDGET_NANOS + (delta * over) / span;
+        }
 
         static long addElapsed(long accumulatedNanos, long startNanos, long endNanos) {
             long dt = endNanos - startNanos;
@@ -1080,8 +1163,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
         /**
          * Returns {@code true} when an inline {@code onLevelChunkUnsavedListenerSet} promotion should
-         * be queued behind {@code deferredChunkGen}. Never defers when the queue is full (so worldgen
-         * is never dropped for a tick budget), and always defers while older chunks are waiting (FIFO).
+         * be queued directly behind {@code deferredChunkGen}. Returns {@code false} once
+         * {@code deferredSize >= maxPending} so the caller enters the bounded FIFO overflow path,
+         * and always defers while older chunks are waiting below {@code maxPending}.
          */
         static boolean shouldDeferInline(
             int deferredSize,
@@ -1098,6 +1182,32 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 return true;
             }
             return isExhausted(tickCount, tickNanos, maxChunks, budgetNanos);
+        }
+
+        /**
+         * Returns {@code true} when a promotion arriving at or above the soft cap {@code maxPending}
+         * should drain one oldest queued chunk (FIFO) inline before appending the new chunk.
+         * Between {@code maxPending} and {@code hardMaxPending}, inline head draining is capped by
+         * the per-tick pressure budget to prevent unbounded tick stalls; at or above
+         * {@code hardMaxPending}, it always returns {@code true} so memory stays bounded without
+         * dropping worldgen.
+         */
+        static boolean shouldDrainHeadInline(
+            int deferredSize,
+            int maxPending,
+            int hardMaxPending,
+            int tickCount,
+            long tickNanos
+        ) {
+            if (deferredSize < maxPending) {
+                return false;
+            }
+            if (deferredSize >= hardMaxPending) {
+                return true;
+            }
+            return !isExhausted(
+                tickCount, tickNanos, PRESSURE_MAX_CHUNK_GEN_PER_TICK, PRESSURE_CHUNK_GEN_BUDGET_NANOS
+            );
         }
     }
 
@@ -1124,11 +1234,16 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private boolean warnedChunkGenQueueOverflow;
     private boolean warnedDeferredChunkGenWriteOverflow;
     private boolean warnedDeferredChunkGenDropped;
+    private final int maxPendingChunkGen;
+    private final int hardMaxPendingChunkGen;
     private int chunkGenTickCount;
     private long chunkGenTickNanos;
 
     public Mc264Adapter(HostCoreRuntime runtime) {
         this.runtime = Objects.requireNonNull(runtime, "runtime");
+        this.maxPendingChunkGen = ChunkGenBudget.maxPendingForRenderDistance(
+            Mc264RenderDistanceHooks.configuredMaxRenderDistance());
+        this.hardMaxPendingChunkGen = ChunkGenBudget.hardMaxPending(this.maxPendingChunkGen);
         this.chunkIngestQueue = ChunkIngestQueue.forMirrorBudget(this.runtime.chunkMirrorMaxSections());
         this.audio = new MarrowOpenAlAudio(this.runtime);
         this.worldBridge = this.runtime.isDedicatedServer() ? null : new RenderpearlWorldBridge();
@@ -14020,12 +14135,12 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (chunk == null || chunk.isEmpty()) {
             return;
         }
-        if (queue.size() >= MAX_PENDING_CHUNK_GEN) {
+        if (queue.size() >= this.hardMaxPendingChunkGen) {
             if (!warnedChunkGenQueueOverflow) {
                 warnedChunkGenQueueOverflow = true;
                 runtime.diagnostics().warn(
                     "CHUNK_GEN_QUEUE_OVERFLOW",
-                    "Pending HOOK_CHUNK_GEN queue reached cap " + MAX_PENDING_CHUNK_GEN + "; dropping extra chunks"
+                    "Pending HOOK_CHUNK_GEN queue reached cap " + this.hardMaxPendingChunkGen + "; dropping extra chunks"
                 );
             }
             return;
@@ -14358,15 +14473,21 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             queue.clear();
             return;
         }
+        final int effMaxChunks = budgeted
+            ? ChunkGenBudget.effectiveMaxChunks(queue.size(), this.maxPendingChunkGen)
+            : DEFAULT_MAX_CHUNK_GEN_PER_TICK;
+        final long effBudgetNanos = budgeted
+            ? ChunkGenBudget.effectiveBudgetNanos(queue.size(), this.maxPendingChunkGen)
+            : DEFAULT_CHUNK_GEN_BUDGET_NANOS;
         if (budgeted && ChunkGenBudget.isExhausted(
-            chunkGenTickCount, chunkGenTickNanos, DEFAULT_MAX_CHUNK_GEN_PER_TICK, DEFAULT_CHUNK_GEN_BUDGET_NANOS)) {
+            chunkGenTickCount, chunkGenTickNanos, effMaxChunks, effBudgetNanos)) {
             return;
         }
         ArrayList<LevelChunk> batch = new ArrayList<>(queue);
         queue.clear();
         for (int i = 0; i < batch.size(); i++) {
             if (budgeted && ChunkGenBudget.isExhausted(
-                chunkGenTickCount, chunkGenTickNanos, DEFAULT_MAX_CHUNK_GEN_PER_TICK, DEFAULT_CHUNK_GEN_BUDGET_NANOS)) {
+                chunkGenTickCount, chunkGenTickNanos, effMaxChunks, effBudgetNanos)) {
                 requeueDeferredChunkGenPrefix(batch, i);
                 break;
             }
@@ -14404,6 +14525,24 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 chunkGenTickNanos = ChunkGenBudget.addElapsed(chunkGenTickNanos, t0, System.nanoTime());
             }
         }
+    }
+
+    /** Pops and runs the oldest queued deferred {@code HOOK_CHUNK_GEN} chunk (FIFO), charging the tick budget. */
+    private void drainOneDeferredChunkGenHead(MinecraftServer srv) {
+        if (this.deferredChunkGen.isEmpty()) {
+            return;
+        }
+        LevelChunk head = this.deferredChunkGen.remove(0);
+        if (head == null || head.isEmpty() || !(head.getLevel() instanceof ServerLevel hsl) || hsl.getServer() != srv) {
+            return;
+        }
+        long t0 = System.nanoTime();
+        if (!runChunkGen(hsl, head, true)) {
+            this.deferredChunkGen.add(0, head);
+            return;
+        }
+        this.chunkGenTickCount++;
+        this.chunkGenTickNanos = ChunkGenBudget.addElapsed(this.chunkGenTickNanos, t0, System.nanoTime());
     }
 
     private void finishServerCommands(MinecraftServer srv) {
@@ -14470,15 +14609,37 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 && ad.runtime.isInitialized()
                 && !ad.runtime.isShutdown()
                 && (ad.runtime.activeHooksMask() & HostAbi.HOOK_CHUNK_GEN) != 0L;
+            int deferredSize = ad.deferredChunkGen.size();
             if (trackBudget && ChunkGenBudget.shouldDeferInline(
-                ad.deferredChunkGen.size(),
-                MAX_PENDING_CHUNK_GEN,
+                deferredSize,
+                ad.maxPendingChunkGen,
                 ad.chunkGenTickCount,
                 ad.chunkGenTickNanos,
                 DEFAULT_MAX_CHUNK_GEN_PER_TICK,
                 DEFAULT_CHUNK_GEN_BUDGET_NANOS
             )) {
                 ad.enqueuePendingChunkGen(ad.deferredChunkGen, chunk);
+            } else if (trackBudget && deferredSize >= ad.maxPendingChunkGen) {
+                if (ChunkGenBudget.shouldDrainHeadInline(
+                    deferredSize,
+                    ad.maxPendingChunkGen,
+                    ad.hardMaxPendingChunkGen,
+                    ad.chunkGenTickCount,
+                    ad.chunkGenTickNanos
+                )) {
+                    ad.drainOneDeferredChunkGenHead(srv);
+                }
+                if (ad.deferredChunkGen.size() < ad.hardMaxPendingChunkGen) {
+                    ad.enqueuePendingChunkGen(ad.deferredChunkGen, chunk);
+                } else {
+                    long t0 = System.nanoTime();
+                    if (!ad.runChunkGen(sl, chunk, false)) {
+                        ad.enqueuePendingChunkGen(ad.deferredChunkGen, chunk);
+                    } else {
+                        ad.chunkGenTickCount++;
+                        ad.chunkGenTickNanos = ChunkGenBudget.addElapsed(ad.chunkGenTickNanos, t0, System.nanoTime());
+                    }
+                }
             } else {
                 long t0 = trackBudget ? System.nanoTime() : 0L;
                 if (!ad.runChunkGen(sl, chunk, false)) {

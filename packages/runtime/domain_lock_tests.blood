@@ -1350,3 +1350,275 @@ test "domain_lock_4136_post_unlock_frame_bytes_isolation" {
         }
     }
 }
+
+test "domain_lock_4205_ext_hook_classification_and_slot_lock" {
+    // Allowlist must be a strict subset of EXT_HOOK_SERVER_MASK and disjoint from client hooks.
+    assert (RT_EXT_HOOK_DOMAIN_SERVER_CONCURRENT_MASK & (~manifest.EXT_HOOK_SERVER_MASK)) == 0u64
+    assert (RT_EXT_HOOK_DOMAIN_SERVER_CONCURRENT_MASK & manifest.EXT_HOOK_CLIENT_MASK) == 0u64
+
+    let eid: u32 = 1u32
+    let srv_conc_count: u32 = 0u32
+    while eid <= manifest.EXT_HOOK_COUNT {
+        let tag: u64 = wire.EXT_HOOK_DISPATCH_TAG | eid.to_u64()
+        let bit: u64 = wire.ext_hook_bit_for_id(eid)
+        let dom: u32 = rt_hook_domain(tag)
+        if (bit & RT_EXT_HOOK_DOMAIN_SERVER_CONCURRENT_MASK) != 0u64 {
+            assert dom == MRT_DOMAIN_SERVER
+            srv_conc_count += 1u32
+        } else {
+            assert dom == MRT_DOMAIN_EXCLUSIVE
+        }
+        // Any stray upper bit outside EXT_HOOK_DISPATCH_TAG | EXT_HOOK_ID_MASK fails closed.
+        assert rt_hook_domain(tag | (1u64 << 40u64)) == MRT_DOMAIN_EXCLUSIVE
+        eid += 1u32
+    }
+    assert srv_conc_count == 31u32
+
+    // Hot server extended hooks (both vanilla watched randomTick and MarrowBlock.randomTick).
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_RANDOM_TICK.to_u64()) == MRT_DOMAIN_SERVER
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_EVENT.to_u64()) == MRT_DOMAIN_SERVER
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_SERVER_LEVEL_PRE_TICK.to_u64()) == MRT_DOMAIN_SERVER
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_PRECIPITATION_PLACE.to_u64()) == MRT_DOMAIN_SERVER
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_ENTITY_EVENT.to_u64()) == MRT_DOMAIN_SERVER
+
+    // Custom-handler, lifecycle, staged side-buffer, and per-slot sync-call hooks stay exclusive.
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_PORT_IO.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_CRAFT_EVAL.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_REDSTONE_WIRE.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_ANVIL_EVAL.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_WORLD_SPAWN.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_MONSTER_PREVENTS_REST.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_CHAT_MESSAGE.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_GRINDSTONE_EVAL.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_PLAYER_CRIT.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_COMMAND_SUGGEST.to_u64()) == MRT_DOMAIN_EXCLUSIVE
+
+    // Zero, unknown, and future EXT_HOOK IDs (including 49) fail closed to MRT_DOMAIN_EXCLUSIVE.
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | 49u64) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | 64u64) == MRT_DOMAIN_EXCLUSIVE
+    assert rt_hook_domain(wire.EXT_HOOK_DISPATCH_TAG | 0xFFFF_FFFFu64) == MRT_DOMAIN_EXCLUSIVE
+
+    // Per-slot lock predicate covers concurrent server EXT_HOOKs paired with client or audio hooks.
+    let s: BmodSlot = bmod_slot_empty()
+    s.hooks_mask = 0u64
+    s.ext_hooks_mask = wire.EXT_HOOK_BLOCK_RANDOM_TICK
+    assert !rt_slot_needs_hook_lock(s)
+    s.hooks_mask = wire.HOOK_SERVER_TICK
+    assert !rt_slot_needs_hook_lock(s)
+    s.hooks_mask = wire.HOOK_HUD_2D
+    assert rt_slot_needs_hook_lock(s)
+    s.ext_hooks_mask = wire.EXT_HOOK_BLOCK_EVENT
+    assert rt_slot_needs_hook_lock(s)
+    s.hooks_mask = 0u64
+    s.audio_tick = true
+    assert rt_slot_needs_hook_lock(s)
+    s.audio_tick = false
+    s.hooks_mask = wire.HOOK_HUD_2D
+    s.ext_hooks_mask = wire.EXT_HOOK_WORLD_SPAWN
+    assert !rt_slot_needs_hook_lock(s)
+}
+
+priv layer Dl4205ExtDyn(f_cli: u64, obs: u64): LoaderDyn needs { sys.SysC, RtC } {
+    fn load_slot(_slot: u32, _path_bytes: [u8], _shadow_bytes: [u8]) -> i32 { -1i32 }
+    fn retire_slot(_slot: u32) -> str { "" }
+    fn call(slot: u32, op: u64, _a0: u64, a1: u64, mut trap_out: [u8]) -> i64 {
+        if trap_out.len() > 0u64 {
+            trap_out[0u64] = 0u8
+        }
+        if op != wire.BMOD_OP_EXT_HOOK {
+            return 0i64
+        }
+        let ext_id: u32 = (a1 & 0xFFFF_FFFFu64).to_u32()
+        // Must run strictly on MRT_DOMAIN_SERVER (not exclusive, not holding client domain).
+        let dom_ok: bool = RtC.mrt_is_entered() == 0i32
+            && RtC.mrt_domain_is_entered(MRT_DOMAIN_SERVER) != 0i32
+            && RtC.mrt_domain_is_entered(MRT_DOMAIN_CLIENT) == 0i32
+        if !dom_ok {
+            raw_write_u32(obs + 0u64, 1u32)
+        }
+        // Check per-slot lock while g_mrt_lock is still free.
+        if slot == 0u32 {
+            // Single-domain server-only slot: g_mrt_slot_locks[0] must NOT be held (and g_mrt_lock free).
+            if RtC.mrt_slot_lock(0u32) != 0i32 {
+                RtC.mrt_slot_unlock(0u32)
+            } else {
+                raw_write_u32(obs + 4u64, 1u32)
+            }
+        } else if slot == 1u32 {
+            // Dual-domain (HOOK_HUD_2D + server EXT_HOOK): g_mrt_slot_locks[1] must already be held.
+            if RtC.mrt_slot_lock(1u32) != 0i32 {
+                RtC.mrt_slot_unlock(1u32)
+                raw_write_u32(obs + 8u64, 1u32)
+            }
+        }
+        // Capability narrowing: SVC_BIT_UI must be masked off during a server EXT_HOOK call.
+        let caps_now: u64 = RtC.mrt_slot_caps_get(slot)
+        if (caps_now & abi_vtable.SVC_BIT_UI) != 0u64 {
+            raw_write_u32(obs + 12u64, 1u32)
+        }
+        // g_mrt_lock must be released across LoaderDyn.call.
+        let locked_here: bool = RtC.mrt_state_lock_if_needed() != 0i32
+        if !locked_here {
+            raw_write_u32(obs + 16u64, 1u32)
+        }
+        if ext_id == wire.EXT_HOOK_ID_BLOCK_RANDOM_TICK && slot == 0u32 {
+            // Simulate a concurrent client dispatch overwriting core.frame.bytes while unlocked.
+            let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+            if ch != 0u64 {
+                let cx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
+                rt_copy_host_frame_for_hook(mut cs[0u64], f_cli, wire.HOOK_FRAME_BEGIN)
+                rt_box_put<RuntimeCore>(ch, move cx)
+            }
+        } else if ext_id == wire.EXT_HOOK_ID_BLOCK_EVENT && slot == 0u32 {
+            // Verify bev_active is parked in DomainCallCtx when mounting client domain 0.
+            let bh: u64 = bridge_handle()
+            if bh != 0u64 {
+                let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+                if !bs[0u64].craft_block.bev_active || rtw_block_event(bs[0u64]).is_none() {
+                    raw_write_u32(obs + 20u64, 1u32)
+                }
+                rt_bridge_mount_domain(mut bs[0u64], 0u8)
+                if bs[0u64].craft_block.bev_active || rtw_block_event(bs[0u64]).is_some() {
+                    raw_write_u32(obs + 24u64, 1u32)
+                }
+                rt_bridge_mount_domain(mut bs[0u64], 1u8)
+                if !rtw_block_event_reply(mut bs[0u64], marrow.BEV_REPLY_CANCEL, 3u32, 1u32) {
+                    raw_write_u32(obs + 28u64, 1u32)
+                }
+                rt_box_put<HostBridge>(bh, move bx)
+            }
+        }
+        if locked_here {
+            RtC.mrt_state_unlock()
+        }
+        let seen: u32 = raw_read_u32(obs + 32u64)
+        raw_write_u32(obs + 32u64, seen + 1u32)
+        if ext_id == wire.EXT_HOOK_ID_BLOCK_RANDOM_TICK && slot == 1u32 {
+            wire.OUT_CANCEL_EVENT.to_i64()
+        } else {
+            0i64
+        }
+    }
+}
+
+test "domain_lock_4205_concurrent_server_ext_hook_dispatch" {
+    provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
+        let f_cli: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let f_srv: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)
+        let bev_mbox: u64 = RtC.mrt_alloc_zero(256u64)
+        let obs: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(f_cli)
+        defer RtC.mrt_free(f_srv)
+        defer RtC.mrt_free(bev_mbox)
+        defer RtC.mrt_free(obs)
+
+        raw_write_u32(f_cli + wire.HF_MAGIC, wire.FRAME_MAGIC)
+        raw_write_u32(f_cli + wire.HF_ABI_VERSION, wire.ABI_VERSION.to_u32())
+        raw_write_u32(f_cli + wire.HF_MC_VERSION_ID, wire.MC_26_4_1)
+        raw_write_u32(f_cli + wire.HF_CLOCK_MODE, wire.CLOCK_MODE_STEP)
+        raw_write_u64(f_cli + wire.HF_FRAME_INDEX, 111u64)
+
+        raw_write_u32(f_srv + wire.HF_MAGIC, wire.FRAME_MAGIC)
+        raw_write_u32(f_srv + wire.HF_ABI_VERSION, wire.ABI_VERSION.to_u32())
+        raw_write_u32(f_srv + wire.HF_MC_VERSION_ID, wire.MC_26_4_1)
+        raw_write_u32(f_srv + wire.HF_CLOCK_MODE, wire.CLOCK_MODE_WALL)
+        raw_write_u64(f_srv + wire.HF_FRAME_INDEX, 222u64)
+
+        assert rt_init(f_cli, 0u64) == 0i32
+        defer { let _ = rt_shutdown() }
+
+        let full_caps: u64 = abi_vtable.SVC_BIT_CORE | abi_vtable.SVC_BIT_WORLD_READ | abi_vtable.SVC_BIT_WORLD_WRITE | abi_vtable.SVC_BIT_UI
+        let wheat: u64 = 0x4205_0000_0000_0001u64
+        let ch: u64 = RtC.mrt_slot_get(SLOT_CORE)
+        let bh: u64 = bridge_handle()
+        {
+            let cx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
+            loader_ensure_slot_len(mut cs[0u64].loader, MAX_MOD_SLOTS.to_u64())
+            test_mount_module(mut cs[0u64], 0u32, 0u64)
+            test_mount_module(mut cs[0u64], 1u32, wire.HOOK_HUD_2D)
+            cs[0u64].loader.slots[0u64].ext_hooks_mask = wire.EXT_HOOK_BLOCK_RANDOM_TICK | wire.EXT_HOOK_BLOCK_EVENT
+            cs[0u64].loader.slots[1u64].ext_hooks_mask = wire.EXT_HOOK_BLOCK_RANDOM_TICK | wire.EXT_HOOK_BLOCK_EVENT
+            cs[0u64].loader.slots[0u64].granted_caps = full_caps
+            cs[0u64].loader.slots[1u64].granted_caps = full_caps
+            loader_refresh_hooks(mut cs[0u64].loader)
+            rt_rebuild_active_dyn_slots(mut cs[0u64])
+            rt_box_put<RuntimeCore>(ch, move cx)
+
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert marrow.sim_random_tick_watch_locked(mut bs[0u64].sim.block_policy, 0u32, wheat, true)
+            assert marrow.sim_random_tick_watch_locked(mut bs[0u64].sim.block_policy, 1u32, wheat, true)
+            bs[0u64].craft_block.block_event_mailbox_addr = bev_mbox
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+        RtC.mrt_slot_caps_set(0u32, full_caps, BMOD_SLOT_FLAG_ACTIVE)
+        RtC.mrt_slot_caps_set(1u32, full_caps, BMOD_SLOT_FLAG_ACTIVE)
+
+        // 1. EXT_HOOK_BLOCK_RANDOM_TICK on MRT_DOMAIN_SERVER.
+        let mbr: [u8; 40] = [0u8; 40]
+        assert marrow.encode_block_random_tick_event(mut mbr, marrow.BlockRandomTickEvent {
+            dim: 0i32, x: 4i32, y: 64i32, z: 5i32, block_hash: wheat, state_id: 12u32,
+        })
+        sys.SysC.msys_mem_write(f_srv + wire.HF_COMBAT_LOOT_MAILBOX, mbr)
+        let brt_tag: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_RANDOM_TICK.to_u64()
+        let brt_out: u32 = provide { Dl4205ExtDyn(f_cli, obs) } {
+            rt_dispatch_inner(f_srv, brt_tag)
+        }
+        assert (brt_out & wire.OUT_CANCEL_EVENT) != 0u32
+        assert raw_read_u32(obs + 32u64) == 2u32
+        assert RtC.mrt_slot_caps_get(0u32) == full_caps
+        assert RtC.mrt_slot_caps_get(1u32) == full_caps
+        {
+            let cx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            let cs: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut cx)
+            assert cs[0u64].frame_addr == f_cli
+            assert cs[0u64].domain_in_flight_mask == 0u8
+            // Restored f_srv's base prefix after simulated concurrent client overwrite.
+            assert wire.get_u64_le(cs[0u64].frame.bytes, wire.HF_FRAME_INDEX) == 222u64
+            rt_box_put<RuntimeCore>(ch, move cx)
+        }
+
+        // 2. EXT_HOOK_BLOCK_EVENT (MarrowBlock.randomTick) on MRT_DOMAIN_SERVER.
+        let bev_raw: [u8; 104] = [0u8; 104]
+        wire.put_u32_le(mut bev_raw, 0u64, BEV1_MAGIC)
+        wire.put_u32_le(mut bev_raw, 4u64, BEV1_VERSION)
+        let ev: marrow.BlockHookEvent = marrow.block_hook_event_empty()
+        ev.kind = marrow.BEV_RANDOM_TICK
+        ev.x = 7i32
+        ev.y = 65i32
+        ev.z = -3i32
+        assert marrow.encode_block_hook_event(mut bev_raw[BEV1_EVENT_OFF..104u64], ev)
+        sys.SysC.msys_mem_write(bev_mbox, bev_raw)
+        let bev_tag: u64 = wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_BLOCK_EVENT.to_u64()
+        let _bev_out: u32 = provide { Dl4205ExtDyn(f_cli, obs) } {
+            rt_dispatch_inner(f_srv, bev_tag)
+        }
+        assert raw_read_u32(obs + 32u64) == 4u32
+        assert raw_read_u32(bev_mbox + BEV1_REPLY_OFF) == marrow.BEV_REPLY_CANCEL
+        assert raw_read_u32(bev_mbox + BEV1_REPLY_OFF + 4u64) == 3u32
+        assert raw_read_u32(bev_mbox + BEV1_REPLY_OFF + 8u64) == 1u32
+        assert raw_read_u32(bev_mbox + BEV1_REPLY_OFF + 12u64) == 1u32
+        assert RtC.mrt_slot_caps_get(0u32) == full_caps
+        assert RtC.mrt_slot_caps_get(1u32) == full_caps
+        {
+            let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            let bs: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+            assert !bs[0u64].craft_block.bev_active
+            rt_box_put<HostBridge>(bh, move bx)
+        }
+
+        // All in-callback concurrency assertions must have stayed 0.
+        assert raw_read_u32(obs + 0u64) == 0u32
+        assert raw_read_u32(obs + 4u64) == 0u32
+        assert raw_read_u32(obs + 8u64) == 0u32
+        assert raw_read_u32(obs + 12u64) == 0u32
+        assert raw_read_u32(obs + 16u64) == 0u32
+        assert raw_read_u32(obs + 20u64) == 0u32
+        assert raw_read_u32(obs + 24u64) == 0u32
+        assert raw_read_u32(obs + 28u64) == 0u32
+    }
+}

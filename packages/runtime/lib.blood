@@ -2578,9 +2578,61 @@ priv const RT_HOOK_DOMAIN_SERVER_MASK: u64 = 0x015B_00BF_F7F0_3C08u64
 priv const RT_HOOK_DOMAIN_SERVER_CONCURRENT_MASK: u64 =
     RT_HOOK_DOMAIN_SERVER_MASK & (~(wire.HOOK_WORLD_LOAD | wire.HOOK_WORLD_SAVE))
 
+// Explicit allowlist of strictly server-only extended hooks safe to run on MRT_DOMAIN_SERVER
+// (dispatched on serverEventFrame on integrated servers, releasing SLOT_CORE and g_mrt_lock
+// across LoaderDyn.call and acquiring g_mrt_slot_locks[slot] via rt_slot_needs_hook_lock).
+// Custom-handler hooks (PORT_IO, CRAFT_EVAL, REDSTONE_WIRE), lifecycle (WORLD_SPAWN),
+// staged side-buffer or per-slot host-sync hooks (ANVIL_EVAL, CHAT_MESSAGE, GRINDSTONE_EVAL,
+// PLAYER_CRIT, COMMAND_SUGGEST), in-place mailbox-mutating MONSTER_PREVENTS_REST, all client
+// EXT_HOOKs, and any unknown or future EXT_HOOK_ID (> 48) stay on MRT_DOMAIN_EXCLUSIVE.
+priv const RT_EXT_HOOK_DOMAIN_SERVER_CONCURRENT_MASK: u64 =
+    wire.EXT_HOOK_PLAYER_DEATH
+    | wire.EXT_HOOK_PLAYER_RESPAWN
+    | wire.EXT_HOOK_ENTITY_EVENT
+    | wire.EXT_HOOK_ENTITY_TRACK
+    | wire.EXT_HOOK_BLOCK_EVENT
+    | wire.EXT_HOOK_DISPENSE
+    | wire.EXT_HOOK_LIVING_DAMAGED
+    | wire.EXT_HOOK_PROJECTILE_EVENT
+    | wire.EXT_HOOK_ITEM_PICKUP
+    | wire.EXT_HOOK_FEATURE_PLACE
+    | wire.EXT_HOOK_EXPLOSION_DETONATE
+    | wire.EXT_HOOK_EFFECT_APPLY
+    | wire.EXT_HOOK_BLOCK_INTERACT_COMMITTED
+    | wire.EXT_HOOK_ITEM_PICKUP_TAKEN
+    | wire.EXT_HOOK_PLAYER_SLEEP
+    | wire.EXT_HOOK_INVENTORY_ADD
+    | wire.EXT_HOOK_FARMLAND_TRAMPLE
+    | wire.EXT_HOOK_TRADE_PRICES
+    | wire.EXT_HOOK_BLOCK_BREAK_COMMITTED
+    | wire.EXT_HOOK_ITEM_LOST
+    | wire.EXT_HOOK_BLOCK_RANDOM_TICK
+    | wire.EXT_HOOK_ANIMAL_BREED
+    | wire.EXT_HOOK_HIT_BLOCKED
+    | wire.EXT_HOOK_MOB_GRIEF
+    | wire.EXT_HOOK_ADVANCEMENT
+    | wire.EXT_HOOK_ENTITY_TELEPORT
+    | wire.EXT_HOOK_PLAYER_WAKE
+    | wire.EXT_HOOK_PRECIPITATION_PLACE
+    | wire.EXT_HOOK_PORTAL_TRAVEL
+    | wire.EXT_HOOK_CONTAINER_OPEN
+    | wire.EXT_HOOK_SERVER_LEVEL_PRE_TICK
+
 @inline
 priv fn rt_hook_domain(hook_bit: u64) -> u32 {
-    if hook_bit == 0u64 || wire.is_ext_hook_dispatch(hook_bit) || (hook_bit & (hook_bit - 1u64)) != 0u64 {
+    if wire.is_ext_hook_dispatch(hook_bit) {
+        let extra_bits: u64 = hook_bit & (~(wire.EXT_HOOK_DISPATCH_TAG | wire.EXT_HOOK_ID_MASK))
+        if extra_bits != 0u64 {
+            return MRT_DOMAIN_EXCLUSIVE
+        }
+        let ext_id: u32 = (hook_bit & wire.EXT_HOOK_ID_MASK).to_u32()
+        let ext_bit: u64 = wire.ext_hook_bit_for_id(ext_id)
+        if (ext_bit & RT_EXT_HOOK_DOMAIN_SERVER_CONCURRENT_MASK) != 0u64 {
+            return MRT_DOMAIN_SERVER
+        }
+        return MRT_DOMAIN_EXCLUSIVE
+    }
+    if hook_bit == 0u64 || (hook_bit & (hook_bit - 1u64)) != 0u64 {
         return MRT_DOMAIN_EXCLUSIVE
     }
     if (hook_bit & RT_HOOK_DOMAIN_CLIENT_MASK) != 0u64 {
@@ -2599,8 +2651,10 @@ priv fn rt_slot_is_multi_domain(hooks_mask: u64, audio_tick: bool) -> bool {
     (has_cli && has_srv) || (audio_tick && (has_cli || has_srv))
 }
 
-/// Extended hooks that a server hook of another mod can reach without the exclusive lock.
-priv const RT_EXT_HOOKS_FROM_SERVER_HOOK: u64 = wire.EXT_HOOK_PORT_IO | wire.EXT_HOOK_CRAFT_EVAL
+/// Extended hooks that can run on `MRT_DOMAIN_SERVER` without the exclusive lock (either
+/// dispatched directly on `MRT_DOMAIN_SERVER` or reached from another mod's server hook).
+priv const RT_EXT_HOOKS_FROM_SERVER_HOOK: u64 =
+    wire.EXT_HOOK_PORT_IO | wire.EXT_HOOK_CRAFT_EVAL | RT_EXT_HOOK_DOMAIN_SERVER_CONCURRENT_MASK
 
 /// Returns `true` when two threads could be inside this mod at once, so every call into it has to
 /// hold `g_mrt_slot_locks[slot]`. All paths into a mod must decide through this one function.
@@ -9116,6 +9170,261 @@ priv fn dispatch_dynamic_ext_mods_with(
     out_flags
 }
 
+// Dispatches a concurrent server extended hook (`RT_EXT_HOOK_DOMAIN_SERVER_CONCURRENT_MASK`)
+// while releasing `SLOT_CORE` and `g_mrt_lock` across every `LoaderDyn.call`, matching
+// `rt_dispatch_dyn_boxed`. Multi-domain slots (via `rt_slot_needs_hook_lock`) are serialized
+// by `g_mrt_slot_locks[slot]` acquired strictly with `g_mrt_lock` free so capability narrowing
+// and mod state never race with a concurrent client, audio, or IPC call.
+// Pre/postcondition: caller holds `domain` (`MRT_DOMAIN_SERVER`) and `g_mrt_lock`, `SLOT_CORE` put.
+priv fn rt_dispatch_dyn_ext_boxed(
+    ch: u64,
+    domain: u32,
+    frame_addr: u64,
+    ext_id: u32,
+    ext_bit: u64,
+) -> u32 needs { sys.SysC, std.sys.Clock, RtC, LoaderDyn } {
+    if domain >= MRT_DOMAIN_EXCLUSIVE || RtC.mrt_is_entered() != 0i32 {
+        let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+        defer rt_box_put<RuntimeCore>(ch, move core_bx)
+        let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+        return dispatch_dynamic_ext_mods_with(mut core_sl[0u64], frame_addr, ext_id, ext_bit)
+    }
+    if ext_bit == 0u64 || frame_addr == 0u64 {
+        return 0u32
+    }
+    let hook_tag: u64 = wire.EXT_HOOK_DISPATCH_TAG | ext_id.to_u64()
+    let ext_slots: [u16; 1024] = [0u16; 1024]
+    let (ext_n, q_before, frame_seq, saved_status_len, had_saved_combat, saved_combat_info): (u64, u32, u64, u32, bool, marrow.CombatEventInfo) = {
+        let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+        defer rt_box_put<RuntimeCore>(ch, move core_bx)
+        let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+        if (core_sl[0u64].loader.active_ext_hooks_mask & ext_bit) == 0u64 {
+            (0u64, 0u32, 0u64, 0u32, false, marrow.combat_event_info_empty())
+        } else {
+            let ssl: u32 = rt_hide_status_len_for_hook(hook_tag, frame_addr)
+            let sc: (bool, marrow.CombatEventInfo) = rt_hide_combat_info_for_hook(hook_tag)
+            clear_dynamic_mod_context(hook_tag)
+            let qb: u32 = core_sl[0u64].loader.quarantined_count
+            let fseq: u64 = core_sl[0u64].frame_copy_seq
+            rt_ensure_active_dyn_slots(mut core_sl[0u64])
+            let an: u64 = core_sl[0u64].active_dyn_slots.len()
+            let is_mob_grief: bool = ext_id == wire.EXT_HOOK_ID_MOB_GRIEF
+            let mob_grief_type_hash: u64 = if is_mob_grief {
+                wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_COMBAT_LOOT_MAILBOX + 16u64)
+            } else {
+                0u64
+            }
+            let is_blk_rt: bool = ext_id == wire.EXT_HOOK_ID_BLOCK_RANDOM_TICK
+            let blk_rt_hash: u64 = if is_blk_rt {
+                wire.get_u64_le(core_sl[0u64].frame.bytes, wire.HF_COMBAT_LOOT_MAILBOX + 24u64)
+            } else {
+                0u64
+            }
+            let n: u64 = 0u64
+            let tn: u64 = core_sl[0u64].active_ext_topo_order.len()
+            let ti: u64 = 0u64
+            while ti < tn && n < MAX_MOD_SLOTS.to_u64() {
+                let ci: u64 = core_sl[0u64].active_ext_topo_order[ti].to_u64()
+                if ci < an {
+                    let cs: u32 = core_sl[0u64].active_dyn_slots[ci]
+                    let cl: u64 = cs.to_u64()
+                    if cl < core_sl[0u64].loader.slots.len()
+                        && cl < MAX_MOD_SLOTS.to_u64()
+                        && ci < core_sl[0u64].active_dyn_labels.len()
+                        && core_sl[0u64].loader.slots[cl].active
+                        && core_sl[0u64].loader.slots[cl].enabled
+                        && !core_sl[0u64].loader.slots[cl].quarantined
+                        && (core_sl[0u64].loader.slots[cl].ext_hooks_mask & ext_bit) != 0u64
+                        && (!is_blk_rt || rt_random_tick_watch_slot_matches_boxed(cs, blk_rt_hash))
+                        && (!is_mob_grief || rt_mob_grief_watch_slot_matches_boxed(cs, mob_grief_type_hash))
+                    {
+                        ext_slots[n] = cs.to_u16()
+                        n += 1u64
+                    }
+                }
+                ti += 1u64
+            }
+            (n, qb, fseq, ssl, sc.0, sc.1)
+        }
+    }
+    defer {
+        if had_saved_combat {
+            rt_set_bridge_combat_info(true, saved_combat_info)
+        }
+        if saved_status_len != 0u32 && frame_addr != 0u64 && raw_read_u32(frame_addr + wire.HF_STATUS_LEN) == 0u32 {
+            raw_write_u32(frame_addr + wire.HF_STATUS_LEN, saved_status_len)
+        }
+    }
+    if ext_n == 0u64 {
+        return 0u32
+    }
+    let dom_u8: u8 = domain.to_u8()
+    let allowed_svc: u64 = manifest.ext_hook_allowed_svc_mask(ext_bit)
+    let payload_ptr: u64 = frame_addr + wire.HF_COMBAT_LOOT_MAILBOX
+    let trap_buf: [u8; 256] = [0u8; 256]
+    let out_flags: u32 = 0u32
+    let dyn_ns: u64 = 0u64
+    let oi: u64 = 0u64
+    while oi < ext_n {
+        let slot_u: u32 = ext_slots[oi].to_u32()
+        oi += 1u64
+        let li: u64 = slot_u.to_u64()
+        let (need_lock, ready0, dslot0, a1_0, ai0, lgen0, sw0): (bool, bool, u32, u64, u64, u64, bool) = {
+            let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            defer rt_box_put<RuntimeCore>(ch, move core_bx)
+            let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+            let ai: u64 = if li < core_sl[0u64].active_dyn_slot_pos.len() {
+                core_sl[0u64].active_dyn_slot_pos[li].to_u64()
+            } else {
+                0xFFFFu64
+            }
+            if li < core_sl[0u64].loader.slots.len()
+                && ai < core_sl[0u64].active_dyn_labels.len()
+                && core_sl[0u64].loader.slots[li].active
+                && core_sl[0u64].loader.slots[li].enabled
+                && !core_sl[0u64].loader.slots[li].quarantined
+                && (core_sl[0u64].loader.slots[li].ext_hooks_mask & ext_bit) != 0u64
+            {
+                if rt_slot_needs_hook_lock(core_sl[0u64].loader.slots[li]) {
+                    (true, false, 0u32, 0u64, 0u64, 0u64, false)
+                } else {
+                    let (ds, da1): (u32, u64) = loader_ext_dispatch_target(core_sl[0u64].loader, slot_u, ext_id)
+                    let lg: u64 = core_sl[0u64].active_dyn_labels_gen
+                    let sw: bool = rt_enter_dynamic_mod_context_cached(mut core_sl[0u64], ai, slot_u, hook_tag)
+                    (false, true, ds, da1, ai, lg, sw)
+                }
+            } else {
+                (false, false, 0u32, 0u64, 0u64, 0u64, false)
+            }
+        }
+        let slot_locked: bool = false
+        let ready: bool = ready0
+        let dslot: u32 = dslot0
+        let dispatch_a1: u64 = a1_0
+        let prep_ai: u64 = ai0
+        let prep_lgen: u64 = lgen0
+        let prep_sw: bool = sw0
+        if need_lock {
+            RtC.mrt_state_unlock()
+            slot_locked = RtC.mrt_slot_lock(slot_u) != 0i32
+            RtC.mrt_state_lock()
+            rt_bridge_mount_domain_boxed(bridge_handle(), dom_u8)
+            if !slot_locked {
+                continue
+            }
+            let (r1, ds1, da1_1, ai1, lg1, sw1): (bool, u32, u64, u64, u64, bool) = {
+                let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+                defer rt_box_put<RuntimeCore>(ch, move core_bx)
+                let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+                let ai: u64 = if li < core_sl[0u64].active_dyn_slot_pos.len() {
+                    core_sl[0u64].active_dyn_slot_pos[li].to_u64()
+                } else {
+                    0xFFFFu64
+                }
+                if li < core_sl[0u64].loader.slots.len()
+                    && ai < core_sl[0u64].active_dyn_labels.len()
+                    && core_sl[0u64].loader.slots[li].active
+                    && core_sl[0u64].loader.slots[li].enabled
+                    && !core_sl[0u64].loader.slots[li].quarantined
+                    && (core_sl[0u64].loader.slots[li].ext_hooks_mask & ext_bit) != 0u64
+                {
+                    let (ds, da1): (u32, u64) = loader_ext_dispatch_target(core_sl[0u64].loader, slot_u, ext_id)
+                    let lg: u64 = core_sl[0u64].active_dyn_labels_gen
+                    let sw: bool = rt_enter_dynamic_mod_context_cached(mut core_sl[0u64], ai, slot_u, hook_tag)
+                    (true, ds, da1, ai, lg, sw)
+                } else {
+                    (false, 0u32, 0u64, 0u64, 0u64, false)
+                }
+            }
+            if !r1 {
+                RtC.mrt_slot_unlock(slot_u)
+                continue
+            }
+            ready = true
+            dslot = ds1
+            dispatch_a1 = da1_1
+            prep_ai = ai1
+            prep_lgen = lg1
+            prep_sw = sw1
+        }
+        if !ready {
+            continue
+        }
+        let prev_caps: u64 = RtC.mrt_slot_caps_get(slot_u)
+        let side_caps: u64 = prev_caps & allowed_svc
+        if side_caps != prev_caps {
+            RtC.mrt_slot_caps_set(slot_u, side_caps, RtC.mrt_slot_flags_get(slot_u))
+        }
+        trap_buf[0u64] = 0u8
+        RtC.mrt_state_unlock()
+        let t0: u64 = std.sys.Clock.now()
+        let rc: i64 = LoaderDyn.call(
+            dslot,
+            wire.BMOD_OP_EXT_HOOK,
+            payload_ptr,
+            dispatch_a1,
+            mut trap_buf,
+        )
+        let t1: u64 = std.sys.Clock.now()
+        RtC.mrt_state_lock()
+        rt_bridge_mount_domain_boxed(bridge_handle(), dom_u8)
+        if side_caps != prev_caps {
+            let cur_fl: u32 = RtC.mrt_slot_flags_get(slot_u)
+            if (cur_fl & BMOD_SLOT_FLAG_ACTIVE) != 0u32 && (cur_fl & BMOD_SLOT_FLAG_QUARANTINED) == 0u32 {
+                RtC.mrt_slot_caps_set(slot_u, prev_caps, cur_fl)
+            }
+        }
+        let trapped: bool = trap_buf[0u64] != 0u8
+        let lost_dom: str = if trapped {
+            rt_probe_slot_lost_state_unlocking(dslot, slot_u, dom_u8)
+        } else {
+            ""
+        }
+        if t1 > t0 {
+            dyn_ns = std.u64.saturating_add(dyn_ns, t1 - t0)
+        }
+        {
+            let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+            defer rt_box_put<RuntimeCore>(ch, move core_bx)
+            let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+            rt_leave_dynamic_mod_context_cached_gen(
+                mut core_sl[0u64], prep_ai, prep_lgen, slot_u, prep_sw, hook_tag,
+                ui.ClipScope.none(), trapped, false, 0u64, 0u64,
+            )
+            let dur: u64 = elapsed_us(t0, t1)
+            let dur_u32: u32 = if dur > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu32 } else { dur.to_u32() }
+            if li < core_sl[0u64].loader.slots.len() {
+                let has_srv_tick_hook: bool = (core_sl[0u64].loader.slots[li].hooks_mask & wire.HOOK_SERVER_TICK) != 0u64
+                    && (core_sl[0u64].host_svc_caps_mask & abi_vtable.SVC_BIT_WORLD_WRITE) != 0u64
+                if !has_srv_tick_hook {
+                    core_sl[0u64].loader.slots[li].last_us = dur_u32
+                    if li < MAX_MOD_SLOTS.to_u64() {
+                        core_sl[0u64].agent.mod_last_us[li] = dur_u32
+                        rt_mark_mod_timing_dirty(mut core_sl[0u64], li)
+                    }
+                }
+            }
+            if trapped {
+                let msg: str = rt_attach_last_svc_error(slot_u, cbuf_to_str(trap_buf))
+                let _nq: bool = rt_record_dyn_trap(mut core_sl[0u64], slot_u, rt_ext_hook_trap_label(ext_id), t1, msg, lost_dom)
+            } else if rc > 0i64 {
+                out_flags = out_flags | (rc.to_u64() & 0xFFFF_FFFFu64).to_u32()
+            }
+        }
+        if slot_locked {
+            RtC.mrt_slot_unlock(slot_u)
+        }
+    }
+    let core_end_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+    let core_end_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_end_bx)
+    if frame_addr != 0u64 && core_end_sl[0u64].frame_copy_seq != frame_seq {
+        rt_copy_host_frame_base(mut core_end_sl[0u64], frame_addr)
+    }
+    rt_dyn_finish_quarantine(mut core_end_sl[0u64], frame_addr, q_before, dyn_ns, true)
+    rt_box_put<RuntimeCore>(ch, move core_end_bx)
+    out_flags
+}
+
 priv fn rt_entity_event_from_frame(frame_bytes: [u8]) -> Option<marrow.EventContext> {
     if frame_bytes.len() < wire.HF_COMBAT_LOOT_DROPS + 4u64 {
         return .None
@@ -9145,26 +9454,16 @@ priv fn rt_entity_event_from_frame(frame_bytes: [u8]) -> Option<marrow.EventCont
     .Some(ctx)
 }
 
-priv fn rt_dispatch_ext_hook_with_core(
+// Decodes and mounts a standard mailbox extended hook into `HostBridge` while holding `SLOT_CORE`
+// and `g_mrt_lock`. Returns `(ready, is_entity_event, is_bic, non_cancellable)`.
+priv fn rt_prepare_ext_hook_event_with_core(
     mut core: RuntimeCore,
     frame_addr: u64,
     ext_id: u32,
     ext_bit: u64,
-) -> u32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock, LoaderDyn } {
-    if ext_id == wire.EXT_HOOK_ID_PORT_IO {
-        return rt_handle_host_port_io(mut core, frame_addr)
-    }
-    if ext_id == wire.EXT_HOOK_ID_CRAFT_EVAL {
-        return rt_handle_host_craft_eval(mut core, frame_addr)
-    }
-    if ext_id == wire.EXT_HOOK_ID_BLOCK_EVENT {
-        return rt_handle_host_block_event(mut core, frame_addr)
-    }
-    if ext_id == wire.EXT_HOOK_ID_REDSTONE_WIRE {
-        return rt_handle_host_redstone_wire(mut core, frame_addr)
-    }
+) -> (bool, bool, bool, bool) needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock } {
     if (core.loader.active_ext_hooks_mask & ext_bit) == 0u64 {
-        return 0u32
+        return (false, false, false, false)
     }
     if (ext_id == wire.EXT_HOOK_ID_CLIENT_ITEM_PICKUP
         || ext_id == wire.EXT_HOOK_ID_CLIENT_ENTITY_INTERACT
@@ -9174,7 +9473,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         || ext_id == wire.EXT_HOOK_ID_CHAT_LINE_ADDED)
         && (core.host_flags & wire.HOST_FLAG_SERVER) != 0u32
     {
-        return 0u32
+        return (false, false, false, false)
     }
     if ext_id == wire.EXT_HOOK_ID_ENTITY_EVENT {
         let .Some(ev_ctx) = rt_entity_event_from_frame(core.frame.bytes) else {
@@ -9185,7 +9484,7 @@ priv fn rt_dispatch_ext_hook_with_core(
                 "EXT_HOOK_BAD_PAYLOAD",
                 "Dropped malformed entity-event mailbox payload for ext_hook_id=${ext_id}",
             )
-            return 0u32
+            return (false, false, false, false)
         }
         let ee_kind: u32 = marrow.entity_event_kind(ev_ctx)
         let has_combat: bool = ee_kind == marrow.ENTITY_EVENT_HURT || ee_kind == marrow.ENTITY_EVENT_DEATH
@@ -9198,10 +9497,7 @@ priv fn rt_dispatch_ext_hook_with_core(
         } else {
             rt_clear_combat_info_state()
         }
-        let out_flags: u32 = dispatch_dynamic_ext_mods_with(mut core, frame_addr, ext_id, ext_bit)
-        rt_clear_combat_info_state()
-        rt_set_bridge_current_event(marrow.event_context_empty())
-        return out_flags | flush_bridge_outputs(mut core, frame_addr)
+        return (true, true, false, false)
     }
     let mbox: [u8] = core.frame.bytes[wire.HF_COMBAT_LOOT_MAILBOX..(wire.HF_COMBAT_LOOT_MAILBOX + wire.PLAYER_LIFE_BYTES)]
     let ev_ctx_opt: Option<marrow.EventContext> = if ext_id == wire.EXT_HOOK_ID_PLAYER_DEATH {
@@ -9442,7 +9738,7 @@ priv fn rt_dispatch_ext_hook_with_core(
             "EXT_HOOK_BAD_PAYLOAD",
             "Dropped malformed MPL1 mailbox payload for ext_hook_id=${ext_id}",
         )
-        return 0u32
+        return (false, false, false, false)
     }
     let is_srv: bool = (ext_bit & manifest.EXT_HOOK_SERVER_MASK) != 0u64
     let is_bic: bool = ext_id == wire.EXT_HOOK_ID_BLOCK_INTERACT_COMMITTED
@@ -9468,7 +9764,20 @@ priv fn rt_dispatch_ext_hook_with_core(
     if is_bic {
         rt_load_bridge_event_hit(wire.EXT_HOOK_DISPATCH_TAG | ext_id.to_u64(), ev_ctx)
     }
-    let out_flags: u32 = dispatch_dynamic_ext_mods_with(mut core, frame_addr, ext_id, ext_bit)
+    (true, false, is_bic, non_cancellable)
+}
+
+priv fn rt_finish_ext_hook_event_with_core(
+    mut core: RuntimeCore,
+    frame_addr: u64,
+    out_flags: u32,
+    is_entity_event: bool,
+    is_bic: bool,
+    non_cancellable: bool,
+) -> u32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock } {
+    if is_entity_event {
+        rt_clear_combat_info_state()
+    }
     if is_bic {
         rt_clear_bridge_event_hit()
     }
@@ -9479,6 +9788,65 @@ priv fn rt_dispatch_ext_hook_with_core(
     } else {
         merged
     }
+}
+
+priv fn rt_dispatch_ext_hook_with_core(
+    mut core: RuntimeCore,
+    frame_addr: u64,
+    ext_id: u32,
+    ext_bit: u64,
+) -> u32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock, LoaderDyn } {
+    if ext_id == wire.EXT_HOOK_ID_PORT_IO {
+        return rt_handle_host_port_io(mut core, frame_addr)
+    }
+    if ext_id == wire.EXT_HOOK_ID_CRAFT_EVAL {
+        return rt_handle_host_craft_eval(mut core, frame_addr)
+    }
+    if ext_id == wire.EXT_HOOK_ID_BLOCK_EVENT {
+        return rt_handle_host_block_event(mut core, frame_addr)
+    }
+    if ext_id == wire.EXT_HOOK_ID_REDSTONE_WIRE {
+        return rt_handle_host_redstone_wire(mut core, frame_addr)
+    }
+    let (ready, is_ee, is_bic, non_cancel): (bool, bool, bool, bool) =
+        rt_prepare_ext_hook_event_with_core(mut core, frame_addr, ext_id, ext_bit)
+    if !ready {
+        return 0u32
+    }
+    let out_flags: u32 = dispatch_dynamic_ext_mods_with(mut core, frame_addr, ext_id, ext_bit)
+    rt_finish_ext_hook_event_with_core(mut core, frame_addr, out_flags, is_ee, is_bic, non_cancel)
+}
+
+priv fn rt_dispatch_ext_hook_boxed(
+    ch: u64,
+    domain: u32,
+    frame_addr: u64,
+    ext_id: u32,
+    ext_bit: u64,
+) -> u32 needs { sys.SysC, RtC, std.sys.Fs, std.sys.Clock, LoaderDyn } {
+    if domain >= MRT_DOMAIN_EXCLUSIVE || RtC.mrt_is_entered() != 0i32 {
+        let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+        defer rt_box_put<RuntimeCore>(ch, move core_bx)
+        let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+        return rt_dispatch_ext_hook_with_core(mut core_sl[0u64], frame_addr, ext_id, ext_bit)
+    }
+    if ext_id == wire.EXT_HOOK_ID_BLOCK_EVENT {
+        return rt_handle_host_block_event_boxed(ch, domain, frame_addr)
+    }
+    let (ready, is_ee, is_bic, non_cancel): (bool, bool, bool, bool) = {
+        let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+        defer rt_box_put<RuntimeCore>(ch, move core_bx)
+        let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+        rt_prepare_ext_hook_event_with_core(mut core_sl[0u64], frame_addr, ext_id, ext_bit)
+    }
+    if !ready {
+        return 0u32
+    }
+    let out_flags: u32 = rt_dispatch_dyn_ext_boxed(ch, domain, frame_addr, ext_id, ext_bit)
+    let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
+    defer rt_box_put<RuntimeCore>(ch, move core_bx)
+    let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
+    rt_finish_ext_hook_event_with_core(mut core_sl[0u64], frame_addr, out_flags, is_ee, is_bic, non_cancel)
 }
 
 priv fn set_clot_slot_with_gen(
@@ -15269,13 +15637,11 @@ priv fn rt_dispatch_boxed(
         }
         dyn_dispatched = true
     } else if wire.is_ext_hook_dispatch(hook_bit) {
-        // Extended hooks run under MRT_DOMAIN_EXCLUSIVE (domain 0 + domain 1 + g_mrt_lock).
+        // Allowlisted server EXT_HOOKs run on MRT_DOMAIN_SERVER (releasing SLOT_CORE and
+        // g_mrt_lock across LoaderDyn.call); all others stay on MRT_DOMAIN_EXCLUSIVE.
         let ext_id: u32 = (hook_bit & wire.EXT_HOOK_ID_MASK).to_u32()
         let ext_bit: u64 = wire.ext_hook_bit_for_id(ext_id)
-        let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
-        let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
-        out_flags = out_flags | rt_dispatch_ext_hook_with_core(mut core_sl[0u64], frame_addr, ext_id, ext_bit)
-        rt_box_put<RuntimeCore>(ch, move core_bx)
+        out_flags = out_flags | rt_dispatch_ext_hook_boxed(ch, domain, frame_addr, ext_id, ext_bit)
         dyn_dispatched = true
     } else if hook_bit == wire.HOOK_LOOT_MODIFY {
         let want_dyn: bool = {
