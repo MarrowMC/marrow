@@ -3315,18 +3315,36 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         let req: Vec<u8> = w.into_vec()
         bmod_call_void(ctx, abi_vtable.SVC_UI, OP_UI_GLYPH_RUN, req.view_of())
     }
-    fn item(id: str, stack: ItemView, r: Rect) {
+    fn item(id: str, stack: ItemView, r: Rect, tint_rgba: u32, flags: u8) {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+            return
+        }
+        if tint_rgba == 0xFFFFFFFFu32 && flags == 0u8 {
+            let id_b: [u8] = id
+            let st_b: [u8] = stack.id
+            let w: prim.ByteWriter = prim.ByteWriter.with_capacity(20u64 + ITEM_VIEW_FIXED_WIRE_BYTES + id_b.len() + st_b.len())
+            wr_str_field(mut w, id)
+            bmod_wr_item_view(mut w, stack)
+            bmod_wr_rect(mut w, r)
+            let req: Vec<u8> = w.into_vec()
+            bmod_call_void(ctx, abi_vtable.SVC_UI, OP_UI_ITEM, req.view_of())
+            return
+        }
+        if (flags & (~UI_ITEM_FLAG_MASK)) != 0u8 || !rect_is_finite(r) || !(r.w > 0.0f32) || !(r.h > 0.0f32) {
             return
         }
         let id_b: [u8] = id
         let st_b: [u8] = stack.id
-        let w: prim.ByteWriter = prim.ByteWriter.with_capacity(20u64 + ITEM_VIEW_FIXED_WIRE_BYTES + id_b.len() + st_b.len())
+        let w: prim.ByteWriter = prim.ByteWriter.with_capacity(28u64 + ITEM_VIEW_FIXED_WIRE_BYTES + id_b.len() + st_b.len())
         wr_str_field(mut w, id)
         bmod_wr_item_view(mut w, stack)
         bmod_wr_rect(mut w, r)
+        w.push_u32_le(tint_rgba)
+        w.push_u8(flags)
+        w.push_u8(0u8)
+        w.push_u16_le(0u16)
         let req: Vec<u8> = w.into_vec()
-        bmod_call_void(ctx, abi_vtable.SVC_UI, OP_UI_ITEM, req.view_of())
+        bmod_call_void(ctx, abi_vtable.SVC_UI, OP_UI_ITEM_EX, req.view_of())
     }
     fn r#region(id: str, r: Rect, exclude_hud: bool) {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
@@ -3340,15 +3358,29 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         let req: Vec<u8> = w.into_vec()
         bmod_call_void(ctx, abi_vtable.SVC_UI, OP_UI_REGION, req.view_of())
     }
-    fn sprite(sprite_key: u64, src: Rect, dst: Rect, tint: u32) -> bool {
+    fn sprite(sprite_key: u64, src: Rect, dst: Rect, tint: u32, transform: u8) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return false
         }
-        let req: [u8; 44] = [0u8; 44]
-        if !encode_ui_sprite_req(mut req, sprite_key, src, dst, tint) {
+        if transform == 0u8 {
+            let req: [u8; 44] = [0u8; 44]
+            if !encode_ui_sprite_req(mut req, sprite_key, src, dst, tint) {
+                return false
+            }
+            return bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SPRITE, req)
+        }
+        if (transform & (~SPRITE_TRANSFORM_MASK)) != 0u8 {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_UI, OP_UI_SPRITE_EX, abi_vtable.SVC_ERR_BAD_ARG)
             return false
         }
-        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SPRITE, req)
+        if sprite_key == 0u64 || !rect_is_finite(src) || !rect_is_finite(dst) {
+            return false
+        }
+        let req: [u8; 48] = [0u8; 48]
+        if !encode_ui_sprite_ex_req(mut req, sprite_key, src, dst, tint, transform) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SPRITE_EX, req)
     }
     fn nine_slice(sprite_id: u32, r: Rect, scale: f32, tile_center: bool, tint: u32) {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
@@ -3442,18 +3474,27 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_HIT_TEST, req)
     }
-    fn slot(id: str, stack: ItemView, r: Rect) -> SlotAction {
+    fn slot(id: str, stack: ItemView, r: Rect, flags: u8) -> SlotAction {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
             return SlotAction.None
         }
         let id_b: [u8] = id
         let st_b: [u8] = stack.id
-        let w: prim.ByteWriter = prim.ByteWriter.with_capacity(20u64 + ITEM_VIEW_FIXED_WIRE_BYTES + id_b.len() + st_b.len())
+        if flags == SLOT_FLAG_DARK {
+            let w: prim.ByteWriter = prim.ByteWriter.with_capacity(20u64 + ITEM_VIEW_FIXED_WIRE_BYTES + id_b.len() + st_b.len())
+            wr_str_field(mut w, id)
+            bmod_wr_item_view(mut w, stack)
+            bmod_wr_rect(mut w, r)
+            let req: Vec<u8> = w.into_vec()
+            return bmod_call_slot_action(ctx, abi_vtable.SVC_UI, OP_UI_SLOT, req.view_of())
+        }
+        let w: prim.ByteWriter = prim.ByteWriter.with_capacity(21u64 + ITEM_VIEW_FIXED_WIRE_BYTES + id_b.len() + st_b.len())
         wr_str_field(mut w, id)
         bmod_wr_item_view(mut w, stack)
         bmod_wr_rect(mut w, r)
+        w.push_u8(flags)
         let req: Vec<u8> = w.into_vec()
-        bmod_call_slot_action(ctx, abi_vtable.SVC_UI, OP_UI_SLOT, req.view_of())
+        bmod_call_slot_action(ctx, abi_vtable.SVC_UI, OP_UI_SLOT_EX, req.view_of())
     }
     fn slot_ex(id: str, stack: ItemView, r: Rect, flags: u8) -> SlotAction {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
@@ -3764,13 +3805,22 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_CLOSE_LOCAL_SCREEN, "")
     }
-    fn open_local_screen(screen_id: u16) -> bool {
-        if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+    fn open_local_screen(screen_id: u16, flags: u32) -> bool {
+        if flags == 0u32 {
+            if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+                return false
+            }
+            let req: [u8; 4] = [0u8; 4]
+            wire.put_u32_le(mut req, 0u64, screen_id.to_u32())
+            return bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_OPEN_LOCAL_SCREEN, req)
+        }
+        if screen_id == 0u16 || (flags & (~SCREEN_FLAG_VALID_MASK)) != 0u32 {
             return false
         }
-        let req: [u8; 4] = [0u8; 4]
+        let req: [u8; 8] = [0u8; 8]
         wire.put_u32_le(mut req, 0u64, screen_id.to_u32())
-        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_OPEN_LOCAL_SCREEN, req)
+        wire.put_u32_le(mut req, 4u64, flags)
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_OPEN_LOCAL_SCREEN_EX, req)
     }
     fn menu_info() -> Option<MenuInfo> {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
@@ -4381,18 +4431,27 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         }
         bmod_call_u32_or(ctx, abi_vtable.SVC_UI, OP_UI_COMPONENT_PREVIEW_CLIENT, mcp1, META_ID_INVALID)
     }
-    fn entity(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32) -> bool {
+    fn entity(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32, flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) { return false }
         let id_b: [u8] = id
         if id_b.len() > UI_ENTITY_MAX_ID_BYTES || !ui_entity_args_valid(entity, type_hash, r, scale, yaw_deg, pitch_deg) {
             return false
         }
-        let buf: [u8; 176] = [0u8; 176]
-        let _ok: bool = encode_ui_entity_req_fixed(mut buf, entity, type_hash, r, scale, yaw_deg, pitch_deg, id_b.len().to_u32())
+        if flags == 0u32 {
+            let buf: [u8; 176] = [0u8; 176]
+            let _ok: bool = encode_ui_entity_req_fixed(mut buf, entity, type_hash, r, scale, yaw_deg, pitch_deg, id_b.len().to_u32())
+            let i: u64 = 0u64
+            while i < id_b.len() { buf[UI_ENTITY_REQ_FIXED_BYTES + i] = id_b[i]; i += 1u64 }
+            let total: u64 = UI_ENTITY_REQ_FIXED_BYTES + id_b.len()
+            return bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_ENTITY, buf[0u64..total])
+        }
+        if !ui_entity_flags_valid(flags) || !ui_entity_preview_valid(entity, type_hash, flags) { return false }
+        let buf: [u8; 180] = [0u8; 180]
+        let _ok: bool = encode_ui_entity_ex_req_fixed(mut buf, entity, type_hash, r, scale, yaw_deg, pitch_deg, id_b.len().to_u32(), flags)
         let i: u64 = 0u64
-        while i < id_b.len() { buf[UI_ENTITY_REQ_FIXED_BYTES + i] = id_b[i]; i += 1u64 }
-        let total: u64 = UI_ENTITY_REQ_FIXED_BYTES + id_b.len()
-        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_ENTITY, buf[0u64..total])
+        while i < id_b.len() { buf[UI_ENTITY_EX_REQ_FIXED_BYTES + i] = id_b[i]; i += 1u64 }
+        let total: u64 = UI_ENTITY_EX_REQ_FIXED_BYTES + id_b.len()
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_ENTITY_EX, buf[0u64..total])
     }
     fn entity_ex(id: str, entity: ai.EntityId, type_hash: u64, r: Rect, scale: f32, yaw_deg: f32, pitch_deg: f32, flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) || !ui_entity_flags_valid(flags) || !ui_entity_preview_valid(entity, type_hash, flags) { return false }
@@ -5966,19 +6025,27 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
             i = next
         }
     }
-    fn post_pass(priority: i32, blend: u8, reads_depth: bool, frag_spv: [u8], push_bytes: [u8]) -> u32 {
+    fn post_pass(priority: i32, blend: u8, reads_depth: bool, frag_spv: [u8], push_bytes: [u8], bindings: [GpuBinding]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) { return 0u32 }
-        if !gpu_spirv_header_ok(frag_spv) || push_bytes.len() > GPU_MAX_PUSH_BYTES.to_u64() { return 0u32 }
-        let total: u64 = 16u64 + frag_spv.len() + push_bytes.len()
-        let req: Vec<u8> = Vec.filled<u8>(total, 0u8)
-        wire.put_i32_le(mut req, 0u64, priority)
-        req[4u64] = blend
-        req[5u64] = if reads_depth { 1u8 } else { 0u8 }
-        wire.put_u32_le(mut req, 8u64, frag_spv.len().to_u32())
-        wire.put_u32_le(mut req, 12u64, push_bytes.len().to_u32())
-        let _f: u64 = copy_bytes_into(frag_spv, mut req[16u64..(16u64 + frag_spv.len())])
-        let _p: u64 = copy_bytes_into(push_bytes, mut req[(16u64 + frag_spv.len())..total])
-        bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_POST_PASS, req.view_of())
+        if bindings.len() == 0u64 {
+            if !gpu_spirv_header_ok(frag_spv) || push_bytes.len() > GPU_MAX_PUSH_BYTES.to_u64() { return 0u32 }
+            let total: u64 = 16u64 + frag_spv.len() + push_bytes.len()
+            let req: Vec<u8> = Vec.filled<u8>(total, 0u8)
+            wire.put_i32_le(mut req, 0u64, priority)
+            req[4u64] = blend
+            req[5u64] = if reads_depth { 1u8 } else { 0u8 }
+            wire.put_u32_le(mut req, 8u64, frag_spv.len().to_u32())
+            wire.put_u32_le(mut req, 12u64, push_bytes.len().to_u32())
+            let _f: u64 = copy_bytes_into(frag_spv, mut req[16u64..(16u64 + frag_spv.len())])
+            let _p: u64 = copy_bytes_into(push_bytes, mut req[(16u64 + frag_spv.len())..total])
+            return bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_POST_PASS, req.view_of())
+        }
+        if blend > 4u8 || !gpu_spirv_header_ok(frag_spv) { return 0u32 }
+        if push_bytes.len() > GPU_MAX_PUSH_BYTES.to_u64() || (push_bytes.len() & 3u64) != 0u64 { return 0u32 }
+        if gpu_post_bindings_pack(bindings).is_none() { return 0u32 }
+        let req: Vec<u8> = encode_post_pass_ex_req(priority, blend, reads_depth, frag_spv, push_bytes, bindings)
+        if req.len() == 0u64 { return 0u32 }
+        bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_POST_PASS_EX, req.view_of())
     }
     fn lod_upsert(desc: LodRegionDesc, verts_16b: [u8]) -> u32 {
         if !vtable_call_ctx_allows(ctx, abi_vtable.SVC_GPU) {
@@ -6571,15 +6638,36 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if n == 0u64 { return false }
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_ENTITY_LAYERS_SET, req[0u64..n])
     }
-    fn world_entity_draw(instances: [WorldEntityInstance]) -> u32 {
+    fn world_entity_draw(instances: [WorldEntityInstance], previews: [u32]) -> u32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || instances.len() == 0u64 { return 0u32 }
+        if previews.len() == 0u64 {
+            let cap: u64 = if instances.len() < WORLD_ENTITY_MAX_PER_FRAME { instances.len() } else { WORLD_ENTITY_MAX_PER_FRAME }
+            let buf: Vec<u8> = Vec.filled<u8>(cap * WORLD_ENTITY_INSTANCE_BYTES, 0u8)
+            let bm: [u8] = buf.view_of_mut()
+            let n: u64 = 0u64
+            let i: u64 = 0u64
+            while i < instances.len() && n < cap {
+                if encode_world_entity_instance(mut bm, n * WORLD_ENTITY_INSTANCE_BYTES, instances[i]) {
+                    n += 1u64
+                }
+                i += 1u64
+            }
+            if n == 0u64 { return 0u32 }
+            let bv: [u8] = buf.view_of()
+            let out: [u8; 4] = [0u8; 4]
+            let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_WORLD_ENTITY_DRAW, bv[0u64..(n * WORLD_ENTITY_INSTANCE_BYTES)], mut out)
+            return if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
+        }
+        if instances.len() != previews.len() { return 0u32 }
         let cap: u64 = if instances.len() < WORLD_ENTITY_MAX_PER_FRAME { instances.len() } else { WORLD_ENTITY_MAX_PER_FRAME }
-        let buf: Vec<u8> = Vec.filled<u8>(cap * WORLD_ENTITY_INSTANCE_BYTES, 0u8)
+        let buf: Vec<u8> = Vec.filled<u8>(cap * WORLD_ENTITY_EX_INSTANCE_BYTES, 0u8)
         let bm: [u8] = buf.view_of_mut()
         let n: u64 = 0u64
         let i: u64 = 0u64
         while i < instances.len() && n < cap {
-            if encode_world_entity_instance(mut bm, n * WORLD_ENTITY_INSTANCE_BYTES, instances[i]) {
+            let off: u64 = n * WORLD_ENTITY_EX_INSTANCE_BYTES
+            if encode_world_entity_instance(mut bm, off, instances[i]) {
+                wire.put_u32_le(mut bm, off + WORLD_ENTITY_INSTANCE_BYTES, previews[i])
                 n += 1u64
             }
             i += 1u64
@@ -6587,7 +6675,7 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         if n == 0u64 { return 0u32 }
         let bv: [u8] = buf.view_of()
         let out: [u8; 4] = [0u8; 4]
-        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_WORLD_ENTITY_DRAW, bv[0u64..(n * WORLD_ENTITY_INSTANCE_BYTES)], mut out)
+        let rc: i32 = bmod_invoke(ctx, abi_vtable.SVC_GPU, OP_GPU_WORLD_ENTITY_DRAW_EX, bv[0u64..(n * WORLD_ENTITY_EX_INSTANCE_BYTES)], mut out)
         if rc == 4i32 { wire.get_u32_le(out, 0u64) } else { 0u32 }
     }
     fn entity_preview_intern(type_hash: u64, snbt: str) -> u32 {
@@ -6678,15 +6766,25 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         let empty: [u8; 0] = []
         bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_DROPPED_BEAM_CALLS, empty)
     }
-    fn player_arm_draw(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3]) -> bool {
+    fn player_arm_draw(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3], flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !player_arm_args_valid(pos, quat, scale) {
             return false
         }
-        let req: [u8; 44] = [0u8; 44]
-        if !encode_player_arm_req(mut req, main_hand, pos, quat, scale) {
+        if flags == 0u32 {
+            let req: [u8; 44] = [0u8; 44]
+            if !encode_player_arm_req(mut req, main_hand, pos, quat, scale) {
+                return false
+            }
+            return bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_PLAYER_ARM_DRAW, req)
+        }
+        if (flags & (~PLAYER_ARM_DRAW_FLAG_MASK)) != 0u32 {
             return false
         }
-        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_PLAYER_ARM_DRAW, req)
+        let req: [u8; 44] = [0u8; 44]
+        if !encode_player_arm_req_ex(mut req, main_hand, pos, quat, scale, flags) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_PLAYER_ARM_DRAW_EX, req)
     }
     fn player_arm_draw_ex(main_hand: bool, pos: [f32; 3], quat: [f32; 4], scale: [f32; 3], flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU)
@@ -8560,23 +8658,39 @@ pub layer BmodWorldReadLayer(ctx: VtableCallCtx): WorldRead needs { VtableInvoke
         if !std.f32.is_finite(p) || !(p > 0.0f32) { return .None }
         .Some((wire.get_i32_le(out, 1u64), wire.get_i32_le(out, 5u64), wire.get_i32_le(out, 9u64), p))
     }
-    fn block_placement_state(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64) -> Option<u32> {
-        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) || face > 5u8 || item_hash == 0u64 { return .None }
-        if !std.f32.is_finite(hit_x) || !std.f32.is_finite(hit_y) || !std.f32.is_finite(hit_z) { return .None }
-        let req: [u8; 48] = [0u8; 48]
-        wire.put_u32_le(mut req, 0u64, player_id)
-        wire.put_i32_le(mut req, 4u64, dim)
-        wire.put_i32_le(mut req, 8u64, x)
-        wire.put_i32_le(mut req, 12u64, y)
-        wire.put_i32_le(mut req, 16u64, z)
-        req[20u64] = face
-        wire.put_f32_le(mut req, 24u64, hit_x)
-        wire.put_f32_le(mut req, 28u64, hit_y)
-        wire.put_f32_le(mut req, 32u64, hit_z)
-        wire.put_u64_le(mut req, 40u64, item_hash)
+    fn block_placement_state(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32> {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_READ) { return .None }
+        if flags == 0u32 {
+            if face > 5u8 || item_hash == 0u64 { return .None }
+            if !std.f32.is_finite(hit_x) || !std.f32.is_finite(hit_y) || !std.f32.is_finite(hit_z) { return .None }
+            let req: [u8; 48] = [0u8; 48]
+            wire.put_u32_le(mut req, 0u64, player_id)
+            wire.put_i32_le(mut req, 4u64, dim)
+            wire.put_i32_le(mut req, 8u64, x)
+            wire.put_i32_le(mut req, 12u64, y)
+            wire.put_i32_le(mut req, 16u64, z)
+            req[20u64] = face
+            wire.put_f32_le(mut req, 24u64, hit_x)
+            wire.put_f32_le(mut req, 28u64, hit_y)
+            wire.put_f32_le(mut req, 32u64, hit_z)
+            wire.put_u64_le(mut req, 40u64, item_hash)
+            let out: [u8; 5] = [0u8; 5]
+            let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE, req, mut out) else { return .None }
+            if n < 5u64 || out[0u64] == 0u8 { return .None }
+            return .Some(wire.get_u32_le(out, 1u64))
+        }
+        if (flags & (~PLACEMENT_FLAGS_MASK)) != 0u32 {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE_EX, abi_vtable.SVC_ERR_BAD_ARG)
+            return .None
+        }
+        if item_hash == 0u64 { return .None }
+        let req: [u8; 52] = [0u8; 52]
+        if !encode_block_placement_ex_req(mut req, player_id, dim, x, y, z, face, hit_x, hit_y, hit_z, item_hash, flags) {
+            return .None
+        }
         let out: [u8; 5] = [0u8; 5]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE, req, mut out) else { return .None }
-        if n < 5u64 || out[0u64] == 0u8 { return .None }
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_WORLD_READ, OP_WR_BLOCK_PLACEMENT_STATE_EX, req, mut out) else { return .None }
+        if n != 5u64 || out[0u64] != 1u8 { return .None }
         .Some(wire.get_u32_le(out, 1u64))
     }
     fn block_placement_state_ex(player_id: u32, dim: i32, x: i32, y: i32, z: i32, face: u8, hit_x: f32, hit_y: f32, hit_z: f32, item_hash: u64, flags: u32) -> Option<u32> {
@@ -12065,15 +12179,25 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         }
         bmod_call_void(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_MARK_SECTION_DIRTY, req)
     }
-    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32) -> bool {
+    fn open_screen(player_id: u32, screen_id: u16, dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return false
         }
-        let req: [u8; 24] = [0u8; 24]
-        if !encode_open_screen_req(mut req, player_id, screen_id, dim, x, y, z) {
+        if flags == 0u32 {
+            let req: [u8; 24] = [0u8; 24]
+            if !encode_open_screen_req(mut req, player_id, screen_id, dim, x, y, z) {
+                return false
+            }
+            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_SCREEN, req)
+        }
+        if !server_screen_flags_valid(flags) {
             return false
         }
-        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_SCREEN, req)
+        let req: [u8; 28] = [0u8; 28]
+        if !encode_open_screen_ex_req(mut req, player_id, screen_id, dim, x, y, z, flags) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_OPEN_SCREEN_EX, req)
     }
     fn region_clone(src: BlockRegion, dst_dim: i32, dx: i32, dy: i32, dz: i32, rotation: u8, flags: u32) -> RegionCloneResult {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return region_clone_failed(REGION_ERR_UNAVAILABLE) }
@@ -12373,14 +12497,22 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         let req: Vec<u8> = encode_component_intern_req(meta_id, payload)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_COMPONENT_INTERN, req.view_of())
     }
-    fn player_add_xp(player_id: u32, delta_points: i32) -> i32 {
+    fn player_add_xp(player_id: u32, delta_points: i32, flags: u32) -> i32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
             return 0i32
         }
-        let req: [u8; 8] = [0u8; 8]
-        wire.put_u32_le(mut req, 0u64, player_id)
-        wire.put_i32_le(mut req, 4u64, delta_points)
-        bmod_call_i32(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP, req)
+        if flags == 0u32 {
+            let req: [u8; 8] = [0u8; 8]
+            wire.put_u32_le(mut req, 0u64, player_id)
+            wire.put_i32_le(mut req, 4u64, delta_points)
+            return bmod_call_i32(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP, req)
+        }
+        let req: [u8; 12] = [0u8; 12]
+        if !encode_player_add_xp_ex_req(player_id, delta_points, flags, mut req) {
+            VtableInvoker.on_error(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP_EX, abi_vtable.SVC_ERR_BAD_ARG)
+            return 0i32
+        }
+        bmod_call_i32(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_PLAYER_ADD_XP_EX, req)
     }
     fn player_add_xp_ex(player_id: u32, delta_points: i32, flags: u32) -> i32 {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) {
@@ -13580,14 +13712,24 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_u32_le(mut req, 8u64, shrink)
         bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_BLOCK_EVENT_REPLY, req)
     }
-    fn apply_bonemeal(dim: i32, x: i32, y: i32, z: i32) -> bool {
+    fn apply_bonemeal(dim: i32, x: i32, y: i32, z: i32, flags: u32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return false }
-        let req: [u8; 16] = [0u8; 16]
+        if flags == 0u32 {
+            let req: [u8; 16] = [0u8; 16]
+            wire.put_i32_le(mut req, 0u64, dim)
+            wire.put_i32_le(mut req, 4u64, x)
+            wire.put_i32_le(mut req, 8u64, y)
+            wire.put_i32_le(mut req, 12u64, z)
+            return bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_APPLY_BONEMEAL, req)
+        }
+        if (flags & (~BONEMEAL_FLAGS_MASK)) != 0u32 { return false }
+        let req: [u8; 20] = [0u8; 20]
         wire.put_i32_le(mut req, 0u64, dim)
         wire.put_i32_le(mut req, 4u64, x)
         wire.put_i32_le(mut req, 8u64, y)
         wire.put_i32_le(mut req, 12u64, z)
-        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_APPLY_BONEMEAL, req)
+        wire.put_u32_le(mut req, 16u64, flags)
+        bmod_call_bool(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_APPLY_BONEMEAL_EX, req)
     }
     fn set_block_mining(ov: BlockMiningOverride) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) || !block_mining_override_valid(ov) { return false }
