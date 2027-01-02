@@ -2,6 +2,68 @@
 
 What changed in Marrow, newest first.
 
+## 2027-01-02 v0.3.33
+
+### Highlights
+
+- **6-DOF Posed Spaces, Block Relocation, and Engine-Managed Block Data (`1,084` SDK Ops)**: The four-part posed-space stack lands with a 6-DOF posed-space registry, proxied player block actions, unified posed raycasts and spatial audio/particle relay, opt-in posed `WorldRenderInstanced` passes with mimic scene linkage, deferred block relocation (`.BlockRelocate`, `EXT_HOOK_COUNT = 49`), and bounded engine-managed per-block data with optional client sync. `SDK_SCHEMA_HASH` bumps from `0xC0A1FC72FDBAD0CE` to `0xFAD9F24E036A4D1F` (`397` prior ABI v4 hashes retained; prebuilt `.clot`s rebuild for `0.3.33`; Blood stays `0.0.30`; `ABI_SCHEMA_HASH` stays `0x115DB6A9205AF6A3`). ([#4154](https://github.com/MarrowMC/marrow/pull/4154), [#4155](https://github.com/MarrowMC/marrow/pull/4155), [#4156](https://github.com/MarrowMC/marrow/pull/4156), [#4157](https://github.com/MarrowMC/marrow/pull/4157))
+- **High-Render-Distance (RD-64) Scaling and Lower Dispatch Contention**: Six targeted optimizations reduce Render-thread and Server-thread work at extended render distances: 31 verified server-only `EXT_HOOK`s move onto `MRT_DOMAIN_SERVER` with RD-scaled `ChunkGenBudget`, `LevelTicks.sortContainersToTick` scans `SimulationChunkTracker.chunks` under `TickAccel`, `RotatingSectionStorage` repositions incrementally, cold-chunk spills run asynchronously and avoid faulting in occlusion/arrival paths, and `Mc264SeamMask` plus `RenderpearlTerrainAccel` dirty-index/frustum checks become incremental and lazy. (Live RD-64 wall-clock timings are pending.) ([#4213](https://github.com/MarrowMC/marrow/pull/4213), [#4212](https://github.com/MarrowMC/marrow/pull/4212), [#4210](https://github.com/MarrowMC/marrow/pull/4210), [#4214](https://github.com/MarrowMC/marrow/pull/4214), [#4203](https://github.com/MarrowMC/marrow/pull/4203), [#4202](https://github.com/MarrowMC/marrow/pull/4202))
+- **Canonical `marrow_recipe` Schema and `MRCC` Categories**: Custom machine recipes in `MRC2` now share a canonical `marrow_recipe` schema (including `chemical` atoms, catalysts, optional/chanced outputs, and `energy_per_tick`), an optional trailing `MRCC` v1 category and workstation chunk, and a typed `MrcpView` for recipe viewers. ([#4201](https://github.com/MarrowMC/marrow/pull/4201))
+- **Cleaner SDK Ergonomics and Biome-Region Introspection**: Twelve base SDK service operations now accept defaulted trailing parameters (keeping all 12 `*_ex` methods as deprecated `0.3.x` aliases), and `Data.dimension_worldgen_json` exposes the active, config-resolved biome-region plan via `DIM_WG_JSON_BIOME_REGIONS`. ([#4192](https://github.com/MarrowMC/marrow/pull/4192), [#4216](https://github.com/MarrowMC/marrow/pull/4216))
+- **Dedicated-Server, Remote-Client, and Chunk-Gen Fixes**: Dedicated servers now skip loading client-only `.clot` `.bmod`s while keeping them mounted for PackSync, remote multiplayer clients skip `side: .Server` `WorldLoad`/`WorldSave` hooks and soft-deny 15 documented server-only ops instead of trapping, and overwriting blocks on a promoting `LevelChunk` now clears stale `BlockEntity` state. ([#4196](https://github.com/MarrowMC/marrow/pull/4196), [#4198](https://github.com/MarrowMC/marrow/pull/4198), [#4208](https://github.com/MarrowMC/marrow/pull/4208))
+
+### Core & Runtime
+
+#### Improvements
+
+- **Concurrent server `EXT_HOOK` dispatch & `ChunkGenBudget`**: Move 31 verified server-only `EXT_HOOK`s from `MRT_DOMAIN_EXCLUSIVE` to `MRT_DOMAIN_SERVER` via a fail-closed allowlist with per-slot locking (keeping the remaining 10 server hooks, all 7 client hooks, and unknown/future IDs including `49` on `MRT_DOMAIN_EXCLUSIVE`). Scale `ChunkGenBudget` for `RD > 32` to `1.5x` `(2 * rd + 5)^2` (clamped to `[8,192, 131,072]`, `2x` hard cap) with ramped per-tick limits (`16` / `6 ms` up to `64` / `20 ms`) and bounded FIFO overflow so zero chunks are dropped. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4205](https://github.com/MarrowMC/marrow/issues/4205). ([#4213](https://github.com/MarrowMC/marrow/pull/4213))
+- **Canonical `MRC2` recipes & `MRCC` categories**: Add the canonical `marrow_recipe` schema (`IngredientAtomKind.Chemical`, `REC_FLAG_ENERGY_PER_TICK`, `MRCP2_FLAG_HAS_CATEGORIES`, `inputs`/`outputs` with alternatives, `catalyst`, `optional`, `chance`/`chance_bps`, `duration_ticks`, `energy`/`energy_per_tick`), generic scraper fixes, an optional trailing `MRCC` v1 category/workstation chunk, and typed `MrcpView` (preserving millibucket units in `MRC2`). Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4195](https://github.com/MarrowMC/marrow/issues/4195). ([#4201](https://github.com/MarrowMC/marrow/pull/4201))
+
+#### Bug fixes
+
+- Skip extracting, loading, and initializing client-only `.clot` `.bmod`s on dedicated servers (`HOST_FLAG_SERVER`, emitting `MOD_SKIPPED_SIDE` and handling pack swaps cleanly) while leaving the `.clot` mounted for PackSync, catalog, and asset metadata. Mixed, `.Both`, `.Server`, and missing/empty-`MCAT` `.clot`s continue to load. Thanks [@AdityaVG13](https://github.com/AdityaVG13) for [MarrowMC/modmenu#8](https://github.com/MarrowMC/modmenu/issues/8). ([#4196](https://github.com/MarrowMC/marrow/pull/4196))
+- Skip dispatching `HOOK_WORLD_LOAD` and `HOOK_WORLD_SAVE` to `side: .Server` mod slots on remote multiplayer clients (`remote_session = true`), and soft-deny the 15 SDK service operations documented to return `.None`/`0` on runtime `SVC_ERR_DENIED` instead of trapping in `VtableInvoker.on_error`. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4197](https://github.com/MarrowMC/marrow/issues/4197). ([#4198](https://github.com/MarrowMC/marrow/pull/4198))
+
+### SDK
+
+#### Improvements
+
+- **Posed-space registry & proxied actions**: Add `WorldWrite.{posed_space_upsert, posed_space_update_pose, posed_space_free}` and `WorldRead.{posed_space_get, posed_space_list, posed_space_transform}` (bounded, disjoint 6-DOF spaces with `MAX_SPAN = 4096`, `128`/slot, `256`/dim, `1,024` total, owner-slot isolation, auto-cleanup, and atomic timeline rewind), plus server-only deferred `WorldWrite.{act_block_proxied, act_block_proxied_take}`. Thanks [@thewander02](https://github.com/thewander02). ([#4154](https://github.com/MarrowMC/marrow/pull/4154))
+- **Posed-space queries, relay & tracking**: Add unified `WorldRead.raycast_shapes_ex` and heightmap queries across the base world and registered posed spaces with strict step/space budgets, bounded 16-slot read aliasing (wired into `block_pick_item`), spatial audio/particle relay, and virtual chunk tracking. Thanks [@thewander02](https://github.com/thewander02). ([#4155](https://github.com/MarrowMC/marrow/pull/4155))
+- **Posed `WorldRenderInstanced` passes & mimic linkage**: Add opt-in posed `WorldRenderInstanced` passes (`POSED_SPACE_FLAG_WRI_PASS`, defaulting to `WRI_MODE_WORLD_ONLY`, capped at `32` spaces/frame, backed by a race-free `posedWriFrame` snapshot) and thread-safe mimic scene linkage. Thanks [@thewander02](https://github.com/thewander02). ([#4156](https://github.com/MarrowMC/marrow/pull/4156))
+- **Block relocation & engine-managed block data**: Add deferred `WorldWrite.relocate_blocks_later` and the `.BlockRelocate` extended hook (`EXT_HOOK_COUNT = 49`, up to `16,384` entries/batch, running `PortBus` and `RtOpenMenuTable` migration even with zero subscribers), plus bounded `WorldWrite.set_block_data` (with optional `BLOCK_DATA_FLAG_SYNC_CLIENT`), `WorldRead.block_data`, and `WorldRead.block_data_rev` (`64 KiB`/blob, `64 MiB`/mod, `256 MiB` / `1,000,000` entries server-wide). Thanks [@thewander02](https://github.com/thewander02). ([#4157](https://github.com/MarrowMC/marrow/pull/4157))
+- **Resolved biome-region plan JSON**: Expose the active, config-resolved `Mc264BiomeRegions` `SourcePlan` as deterministic, sorted-key UTF-8 JSON through `Data.dimension_worldgen_json` using `DIM_WG_JSON_BIOME_REGIONS = 3` (no raw `.bcfg` keys or values, cached and invalidated on plan reset/apply). Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4209](https://github.com/MarrowMC/marrow/issues/4209). ([#4216](https://github.com/MarrowMC/marrow/pull/4216))
+- **Defaulted trailing parameters**: Add defaulted trailing parameters to 12 base SDK service ops (`Ui.{item, sprite, slot, open_local_screen, entity}`, `Gpu.{post_pass, world_entity_draw, player_arm_draw}`, `WorldRead.block_placement_state`, and `WorldWrite.{open_screen, player_add_xp, apply_bonemeal}`), keeping all 12 `*_ex` methods as deprecated aliases for `0.3.x` compatibility. Thanks [@jimman2003](https://github.com/jimman2003) for [#4191](https://github.com/MarrowMC/marrow/issues/4191). ([#4192](https://github.com/MarrowMC/marrow/pull/4192))
+- **Schema compatibility**: `SDK_SCHEMA_HASH` advances from `0xC0A1FC72FDBAD0CE` to `0xFAD9F24E036A4D1F` (`1,067 -> 1,084` opcodes, `514` sync ops, `HOOK_ACTIVE_COUNT = 57`, `EXT_HOOK_COUNT = 49`, `39` `MEXT` tags). All `397` prior ABI v4 schema hashes are retained (`398` total, including `v0.3.32` `0xC0A1FC72FDBAD0CE`); prebuilt `.clot`s rebuild for `0.3.33`. Blood stays `0.0.30` and `ABI_SCHEMA_HASH` is unchanged at `0x115DB6A9205AF6A3`.
+
+### Host
+
+#### Improvements
+
+- **Movement streaming & async cold spill**: Under Vessel gates (bare Marrow and `vanilla_parity` unchanged), update only newly entered X/Z border strips in `RotatingSectionStorage.repositionCenter`, use `16.0` section-aligned occlusion invalidation when `viewDistance > 32`, move cold-chunk `FileChannel.write` off the Server thread onto a bounded `marrow-cold-chunk-writer` daemon (`256` chunks / `16 MiB`, lossless via `pendingBytes`), and resolve `vessel.forward_presend` (default `false`) and `vessel.forward_presend_lead` (`1..2`, default `2`) from `vessel.bcfg` with `-D` precedence. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4204](https://github.com/MarrowMC/marrow/issues/4204). ([#4210](https://github.com/MarrowMC/marrow/pull/4210))
+- **Simulation-scoped scheduled ticks**: Under `TickAccel` (opt out via `marrow.accel.disable=ticks_sim`; bare Marrow unchanged), scan `SimulationChunkTracker.chunks` in `LevelTicks.sortContainersToTick` when smaller than `nextTickForContainer`, reducing complexity from `O(RD^2)` to `O(min(|simChunks|, |nextTickForContainer|))` while preserving exact vanilla tick order. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4206](https://github.com/MarrowMC/marrow/issues/4206). ([#4212](https://github.com/MarrowMC/marrow/pull/4212))
+
+#### Bug fixes
+
+- Clear stale `BlockEntity` instances and pending block-entity NBT when `HOOK_CHUNK_GEN` or staged chunk-gen overwrites a block on a promoting `LevelChunk` (`!isInLevel()`). Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4207](https://github.com/MarrowMC/marrow/issues/4207). ([#4208](https://github.com/MarrowMC/marrow/pull/4208))
+- Update `Mc264ItemComponentsTest` to use `MarrowCustomRecipe.EvalCache` directly after `#4180` removed `LAST_EVAL`. Thanks [@dab-ac](https://github.com/dab-ac) for [#4215](https://github.com/MarrowMC/marrow/issues/4215). ([#4217](https://github.com/MarrowMC/marrow/pull/4217))
+
+### Renderer
+
+#### Improvements
+
+- **RD-64 terrain draw & dirty-index work**: Invalidate `dirtyVisIndex` in O(1) and rebuild it lazily only on stable `visibleSections` batches with `drained > 0`, add a zero-allocation `4x4`-chunk macro-column frustum cache (`32 KiB` stamped table), and trim block-entity scan overhead while keeping exact draw-list and culling semantics. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4200](https://github.com/MarrowMC/marrow/issues/4200). ([#4202](https://github.com/MarrowMC/marrow/pull/4202))
+- **Incremental `Mc264SeamMask` & `ChunkMirror` headroom**: Replace full synchronous `Mc264SeamMask` rescans on every `meshUploadEpoch` bump with incremental dirty/fading/window-shift updates via a lock-free toroidal bitset, and add `1.5x` `ChunkMirror` auto-cap headroom for `RD > 32`. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4199](https://github.com/MarrowMC/marrow/issues/4199). ([#4203](https://github.com/MarrowMC/marrow/pull/4203))
+- **Cold-spill occlusion guards**: Skip synchronously faulting cold-spilled chunks on the Render and Worker threads in `RenderpearlTerrainAccel.isChunkSectionAllOpaque` and `ClientArrivalAccel.resolveOcclusionMesh` when `cold_spill = true`. Thanks [@FloorIsGround](https://github.com/FloorIsGround) for [#4211](https://github.com/MarrowMC/marrow/issues/4211). ([#4214](https://github.com/MarrowMC/marrow/pull/4214))
+
+### Site & Docs
+
+#### Improvements
+
+- Update `README.md`, `quickstart.md`, and `gen_registry.ts` `SEED_RUNTIME` to `v0.3.33` (Blood `0.0.30`, `host: "26.4.1+1"`, `1,084` SDK v3 opcodes, `SDK_SCHEMA_HASH = 0xFAD9F24E036A4D1F`, `397` prior compatible ABI v4 hashes; all 31 historical release pins preserved), alongside `first-worldgen.md` docs for `DIM_WG_JSON_BIOME_REGIONS` ([#4216](https://github.com/MarrowMC/marrow/pull/4216)).
+
+**Full Changelog**: https://github.com/MarrowMC/marrow/compare/v0.3.32...v0.3.33
+
 ## 2027-01-01 v0.3.32
 
 ### Highlights
