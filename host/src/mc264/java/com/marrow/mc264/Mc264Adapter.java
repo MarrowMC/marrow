@@ -2278,6 +2278,20 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             this.client, ownerSlot, spaceId, srcX, srcY, srcZ, blockId, b0, b1));
     }
 
+    /**
+     * Client-thread bridge for posed-space native sign editor opening so server classes
+     * ({@link Mc264PosedSpaceRegistry}) never import client types.
+     */
+    void dispatchLocalPosedSpaceSignOpen(
+        int ownerSlot, int spaceId, int srcX, int srcY, int srcZ, boolean isFront
+    ) {
+        if (this.client == null) {
+            return;
+        }
+        runOnClientThread(() -> Mc264BlockScene.onPosedSpaceSignOpen(
+            this.client, ownerSlot, spaceId, srcX, srcY, srcZ, isFront));
+    }
+
     boolean isScreenMouseHookActive() {
         return (runtime.activeHooksMask() & HostAbi.HOOK_SCREEN_MOUSE) != 0L;
     }

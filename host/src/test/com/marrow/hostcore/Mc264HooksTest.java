@@ -4088,6 +4088,10 @@ public final class Mc264HooksTest {
             cb.withMethodBody("tickRegeneration",
                 MethodTypeDesc.ofDescriptor("()V"),
                 ClassFile.ACC_PROTECTED, c -> c.return_());
+            cb.withMethodBody("openTextEdit",
+                MethodTypeDesc.ofDescriptor(
+                    "(Lnet/minecraft/world/level/block/entity/SignBlockEntity;Lnet/minecraft/world/level/block/entity/SignTextSlot;)V"),
+                pub, c -> c.return_());
             cb.withMethodBody("lambda$startSleepInBed$0",
                 MethodTypeDesc.ofDescriptor("(Lnet/minecraft/world/entity/monster/Monster;)Z"),
                 ClassFile.ACC_PRIVATE | ClassFile.ACC_SYNTHETIC, c -> {
@@ -4107,7 +4111,9 @@ public final class Mc264HooksTest {
             "net/minecraft/world/level/block/state/BlockState",
             "net/minecraft/world/attribute/BedRule",
             "net/minecraft/core/BlockPos",
-            "com/mojang/datafixers/util/Either"
+            "com/mojang/datafixers/util/Either",
+            "net/minecraft/world/level/block/entity/SignBlockEntity",
+            "net/minecraft/world/level/block/entity/SignTextSlot"
         }) {
             map.putIfAbsent(stubInternal.replace('/', '.'), cf.build(
                 ClassDesc.ofInternalName(stubInternal), cb -> {
@@ -10523,7 +10529,10 @@ public final class Mc264HooksTest {
     }
 
     private static void checkServerTargetDeclarations(Set<String> serverTargets) {
-        check(serverTargets.size() == 216, "expected 216 dedicated-server target classes, got " + serverTargets.size());
+        check(serverTargets.size() == 219, "expected 219 dedicated-server target classes, got " + serverTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_CONTAINER, true), "server targets Container");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_COMBINER_MENU, true), "server targets ItemCombinerMenu");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SIGN_BLOCK_ENTITY, true), "server targets SignBlockEntity");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_USED_ON_LOCATION_TRIGGER, true), "server targets ItemUsedOnLocationTrigger");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_USED_ON_LOCATION_TRIGGER, false, false, false), "client targets ItemUsedOnLocationTrigger");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ANY_BLOCK_INTERACTION_TRIGGER, true), "server targets AnyBlockInteractionTrigger");
@@ -11323,13 +11332,13 @@ public final class Mc264HooksTest {
 
     private static void verifyHookRegistryAndSynthetic(Set<String> serverTargets, Set<String> clientTargets) throws Exception {
         checkServerTargetDeclarations(serverTargets);
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 349,
-            "expected 349 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 352,
+            "expected 352 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 350,
-            "expected 350 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 353,
+            "expected 353 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 351, "expected 351 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 354, "expected 354 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_MERCHANT_MENU, true), "server targets MerchantMenu");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_MERCHANT_MENU, true).size() == 1, "MerchantMenu has 1 common hook");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_SOUND_MANAGER, false, false, false), "base client targets SoundManager");

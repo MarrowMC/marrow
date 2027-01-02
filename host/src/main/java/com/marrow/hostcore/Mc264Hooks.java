@@ -53,6 +53,7 @@ public final class Mc264Hooks {
     public static final String BLOCK_LIFECYCLE = "com/marrow/mc264/Mc264BlockLifecycle";
     public static final String ENTITY_CARRIER = "com/marrow/mc264/Mc264EntityCarrier";
     public static final String BLOCK_COLLIDER = "com/marrow/mc264/Mc264BlockCollider";
+    public static final String POSED_SPACE_REGISTRY = "com/marrow/mc264/Mc264PosedSpaceRegistry";
     public static final String ENTITY_CARRIER_CLIENT = "com/marrow/mc264/Mc264EntityCarrierClient";
     public static final String CREAKING_HEART = "com/marrow/mc264/Mc264CreakingHeart";
     public static final String CONCENTRIC_RINGS_SOURCE = "com/marrow/mc264/MarrowConcentricRingsSource";
@@ -698,9 +699,12 @@ public final class Mc264Hooks {
     public static final String CLS_BUNDLE_CONTENTS = "net/minecraft/world/item/component/BundleContents";
     public static final String CLS_SHULKER_BOX_BLOCK_ENTITY =
         "net/minecraft/world/level/block/entity/ShulkerBoxBlockEntity";
+    public static final String CLS_CONTAINER = "net/minecraft/world/Container";
     public static final String CLS_CONTAINER_OPENERS_COUNTER =
         "net/minecraft/world/level/block/entity/ContainerOpenersCounter";
     public static final String CLS_ABSTRACT_CONTAINER_MENU = "net/minecraft/world/inventory/AbstractContainerMenu";
+    public static final String CLS_ITEM_COMBINER_MENU = "net/minecraft/world/inventory/ItemCombinerMenu";
+    public static final String CLS_SIGN_BLOCK_ENTITY = "net/minecraft/world/level/block/entity/SignBlockEntity";
     public static final String CLS_CONNECTION = "net/minecraft/network/Connection";
     public static final String CLS_SERVER_COMMON_NET = "net/minecraft/server/network/ServerCommonPacketListenerImpl";
     public static final String CLS_SERVER_CONFIG_NET = "net/minecraft/server/network/ServerConfigurationPacketListenerImpl";
@@ -2926,6 +2930,13 @@ public final class Mc264Hooks {
                 ADAPTER, "onServerPlayerCloseContainer",
                 "(Lnet/minecraft/server/level/ServerPlayer;)V",
                 Arg.THIS),
+            // Route native SignBlockEntity text-edit sessions inside registered posed spaces.
+            Hook.headVeto(
+                "openTextEdit",
+                "(Lnet/minecraft/world/level/block/entity/SignBlockEntity;Lnet/minecraft/world/level/block/entity/SignTextSlot;)V",
+                POSED_SPACE_REGISTRY, "onServerPlayerOpenTextEdit",
+                "(Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/world/level/block/entity/SignBlockEntity;Lnet/minecraft/world/level/block/entity/SignTextSlot;)Z",
+                Arg.THIS, Arg.aload(1), Arg.aload(2)),
             // Fire cancellable .BlockEvent (BEV_START_SLEEP) after alive/sleeping/range checks and
             // before setRespawnPosition or BedRule daytime rejection.
             Hook.headOverrideRef(
@@ -3534,7 +3545,14 @@ public final class Mc264Hooks {
                     "broadcastChatMessage",
                     "(Lnet/minecraft/network/chat/PlayerChatMessage;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/network/chat/ChatType$Bound;)V"),
                 PLAYER_OPS, "onBroadcastChatMessage",
-                "(Lnet/minecraft/server/players/PlayerList;Lnet/minecraft/network/chat/PlayerChatMessage;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/network/chat/ChatType$Bound;)V")
+                "(Lnet/minecraft/server/players/PlayerList;Lnet/minecraft/network/chat/PlayerChatMessage;Lnet/minecraft/server/level/ServerPlayer;Lnet/minecraft/network/chat/ChatType$Bound;)V"),
+            // Apply validated ServerboundSignUpdatePacket directly to posed-space srcDim signs.
+            Hook.headVeto(
+                "updateSignText",
+                "(Lnet/minecraft/network/protocol/game/ServerboundSignUpdatePacket;Ljava/util/List;)V",
+                POSED_SPACE_REGISTRY, "onServerUpdateSignText",
+                "(Lnet/minecraft/server/network/ServerGamePacketListenerImpl;Lnet/minecraft/network/protocol/game/ServerboundSignUpdatePacket;Ljava/util/List;)Z",
+                Arg.THIS, Arg.aload(1), Arg.aload(2))
         )),
         Map.entry(CLS_CONNECTION, List.of(
             // Track Connection -> Netty Channel weakly without reflection (Connection.channel is private).
@@ -4555,13 +4573,58 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/world/entity/npc/villager/Villager;)Lnet/minecraft/resources/ResourceKey;",
                 Arg.aload(0))
         )),
-        // Zero-reflection DataSlot tracking for both Ui.menu_data (client) and WorldRead.player_menu_data (server).
+        // Zero-reflection DataSlot tracking + posed-space workstation menu reach checks.
         Map.entry(CLS_ABSTRACT_CONTAINER_MENU, List.of(
             Hook.tail(
                 "addDataSlot",
                 "(Lnet/minecraft/world/inventory/DataSlot;)Lnet/minecraft/world/inventory/DataSlot;",
                 ADAPTER, "onMenuAddDataSlot",
                 "(Lnet/minecraft/world/inventory/AbstractContainerMenu;Lnet/minecraft/world/inventory/DataSlot;)V",
+                Arg.THIS, Arg.aload(1)),
+            Hook.redirectInvoke(
+                "lambda$stillValid$0",
+                "(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)Ljava/lang/Boolean;",
+                InvokeMatch.first(
+                    "net/minecraft/world/entity/player/Player",
+                    "isWithinBlockInteractionRange",
+                    "(Lnet/minecraft/core/BlockPos;D)Z"),
+                POSED_SPACE_REGISTRY, "isWithinBlockInteractionRangeForLevel",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/core/BlockPos;DLnet/minecraft/world/level/Level;)Z",
+                Arg.aload(2))
+        )),
+        // Posed-space BlockEntity container menu reach checks (furnaces, brewing stands, chests, crafters, lecterns).
+        Map.entry(CLS_CONTAINER, List.of(
+            Hook.redirectInvoke(
+                "stillValidBlockEntity",
+                "(Lnet/minecraft/world/level/block/entity/BlockEntity;Lnet/minecraft/world/entity/player/Player;F)Z",
+                InvokeMatch.first(
+                    "net/minecraft/world/entity/player/Player",
+                    "isWithinBlockInteractionRange",
+                    "(Lnet/minecraft/core/BlockPos;D)Z"),
+                POSED_SPACE_REGISTRY, "isWithinBlockInteractionRangeForLevel",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/core/BlockPos;DLnet/minecraft/world/level/Level;)Z",
+                Arg.aload(3))
+        )),
+        // Posed-space reach checks for AnvilMenu and SmithingMenu (ItemCombinerMenu).
+        Map.entry(CLS_ITEM_COMBINER_MENU, List.of(
+            Hook.redirectInvoke(
+                "lambda$stillValid$0",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;)Ljava/lang/Boolean;",
+                InvokeMatch.first(
+                    "net/minecraft/world/entity/player/Player",
+                    "isWithinBlockInteractionRange",
+                    "(Lnet/minecraft/core/BlockPos;D)Z"),
+                POSED_SPACE_REGISTRY, "isWithinBlockInteractionRangeForLevel",
+                "(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/core/BlockPos;DLnet/minecraft/world/level/Level;)Z",
+                Arg.aload(2))
+        )),
+        // Posed-space reach checks for SignBlockEntity (server tick + client SignEditScreen.isValid).
+        Map.entry(CLS_SIGN_BLOCK_ENTITY, List.of(
+            Hook.tailFilterReturn(
+                "playerIsTooFarAwayToEdit",
+                "(Ljava/util/UUID;)Z",
+                POSED_SPACE_REGISTRY, "filterSignPlayerTooFarAway",
+                "(ZLnet/minecraft/world/level/block/entity/SignBlockEntity;Ljava/util/UUID;)Z",
                 Arg.THIS, Arg.aload(1))
         ))
     );

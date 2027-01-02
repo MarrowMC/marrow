@@ -248,6 +248,7 @@ final class Mc264BlockScene {
      * {@code BeaconBlockEntity.setLevel}).
      */
     static void clearSceneLevelCacheIfPopulated() {
+        Mc264PosedSpaceRegistry.clearActiveClientSignEdit();
         if (sceneLevelCachePopulated) {
             sceneLevelCachePopulated = false;
             Mc264SceneLevel.clearCache();
@@ -2107,6 +2108,124 @@ final class Mc264BlockScene {
         return triggerSceneBlockEvent(
             sceneLevel, regs, ownerSlot, sp.sceneId,
             (int) lx, (int) ly, (int) lz, blockId, b0, b1, null);
+    }
+
+    /**
+     * Client-thread entry point for opening a native vanilla {@code SignEditScreen} /
+     * {@code HangingSignEditScreen} against a sign block inside a registered posed space
+     * (both integrated singleplayer and multiplayer {@code MBS1_POSED_SPACE_SIGN_OPEN}).
+     */
+    static boolean onPosedSpaceSignOpen(
+        Minecraft mc,
+        int ownerSlot,
+        int spaceId,
+        int srcX,
+        int srcY,
+        int srcZ,
+        boolean isFront
+    ) {
+        if (mc == null || mc.player == null || mc.level == null || ownerSlot < 0 || spaceId == 0) {
+            return false;
+        }
+        Mc264PosedSpaceRegistry.PosedSpace sp = Mc264PosedSpaceRegistry.CLIENT.findById(spaceId);
+        if (sp == null || sp.ownerSlot != ownerSlot || sp.sceneId == 0
+            || !sp.allowsAliasOpenMenuReach()
+            || sp.worldDim != Mc264Adapter.dimensionId(mc.level)
+            || srcX < sp.minX || srcX > sp.maxX
+            || srcY < sp.minY || srcY > sp.maxY
+            || srcZ < sp.minZ || srcZ > sp.maxZ) {
+            return false;
+        }
+        int[] off = Mc264PosedBlockScene.resolveSceneSrcOriginOffset(ownerSlot, sp.sceneId, sp);
+        long lx = (long) srcX - (long) off[0];
+        long ly = (long) srcY - (long) off[1];
+        long lz = (long) srcZ - (long) off[2];
+        if (lx < Short.MIN_VALUE || lx > Short.MAX_VALUE
+            || ly < Short.MIN_VALUE || ly > Short.MAX_VALUE
+            || lz < Short.MIN_VALUE || lz > Short.MAX_VALUE) {
+            return false;
+        }
+        Mc264SceneLevel sceneLevel = acquireSceneLevel(mc.level);
+        net.minecraft.world.level.block.entity.SignBlockEntity editSign = buildPosedSpaceEditSign(
+            sceneLevel, mc.level.registryAccess(), ownerSlot, sp.sceneId,
+            (int) lx, (int) ly, (int) lz, srcX, srcY, srcZ);
+        if (editSign == null) {
+            return false;
+        }
+        Mc264PosedSpaceRegistry.setActiveClientSignEdit(
+            editSign, mc.player, ownerSlot, spaceId, srcX, srcY, srcZ);
+        mc.player.openTextEdit(
+            editSign,
+            isFront
+                ? net.minecraft.world.level.block.entity.SignTextSlot.FRONT
+                : net.minecraft.world.level.block.entity.SignTextSlot.BACK
+        );
+        return true;
+    }
+
+    /**
+     * Builds a dedicated client-side {@code SignBlockEntity} at source coordinates
+     * {@code (srcX, srcY, srcZ)} from the retained scene's block state and stored NBT at
+     * scene-local {@code (lx, ly, lz)}, bound to {@code sceneLevel}.
+     */
+    static net.minecraft.world.level.block.entity.SignBlockEntity buildPosedSpaceEditSign(
+        Mc264SceneLevel sceneLevel,
+        HolderGetter.Provider registries,
+        int ownerSlot,
+        int sceneId,
+        int lx,
+        int ly,
+        int lz,
+        int srcX,
+        int srcY,
+        int srcZ
+    ) {
+        if (ownerSlot < 0 || sceneId == 0
+            || lx < Short.MIN_VALUE || lx > Short.MAX_VALUE
+            || ly < Short.MIN_VALUE || ly > Short.MAX_VALUE
+            || lz < Short.MIN_VALUE || lz > Short.MAX_VALUE) {
+            return null;
+        }
+        final BlockState state;
+        final CompoundTag nbtCopy;
+        synchronized (LOCK) {
+            RetainedScene sc = SCENES.get(sceneKey(ownerSlot, sceneId));
+            if (sc == null || sc.count == 0) {
+                return null;
+            }
+            int sid = sc.getStateId(lx, ly, lz);
+            if (sid <= 0) {
+                return null;
+            }
+            if (!sc.beIndexBuilt) {
+                ensureBlockEntitiesBuiltLocked(sc);
+            }
+            if (sc.blockEntities == null) {
+                return null;
+            }
+            SceneBeEntry e = sc.blockEntities.get(packLocalPos(lx, ly, lz));
+            if (e == null || e.state == null) {
+                return null;
+            }
+            state = e.state;
+            nbtCopy = e.nbt != null ? e.nbt.copy() : null;
+        }
+        BlockEntity fresh = createFreshSceneBe(srcX, srcY, srcZ, state);
+        if (!(fresh instanceof net.minecraft.world.level.block.entity.SignBlockEntity signBe)) {
+            return null;
+        }
+        if (nbtCopy != null && registries != null) {
+            try {
+                ValueInput vi = TagValueInput.create(ProblemReporter.DISCARDING, registries, nbtCopy);
+                signBe.loadWithComponents(vi);
+            } catch (RuntimeException ignored) {
+                // Keep freshly created sign with default empty text if NBT fails to decode.
+            }
+        }
+        if (sceneLevel != null) {
+            signBe.setLevel(sceneLevel);
+        }
+        return signBe;
     }
 
     /**
