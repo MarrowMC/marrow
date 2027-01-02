@@ -2052,11 +2052,10 @@ public final class HostCoreLifecycleStressTest {
         checkEq(0, addedTx.size(), "no transformer left registered after failure");
         check(removedTx.equals(addedTx), "failed Boot.install removed registered transformer");
         check(HostCoreAgent.Boot.activeRuntime() == null, "failed Boot.install left no activeRuntime");
-        check(MarrowBridge.dispatcher == null, "failed Boot.install cleared MarrowBridge.dispatcher");
-        check(MarrowBridge.extraDispatcher == null, "failed Boot.install cleared MarrowBridge.extraDispatcher");
-        check(MarrowBridge.bridge26 == null, "failed Boot.install cleared MarrowBridge.bridge26");
-        check(MarrowBridge.hooks17 == null, "failed Boot.install cleared MarrowBridge.hooks17");
-        check(MarrowBridge.errorSink == null, "failed Boot.install cleared MarrowBridge.errorSink");
+        check(MarrowBridge.packSourceWrapper() == null, "failed Boot.install cleared MarrowBridge.packSourceWrapper");
+        check(MarrowBridge.errorSink() == null, "failed Boot.install cleared MarrowBridge.errorSink");
+        check(MarrowBridge.SharedAddresses.EMPTY.equals(MarrowBridge.addresses()), "failed Boot.install cleared MarrowBridge.addresses");
+        checkEq(0L, MarrowBridge.activeHooksMask, "failed Boot.install cleared MarrowBridge.activeHooksMask");
 
         // 2b. Boot.install cleans up partial adapter installs when player inventory allocation throws
         // on both 1.21.1 and 26.1.2, without clearing unrelated callbacks when install fails earlier.
@@ -2112,11 +2111,10 @@ public final class HostCoreLifecycleStressTest {
             check(partialThrew, "Boot.install(" + ver + ") propagated player inv allocation failure");
             check(pvRemoved.equals(pvAdded), "Boot.install(" + ver + ") removed all registered transformers");
             check(HostCoreAgent.Boot.activeRuntime() == null, "Boot.install(" + ver + ") left no activeRuntime");
-            check(MarrowBridge.dispatcher == null, "Boot.install(" + ver + ") cleared MarrowBridge.dispatcher");
-            check(MarrowBridge.extraDispatcher == null, "Boot.install(" + ver + ") cleared MarrowBridge.extraDispatcher");
-            check(MarrowBridge.bridge26 == null, "Boot.install(" + ver + ") cleared MarrowBridge.bridge26");
-            check(MarrowBridge.hooks17 == null, "Boot.install(" + ver + ") cleared MarrowBridge.hooks17");
-            check(MarrowBridge.errorSink == null, "Boot.install(" + ver + ") cleared MarrowBridge.errorSink");
+            check(MarrowBridge.packSourceWrapper() == null, "Boot.install(" + ver + ") cleared MarrowBridge.packSourceWrapper");
+            check(MarrowBridge.errorSink() == null, "Boot.install(" + ver + ") cleared MarrowBridge.errorSink");
+            check(MarrowBridge.SharedAddresses.EMPTY.equals(MarrowBridge.addresses()), "Boot.install(" + ver + ") cleared MarrowBridge.addresses");
+            checkEq(0L, MarrowBridge.activeHooksMask, "Boot.install(" + ver + ") cleared MarrowBridge.activeHooksMask");
         }
 
         // 3. DualSpscRing and ChunkIngestBridge reject non-8-byte-aligned non-zero base addresses.

@@ -2930,7 +2930,7 @@ public final class HostCoreRuntime {
     private volatile boolean defaultSoundBindAttempted;
     private volatile boolean defaultSoundBoundWithMc;
     private volatile Object lastClientInstance;
-    private volatile Object bridgeAdapter;
+    private volatile MarrowBridge.ErrorSink bridgeErrorSink;
     private volatile long lastInitGlLoaderAddr;
     private volatile boolean mcFontsAttemptedWithClient;
     private final Object fontStreamLock = new Object();
@@ -3420,8 +3420,11 @@ public final class HostCoreRuntime {
     private volatile java.util.function.UnaryOperator<Object[]> packSourceWrapper;
 
     /** Installs a version-specific {@code PackRepository} source wrapper invoked by {@link MarrowBridge#wrapPackSources}. */
-    public void setPackSourceWrapper(java.util.function.UnaryOperator<Object[]> wrapper) {
+    public synchronized void setPackSourceWrapper(java.util.function.UnaryOperator<Object[]> wrapper) {
         this.packSourceWrapper = wrapper;
+        if (bridgeInstalled) {
+            MarrowBridge.setPackSourceWrapper(wrapper);
+        }
     }
 
     public void setServerCommandListener(ServerCommandListener listener) {
@@ -5321,7 +5324,6 @@ public final class HostCoreRuntime {
                 oldLightingDisableOwners++;
                 changed = true;
             }
-            BridgeAdapter.setShaderDisableOldLighting(true);
         } else {
             if (this.oldLightingDisabled) {
                 this.oldLightingDisabled = false;
@@ -5329,9 +5331,6 @@ public final class HostCoreRuntime {
                 if (oldLightingDisableOwners > 0) {
                     oldLightingDisableOwners--;
                 }
-            }
-            if (oldLightingDisableOwners == 0) {
-                BridgeAdapter.setShaderDisableOldLighting(false);
             }
         }
         if (changed && !shutdownDone && !dedicatedServer) {
@@ -5347,9 +5346,6 @@ public final class HostCoreRuntime {
                 this.oldLightingDisabled = false;
                 if (oldLightingDisableOwners > 0) {
                     oldLightingDisableOwners--;
-                }
-                if (oldLightingDisableOwners == 0) {
-                    BridgeAdapter.setShaderDisableOldLighting(false);
                 }
                 if (!shutdownDone && !dedicatedServer) {
                     this.pendingOldLightingChunkRebuild.set(true);
@@ -16772,13 +16768,13 @@ public final class HostCoreRuntime {
             renderFrameSync.applyOverridesFromHostFrame(clientFrameBuf, 0);
         }
         if (bridgeInstalled) {
-            BridgeAdapter.syncFogAndMask(hostFrame.getInt(HostAbi.HF_OUT_FOG_RGBA), activeHooksMask);
+            MarrowBridge.activeHooksMask = activeHooksMask;
             boolean mcScreenOpen = hostFrame.getInt(HostAbi.HF_MC_SCREEN_OPEN) != 0;
             boolean drawerOpen = hostFrame.getInt(HostAbi.HF_DRAWER_OPEN) != 0;
             int rightExcl = (mcScreenOpen || drawerOpen)
                 ? Math.max(0, hostFrame.getInt(HostAbi.HF_OUT_RIGHT_EXCL_X))
                 : 0;
-            BridgeAdapter.setRightExclusionX(rightExcl);
+            MarrowBridge.setRightExclusionX(rightExcl);
         }
     }
 
@@ -16809,7 +16805,7 @@ public final class HostCoreRuntime {
             this.hudCaptureMouse = false;
         }
         if (bridgeInstalled) {
-            BridgeAdapter.syncMask(mask);
+            MarrowBridge.activeHooksMask = mask;
         }
         if ((mask & EXT_HOOK_ACTIVE_BIT) == 0L) {
             Runnable rweReset = this.redstoneWireResetHook;
@@ -19456,35 +19452,48 @@ public final class HostCoreRuntime {
         }
     }
 
-    /** Wires this runtime's shared addresses, error sink, and hook callbacks into {@code com.marrow.bridge.MarrowBridge}. */
+    /** Wires this runtime's shared addresses, error sink, and pack-source wrapper into {@link MarrowBridge}. */
     public synchronized void installIntoBridge() {
         if (backend.isBound() && !offHeapAddressesReady && !offHeapRebindFailed) {
             ensureOffHeapAddressesBound();
         }
         syncProxyFactories();
-        BridgeAdapter adapter = new BridgeAdapter(this);
-        this.bridgeAdapter = adapter;
+        MarrowBridge.ErrorSink sink = (hook, error) ->
+            diagRing.error("BRIDGE_" + (hook == null ? "UNKNOWN" : hook), String.valueOf(error));
+        this.bridgeErrorSink = sink;
         this.bridgeInstalled = true;
-        adapter.install();
+        MarrowBridge.setErrorSink(sink);
+        MarrowBridge.setPackSourceWrapper(this.packSourceWrapper);
         publishBridgeAddresses();
     }
 
-    /** Detaches this runtime from {@code com.marrow.bridge.MarrowBridge}. */
+    /** Detaches this runtime from {@link MarrowBridge}. */
     public synchronized void uninstallFromBridge() {
         if (!bridgeInstalled) {
             return;
         }
         bridgeInstalled = false;
-        Object adapter = this.bridgeAdapter;
-        this.bridgeAdapter = null;
-        if (adapter instanceof BridgeAdapter) {
-            ((BridgeAdapter) adapter).uninstall();
-        }
+        MarrowBridge.ErrorSink sink = this.bridgeErrorSink;
+        this.bridgeErrorSink = null;
+        MarrowBridge.clearErrorSinkIf(sink);
+        MarrowBridge.clearPackSourceWrapperIf(this.packSourceWrapper);
+        MarrowBridge.clearAddresses();
+        MarrowBridge.activeHooksMask = 0L;
+        MarrowBridge.setRightExclusionX(0);
     }
 
     private void publishBridgeAddresses() {
         if (bridgeInstalled) {
-            BridgeAdapter.publishAddresses(hostFrame.address(), rings, packetArenaAddress(), activeHooksMask);
+            MarrowBridge.publishAddresses(new MarrowBridge.SharedAddresses(
+                hostFrame.address(),
+                rings.clientEvent.address(),
+                rings.serverEvent.address(),
+                rings.clientCmd.address(),
+                rings.serverCmd.address(),
+                rings.diag.address(),
+                packetArenaAddress()
+            ));
+            MarrowBridge.activeHooksMask = activeHooksMask;
         }
     }
 
@@ -19702,11 +19711,6 @@ public final class HostCoreRuntime {
         return fbo;
     }
 
-    /** Syncs {@code MarrowBridge.gbufferInterceptActive} strictly to active in-stage/shadow state. */
-    void syncGbufferInterceptActive() {
-        BridgeAdapter.setGbufferInterceptActive(false);
-    }
-
     interface ShadowPass121Hook {
         void onBeforeTerrainDraw(
             Object levelRenderer,
@@ -19761,13 +19765,6 @@ public final class HostCoreRuntime {
 
     void setLastHudPollNanosForTest(long nanos) {
         this.lastHudPollNanos = nanos;
-    }
-
-    private void syncGbufferBridgeListener(boolean enabled) {
-        Object adapter = this.bridgeAdapter;
-        if (bridgeInstalled && adapter instanceof BridgeAdapter) {
-            ((BridgeAdapter) adapter).setGbufferEnabled(enabled);
-        }
     }
 
     /** Serializes a compact RFC 8259 JSON snapshot of this runtime's state. */
@@ -20289,13 +20286,6 @@ public final class HostCoreRuntime {
     /** Returns whether terrain keeps its native draw path while a shader pack is active ({@value #CFG_TERRAIN_SHADED_MDI}, on by default). */
     boolean isShadedTerrainEnabled() {
         return shadedTerrainEnabled;
-    }
-
-    /** Shader packs may still draw vanilla sections, so the G-buffer must be free. */
-    private boolean nativeTerrainReplacesVanilla() {
-        return isTerrainDrawActive()
-            && MarrowBridge.gbufferListener == null
-            && MarrowBridge.gbufferDrawListener == null;
     }
 
     /**
@@ -30172,330 +30162,6 @@ public final class HostCoreRuntime {
             return val >= 0 ? val : -1;
         } catch (IllegalAccessException e) {
             return -1;
-        }
-    }
-
-    private static final class BridgeAdapter
-        implements MarrowBridge.Dispatcher, MarrowBridge.Hooks17, MarrowBridge.GbufferListener, MarrowBridge.ErrorSink {
-        private final HostCoreRuntime rt;
-
-        BridgeAdapter(HostCoreRuntime rt) {
-            this.rt = rt;
-        }
-
-        @Override
-        public Object[] wrapPackSources(Object[] sources, int tag) {
-            java.util.function.UnaryOperator<Object[]> w = rt.packSourceWrapper;
-            return w != null ? w.apply(sources) : sources;
-        }
-
-        void install() {
-            MarrowBridge.errorSink = this;
-            MarrowBridge.dispatcher = this;
-            MarrowBridge.hooks17 = this;
-            setGbufferInterceptActive(false);
-        }
-
-        void setGbufferEnabled(boolean enabled) {
-            if (enabled) {
-                MarrowBridge.setGbufferListener(this);
-            } else {
-                setGbufferInterceptActive(false);
-                if (MarrowBridge.gbufferListener == this) {
-                    MarrowBridge.setGbufferListener(null);
-                }
-            }
-        }
-
-        void uninstall() {
-            MarrowBridge.gbufferInterceptActive = false;
-            if (MarrowBridge.gbufferListener == this) {
-                MarrowBridge.setGbufferListener(null);
-            }
-            if (MarrowBridge.dispatcher == this) {
-                MarrowBridge.dispatcher = null;
-            }
-            if (MarrowBridge.hooks17 == this) {
-                MarrowBridge.hooks17 = null;
-            }
-            if (MarrowBridge.errorSink == this) {
-                MarrowBridge.errorSink = null;
-            }
-            MarrowBridge.packetArenaAddr = 0L;
-            MarrowBridge.activeHooksMask = 0L;
-            MarrowBridge.suppressVanillaClouds = false;
-            MarrowBridge.setRightExclusionX(0);
-        }
-
-        static void setSuppressVanillaClouds(boolean suppress) {
-            if (MarrowBridge.suppressVanillaClouds != suppress) {
-                MarrowBridge.suppressVanillaClouds = suppress;
-            }
-        }
-
-        static void setShaderDisableOldLighting(boolean disable) {
-            if (MarrowBridge.isShaderDisableOldLighting() != disable) {
-                MarrowBridge.setShaderDisableOldLighting(disable);
-            }
-        }
-
-        static boolean isSuppressVanillaClouds() {
-            return MarrowBridge.suppressVanillaClouds;
-        }
-
-        static void setGbufferInterceptActive(boolean active) {
-            if (MarrowBridge.gbufferInterceptActive != active) {
-                MarrowBridge.gbufferInterceptActive = active;
-            }
-        }
-
-        @Override public void onGbufferPhase(int stage, boolean enter) {}
-        @Override public void onGbufferRenderType(Object renderTypeOrName, boolean enter) {}
-        @Override public void onShadowPass121(Object lr, Object rt, double cx, double cy, double cz, Object mv, Object proj) {}
-        @Override public int onGlUseProgram(int program) { return program; }
-        @Override public int onGlBindFramebuffer(int target, int fbo) { return fbo; }
-
-        @Override
-        public void onModelReloadBegin() {
-            rt.beginResourceReload();
-        }
-
-        static void publishAddresses(
-            long frameAddr, DualSpscRing.DualDomainRings rings, long packetArenaAddr, long activeMask
-        ) {
-            MarrowBridge.frameAddr = frameAddr;
-            MarrowBridge.eventRingAddr = 0L;
-            MarrowBridge.cmdRingAddr = 0L;
-            MarrowBridge.clientEventRingAddr = rings.clientEvent.address();
-            MarrowBridge.serverEventRingAddr = rings.serverEvent.address();
-            MarrowBridge.clientCmdRingAddr = rings.clientCmd.address();
-            MarrowBridge.serverCmdRingAddr = rings.serverCmd.address();
-            MarrowBridge.diagRingAddr = rings.diag.address();
-            MarrowBridge.packetArenaAddr = packetArenaAddr;
-            MarrowBridge.activeHooksMask = activeMask;
-        }
-
-        static void syncMask(long mask) {
-            MarrowBridge.activeHooksMask = mask;
-        }
-
-        static void syncFogAndMask(int fogRgba, long mask) {
-            MarrowBridge.fogOverrideRgba = fogRgba;
-            MarrowBridge.activeHooksMask = mask;
-        }
-
-        static void setRightExclusionX(int x) {
-            MarrowBridge.setRightExclusionX(x);
-        }
-
-        @Override
-        public void onHookError(String hook, Throwable error) {
-            rt.diagRing.error("BRIDGE_" + (hook == null ? "UNKNOWN" : hook), String.valueOf(error));
-        }
-
-        @Override
-        public int onHook(long hookBit) {
-            return rt.dispatchIfActive(hookBit);
-        }
-
-        @Override
-        public void onInit(Object mc, int versionTag) {
-            if (mc != null) {
-                rt.lastClientInstance = mc;
-            }
-            if (rt.backend.isBound() && !rt.initialized) {
-                rt.init(0L);
-            }
-        }
-
-        @Override
-        public void onTick(Object mc, int versionTag) {
-            rt.onClientTick(mc, versionTag);
-        }
-
-        @Override
-        public void onShutdown(Object mc) {
-            rt.shutdown();
-        }
-
-        @Override
-        public void onResize(Object target, int w, int h) {
-            rt.onResize(target, w, h);
-        }
-
-        @Override
-        public void onFrameBegin(Object mc) {
-            rt.onFrameBegin(mc);
-        }
-
-        @Override
-        public void onFrameEnd(Object mc) {
-            rt.onFrameEnd(mc);
-        }
-
-        @Override
-        public void onWorldPost(Object target, Object mv, Object proj, int versionTag) {
-            rt.onWorldPost(target, mv, proj, versionTag);
-        }
-
-        @Override
-        public void onHud(Object target, float partialTick, int versionTag) {
-            rt.onHud2d(target, partialTick, versionTag);
-        }
-
-        @Override
-        public void onServerTick(Object server) {
-            rt.onServerTick(server);
-        }
-
-        private void ensureServerReady() {
-            if (rt.dedicatedServer && !rt.initialized) {
-                rt.ensureServerInitialized();
-            }
-        }
-
-        @Override
-        public void onPlayerJoin(Object player) {
-            ensureServerReady();
-            rt.dispatchIfActive(HostAbi.HOOK_PLAYER_JOIN);
-        }
-
-        @Override
-        public void onPlayerLeave(Object player) {
-            ensureServerReady();
-            rt.dispatchIfActive(HostAbi.HOOK_PLAYER_LEAVE);
-        }
-
-        @Override
-        public void onNetC2S(Object packet) {
-            ensureServerReady();
-            rt.dispatchIfActive(HostAbi.HOOK_NET_C2S);
-        }
-
-        @Override
-        public void onDestroyBlockTail(int versionTag) {
-            rt.exitPlayerDestroyScope();
-        }
-
-        @Override
-        public void onBeforeWorldLoad(Object server, int versionTag) {
-            rt.onBeforeWorldLoad();
-        }
-
-        @Override
-        public void onRegisterContent(int tag) {
-            rt.ensureContentLoaded();
-            ensureServerReady();
-            rt.dispatchIfActive(HostAbi.HOOK_REGISTER_CONTENT);
-        }
-
-        @Override
-        public boolean onCommandExecVeto(Object source, String command) {
-            ensureServerReady();
-            return rt.dispatchCommandExec(0L, 0, command);
-        }
-
-        @Override
-        public void onWorldEvent(int hookBitIdx, Object server, int tag) {
-            if (hookBitIdx == 25) {
-                rt.onWorldLoad(server);
-            } else if (hookBitIdx == 26) {
-                rt.onWorldSave();
-            } else {
-                ensureServerReady();
-                rt.dispatchIfActive(1L << (hookBitIdx & 63));
-            }
-        }
-
-        @Override
-        public byte[] queryAsset(long pathHash) {
-            return rt.queryBytes(HostAbi.QUERY_ASSET_BYTES, pathHash);
-        }
-
-        @Override
-        public byte[] queryClotSection(long sectionId) {
-            return rt.queryBytes(HostAbi.QUERY_CLOT_SECTION, sectionId);
-        }
-
-        @Override
-        public double[] getBlockShapeBox(int defId) {
-            int shapeDefId = defId;
-            if (rt.hasBlockShapeAliases()) {
-                McntDefs.BlockDef[] bds = rt.blockDefs;
-                if (defId >= 0 && defId < bds.length && bds[defId] != null) {
-                    long srcHash = rt.blockShapeSourceHash(bds[defId].idHash());
-                    if (srcHash != 0L) {
-                        for (McntDefs.BlockDef cand : bds) {
-                            if (cand != null && cand.idHash() == srcHash) {
-                                shapeDefId = cand.defId();
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            double[][] boxes = rt.shapeReader.lookupOutline(shapeDefId, Msh2ShapeReader.STATE_DEFAULT);
-            if (boxes != null && boxes.length > 0 && boxes[0] != null && boxes[0].length >= 6) {
-                double[] b = boxes[0];
-                return new double[] {
-                    b[0] * 16.0d, b[1] * 16.0d, b[2] * 16.0d,
-                    b[3] * 16.0d, b[4] * 16.0d, b[5] * 16.0d
-                };
-            }
-            return null;
-        }
-
-        @Override
-        public void onReloadResources(Object resourceManager, Object packList) {
-            rt.endResourceReload();
-        }
-
-        @Override
-        public void onRegisterBlocks(ClassLoader loader) {
-            rt.ensureContentLoaded();
-            ensureServerReady();
-            rt.dispatchIfActive(HostAbi.HOOK_REGISTER_CONTENT);
-        }
-
-        @Override
-        public void onRegisterItems(ClassLoader loader) {
-            rt.ensureContentLoaded();
-            ensureServerReady();
-            rt.dispatchIfActive(HostAbi.HOOK_REGISTER_CONTENT);
-        }
-
-        @Override
-        public void onWorldPre(Object entityRenderer, float partialTick) {
-            rt.dispatchIfActive(HostAbi.HOOK_WORLD_GBUFFER);
-        }
-
-        @Override
-        public void onFogColor(Object entityRenderer, int rgba) {
-            // Fog override color is published directly to MarrowBridge.fogOverrideRgba.
-        }
-
-        @Override
-        public void onBeforeDisplayCreate() {
-            rt.diagRing.info("MC17_DISPLAY", "Before 1.7.10 Display.create");
-        }
-
-        @Override
-        public void onChunkLoad(Object chunk) {
-            ensureServerReady();
-            rt.dispatchIfActive(HostAbi.HOOK_CHUNK_LOAD);
-        }
-
-        @Override
-        public void onChunkUnload(Object chunk) {
-            ensureServerReady();
-            rt.dispatchIfActive(HostAbi.HOOK_CHUNK_UNLOAD);
-        }
-
-        @Override
-        public int onBlockInteract(Object player, Object world, Object stack, int x, int y, int z, int face) {
-            return rt.onBlockEvent(
-                false, false, WorldEventGate.EV_BLOCK_INTERACT, 0L, 0, x, y, z, face, null, 0, false, stack
-            );
         }
     }
 
