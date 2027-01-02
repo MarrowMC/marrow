@@ -419,7 +419,37 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         public static final CameraOffset NEUTRAL = new CameraOffset(false, false, 0f, 0f, 0f, 1f, 0f, 0f, 0f);
     }
 
-    private record QueuedStream(MemorySegment segment, boolean copySceneColor) {}
+    private record QueuedStream(MemorySegment segment, boolean copySceneColor, int spaceIndex) {
+        QueuedStream(MemorySegment segment, boolean copySceneColor) {
+            this(segment, copySceneColor, 0);
+        }
+    }
+
+    /** Maximum number of visible posed spaces dispatched for {@code WorldRenderInstanced} per frame. */
+    public static final int MAX_POSED_WRI_SPACES_PER_FRAME = Mc264PosedSpaceRegistry.MAX_POSED_WRI_SPACES_PER_FRAME;
+    /** Per-slot capacity of lazily allocated per-posed-space dynamic VBO/IBO/instance buffers (1 MiB, matching Blood MRHI budgets). */
+    private static final int POSED_DYN_BUF_BYTES = DYN_VBO_BYTES;
+    private final Mc264PosedSpaceRegistry.PosedSpace[] wriSpaces =
+        new Mc264PosedSpaceRegistry.PosedSpace[MAX_POSED_WRI_SPACES_PER_FRAME];
+    private final double[] wriCamSrc = new double[MAX_POSED_WRI_SPACES_PER_FRAME * 3];
+    private final float[] wriCamRot = new float[MAX_POSED_WRI_SPACES_PER_FRAME * 2];
+    private final boolean[] posedFrameUboWritten = new boolean[MAX_POSED_WRI_SPACES_PER_FRAME];
+    private final GpuBuffer[][] posedFrameUboRing = new GpuBuffer[RING_FRAMES][MAX_POSED_WRI_SPACES_PER_FRAME];
+    private final GpuBuffer[][] posedDynVboRing = new GpuBuffer[RING_FRAMES][MAX_POSED_WRI_SPACES_PER_FRAME];
+    private final GpuBuffer[][] posedDynIboRing = new GpuBuffer[RING_FRAMES][MAX_POSED_WRI_SPACES_PER_FRAME];
+    private final GpuBuffer[][] posedDynInstVboRing = new GpuBuffer[RING_FRAMES][MAX_POSED_WRI_SPACES_PER_FRAME];
+    private final GpuBuffer[][] posedPreTransDynInstVboRing = new GpuBuffer[RING_FRAMES][MAX_POSED_WRI_SPACES_PER_FRAME];
+    private final float[] posedViewProjScratch = new float[16];
+    private ByteBuffer bsPoseInstScratch;
+    private ByteBuffer posedReplayInstScratch;
+    private boolean hasAllocatedPosedBuffers;
+    private int wriSpaceCount;
+    private int activeEnqueueSpaceIndex;
+    private int activeReplaySpaceIndex;
+    private boolean activeReplayIsV32;
+    private double activeReplayCamX;
+    private double activeReplayCamY;
+    private double activeReplayCamZ;
 
     private final ConcurrentLinkedQueue<QueuedStream> pendingPreTranslucentStreams = new ConcurrentLinkedQueue<>();
     /** Single {@code volatile boolean} idle fast path for {@code MESH_FLAG_PRE_TRANSLUCENT}. */
@@ -1254,10 +1284,15 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
      */
     public void enqueueStream(MemorySegment stream, boolean copySceneColor, boolean postGui, boolean postGuiOverlay) {
         Objects.requireNonNull(stream, "stream");
+        int spaceIdx = activeEnqueueSpaceIndex;
+        if (spaceIdx > 0 && (postGui || copySceneColor)) {
+            markArenaConsumed(stream);
+            return;
+        }
         ConcurrentLinkedQueue<QueuedStream> target = !postGui
             ? pendingStreams
             : (postGuiOverlay ? pendingUiOverlayStreams : pendingUiStreams);
-        target.add(new QueuedStream(stream, copySceneColor));
+        target.add(new QueuedStream(stream, copySceneColor, postGui ? 0 : spaceIdx));
     }
 
     /**
@@ -1266,14 +1301,22 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
      */
     public void enqueueFinalPostStream(MemorySegment stream) {
         Objects.requireNonNull(stream, "stream");
-        pendingFinalPostStreams.add(new QueuedStream(stream, true));
+        if (activeEnqueueSpaceIndex > 0) {
+            markArenaConsumed(stream);
+            return;
+        }
+        pendingFinalPostStreams.add(new QueuedStream(stream, true, 0));
         hasPendingFinalPost = true;
     }
 
     /** Queues a camera/viewmodel-space VFX or {@code BEAM_CAMERA_SPACE} {@code MRHI} stream (#3157). */
     public void enqueueCameraSpaceStream(MemorySegment stream) {
         Objects.requireNonNull(stream, "stream");
-        pendingCameraSpaceStreams.add(new QueuedStream(stream, false));
+        if (activeEnqueueSpaceIndex > 0) {
+            markArenaConsumed(stream);
+            return;
+        }
+        pendingCameraSpaceStreams.add(new QueuedStream(stream, false, 0));
         hasPendingCameraSpace = true;
     }
 
@@ -1341,7 +1384,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     /** Queues an opt-in pre-translucent opaque/cutout {@code Vertex32} {@code MRHI} stream. */
     public void enqueuePreTranslucentStream(MemorySegment stream) {
         Objects.requireNonNull(stream, "stream");
-        pendingPreTranslucentStreams.add(new QueuedStream(stream, false));
+        pendingPreTranslucentStreams.add(new QueuedStream(stream, false, activeEnqueueSpaceIndex));
         hasPendingPreTranslucent = true;
     }
 
@@ -1359,8 +1402,153 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
     /** Queues an opt-in {@code MESH_FLAG_CAST_SHADOW} opaque/cutout {@code Vertex32} {@code MRHI} stream. */
     public void enqueueShadowStream(MemorySegment stream) {
         Objects.requireNonNull(stream, "stream");
-        pendingShadowStreams.add(new QueuedStream(stream, false));
+        pendingShadowStreams.add(new QueuedStream(stream, false, activeEnqueueSpaceIndex));
         hasPendingShadow = true;
+    }
+
+    /**
+     * Registers a visible posed space for the current frame's posed WRI passes and returns its
+     * 1-based {@code spaceIndex} ({@code 1..32}), or {@code 0} when the per-frame cap is reached.
+     */
+    public int registerWriSpace(
+        Mc264PosedSpaceRegistry.PosedSpace space,
+        double camSrcX, double camSrcY, double camSrcZ,
+        float yawSrc, float pitchSrc
+    ) {
+        if (space == null || wriSpaceCount >= MAX_POSED_WRI_SPACES_PER_FRAME) {
+            return 0;
+        }
+        int idx = wriSpaceCount++;
+        wriSpaces[idx] = space;
+        int cOff = idx * 3;
+        wriCamSrc[cOff] = camSrcX;
+        wriCamSrc[cOff + 1] = camSrcY;
+        wriCamSrc[cOff + 2] = camSrcZ;
+        int rOff = idx * 2;
+        wriCamRot[rOff] = yawSrc;
+        wriCamRot[rOff + 1] = pitchSrc;
+        posedFrameUboWritten[idx] = false;
+        return idx + 1;
+    }
+
+    /** Sets the active 1-based posed space index tagged onto newly enqueued streams ({@code 0} = Pass 0 world). */
+    public void setActiveEnqueueSpaceIndex(int spaceIndex) {
+        this.activeEnqueueSpaceIndex = (spaceIndex > 0 && spaceIndex <= wriSpaceCount) ? spaceIndex : 0;
+    }
+
+    /** Returns the active posed space index currently tagging newly enqueued streams. */
+    public int activeEnqueueSpaceIndex() {
+        return activeEnqueueSpaceIndex;
+    }
+
+    boolean hasPendingStreamsForTest() {
+        return !pendingStreams.isEmpty();
+    }
+
+    boolean hasPendingUiForTest() {
+        return !pendingUiStreams.isEmpty() || !pendingUiOverlayStreams.isEmpty();
+    }
+
+    /** Copies the frame's finalized camera-relative {@code Proj * ViewRot} into {@code out16}, returning {@code true} when present. */
+    public boolean copyWorldViewProj(float[] out16) {
+        if (!hasWorldViewProj || out16 == null || out16.length < 16) {
+            return false;
+        }
+        worldViewProj.get(out16);
+        return true;
+    }
+
+    /**
+     * Computes the posed-space column-major {@code FrameUbo.u_ViewProj} in {@code f64 -> f32}:
+     * {@code worldViewProj * Translate(o - c_world) * Rotate(q) * Scale(s) * Translate(c_src - p_src)},
+     * mapping camera-relative source coordinates {@code (p_src - c_src)} into main-world clip space.
+     */
+    public static void computePosedViewProj(
+        float[] worldViewProjColMajor16,
+        double camWorldX, double camWorldY, double camWorldZ,
+        Mc264PosedSpaceRegistry.PosedSpace space,
+        double camSrcX, double camSrcY, double camSrcZ,
+        float[] outViewProjColMajor16
+    ) {
+        double s = space.scale;
+        double m00 = s * space.r00, m01 = s * space.r01, m02 = s * space.r02;
+        double m10 = s * space.r10, m11 = s * space.r11, m12 = s * space.r12;
+        double m20 = s * space.r20, m21 = s * space.r21, m22 = s * space.r22;
+        double dx = camSrcX - space.srcPivotX;
+        double dy = camSrcY - space.srcPivotY;
+        double dz = camSrcZ - space.srcPivotZ;
+        double tx = (space.worldOriginX - camWorldX) + (m00 * dx + m01 * dy + m02 * dz);
+        double ty = (space.worldOriginY - camWorldY) + (m10 * dx + m11 * dy + m12 * dz);
+        double tz = (space.worldOriginZ - camWorldZ) + (m20 * dx + m21 * dy + m22 * dz);
+        // Column-major 4x4 multiply: out = worldViewProj * M_pose_rel.
+        for (int row = 0; row < 4; row++) {
+            double v0 = worldViewProjColMajor16[row];
+            double v1 = worldViewProjColMajor16[4 + row];
+            double v2 = worldViewProjColMajor16[8 + row];
+            double v3 = worldViewProjColMajor16[12 + row];
+            outViewProjColMajor16[row] = (float) (v0 * m00 + v1 * m10 + v2 * m20);
+            outViewProjColMajor16[4 + row] = (float) (v0 * m01 + v1 * m11 + v2 * m21);
+            outViewProjColMajor16[8 + row] = (float) (v0 * m02 + v1 * m12 + v2 * m22);
+            outViewProjColMajor16[12 + row] = (float) (v0 * tx + v1 * ty + v2 * tz + v3);
+        }
+    }
+
+    /**
+     * Composes {@code M_pose_rel = Translate(o - c_world) * Rotate(q) * Scale(s) * Translate(c_src - p_src)}
+     * on the left of every 112-byte {@code Vertex32} instance's column-major {@code 4x4} model matrix
+     * ({@code 0..64 B}) in {@code f64 -> f32}, copying {@code 64..112 B} (tint, uvRect, flagsPad) verbatim.
+     */
+    public static void composePosedV32Instances(
+        ByteBuffer src, ByteBuffer dst, int byteLen,
+        double camWorldX, double camWorldY, double camWorldZ,
+        Mc264PosedSpaceRegistry.PosedSpace space,
+        double camSrcX, double camSrcY, double camSrcZ
+    ) {
+        int stride = RenderpearlBuiltinPipelines.V32_INSTANCE_STRIDE;
+        int count = byteLen / stride;
+        double s = space.scale;
+        double p00 = s * space.r00, p01 = s * space.r01, p02 = s * space.r02;
+        double p10 = s * space.r10, p11 = s * space.r11, p12 = s * space.r12;
+        double p20 = s * space.r20, p21 = s * space.r21, p22 = s * space.r22;
+        double dx = camSrcX - space.srcPivotX;
+        double dy = camSrcY - space.srcPivotY;
+        double dz = camSrcZ - space.srcPivotZ;
+        double tx = (space.worldOriginX - camWorldX) + (p00 * dx + p01 * dy + p02 * dz);
+        double ty = (space.worldOriginY - camWorldY) + (p10 * dx + p11 * dy + p12 * dz);
+        double tz = (space.worldOriginZ - camWorldZ) + (p20 * dx + p21 * dy + p22 * dz);
+        int srcBase = src.position();
+        ByteBuffer sLe = src.order() == ByteOrder.LITTLE_ENDIAN ? src : src.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        dst.order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < count; i++) {
+            int off = srcBase + i * stride;
+            for (int col = 0; col < 3; col++) {
+                int co = off + col * 16;
+                double a0 = sLe.getFloat(co);
+                double a1 = sLe.getFloat(co + 4);
+                double a2 = sLe.getFloat(co + 8);
+                float a3 = sLe.getFloat(co + 12);
+                dst.putFloat((float) (p00 * a0 + p01 * a1 + p02 * a2));
+                dst.putFloat((float) (p10 * a0 + p11 * a1 + p12 * a2));
+                dst.putFloat((float) (p20 * a0 + p21 * a1 + p22 * a2));
+                dst.putFloat(a3);
+            }
+            int tco = off + 48;
+            double b0 = sLe.getFloat(tco);
+            double b1 = sLe.getFloat(tco + 4);
+            double b2 = sLe.getFloat(tco + 8);
+            float b3 = sLe.getFloat(tco + 12);
+            dst.putFloat((float) (p00 * b0 + p01 * b1 + p02 * b2 + tx * b3));
+            dst.putFloat((float) (p10 * b0 + p11 * b1 + p12 * b2 + ty * b3));
+            dst.putFloat((float) (p20 * b0 + p21 * b1 + p22 * b2 + tz * b3));
+            dst.putFloat(b3);
+            for (int tail = 64; tail < stride; tail += 4) {
+                dst.putInt(sLe.getInt(off + tail));
+            }
+        }
+        int remStart = count * stride;
+        for (int k = remStart; k < byteLen; k++) {
+            dst.put(sLe.get(srcBase + k));
+        }
     }
 
     /** Returns {@code true} when at least one {@code Vertex32} shadow-caster stream is queued. */
@@ -2177,18 +2365,26 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             ByteBuffer bbAtmo = record.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
             int subAtmo = bbAtmo.getInt(0);
             if (subAtmo == RES_FAR_PLANE || subAtmo == RES_FOG_OVERRIDE || subAtmo == RES_CLOUD_RANGE) {
-                java.util.function.Consumer<ByteBuffer> sink = this.atmosphereSink;
-                if (sink != null) {
-                    sink.accept(bbAtmo);
+                if (activeEnqueueSpaceIndex == 0) {
+                    java.util.function.Consumer<ByteBuffer> sink = this.atmosphereSink;
+                    if (sink != null) {
+                        sink.accept(bbAtmo);
+                    }
                 }
                 markArenaConsumed(record);
                 return;
             }
             if (subAtmo == RES_CAMERA_CTRL || subAtmo == RES_DETACHED_CAMERA || subAtmo == RES_CAMERA_EXT) {
-                java.util.function.Consumer<ByteBuffer> sink = this.cameraSink;
-                if (sink != null) {
-                    sink.accept(bbAtmo);
+                if (activeEnqueueSpaceIndex == 0) {
+                    java.util.function.Consumer<ByteBuffer> sink = this.cameraSink;
+                    if (sink != null) {
+                        sink.accept(bbAtmo);
+                    }
                 }
+                markArenaConsumed(record);
+                return;
+            }
+            if (subAtmo == RES_CAMERA_OFFSET && activeEnqueueSpaceIndex > 0) {
                 markArenaConsumed(record);
                 return;
             }
@@ -3446,12 +3642,46 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             && worldViewProj.set(projection).mul(viewRotation).isFinite();
         worldRingAdvancedThisFrame = false;
         sawLightsWriteThisFrame = false;
+        clearFrameWriSpaces();
         if (uboEpochAdvancedByBeginFrame) {
             uboEpochAdvancedByBeginFrame = false;
             uboEpochReadyThisWorldPost = true;
         } else {
             uboEpochReadyThisWorldPost = false;
         }
+    }
+
+    private void clearFrameWriSpaces() {
+        for (int i = 0; i < wriSpaceCount; i++) {
+            wriSpaces[i] = null;
+            posedFrameUboWritten[i] = false;
+        }
+        wriSpaceCount = 0;
+        activeEnqueueSpaceIndex = 0;
+        activeReplaySpaceIndex = 0;
+    }
+
+    /**
+     * Releases lazily allocated per-posed-space dynamic VRAM buffers and scratch ByteBuffers on
+     * world unload, pack swap, bridge close, or whenever no client posed spaces remain active.
+     */
+    public void releasePosedWriBuffers() {
+        clearFrameWriSpaces();
+        if (!hasAllocatedPosedBuffers && bsPoseInstScratch == null && posedReplayInstScratch == null) {
+            return;
+        }
+        for (int i = 0; i < RING_FRAMES; i++) {
+            for (int p = 0; p < MAX_POSED_WRI_SPACES_PER_FRAME; p++) {
+                if (posedFrameUboRing[i][p] != null) { posedFrameUboRing[i][p].close(); posedFrameUboRing[i][p] = null; }
+                if (posedDynVboRing[i][p] != null) { posedDynVboRing[i][p].close(); posedDynVboRing[i][p] = null; }
+                if (posedDynIboRing[i][p] != null) { posedDynIboRing[i][p].close(); posedDynIboRing[i][p] = null; }
+                if (posedDynInstVboRing[i][p] != null) { posedDynInstVboRing[i][p].close(); posedDynInstVboRing[i][p] = null; }
+                if (posedPreTransDynInstVboRing[i][p] != null) { posedPreTransDynInstVboRing[i][p].close(); posedPreTransDynInstVboRing[i][p] = null; }
+            }
+        }
+        bsPoseInstScratch = null;
+        posedReplayInstScratch = null;
+        hasAllocatedPosedBuffers = false;
     }
 
     /**
@@ -3464,6 +3694,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         bsShadowDraws.clear();
         bsShadowHash = 0L;
         discardShadowStreams();
+        clearFrameWriSpaces();
         hasWorldViewProj = false;
         opaqueDepthArmedFromPrevFrame = opaqueDepthUsedThisFrame;
         opaqueDepthRequestedThisFrame = false;
@@ -3549,6 +3780,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             if (!worldRingAdvancedThisFrame) {
                 ringSlot = (ringSlot + 1) % RING_FRAMES;
                 worldRingAdvancedThisFrame = true;
+                java.util.Arrays.fill(posedFrameUboWritten, false);
                 ensureBuiltins(device, encoder);
                 writeFrameUbo(encoder, width, height, rfs);
                 writeFogUbo(encoder, true);
@@ -3558,13 +3790,14 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             bsPreparedRingSlot = ringSlot;
             QueuedStream qs;
             if (wantGbuf) {
+                long gbufInstBase = 0L;
                 while ((qs = pendingPreTranslucentStreams.poll()) != null) {
                     try {
-                        if (scanLightsUboWrite(qs.segment())) {
+                        if (qs.spaceIndex() == 0 && scanLightsUboWrite(qs.segment())) {
                             sawLightsWriteThisFrame = true;
                             lightsSlotNonZero[ringSlot] = modLightsCount > 0;
                         }
-                        extractV32Stream(qs.segment(), encoder, bsGbufDraws);
+                        gbufInstBase = extractV32Stream(qs.segment(), encoder, bsGbufDraws, qs.spaceIndex(), gbufInstBase, rfs);
                     } catch (RuntimeException ex) {
                         failedStreams++;
                         if (runtime != null) {
@@ -3579,10 +3812,17 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 activeIsPreTranslucent = false;
                 activeIsShadow = true;
                 long sh = 0xcbf29ce484222325L;
+                long shadowInstBase = 0L;
                 while ((qs = pendingShadowStreams.poll()) != null) {
                     try {
                         sh = hashShadowSegment(sh, qs.segment());
-                        extractV32Stream(qs.segment(), encoder, bsShadowDraws);
+                        if (qs.spaceIndex() > 0 && qs.spaceIndex() <= wriSpaceCount) {
+                            Mc264PosedSpaceRegistry.PosedSpace sp = wriSpaces[qs.spaceIndex() - 1];
+                            if (sp != null) {
+                                sh = hashShadowPose(sh, sp);
+                            }
+                        }
+                        shadowInstBase = extractV32Stream(qs.segment(), encoder, bsShadowDraws, qs.spaceIndex(), shadowInstBase, rfs);
                     } catch (RuntimeException ex) {
                         failedStreams++;
                         if (runtime != null) {
@@ -3611,17 +3851,52 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         return bsGbufDraws.size();
     }
 
+    private static long hashShadowPose(long h, Mc264PosedSpaceRegistry.PosedSpace sp) {
+        h ^= Integer.toUnsignedLong(sp.spaceId); h *= 0x100000001b3L;
+        h ^= Double.doubleToRawLongBits(sp.worldOriginX); h *= 0x100000001b3L;
+        h ^= Double.doubleToRawLongBits(sp.worldOriginY); h *= 0x100000001b3L;
+        h ^= Double.doubleToRawLongBits(sp.worldOriginZ); h *= 0x100000001b3L;
+        h ^= Float.floatToRawIntBits(sp.qx) & 0xFFFF_FFFFL; h *= 0x100000001b3L;
+        h ^= Float.floatToRawIntBits(sp.qy) & 0xFFFF_FFFFL; h *= 0x100000001b3L;
+        h ^= Float.floatToRawIntBits(sp.qz) & 0xFFFF_FFFFL; h *= 0x100000001b3L;
+        h ^= Float.floatToRawIntBits(sp.qw) & 0xFFFF_FFFFL; h *= 0x100000001b3L;
+        h ^= Float.floatToRawIntBits(sp.scale) & 0xFFFF_FFFFL; h *= 0x100000001b3L;
+        return h;
+    }
+
     /**
      * Executes {@code CMD_WRITE_BUFFER} records from a {@code Vertex32}-only {@code MRHI} stream
      * (outside any {@code RenderPass}) and appends its opaque/cutout {@code CMD_DRAW_INDEXED} calls
      * to {@code out}.
      */
     void extractV32Stream(MemorySegment stream, CommandEncoder encoder, java.util.List<PreparedV32Draw> out) {
+        extractV32Stream(stream, encoder, out, 0, 0L, null);
+    }
+
+    long extractV32Stream(
+        MemorySegment stream, CommandEncoder encoder, java.util.List<PreparedV32Draw> out,
+        int spaceIndex, long instBaseOff, RenderFrameSync rfs
+    ) {
         long cap = stream.byteSize();
-        if (cap < RenderpearlMrhiReplayer.HEADER_BYTES) return;
+        if (cap < RenderpearlMrhiReplayer.HEADER_BYTES) return instBaseOff;
         long wantCount = Integer.toUnsignedLong(stream.get(BS_I32_LE, 8L));
         long total = Integer.toUnsignedLong(stream.get(BS_I32_LE, 12L));
-        if (total < RenderpearlMrhiReplayer.HEADER_BYTES || total > cap || (total & 7L) != 0L) return;
+        if (total < RenderpearlMrhiReplayer.HEADER_BYTES || total > cap || (total & 7L) != 0L) return instBaseOff;
+        if (spaceIndex < 0 || spaceIndex > wriSpaceCount) return instBaseOff;
+        Mc264PosedSpaceRegistry.PosedSpace posedSp = spaceIndex > 0
+            ? wriSpaces[spaceIndex - 1]
+            : null;
+        if (spaceIndex > 0 && posedSp == null) return instBaseOff;
+        double cwX = rfs != null ? rfs.getCamX() : lastCamX;
+        double cwY = rfs != null ? rfs.getCamY() : lastCamY;
+        double cwZ = rfs != null ? rfs.getCamZ() : lastCamZ;
+        double csX = 0.0d, csY = 0.0d, csZ = 0.0d;
+        if (posedSp != null) {
+            int cOff = (spaceIndex - 1) * 3;
+            csX = wriCamSrc[cOff];
+            csY = wriCamSrc[cOff + 1];
+            csZ = wriCamSrc[cOff + 2];
+        }
         long cur = RenderpearlMrhiReplayer.HEADER_BYTES;
         long seen = 0L;
         long curPipe = 0L;
@@ -3631,23 +3906,63 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         long curIbo = 0L;
         long curInstOff = 0L;
         long curInstLen = 0L;
+        long maxInstEnd = instBaseOff;
+        long writtenInstStart = Long.MAX_VALUE;
+        long writtenInstEnd = Long.MIN_VALUE;
+        boolean instWriteFailed = false;
         while (cur < total && seen < wantCount) {
-            if (total - cur < 8L) return;
+            if (total - cur < 8L) return maxInstEnd;
             int op = Short.toUnsignedInt(stream.get(BS_I16_LE, cur));
             long plen = Integer.toUnsignedLong(stream.get(BS_I32_LE, cur + 4L));
             long padded = (plen + 7L) & ~7L;
             long p = cur + 8L;
-            if (padded > total - p) return;
+            if (padded > total - p) return maxInstEnd;
             if (op == RenderpearlMrhiReplayer.CMD_WRITE_BUFFER && plen >= 24L) {
-                GpuBuffer buf = buffer(stream.get(BS_I64_LE, p));
+                long handle = stream.get(BS_I64_LE, p);
+                GpuBuffer buf = buffer(handle);
                 long off = stream.get(BS_I64_LE, p + 8L);
                 long slen = stream.get(BS_I64_LE, p + 16L);
                 long dlen = plen - 24L;
-                if (buf != null && !buf.isClosed() && off >= 0L && slen >= 0L && dlen <= slen
-                    && off <= buf.size() && dlen <= buf.size() - off && dlen > 0L) {
+                boolean isInstVbo = (handle == HANDLE_DYN_INST_VBO);
+                long dstOff = isInstVbo ? (instBaseOff + off) : off;
+                if (buf != null && !buf.isClosed() && off >= 0L && dstOff >= 0L && slen >= 0L && dlen <= slen
+                    && dstOff <= buf.size() && dlen <= buf.size() - dstOff && dlen > 0L) {
                     ByteBuffer raw = stream.asSlice(p + 24L, dlen).asByteBuffer();
-                    ByteBuffer data = raw.isDirect() ? raw : ByteBuffer.allocateDirect((int) dlen).put(raw).flip();
-                    encoder.writeToBuffer(new GpuBufferSlice(buf, off, dlen), data);
+                    ByteBuffer data;
+                    if (isInstVbo && posedSp != null && dlen <= Integer.MAX_VALUE) {
+                        int nBytes = (int) dlen;
+                        if (bsPoseInstScratch == null || bsPoseInstScratch.capacity() < nBytes) {
+                            bsPoseInstScratch = ByteBuffer.allocateDirect(Math.max(nBytes, 16 * 1024))
+                                .order(ByteOrder.LITTLE_ENDIAN);
+                        }
+                        bsPoseInstScratch.clear();
+                        composePosedV32Instances(raw, bsPoseInstScratch, nBytes, cwX, cwY, cwZ, posedSp, csX, csY, csZ);
+                        bsPoseInstScratch.flip();
+                        data = bsPoseInstScratch;
+                    } else {
+                        data = raw.isDirect() ? raw : ByteBuffer.allocateDirect((int) dlen).put(raw).flip();
+                    }
+                    encoder.writeToBuffer(new GpuBufferSlice(buf, dstOff, dlen), data);
+                    if (isInstVbo) {
+                        long wEnd = dstOff + dlen;
+                        if (writtenInstStart == Long.MAX_VALUE) {
+                            writtenInstStart = dstOff;
+                            writtenInstEnd = wEnd;
+                        } else if (dstOff <= writtenInstEnd && wEnd >= writtenInstStart) {
+                            if (dstOff < writtenInstStart) writtenInstStart = dstOff;
+                            if (wEnd > writtenInstEnd) writtenInstEnd = wEnd;
+                        } else {
+                            // Disjoint write: track the latest written range so draws only read freshly written bytes.
+                            writtenInstStart = dstOff;
+                            writtenInstEnd = wEnd;
+                        }
+                        long end = (wEnd + 15L) & ~15L;
+                        if (end > maxInstEnd) {
+                            maxInstEnd = end;
+                        }
+                    }
+                } else if (isInstVbo && dlen > 0L) {
+                    instWriteFailed = true;
                 }
             } else if (op == RenderpearlMrhiReplayer.CMD_SET_PIPELINE && plen == 8L) {
                 curPipe = stream.get(BS_I64_LE, p);
@@ -3661,7 +3976,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 if (slot == 0) {
                     curVbo = stream.get(BS_I64_LE, p + 8L);
                 } else if (slot == 1) {
-                    curInstOff = stream.get(BS_I64_LE, p + 16L);
+                    curInstOff = instBaseOff + stream.get(BS_I64_LE, p + 16L);
                     curInstLen = stream.get(BS_I64_LE, p + 24L);
                 }
             } else if (op == RenderpearlMrhiReplayer.CMD_SET_INDEX_BUFFER && plen == 16L) {
@@ -3669,8 +3984,14 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             } else if (op == RenderpearlMrhiReplayer.CMD_DRAW_INDEXED && plen == 24L) {
                 int ic = stream.get(BS_I32_LE, p);
                 int instCnt = stream.get(BS_I32_LE, p + 4L);
+                boolean instRangeWritten = !instWriteFailed
+                    && writtenInstStart != Long.MAX_VALUE
+                    && curInstOff >= writtenInstStart
+                    && curInstOff <= writtenInstEnd
+                    && curInstLen <= writtenInstEnd - curInstOff;
                 if ((curPipe == HANDLE_PIPE_V32_OPAQUE || curPipe == HANDLE_PIPE_V32_CUTOUT)
-                    && ic > 0 && instCnt > 0 && curVbo != 0L && curIbo != 0L && curInstLen > 0L) {
+                    && ic > 0 && instCnt > 0 && curVbo != 0L && curIbo != 0L && curInstLen > 0L
+                    && instRangeWritten) {
                     out.add(new PreparedV32Draw(
                         curPipe == HANDLE_PIPE_V32_CUTOUT, curTex, curSamp, curVbo, curIbo,
                         curInstOff, curInstLen, ic, instCnt));
@@ -3679,6 +4000,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             cur = p + padded;
             seen++;
         }
+        return maxInstEnd;
     }
 
     /**
@@ -4097,6 +4419,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             } else if (!reuseWorldRing || !worldRingAdvancedThisFrame) {
                 ringSlot = (ringSlot + 1) % RING_FRAMES;
                 worldRingAdvancedThisFrame = true;
+                java.util.Arrays.fill(posedFrameUboWritten, false);
                 ensureBuiltins(device, encoder);
                 writeFrameUbo(encoder, width, height, rfs);
                 writeFogUbo(encoder, true);
@@ -4112,8 +4435,24 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 }
                 qs = queue.poll();
                 if (qs == null) break;
+                int rawSpaceIdx = qs.spaceIndex();
+                if (!isUi && !activeIsCameraSpace && rawSpaceIdx > 0) {
+                    if (rawSpaceIdx > wriSpaceCount || wriSpaces[rawSpaceIdx - 1] == null) {
+                        markArenaConsumed(qs.segment());
+                        continue;
+                    }
+                }
+                int streamSpaceIdx = (!isUi && !activeIsCameraSpace && rawSpaceIdx > 0) ? rawSpaceIdx : 0;
+                activeReplaySpaceIndex = streamSpaceIdx;
+                activeReplayIsV32 = false;
+                activeReplayCamX = rfs != null ? rfs.getCamX() : lastCamX;
+                activeReplayCamY = rfs != null ? rfs.getCamY() : lastCamY;
+                activeReplayCamZ = rfs != null ? rfs.getCamZ() : lastCamZ;
                 try {
-                    if (!isUi && scanLightsUboWrite(qs.segment())) {
+                    if (streamSpaceIdx > 0) {
+                        ensurePosedFrameUbo(device, encoder, streamSpaceIdx, width, height, rfs);
+                    }
+                    if (!isUi && streamSpaceIdx == 0 && scanLightsUboWrite(qs.segment())) {
                         sawLightsWrite = true;
                         if (reuseWorldRing) {
                             sawLightsWriteThisFrame = true;
@@ -4140,6 +4479,8 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                         );
                     }
                 } finally {
+                    activeReplaySpaceIndex = 0;
+                    activeReplayIsV32 = false;
                     markArenaConsumed(qs.segment());
                 }
             }
@@ -4158,6 +4499,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             mainDepthView = null;
             activeIsUi = false;
             activeIsUiOverlay = false;
+            activeReplaySpaceIndex = 0;
         }
         return totalCmds;
     }
@@ -4477,10 +4819,127 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         encoder.writeToBuffer(dstUbo.slice(), frameUboScratch);
     }
 
+    private void ensurePosedFrameUbo(
+        GpuDevice device, CommandEncoder encoder, int spaceIndex, int width, int height, RenderFrameSync rfs
+    ) {
+        int idx = spaceIndex - 1;
+        if (idx < 0 || idx >= wriSpaceCount) return;
+        Mc264PosedSpaceRegistry.PosedSpace sp = wriSpaces[idx];
+        if (sp == null) return;
+        if (posedFrameUboRing[ringSlot][idx] == null) {
+            final int rs = ringSlot;
+            final int si = idx;
+            posedFrameUboRing[rs][si] = device.createBuffer(
+                () -> "marrow_posed_frame_ubo_" + rs + "_" + si,
+                GpuBuffer.USAGE_UNIFORM | GpuBuffer.USAGE_COPY_DST,
+                FRAME_UBO_BYTES
+            );
+            hasAllocatedPosedBuffers = true;
+        }
+        if (posedFrameUboWritten[idx]) {
+            return;
+        }
+        if (hasWorldViewProj) {
+            worldViewProj.get(mat16Scratch);
+        } else if (rfs != null) {
+            rfs.copyViewProj(mat16Scratch, 0);
+        } else {
+            viewProjScratch.identity().get(mat16Scratch);
+        }
+        double cwX = rfs != null ? rfs.getCamX() : lastCamX;
+        double cwY = rfs != null ? rfs.getCamY() : lastCamY;
+        double cwZ = rfs != null ? rfs.getCamZ() : lastCamZ;
+        int cOff = idx * 3;
+        double csX = wriCamSrc[cOff];
+        double csY = wriCamSrc[cOff + 1];
+        double csZ = wriCamSrc[cOff + 2];
+        int rOff = idx * 2;
+        float yawSrc = wriCamRot[rOff];
+        float pitchSrc = wriCamRot[rOff + 1];
+        computePosedViewProj(mat16Scratch, cwX, cwY, cwZ, sp, csX, csY, csZ, posedViewProjScratch);
+        frameUboScratch.clear();
+        for (int i = 0; i < 16; i++) frameUboScratch.putFloat(posedViewProjScratch[i]);
+        frameUboScratch.putFloat((float) csX);
+        frameUboScratch.putFloat((float) csY);
+        frameUboScratch.putFloat((float) csZ);
+        frameUboScratch.putFloat(rfs != null ? rfs.getEffectiveFovDeg() : 70.0f);
+        frameUboScratch.putFloat((float) width);
+        frameUboScratch.putFloat((float) height);
+        frameUboScratch.putFloat((float) ((System.nanoTime() - startNanos) * 1.0e-9));
+        frameUboScratch.putFloat(rfs != null ? rfs.getPartialTick() : 0.0f);
+        frameUboScratch.putFloat(yawSrc);
+        frameUboScratch.putFloat(pitchSrc);
+        frameUboScratch.putFloat(rfs != null ? rfs.getRenderDistanceBlocks() : 0.0f);
+        frameUboScratch.putFloat(0.0f);
+        appendFrameUboLightAndAtmoTail();
+        frameUboScratch.flip();
+        encoder.writeToBuffer(posedFrameUboRing[ringSlot][idx].slice(), frameUboScratch);
+        posedFrameUboWritten[idx] = true;
+    }
+
+    private void appendFrameUboLightAndAtmoTail() {
+        frameUboScratch.putFloat(worldSkyDarken);
+        frameUboScratch.putFloat(worldAmbientFloor);
+        frameUboScratch.putFloat(worldNightVision);
+        frameUboScratch.putFloat(worldBrightness);
+        if (hasAtmoSnapshot) {
+            frameUboScratch.putFloat(atmoFogR).putFloat(atmoFogG).putFloat(atmoFogB).putFloat(atmoFogA);
+            frameUboScratch.putFloat(atmoSkyR).putFloat(atmoSkyG).putFloat(atmoSkyB).putFloat(atmoSunAngle);
+            frameUboScratch.putFloat(atmoSrR).putFloat(atmoSrG).putFloat(atmoSrB).putFloat(atmoSrA);
+            frameUboScratch.putFloat(atmoEnvStart).putFloat(atmoEnvEnd).putFloat(atmoRdStart).putFloat(atmoRdEnd);
+            frameUboScratch.putFloat(atmoSkyEnd).putFloat(atmoCloudEnd).putFloat(atmoCloudHeight).putFloat(atmoRainBrightness);
+            frameUboScratch.putFloat(atmoVanillaFar).putFloat(atmoActiveFar).putFloat(atmoDayTime01).putFloat(atmoStarBrightness);
+            float sunX = -(float) Math.sin(atmoSunAngle);
+            float sunY = (float) Math.cos(atmoSunAngle);
+            frameUboScratch.putFloat(sunX).putFloat(sunY).putFloat(0.0f).putFloat(atmoMoonAngle);
+            frameUboScratch.putInt(atmoCloudColorArgb);
+            frameUboScratch.putInt((atmoRenderDist & 0xFFFF) | ((atmoCloudRange & 0xFFFF) << 16));
+            frameUboScratch.putInt(atmoFogType);
+            frameUboScratch.putInt(atmoFlags);
+        } else {
+            for (int i = 0; i < (FRAME_UBO_BYTES - FRAME_UBO_BASE_BYTES) / 4; i++) {
+                frameUboScratch.putInt(0);
+            }
+        }
+    }
+
+    @Override
+    public ByteBuffer transformWriteBuffer(long handle, ByteBuffer data, int len) {
+        if (!activeIsUi && !activeIsCameraSpace
+            && activeReplaySpaceIndex > 0 && activeReplaySpaceIndex <= wriSpaceCount
+            && handle == HANDLE_DYN_INST_VBO
+            && len >= RenderpearlBuiltinPipelines.V32_INSTANCE_STRIDE
+            && (len % RenderpearlBuiltinPipelines.V32_INSTANCE_STRIDE) == 0) {
+            int idx = activeReplaySpaceIndex - 1;
+            Mc264PosedSpaceRegistry.PosedSpace sp = wriSpaces[idx];
+            if (sp != null) {
+                if (posedReplayInstScratch == null || posedReplayInstScratch.capacity() < len) {
+                    posedReplayInstScratch = ByteBuffer.allocateDirect(Math.max(len, 65536)).order(ByteOrder.LITTLE_ENDIAN);
+                }
+                posedReplayInstScratch.clear();
+                int cOff = idx * 3;
+                composePosedV32Instances(
+                    data, posedReplayInstScratch, len,
+                    activeReplayCamX, activeReplayCamY, activeReplayCamZ,
+                    sp, wriCamSrc[cOff], wriCamSrc[cOff + 1], wriCamSrc[cOff + 2]
+                );
+                posedReplayInstScratch.flip();
+                return posedReplayInstScratch;
+            }
+        }
+        return data;
+    }
+
     @Override
     public GpuBuffer buffer(long handle) {
         if (handle == HANDLE_FRAME_UBO) {
-            return activeIsCameraSpace ? camFrameUboRing[camRingSlot] : frameUboRing[ringSlot];
+            if (activeIsCameraSpace) return camFrameUboRing[camRingSlot];
+            if (!activeIsUi && activeReplaySpaceIndex > 0 && activeReplaySpaceIndex <= MAX_POSED_WRI_SPACES_PER_FRAME) {
+                // Non-Bloodstream V32 draws already have M_pose_rel composed into HANDLE_DYN_INST_VBO
+                // via transformWriteBuffer, so bind world frameUboRing for accurate rotated normals, fog, and lights.
+                return activeReplayIsV32 ? frameUboRing[ringSlot] : posedFrameUboRing[ringSlot][activeReplaySpaceIndex - 1];
+            }
+            return frameUboRing[ringSlot];
         }
         if (handle == HANDLE_LIGHTS_UBO) {
             return activeIsUi ? uiZeroLightsUbo : lightsUboRing[ringSlot];
@@ -4535,6 +4994,18 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 return uiDynVboRing[s];
             }
             int s = ringSlot;
+            if (activeReplaySpaceIndex > 0 && activeReplaySpaceIndex <= MAX_POSED_WRI_SPACES_PER_FRAME) {
+                int pi = activeReplaySpaceIndex - 1;
+                if (posedDynVboRing[s][pi] == null && activeDevice != null) {
+                    posedDynVboRing[s][pi] = activeDevice.createBuffer(
+                        () -> "marrow_posed_dyn_vbo_" + s + "_" + pi,
+                        GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
+                        POSED_DYN_BUF_BYTES
+                    );
+                    hasAllocatedPosedBuffers = true;
+                }
+                return posedDynVboRing[s][pi];
+            }
             if (dynVboRing[s] == null && activeDevice != null) {
                 dynVboRing[s] = activeDevice.createBuffer(
                     () -> "marrow_dyn_vbo_" + s,
@@ -4570,6 +5041,18 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                 return shadowDynInstVboRing[s];
             }
             if (activeIsPreTranslucent) {
+                if (activeReplaySpaceIndex > 0 && activeReplaySpaceIndex <= MAX_POSED_WRI_SPACES_PER_FRAME) {
+                    int pi = activeReplaySpaceIndex - 1;
+                    if (posedPreTransDynInstVboRing[s][pi] == null && activeDevice != null) {
+                        posedPreTransDynInstVboRing[s][pi] = activeDevice.createBuffer(
+                            () -> "marrow_posed_pre_trans_dyn_inst_vbo_" + s + "_" + pi,
+                            GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
+                            POSED_DYN_BUF_BYTES
+                        );
+                        hasAllocatedPosedBuffers = true;
+                    }
+                    return posedPreTransDynInstVboRing[s][pi];
+                }
                 if (preTransDynInstVboRing[s] == null && activeDevice != null) {
                     preTransDynInstVboRing[s] = activeDevice.createBuffer(
                         () -> "marrow_pre_trans_dyn_inst_vbo_" + s,
@@ -4578,6 +5061,18 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     );
                 }
                 return preTransDynInstVboRing[s];
+            }
+            if (activeReplaySpaceIndex > 0 && activeReplaySpaceIndex <= MAX_POSED_WRI_SPACES_PER_FRAME) {
+                int pi = activeReplaySpaceIndex - 1;
+                if (posedDynInstVboRing[s][pi] == null && activeDevice != null) {
+                    posedDynInstVboRing[s][pi] = activeDevice.createBuffer(
+                        () -> "marrow_posed_dyn_inst_vbo_" + s + "_" + pi,
+                        GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST,
+                        POSED_DYN_BUF_BYTES
+                    );
+                    hasAllocatedPosedBuffers = true;
+                }
+                return posedDynInstVboRing[s][pi];
             }
             if (dynInstVboRing[s] == null && activeDevice != null) {
                 dynInstVboRing[s] = activeDevice.createBuffer(
@@ -4599,6 +5094,19 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
                     );
                 }
                 return camDynIboRing[s];
+            }
+            if (!activeIsUi && activeReplaySpaceIndex > 0 && activeReplaySpaceIndex <= MAX_POSED_WRI_SPACES_PER_FRAME) {
+                int s = ringSlot;
+                int pi = activeReplaySpaceIndex - 1;
+                if (posedDynIboRing[s][pi] == null && activeDevice != null) {
+                    posedDynIboRing[s][pi] = activeDevice.createBuffer(
+                        () -> "marrow_posed_dyn_ibo_" + s + "_" + pi,
+                        GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST,
+                        POSED_DYN_BUF_BYTES
+                    );
+                    hasAllocatedPosedBuffers = true;
+                }
+                return posedDynIboRing[s][pi];
             }
             if (dynIboRing[ringSlot] == null && activeDevice != null) {
                 dynIboRing[ringSlot] = activeDevice.createBuffer(
@@ -4738,6 +5246,10 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
 
     @Override
     public CompiledRenderPipeline pipeline(long handle) {
+        activeReplayIsV32 = (handle == HANDLE_PIPE_V32_OPAQUE
+            || handle == HANDLE_PIPE_V32_CUTOUT
+            || handle == HANDLE_PIPE_V32_TRANSLUCENT
+            || handle == HANDLE_PIPE_V32_TRANSLUCENT_PREMUL);
         if (activeDevice != null && mainColorView != null) {
             try {
                 if (handle == HANDLE_PIPE_VFX_ALPHA || handle == HANDLE_PIPE_VFX_CAMERA_ALPHA) {
@@ -4924,6 +5436,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
         // Keep lightsSlotNonZero intact so the next 3D frame zeroes stale GPU LIGHTS_UBO headers.
         modLightsCount = 0;
         sawLightsWriteThisFrame = false;
+        releasePosedWriBuffers();
         resetOpaqueDepth();
         warnedOpaqueDepthFail = false;
         cameraOffset = CameraOffset.NEUTRAL;
@@ -5008,6 +5521,7 @@ public final class RenderpearlWorldBridge implements RenderpearlMrhiReplayer.Res
             lightsSlotNonZero[i] = false;
             if (fogUboRing[i] != null) { fogUboRing[i].close(); fogUboRing[i] = null; }
         }
+        releasePosedWriBuffers();
         modLightsCount = 0;
         if (uiZeroLightsUbo != null) { uiZeroLightsUbo.close(); uiZeroLightsUbo = null; }
         releaseUiMeshDepth();

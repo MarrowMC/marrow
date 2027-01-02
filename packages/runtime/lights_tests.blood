@@ -186,6 +186,99 @@ test "rt_lights_queue_batch and drop_slot isolate LIGHT_JOIN across mod boundari
     assert (b.sim.light_draws[2u64].flags & marrow.LIGHT_JOIN) != 0u32
 }
 
+test "rt_lights_queue_batch transforms lights and tracks draws during posed WRI pass" {
+    let b: HostBridge = HostBridge.new()
+    // Register a client posed space: 90 deg CCW around Y, scale 2.0, src_pivot=(1,2,3) -> world=(10,20,30).
+    let q_y90: [f32; 4] = [0.0f32, 0.70710677f32, 0.0f32, 0.70710677f32]
+    let desc: marrow.PosedSpaceDesc = marrow.PosedSpaceDesc {
+        space_id: 7u32,
+        flags: marrow.POSED_SPACE_FLAG_WRI_PASS,
+        src_dim: 0i32,
+        world_dim: 0i32,
+        min_pos: [0i32, 0i32, 0i32],
+        max_pos: [4i32, 4i32, 4i32],
+        src_pivot: [1.0f64, 2.0f64, 3.0f64],
+        world_origin: [10.0f64, 20.0f64, 30.0f64],
+        rot: q_y90,
+        scale: 2.0f32,
+        scene_id: 0u32,
+    }
+    let sid: u32 = rt_posed_space_upsert_local(mut b.posed_spaces, 0u32, desc)
+    assert sid == 7u32
+    b.posed_wri.active_render_space_id = 7u32
+    b.posed_wri.draw_counter = 0u64
+
+    // Source-space orb at (2, 2, 3) (+1 in X from pivot) -> rotated 90 deg CCW around Y -> (0, 0, -1) * 2 -> world (10, 20, 28).
+    let orb: marrow.Light = marrow.Light.orb([2.0, 2.0, 3.0], 0.5f32, [1.0f32, 0.5f32, 0.25f32])
+    let req: [u8; 112] = [0u8; 112]
+    assert marrow.encode_light_batch_into([orb], mut req) == 112u64
+    assert rt_lights_queue_batch(mut b, 1u32, req)
+    assert b.sim.light_draws.len() == 1u64
+    assert b.posed_wri.draw_counter == 1u64
+    let out: marrow.Light = b.sim.light_draws[0u64]
+    assert std.f64.abs(out.pos[0u64] - 10.0) < 0.01
+    assert std.f64.abs(out.pos[1u64] - 20.0) < 0.01
+    assert std.f64.abs(out.pos[2u64] - 28.0) < 0.01
+    assert std.f32.abs(out.width - 1.0f32) < 0.01f32
+
+    // Stale/missing active space drops untransformed source-space lights cleanly.
+    b.posed_wri.active_render_space_id = 999u32
+    assert rt_lights_queue_batch(mut b, 1u32, req)
+    assert b.sim.light_draws.len() == 1u64
+
+    // Register a second posed space (8) and verify LIGHT_JOIN never leaks across Pass 0 / space 7 / space 8,
+    // even when draw_counter is non-zero, while same-space multi-batch joins for the same mod stay intact.
+    let desc2: marrow.PosedSpaceDesc = marrow.PosedSpaceDesc {
+        space_id: 8u32,
+        min_pos: [10i32, 0i32, 0i32],
+        max_pos: [14i32, 4i32, 4i32],
+        ..desc
+    }
+    assert rt_posed_space_upsert_local(mut b.posed_spaces, 0u32, desc2) == 8u32
+
+    let joined_orb: marrow.Light = marrow.Light { flags: orb.flags | marrow.LIGHT_JOIN, ..orb }
+    let req_join: [u8; 112] = [0u8; 112]
+    assert marrow.encode_light_batch_into([joined_orb], mut req_join) == 112u64
+
+    // Same mod (1) in same posed space (7) keeps LIGHT_JOIN across consecutive batches.
+    b.posed_wri.active_render_space_id = 7u32
+    assert rt_lights_queue_batch(mut b, 1u32, req_join)
+    assert b.sim.light_draws.len() == 2u64
+    assert (b.sim.light_draws[1u64].flags & marrow.LIGHT_JOIN) != 0u32
+
+    // Same mod (1) moving to a DIFFERENT posed space (8) with draw_counter > 0 MUST clear LIGHT_JOIN.
+    b.posed_wri.active_render_space_id = 8u32
+    assert rt_lights_queue_batch(mut b, 1u32, req_join)
+    assert b.sim.light_draws.len() == 3u64
+    assert (b.sim.light_draws[2u64].flags & marrow.LIGHT_JOIN) == 0u32
+
+    // Same mod (1) moving back to Pass 0 (active_render_space_id == 0) MUST also clear LIGHT_JOIN.
+    b.posed_wri.active_render_space_id = 0u32
+    assert rt_lights_queue_batch(mut b, 1u32, req_join)
+    assert b.sim.light_draws.len() == 4u64
+    assert (b.sim.light_draws[3u64].flags & marrow.LIGHT_JOIN) == 0u32
+
+    // Verify rt_lights_pack_owned_append appends posed lights without clearing Pass 0 lights or leaking LIGHT_JOIN.
+    let packed: Vec<u8> = Vec.new<u8>()
+    rt_lights_pack_owned([orb], [1u32], [0.0, 0.0, 0.0], mut packed)
+    assert packed.len() == LIGHT_PACKED_BYTES
+    rt_lights_pack_owned_append([joined_orb], [1u32], [0.0, 0.0, 0.0], mut packed)
+    assert packed.len() == LIGHT_PACKED_BYTES * 2u64
+    assert (rt_lights_test_bits(packed.view_of(), 1u64) & marrow.LIGHT_JOIN) == 0u32
+
+    // Verify rt_lights_pack_owned_append caps at marrow.LIGHTS_MAX so extra posed lights never drop the frame.
+    let cap_lights: Vec<marrow.Light> = Vec.new<marrow.Light>()
+    let cap_owners: Vec<u32> = Vec.new<u32>()
+    let ci: u64 = 0u64
+    while ci < marrow.LIGHTS_MAX.to_u64() {
+        cap_lights.push(orb)
+        cap_owners.push(1u32)
+        ci += 1u64
+    }
+    rt_lights_pack_owned_append(cap_lights.view_of(), cap_owners.view_of(), [0.0, 0.0, 0.0], mut packed)
+    assert packed.len() == marrow.LIGHTS_MAX.to_u64() * LIGHT_PACKED_BYTES
+}
+
 test "QUERY_LIGHTS strips LIGHT_JOIN across mod owners through rt_lights_take" {
     provide { sys.SysC, RtC, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live } {
         let f_addr: u64 = RtC.mrt_alloc_zero(wire.HOST_FRAME_BYTES)

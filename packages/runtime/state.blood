@@ -1412,6 +1412,12 @@ pub struct HostBridge {
     pub proxied_actor_mailbox_addr: u64
     /// Optional in-process `ProxiedActorScope` override used by offline tests without an off-heap mailbox.
     pub proxied_actor_override: RtProxiedActorScope
+    /// Cached off-heap address of the 48-byte posed WRI pass context mailbox (`CFG_POSED_WRI_REGION`, `0` when unset).
+    pub posed_wri_mailbox_addr: u64
+    /// Optional in-process posed WRI pass context override used by offline tests without an off-heap mailbox.
+    pub posed_wri_override: RtPosedWriContext
+    /// Per-slot `WRI_MODE_*` participation modes and empty-draw auto-throttle state.
+    pub posed_wri: RtPosedWriState
     /// Active block-local fractional hit snapshot for `Core.event_hit()`.
     pub current_event_hit: Option<marrow.EventHit>
     /// Cached off-heap address of the 16 KiB `MLM1` v1 loot-modify mailbox (`CFG_LOOT_MAILBOX_REGION`, `0` when unset).
@@ -2696,6 +2702,9 @@ pub fn HostBridge.new() -> HostBridge {
         event_hit_mailbox_addr: 0u64,
         proxied_actor_mailbox_addr: 0u64,
         proxied_actor_override: rt_proxied_actor_scope_empty(),
+        posed_wri_mailbox_addr: 0u64,
+        posed_wri_override: rt_posed_wri_context_empty(),
+        posed_wri: RtPosedWriState.new(),
         current_event_hit: .None,
         loot_mailbox_addr: 0u64,
         in_loot_modify: false,

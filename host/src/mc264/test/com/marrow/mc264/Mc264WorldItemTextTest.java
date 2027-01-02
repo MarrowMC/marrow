@@ -1045,12 +1045,125 @@ public final class Mc264WorldItemTextTest {
         }
     }
 
+    private static void testPosedWriSpaceTaggingAndFirstPersonSkip() {
+        Mc264WorldItemText.clearPendingWorldEntities();
+        try (Mc264WorldItemText wit = new Mc264WorldItemText(null, null)) {
+            Mc264PosedSpaceRegistry.Registry reg = new Mc264PosedSpaceRegistry.Registry();
+            int sid = reg.upsert(
+                1, 0, com.marrow.hostcore.ServerPolicyCodec.POSED_SPACE_FLAG_WRI_PASS, 99, 0,
+                0, 0, 0, 15, 15, 15,
+                0.0d, 0.0d, 0.0d,
+                100.0d, 64.0d, 200.0d,
+                0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+            );
+            wit.registerWriSpace(2, reg.findById(sid));
+
+            // Build a 3-item packet: item 0 = SPACE_WORLD, item 1 = MAIN_HAND, item 2 = CAMERA.
+            ByteBuffer itemsBb = ByteBuffer.allocate(WorldRenderCodec.HEADER_BYTES + 3 * WorldRenderCodec.WORLD_ITEM_BYTES)
+                .order(ByteOrder.LITTLE_ENDIAN);
+            itemsBb.putInt(0, WorldRenderCodec.MRHI_RES_WORLD_ITEMS);
+            itemsBb.putInt(4, 3);
+            putItem(itemsBb, WorldRenderCodec.HEADER_BYTES, 0x1234L, 0, 8, WorldRenderCodec.SPACE_WORLD, 0);
+            putItem(itemsBb, WorldRenderCodec.HEADER_BYTES + WorldRenderCodec.WORLD_ITEM_BYTES,
+                0x1235L, 0, 4, WorldRenderCodec.SPACE_FIRST_PERSON_MAIN_HAND, 0);
+            putItem(itemsBb, WorldRenderCodec.HEADER_BYTES + 2 * WorldRenderCodec.WORLD_ITEM_BYTES,
+                0x1236L, 0, 4, WorldRenderCodec.SPACE_CAMERA, 0);
+            itemsBb.position(0);
+
+            // Build a 2-text packet: text 0 = world text, text 1 = camera-space text.
+            byte[] hello = "Hi".getBytes(StandardCharsets.UTF_8);
+            ByteBuffer textsBb = ByteBuffer.allocate(
+                WorldRenderCodec.HEADER_BYTES + 2 * WorldRenderCodec.WORLD_TEXT_BYTES + hello.length
+            ).order(ByteOrder.LITTLE_ENDIAN);
+            textsBb.putInt(0, WorldRenderCodec.MRHI_RES_WORLD_TEXT);
+            textsBb.putInt(4, 2);
+            textsBb.putInt(8, hello.length);
+            for (int k = 0; k < 2; k++) {
+                int base = WorldRenderCodec.HEADER_BYTES + k * WorldRenderCodec.WORLD_TEXT_BYTES;
+                textsBb.putDouble(base, 5.0d + k);
+                textsBb.putDouble(base + 8, 6.0d);
+                textsBb.putDouble(base + 16, 7.0d);
+                textsBb.putFloat(base + 36, 1.0f);
+                textsBb.putFloat(base + 40, 0.015f);
+                textsBb.putInt(base + 44, 0xFFFF_FFFF);
+                textsBb.putInt(base + 52, 0);
+                textsBb.putShort(base + 56, (short) hello.length);
+                textsBb.put(base + 58, (byte) 15);
+                textsBb.put(base + 59, (byte) 15);
+                textsBb.putShort(base + 60, (short) (k == 1 ? WorldRenderCodec.TEXT_FLAG_CAMERA_SPACE : 0));
+            }
+            textsBb.position(WorldRenderCodec.HEADER_BYTES + 2 * WorldRenderCodec.WORLD_TEXT_BYTES);
+            textsBb.put(hello);
+            textsBb.position(0);
+
+            // Build a 1-arm packet (48 B).
+            ByteBuffer armBb = ByteBuffer.allocate(WorldRenderCodec.PLAYER_ARM_BYTES)
+                .order(ByteOrder.LITTLE_ENDIAN);
+            armBb.putInt(0, WorldRenderCodec.MRHI_RES_PLAYER_ARM);
+            armBb.putInt(4, WorldRenderCodec.PLAYER_ARM_FLAG_MAIN_HAND);
+            armBb.putFloat(8, 0.3f); armBb.putFloat(12, -0.4f); armBb.putFloat(16, -0.6f);
+            armBb.putFloat(20, 0f); armBb.putFloat(24, 0f); armBb.putFloat(28, 0f); armBb.putFloat(32, 1f);
+            armBb.putFloat(36, 1f); armBb.putFloat(40, 1f); armBb.putFloat(44, 1f);
+            armBb.position(0);
+
+            // During posed pass (spaceIndex = 2): world items/texts/entities tagged with spaceIndex=2; hand/camera/arms skipped!
+            wit.setActiveEnqueueSpaceIndex(2);
+            check(wit.applyResourcePacket(itemsBb.duplicate().order(ByteOrder.LITTLE_ENDIAN)), "posed_wri: items applied");
+            check(wit.applyResourcePacket(textsBb.duplicate().order(ByteOrder.LITTLE_ENDIAN)), "posed_wri: texts applied");
+            check(wit.applyResourcePacket(armBb.duplicate().order(ByteOrder.LITTLE_ENDIAN)), "posed_wri: arm packet handled");
+
+            check(wit.pendingWorldItemCount() == 1, "posed_wri: only 1 world item queued");
+            check(wit.pendingWorldItemSpaceIndex(0) == 2, "posed_wri: world item tagged spaceIndex=2");
+            check(wit.pendingHandItemCount() == 0, "posed_wri: main/off hand items skipped");
+            check(wit.pendingCameraItemCount() == 0, "posed_wri: cameraItems skipped");
+            check(wit.pendingPlayerArmCount() == 0, "posed_wri: playerArms skipped");
+            check(wit.pendingWorldTextCount() == 1, "posed_wri: only 1 world text queued");
+            check(wit.pendingWorldTextSpaceIndex(0) == 2, "posed_wri: world text tagged spaceIndex=2");
+            check(wit.pendingCameraTextCount() == 0, "posed_wri: cameraTexts skipped");
+
+            // WorldEntityDraw during posed pass tags PENDING_WORLD_ENTITIES with spaceIndex=2.
+            byte[] entReq = new byte[8 + com.marrow.hostcore.ClientVfxCodec.WORLD_ENTITY_INSTANCE_BYTES];
+            ByteBuffer ebb = ByteBuffer.wrap(entReq).order(ByteOrder.LITTLE_ENDIAN);
+            ebb.putInt(0, 1);
+            ebb.putInt(4, 1);
+            ebb.putLong(8, 0xABCDL);
+            ebb.putDouble(16, 1.0d);
+            ebb.putDouble(24, 2.0d);
+            ebb.putDouble(32, 3.0d);
+            ebb.putFloat(40, 0.0f);
+            ebb.putFloat(44, 0.0f);
+            ebb.putFloat(48, 1.0f);
+            ebb.putInt(52, 0);
+            byte[] out = new byte[4];
+            check(Mc264WorldItemText.syncWorldEntityDrawUncheckedThread(entReq, entReq.length, out, 4) == 4,
+                "posed_wri: world entity enqueued");
+            check(Mc264WorldItemText.pendingWorldEntityCount() == 1, "posed_wri: 1 pending world entity");
+            check(Mc264WorldItemText.pendingWorldEntitySpaceIndex(0) == 2,
+                "posed_wri: PENDING_WORLD_ENTITIES tagged spaceIndex=2");
+
+            // Restoring Pass 0 (spaceIndex = 0) accepts hand/camera items, camera texts, and player arms normally.
+            wit.setActiveEnqueueSpaceIndex(0);
+            check(wit.applyResourcePacket(itemsBb.duplicate().order(ByteOrder.LITTLE_ENDIAN)), "pass0: items applied");
+            check(wit.applyResourcePacket(textsBb.duplicate().order(ByteOrder.LITTLE_ENDIAN)), "pass0: texts applied");
+            check(wit.applyResourcePacket(armBb.duplicate().order(ByteOrder.LITTLE_ENDIAN)), "pass0: arm applied");
+            check(wit.pendingWorldItemCount() == 2 && wit.pendingWorldItemSpaceIndex(1) == 0,
+                "pass0: second world item tagged spaceIndex=0");
+            check(wit.pendingHandItemCount() == 2 && wit.pendingCameraItemCount() == 1,
+                "pass0: hand and camera items accepted on Pass 0");
+            check(wit.pendingPlayerArmCount() == 1 && wit.pendingCameraTextCount() == 1,
+                "pass0: arm and camera text accepted on Pass 0");
+        } finally {
+            Mc264WorldItemText.clearPendingWorldEntities();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testCodecsAndCaps();
         testHelpersAndBoatState();
         testIssue1641UiMap();
         testIssue1947PlayerArmFollowHand();
         testIssue1955PeacefulEntityPreviews();
+        testPosedWriSpaceTaggingAndFirstPersonSkip();
         System.out.println("[Mc264WorldItemTextTest] PASS (" + checks + " checks)");
     }
 }

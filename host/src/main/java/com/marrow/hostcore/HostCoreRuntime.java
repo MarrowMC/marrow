@@ -444,6 +444,8 @@ public final class HostCoreRuntime {
 
     /** Native config key carrying {@code "<addr>:<len>"} of the reusable 32-byte {@code ProxiedActorScope} mailbox region. */
     public static final String CFG_PROXIED_ACTOR_REGION = "marrow.proxied_actor_region";
+    /** Host-only config key publishing the 48 B posed WRI pass context mailbox (`render_space_id`, `src_dim`, `space_epoch`, `frame_seq`, `world_cam[3]`). */
+    public static final String CFG_POSED_WRI_REGION = "marrow.posed_wri_region";
 
     /** Host-only binary control key mirroring client posed-space sync frames into {@code HostBridge.client_posed_spaces}. */
     public static final String CTL_POSED_SPACE_CLIENT_SYNC = "marrow.ctl.posed_space.client_sync";
@@ -1913,6 +1915,7 @@ public final class HostCoreRuntime {
     private final RetainedRegion vanillaTagsRegion = new RetainedRegion(CFG_VANILLA_TAGS_MTAG_REGION, "VANILLA_TAGS_MTAG", true);
     private final RetainedRegion eventHitRegion = new RetainedRegion(CFG_EVENT_HIT_REGION, "EVENT_HIT");
     private final RetainedRegion proxiedActorRegion = new RetainedRegion(CFG_PROXIED_ACTOR_REGION, "PROXIED_ACTOR");
+    private final RetainedRegion posedWriRegion = new RetainedRegion(CFG_POSED_WRI_REGION, "POSED_WRI");
     private final RetainedRegion lootMailboxRegion = new RetainedRegion(CFG_LOOT_MAILBOX_REGION, "LOOT_MAILBOX");
     private final RetainedRegion portIoRegion = new RetainedRegion(CFG_PORT_IO_REGION, "PORT_IO");
     private final RetainedRegion craftEvalRegion = new RetainedRegion(CFG_CRAFT_EVAL_REGION, "CRAFT_EVAL");
@@ -2573,6 +2576,8 @@ public final class HostCoreRuntime {
     private final Object serverEventLock = new Object();
     private volatile OffHeapRegion serverEventFrame;
     private byte[] serverEventFrameScratch;
+    private volatile OffHeapRegion posedWriFrame;
+    private byte[] posedWriFrameScratch;
     private final Object clientEventLock = new Object();
     private volatile long lastDataRevision;
     private final Object chunkIngestLock = new Object();
@@ -9207,6 +9212,7 @@ public final class HostCoreRuntime {
         vanillaTagsRegion.clearOnShutdown();
         eventHitRegion.clearOnShutdown();
         proxiedActorRegion.clearOnShutdown();
+        posedWriRegion.clearOnShutdown();
         lootMailboxRegion.clearOnShutdown();
         portIoRegion.clearOnShutdown();
         craftEvalRegion.clearOnShutdown();
@@ -9255,6 +9261,8 @@ public final class HostCoreRuntime {
         }
         serverChunkGenFrame = null;
         serverEventFrame = null;
+        posedWriFrame = null;
+        posedWriFrameScratch = null;
         if (initialized) {
             try {
                 dispatchIfActive(HostAbi.HOOK_SHUTDOWN);
@@ -25932,6 +25940,150 @@ public final class HostCoreRuntime {
             return -1;
         }
         return backend.setConfigBytes(0L, CTL_POSED_SPACE_CLIENT_SYNC, payload);
+    }
+
+    /** Returns the 48 B posed WRI context off-heap mailbox region, or {@code null} if unallocated. */
+    OffHeapRegion posedWriMailboxRegion() {
+        return posedWriRegion.current();
+    }
+
+    private synchronized OffHeapRegion ensurePosedWriRegion() {
+        if (shutdownDone) {
+            return null;
+        }
+        OffHeapRegion existing = posedWriRegion.current();
+        if (existing != null) {
+            return existing;
+        }
+        if (!posedWriRegion.publish(
+            new byte[ClientVfxCodec.POSED_WRI_MAILBOX_BYTES],
+            ClientVfxCodec.POSED_WRI_MAILBOX_BYTES,
+            ClientVfxCodec.POSED_WRI_MAILBOX_BYTES
+        )) {
+            return null;
+        }
+        return posedWriRegion.current();
+    }
+
+    private OffHeapRegion acquirePosedWriFrameSnapshot() {
+        synchronized (eventContextLock) {
+            OffHeapRegion primary = this.hostFrame;
+            if (primary == null || shutdownDone || primary.address() == 0L) {
+                return null;
+            }
+            OffHeapRegion snap = this.posedWriFrame;
+            if (snap == null || snap.address() == 0L) {
+                snap = backend.allocAligned(HostAbi.HOST_FRAME_BYTES, HostAbi.ALIGNMENT);
+                if (snap == null || snap.address() == 0L) {
+                    return null;
+                }
+                this.posedWriFrame = snap;
+            }
+            byte[] scratch = this.posedWriFrameScratch;
+            if (scratch == null) {
+                scratch = new byte[(int) HostAbi.HOST_FRAME_BYTES];
+                this.posedWriFrameScratch = scratch;
+            }
+            primary.getBytes(0L, scratch, 0, scratch.length);
+            snap.putBytes(0L, scratch, 0, scratch.length);
+            return snap;
+        }
+    }
+
+    /**
+     * Stages the active posed WRI pass metadata and Pass 0 world camera into the 48 B
+     * {@value #CFG_POSED_WRI_REGION} off-heap mailbox for Blood {@code HostBridge}.
+     * Returns {@code false} if the runtime is shut down or the mailbox region could not be published.
+     */
+    public synchronized boolean writePosedWriMailbox(
+        int spaceId, int srcDim, int spaceEpoch, int frameSeq,
+        double worldCamX, double worldCamY, double worldCamZ
+    ) {
+        if (shutdownDone) {
+            return false;
+        }
+        OffHeapRegion reg = (spaceId != 0 || spaceEpoch != 0) ? ensurePosedWriRegion() : posedWriRegion.current();
+        if (reg == null) {
+            return false;
+        }
+        boolean hasWorldCam = Double.isFinite(worldCamX) && Double.isFinite(worldCamY) && Double.isFinite(worldCamZ);
+        synchronized (reg) {
+            reg.putInt(0L, 0);
+            backend.releaseFence();
+            reg.putInt(4L, srcDim);
+            reg.putInt(8L, spaceEpoch);
+            reg.putInt(12L, frameSeq);
+            reg.putLong(16L, Double.doubleToRawLongBits(hasWorldCam ? worldCamX : 0.0d));
+            reg.putLong(24L, Double.doubleToRawLongBits(hasWorldCam ? worldCamY : 0.0d));
+            reg.putLong(32L, Double.doubleToRawLongBits(hasWorldCam ? worldCamZ : 0.0d));
+            reg.putInt(40L, hasWorldCam ? 1 : 0);
+            reg.putInt(44L, 0);
+            backend.releaseFence();
+            reg.putInt(0L, spaceId);
+            backend.releaseFence();
+        }
+        return true;
+    }
+
+    /** Clears the active posed WRI pass {@code spaceId} to {@code 0} (Pass 0 world rendering). */
+    public synchronized void clearPosedWriMailbox() {
+        if (shutdownDone) {
+            return;
+        }
+        OffHeapRegion reg = posedWriRegion.current();
+        if (reg == null) {
+            return;
+        }
+        synchronized (reg) {
+            reg.putInt(0L, 0);
+            reg.putInt(4L, 0);
+            reg.putInt(40L, 0);
+            backend.releaseFence();
+        }
+    }
+
+    /**
+     * Dispatches one posed {@link HostAbi#HOOK_WORLD_RENDER_INSTANCED} pass using a private
+     * {@code HostFrame} snapshot (never mutating shared {@link #hostFrame()} so concurrent
+     * integrated-server event snapshots never observe {@code srcDim} or a torn camera).
+     * Returns {@code true} if the posed pass was dispatched, or {@code false} if skipped.
+     */
+    public boolean dispatchPosedWriPass(
+        int spaceId, int srcDim, int spaceEpoch, int frameSeq,
+        double worldCamX, double worldCamY, double worldCamZ,
+        double camSrcX, double camSrcY, double camSrcZ, float yawSrc, float pitchSrc
+    ) {
+        if (shutdownDone || stepFrameHeld || (activeHooksMask & HostAbi.HOOK_WORLD_RENDER_INSTANCED) == 0L) {
+            return false;
+        }
+        if (!Double.isFinite(camSrcX) || !Double.isFinite(camSrcY) || !Double.isFinite(camSrcZ)
+            || !Float.isFinite(yawSrc) || !Float.isFinite(pitchSrc)) {
+            return false;
+        }
+        OffHeapRegion snap = acquirePosedWriFrameSnapshot();
+        if (snap == null) {
+            return false;
+        }
+        float clampedPitch = Math.max(RenderFrameSync.MIN_PITCH_DEG, Math.min(RenderFrameSync.MAX_PITCH_DEG, pitchSrc));
+        snap.putLong(RenderFrameSync.HF_CAM_POS, Double.doubleToRawLongBits(camSrcX));
+        snap.putLong(RenderFrameSync.HF_CAM_POS + 8L, Double.doubleToRawLongBits(camSrcY));
+        snap.putLong(RenderFrameSync.HF_CAM_POS + 16L, Double.doubleToRawLongBits(camSrcZ));
+        snap.putFloat(RenderFrameSync.HF_CAM_YAW, yawSrc);
+        snap.putFloat(RenderFrameSync.HF_CAM_PITCH, clampedPitch);
+        snap.putFloat(RenderFrameSync.UBO_CAM_POS, (float) camSrcX);
+        snap.putFloat(RenderFrameSync.UBO_CAM_POS + 4L, (float) camSrcY);
+        snap.putFloat(RenderFrameSync.UBO_CAM_POS + 8L, (float) camSrcZ);
+        snap.putInt(HostAbi.HF_DIMENSION_ID, srcDim);
+        if (!writePosedWriMailbox(spaceId, srcDim, spaceEpoch, frameSeq, worldCamX, worldCamY, worldCamZ)) {
+            return false;
+        }
+        try {
+            dispatchIfActiveWithFrame(HostAbi.HOOK_WORLD_RENDER_INSTANCED, snap);
+            drainDeferredPostDispatch();
+            return true;
+        } finally {
+            clearPosedWriMailbox();
+        }
     }
 
     /** Queues {@code task} to run on the calling thread immediately after the active {@code dispatchIfActive} returns. */

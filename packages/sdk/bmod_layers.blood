@@ -6268,6 +6268,32 @@ pub layer BmodGpuLayer(ctx: VtableCallCtx): Gpu needs { VtableInvoker } {
         wire.put_u32_le(mut req, 12u64, thunder.to_bits())
         bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_SET_SKY_OVERRIDE, req)
     }
+    fn posed_space_render_pose(space_id: u32, pose: PosedSpacePose) -> bool {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || space_id == 0u32 || !posed_space_pose_valid(pose) {
+            return false
+        }
+        let req: [u8; 52] = [0u8; 52]
+        wire.put_u32_le(mut req, 0u64, space_id)
+        if !encode_posed_space_pose(mut req[4u64..52u64], pose) {
+            return false
+        }
+        bmod_call_bool(ctx, abi_vtable.SVC_GPU, OP_GPU_POSED_SPACE_RENDER_POSE, req)
+    }
+    fn wri_set_pose_mode(mode: u32) {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) || !wri_pose_mode_valid(mode) {
+            return
+        }
+        let req: [u8; 4] = [0u8; 4]
+        wire.put_u32_le(mut req, 0u64, mode)
+        bmod_call_void(ctx, abi_vtable.SVC_GPU, OP_GPU_WRI_SET_POSE_MODE, req)
+    }
+    fn render_space_id() -> u32 {
+        if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
+            return 0u32
+        }
+        let empty: [u8; 0] = []
+        bmod_call_u32(ctx, abi_vtable.SVC_GPU, OP_GPU_RENDER_SPACE_ID, empty)
+    }
     fn set_hurt_tilt(scale: f32, directional: bool) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_GPU) {
             return false

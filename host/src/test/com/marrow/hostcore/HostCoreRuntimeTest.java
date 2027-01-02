@@ -20392,7 +20392,9 @@ public final class HostCoreRuntimeTest {
         checkEq(427, ClientVfxCodec.SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES, "i1070: SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES == 427");
         checkEq(4096, ClientVfxCodec.ENTITY_HIDDEN_MAX_PER_SLOT, "i1730: ENTITY_HIDDEN_MAX_PER_SLOT == 4096");
         checkEq(256, ClientVfxCodec.ENTITY_GLOW_MAX_PER_SLOT, "i1730: ENTITY_GLOW_MAX_PER_SLOT stays 256");
-        check(!ClientVfxCodec.isClientSyncOp(464) && !ClientVfxCodec.isCommonSyncOp(464), "i1070: 463 unassigned");
+        checkEq(464, ClientVfxCodec.SYNC_OP_POSED_SPACE_RENDER_POSE, "posed_wri: SYNC_OP_POSED_SPACE_RENDER_POSE == 464");
+        check(ClientVfxCodec.isClientSyncOp(464) && !ClientVfxCodec.isCommonSyncOp(464), "posed_wri: client 464");
+        check(!ClientVfxCodec.isClientSyncOp(465) && !ClientVfxCodec.isCommonSyncOp(465), "i1070: 465 unassigned");
         checkEq(177, HostCallCodec.HC_BLOCK_LID_SET, "i1095: HC_BLOCK_LID_SET == 177");
         checkEq(17, HostCallCodec.BLOCK_LID_SET_REQ_WIRE_BYTES, "i1095: BLOCK_LID_SET_REQ_WIRE_BYTES == 17");
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_BLOCK_LID_SET), "i1095: HC_BLOCK_LID_SET in range");
@@ -22148,7 +22150,7 @@ public final class HostCoreRuntimeTest {
         checkEq(512, ClientVfxCodec.ANIMATED_BLOCK_WATCH_MAX_GLOBAL, "i1599: max global 512");
         checkEq(256, ClientVfxCodec.ANIMATED_BLOCK_MAX_PER_TICK, "i1599: max per tick 256");
         checkEq(16, ClientVfxCodec.ANIMATED_BLOCK_BYTES, "i1599: entry bytes 16");
-        check(!ClientVfxCodec.isClientSyncOp(464) && !ClientVfxCodec.isCommonSyncOp(464), "i1599: 449 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(465) && !ClientVfxCodec.isCommonSyncOp(465), "i1599: 449 unassigned");
         checkEq(4, ClientVfxCodec.FILTER_SCOPE_EXPLOSION, "i1493: FILTER_SCOPE_EXPLOSION == 4");
         checkEq(7, ClientVfxCodec.FILTER_SCOPE_MASK, "i1493: FILTER_SCOPE_MASK == 7");
         checkEq(64, ClientVfxCodec.CLIENT_EXPLOSION_RING_CAP, "i1493: ring cap 64");
@@ -23788,7 +23790,7 @@ public final class HostCoreRuntimeTest {
         check(ClientVfxCodec.isClientSyncOp(447) && !ClientVfxCodec.isCommonSyncOp(447), "i1634: client-only 447");
         checkEq(12, ClientVfxCodec.SET_FIRE_OVERLAY_SYNC_BYTES, "i1634: sync bytes == 12");
         check(ClientVfxCodec.isValidFireOverlay(-2.0f, 0.0f) && ClientVfxCodec.isValidFireOverlay(2.0f, 1.0f) && !ClientVfxCodec.isValidFireOverlay(Float.NaN, 1.0f), "i1634: bounds");
-        check(!ClientVfxCodec.isClientSyncOp(464) && !ClientVfxCodec.isCommonSyncOp(464), "i1634: 449 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(465) && !ClientVfxCodec.isCommonSyncOp(465), "i1634: 449 unassigned");
         check(VersionPolicy.checkClotCompat("prev-911.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xA44720AA6992656BL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1634: prior 911-op SDK_SCHEMA_HASH stays compatible");
@@ -23836,7 +23838,7 @@ public final class HostCoreRuntimeTest {
         checkEq(449, ClientVfxCodec.SYNC_OP_SET_VOID_DARKNESS_SUPPRESS, "i1639: SYNC_OP_SET_VOID_DARKNESS_SUPPRESS == 449");
         check(ClientVfxCodec.isClientSyncOp(449) && !ClientVfxCodec.isCommonSyncOp(449), "i1639: client-only 449");
         checkEq(8, ClientVfxCodec.SET_VOID_DARKNESS_SUPPRESS_SYNC_BYTES, "i1639: sync bytes == 8");
-        check(!ClientVfxCodec.isClientSyncOp(464) && !ClientVfxCodec.isCommonSyncOp(464), "i1639: 454 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(465) && !ClientVfxCodec.isCommonSyncOp(465), "i1639: 454 unassigned");
         check(VersionPolicy.checkClotCompat("prev-918.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x3D5E992C3693B5FAL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1639: prior 918-op SDK_SCHEMA_HASH stays compatible");
@@ -23891,7 +23893,7 @@ public final class HostCoreRuntimeTest {
         checkEq(16, ClientVfxCodec.SET_VIEW_BOBBING_SYNC_BYTES, "i1712: sync bytes == 16");
         check(ClientVfxCodec.isValidViewBobbing(0.0f, 1.0f, 2.0f) && !ClientVfxCodec.isValidViewBobbing(-0.1f, 1.0f, 1.0f) && !ClientVfxCodec.isValidViewBobbing(Float.NaN, 1.0f, 1.0f), "i1712: bounds");
         check(ClientVfxCodec.isViewBobbingClear(1.0f, 1.0f, 1.0f) && !ClientVfxCodec.isViewBobbingClear(0.0f, 1.0f, 1.0f), "i1712: clear sentinel");
-        check(!ClientVfxCodec.isClientSyncOp(464) && !ClientVfxCodec.isCommonSyncOp(464), "i1712: 455 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(465) && !ClientVfxCodec.isCommonSyncOp(465), "i1712: 455 unassigned");
         check(VersionPolicy.checkClotCompat("prev-942.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x01EC2899B83F20CEL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1712: prior 942-op SDK_SCHEMA_HASH stays compatible");
@@ -23903,7 +23905,7 @@ public final class HostCoreRuntimeTest {
         checkEq(455, ClientVfxCodec.SYNC_OP_SET_OWN_NAME_TAG, "i1714: SYNC_OP_SET_OWN_NAME_TAG == 455");
         check(ClientVfxCodec.isClientSyncOp(455) && !ClientVfxCodec.isCommonSyncOp(455), "i1714: client-only 455");
         checkEq(8, ClientVfxCodec.SET_OWN_NAME_TAG_SYNC_BYTES, "i1714: sync bytes == 8");
-        check(!ClientVfxCodec.isClientSyncOp(464) && !ClientVfxCodec.isCommonSyncOp(464), "i1714: 456 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(465) && !ClientVfxCodec.isCommonSyncOp(465), "i1714: 456 unassigned");
         check(VersionPolicy.checkClotCompat("prev-944.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x9438ECFFB45843EAL, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1714: prior 944-op SDK_SCHEMA_HASH stays compatible");
@@ -23957,7 +23959,7 @@ public final class HostCoreRuntimeTest {
         checkEq(12, ClientVfxCodec.SET_LIGHTMAP_NIGHT_VISION_SYNC_BYTES, "i1777: sync bytes == 12");
         check(ClientVfxCodec.isValidLightmapNightVision(-5.0f, 0) && ClientVfxCodec.isValidLightmapNightVision(0.0f, 0x00FFFFFF) && ClientVfxCodec.isValidLightmapNightVision(1.0f, 0x009FB5EA), "i1777: valid");
         check(!ClientVfxCodec.isValidLightmapNightVision(1.01f, 0) && !ClientVfxCodec.isValidLightmapNightVision(Float.NaN, 0) && !ClientVfxCodec.isValidLightmapNightVision(Float.NEGATIVE_INFINITY, 0) && !ClientVfxCodec.isValidLightmapNightVision(0.5f, 0x01000000), "i1777: invalid");
-        check(!ClientVfxCodec.isClientSyncOp(464) && !ClientVfxCodec.isCommonSyncOp(464), "i1777: 458 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(465) && !ClientVfxCodec.isCommonSyncOp(465), "i1777: 458 unassigned");
         check(VersionPolicy.checkClotCompat("prev-952.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xBA55AFB61CCA5FCDL, 0L, 5141, "0.3.17"),
             HostAbi.MC_26_4_1, true).ok(), "i1777: prior 952-op SDK_SCHEMA_HASH stays compatible");
@@ -23986,7 +23988,7 @@ public final class HostCoreRuntimeTest {
         check(ClientVfxCodec.isValidNameTagStyle(-1.0f, 0) && ClientVfxCodec.isValidNameTagStyle(0.0f, 1) && ClientVfxCodec.isValidNameTagStyle(1.0f, 1), "i1752: valid");
         check(!ClientVfxCodec.isValidNameTagStyle(-0.5f, 0) && !ClientVfxCodec.isValidNameTagStyle(1.1f, 0) && !ClientVfxCodec.isValidNameTagStyle(Float.NaN, 0) && !ClientVfxCodec.isValidNameTagStyle(0.5f, 2), "i1752: invalid");
         check(ClientVfxCodec.isNameTagStyleClear(-1.0f, 0) && !ClientVfxCodec.isNameTagStyleClear(0.0f, 0) && !ClientVfxCodec.isNameTagStyleClear(-1.0f, 1), "i1752: clear sentinel");
-        check(!ClientVfxCodec.isClientSyncOp(464) && !ClientVfxCodec.isCommonSyncOp(464), "i1752: 457 unassigned");
+        check(!ClientVfxCodec.isClientSyncOp(465) && !ClientVfxCodec.isCommonSyncOp(465), "i1752: 457 unassigned");
         check(VersionPolicy.checkClotCompat("prev-946.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x4ABC036FC64ADD96L, 0L, 5141, "0.3.16"),
             HostAbi.MC_26_4_1, true).ok(), "i1752: prior 946-op SDK_SCHEMA_HASH stays compatible");
@@ -26530,6 +26532,17 @@ public final class HostCoreRuntimeTest {
         checkEq(994, ServerPolicyCodec.SYNC_OP_POSED_SPACE_FREE, "posed: free 994");
         checkEq(995, ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED, "posed: act 995");
         checkEq(996, ServerPolicyCodec.SYNC_OP_PLAYER_ACT_BLOCK_PROXIED_TAKE, "posed: take 996");
+        checkEq(464, ClientVfxCodec.SYNC_OP_POSED_SPACE_RENDER_POSE, "posed_wri: render_pose 464");
+        checkEq(56, ClientVfxCodec.POSED_SPACE_RENDER_POSE_REQ_BYTES, "posed_wri: render_pose req bytes 56");
+        checkEq(48, ClientVfxCodec.POSED_WRI_MAILBOX_BYTES, "posed_wri: mailbox bytes 48");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xB7B87DDD341AC2F6L), "posed_wri: compat current hash");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xA9D317B917B14730L), "posed_wri: compat Branch 2 hash");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xBB471CFBDF794CACL), "posed_wri: compat Branch 1 hash");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xC0A1FC72FDBAD0CEL), "posed_wri: compat v0.3.31 hash");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xD00194369BC0651AL), "posed_wri: compat prior main hash");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0x9B81E7C2A305F701L), "posed_wri: compat 0.3.29 hash");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xFF2E53DBCE241E47L), "posed_wri: compat 0.3.28 hash");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0x8F404B6796D99DF1L), "posed_wri: compat prior hash");
 
         MockBackend b = new MockBackend();
         HostCoreRuntime rt = new HostCoreRuntime(
@@ -26564,6 +26577,33 @@ public final class HostCoreRuntimeTest {
             OffHeapRegion regAfter = rt.proxiedActorMailboxRegion();
             check(regAfter != null, "posed: mailbox retained after pop");
             checkEq(0, regAfter.getInt(0L), "posed: active == 0 after pop");
+
+            // Posed WRI mailbox + isolated HostFrame snapshot (must not mutate shared hostFrame).
+            rt.hostFrame().putLong(RenderFrameSync.HF_CAM_POS, Double.doubleToRawLongBits(1.0));
+            rt.hostFrame().putLong(RenderFrameSync.HF_CAM_POS + 8L, Double.doubleToRawLongBits(2.0));
+            rt.hostFrame().putLong(RenderFrameSync.HF_CAM_POS + 16L, Double.doubleToRawLongBits(3.0));
+            rt.hostFrame().putInt(HostAbi.HF_DIMENSION_ID, 0);
+            check(rt.writePosedWriMailbox(17, 42, 3, 123, 1.0, 2.0, 3.0), "posed_wri: writePosedWriMailbox returns true");
+            OffHeapRegion wriReg = rt.posedWriMailboxRegion();
+            check(wriReg != null && wriReg.address() != 0L, "posed_wri: mailbox allocated");
+            checkEq(17, wriReg.getInt(0L), "posed_wri: renderSpaceId == 17");
+            checkEq(42, wriReg.getInt(4L), "posed_wri: srcDim == 42");
+            checkEq(3, wriReg.getInt(8L), "posed_wri: spaceEpoch == 3");
+            checkEq(123, wriReg.getInt(12L), "posed_wri: frameSeq == 123");
+            check(Math.abs(Double.longBitsToDouble(wriReg.getLong(16L)) - 1.0) < 1e-9, "posed_wri: worldCamX == 1.0");
+            check(Math.abs(Double.longBitsToDouble(wriReg.getLong(24L)) - 2.0) < 1e-9, "posed_wri: worldCamY == 2.0");
+            check(Math.abs(Double.longBitsToDouble(wriReg.getLong(32L)) - 3.0) < 1e-9, "posed_wri: worldCamZ == 3.0");
+            checkEq(1, wriReg.getInt(40L), "posed_wri: hasWorldCam == 1");
+            rt.clearPosedWriMailbox();
+            checkEq(0, wriReg.getInt(0L), "posed_wri: renderSpaceId cleared to 0");
+            checkEq(0, wriReg.getInt(4L), "posed_wri: srcDim cleared to 0");
+            checkEq(0, wriReg.getInt(40L), "posed_wri: hasWorldCam cleared to 0");
+
+            // dispatchPosedWriPass never mutates shared hostFrame even when dispatched.
+            boolean dispatched = rt.dispatchPosedWriPass(17, 77, 3, 124, 1.0, 2.0, 3.0, 10.5, 20.25, -30.75, 45.0f, -15.0f);
+            check(!dispatched, "posed_wri: dispatch skipped when HOOK_WORLD_RENDER_INSTANCED inactive");
+            check(Math.abs(Double.longBitsToDouble(rt.hostFrame().getLong(RenderFrameSync.HF_CAM_POS)) - 1.0) < 1e-9, "posed_wri: shared hostFrame cam_x untouched");
+            checkEq(0, rt.hostFrame().getInt(HostAbi.HF_DIMENSION_ID), "posed_wri: shared hostFrame dim untouched");
         } finally {
             rt.shutdown();
             b.shutdown();

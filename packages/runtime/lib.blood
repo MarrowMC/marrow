@@ -3637,6 +3637,8 @@ priv fn rt_reset_live_world_mirror(mut core: RuntimeCore, bh: u64) needs { RtC }
         rt_posed_space_clear_all(mut b_sl17[0u64].posed_spaces)
         rt_posed_space_clear_all(mut b_sl17[0u64].client_posed_spaces)
         marrow.sim_posed_spaces_clear_all_locked(mut b_sl17[0u64].sim)
+        rt_wri_clear_transient(mut b_sl17[0u64].posed_wri)
+        b_sl17[0u64].posed_wri_override = rt_posed_wri_context_empty()
         b_sl17[0u64].proxied_actor_override = rt_proxied_actor_scope_empty()
         marrow.sim_clear_all_open_menus_locked(mut b_sl17[0u64].sim)
         let prev_ep: u8 = b_sl17[0u64].net_ring_epoch
@@ -6545,6 +6547,7 @@ priv fn drain_agent_actions(
             && ck != CFG_VANILLA_TAGS_MTAG_REGION
             && ck != CFG_EVENT_HIT_REGION
             && ck != CFG_PROXIED_ACTOR_REGION
+            && ck != CFG_POSED_WRI_REGION
             && ck != CFG_LOOT_MAILBOX_REGION
             && ck != CFG_PORT_IO_REGION
             && ck != CFG_CRAFT_EVAL_REGION
@@ -7720,6 +7723,7 @@ priv fn rt_cfg_would_change(key: str, val: str) -> bool needs { RtC } {
         || key == CFG_VANILLA_TAGS_MTAG_REGION
         || key == CFG_EVENT_HIT_REGION
         || key == CFG_PROXIED_ACTOR_REGION
+        || key == CFG_POSED_WRI_REGION
         || key == CFG_LOOT_MAILBOX_REGION
         || key == CFG_PORT_IO_REGION
         || key == CFG_CRAFT_EVAL_REGION
@@ -13002,9 +13006,12 @@ pub fn rt_shutdown() needs { sys.SysC, RtC, std.sys.Fs } {
     b_sl62[0u64].event_hit_mailbox_addr = 0u64
     b_sl62[0u64].proxied_actor_mailbox_addr = 0u64
     b_sl62[0u64].proxied_actor_override = rt_proxied_actor_scope_empty()
+    b_sl62[0u64].posed_wri_mailbox_addr = 0u64
+    b_sl62[0u64].posed_wri_override = rt_posed_wri_context_empty()
     rt_posed_space_clear_all(mut b_sl62[0u64].posed_spaces)
     rt_posed_space_clear_all(mut b_sl62[0u64].client_posed_spaces)
     marrow.sim_posed_spaces_clear_all_locked(mut b_sl62[0u64].sim)
+    rt_wri_clear_all(mut b_sl62[0u64].posed_wri)
     b_sl62[0u64].current_event_hit = .None
     b_sl62[0u64].loot_mailbox_addr = 0u64
     b_sl62[0u64].in_loot_modify = false
@@ -14005,25 +14012,54 @@ priv fn rt_dispatch_world_render_instanced_boxed(
     frame_addr: u64,
     t_start: u64,
 ) -> u32 needs { sys.SysC, RtC, std.sys.Clock, LoaderDyn } {
-    let (m_fbw, m_fbh): (i32, i32) = {
+    let (m_fbw, m_fbh, is_posed_pass, posed_world_cam): (i32, i32, bool, [f64; 3]) = {
         let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
         defer rt_box_put<RuntimeCore>(ch, move core_bx)
         let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
         maybe_init_gl(mut core_sl[0u64], false)
         sync_bridge_from_core(mut core_sl[0u64], false, true, frame_addr)
+        let frame_cam: [f64; 3] = [
+            wire.get_f64_le(core_sl[0u64].frame.bytes, wire.HF_CAM_POS),
+            wire.get_f64_le(core_sl[0u64].frame.bytes, wire.HF_CAM_POS + 8u64),
+            wire.get_f64_le(core_sl[0u64].frame.bytes, wire.HF_CAM_POS + 16u64),
+        ]
+        let (posed_active, world_cam): (bool, [f64; 3]) = if bh != 0u64 {
+            let b_wri_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_wri_bx)
+            let b_wri_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_wri_bx)
+            let wctx: RtPosedWriContext = rt_read_posed_wri_context(b_wri_sl[0u64])
+            rt_wri_sync_context(mut b_wri_sl[0u64].posed_wri, wctx)
+            let wc: [f64; 3] = if wctx.has_world_cam { wctx.world_cam } else { frame_cam }
+            (wctx.render_space_id != 0u32, wc)
+        } else {
+            (false, frame_cam)
+        }
         (
             wire.get_i32_le(core_sl[0u64].frame.bytes, wire.HF_FB_WIDTH),
             wire.get_i32_le(core_sl[0u64].frame.bytes, wire.HF_FB_HEIGHT),
+            posed_active,
+            world_cam,
         )
     }
     let out_flags: u32 = rt_dispatch_dyn_boxed(ch, domain, frame_addr, wire.HOOK_WORLD_RENDER_INSTANCED, false)
     let core_bx: std.Box<RuntimeCore> = rt_box_take<RuntimeCore>(ch)
     defer rt_box_put<RuntimeCore>(ch, move core_bx)
     let core_sl: [RuntimeCore] = std.Box.view_of_mut<RuntimeCore>(mut core_bx)
-    if core_sl[0u64].xray_enabled { rt_xray_emit_3d(core_sl[0u64], bh, m_fbw, m_fbh) }
+    if is_posed_pass && bh != 0u64 {
+        // Posed passes must never overwrite Pass 0's shared world-space MRHI_HANDLE_LIGHTS_UBO.
+        let b_lclr_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_lclr_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_lclr_bx)
+        b_lclr_sl[0u64].sim.vfx.lights_32b.clear()
+        rt_box_put<HostBridge>(bh, move b_lclr_bx)
+    }
+    if !is_posed_pass && core_sl[0u64].xray_enabled { rt_xray_emit_3d(core_sl[0u64], bh, m_fbw, m_fbh) }
     rt_flush_mrhi_vfx(bh, m_fbw, m_fbh)
-    rt_lights_take(mut core_sl[0u64], bh)
-    out_flags = out_flags | flush_bridge_outputs(mut core_sl[0u64], frame_addr)
+    if !is_posed_pass {
+        rt_lights_take(mut core_sl[0u64], bh)
+        out_flags = out_flags | flush_bridge_outputs(mut core_sl[0u64], frame_addr)
+    } else {
+        rt_lights_append_posed(mut core_sl[0u64], bh, posed_world_cam)
+    }
     let _bones_drop: bool = drain_bridge_bones(bh)
     if gpu.BeamRenderer.count(core_sl[0u64].beams) > 0u32 || gpu.BeamRenderer.count(core_sl[0u64].beams_alpha) > 0u32 {
         gpu.BeamRenderer.clear(mut core_sl[0u64].beams)
@@ -14041,6 +14077,8 @@ priv fn rt_dispatch_world_render_instanced_boxed(
     core_sl[0u64].particles.staging.clear()
     let b_clr_bx64: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
     let b_clr_sl64: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_clr_bx64)
+    b_clr_sl64[0u64].posed_wri.active_render_space_id = 0u32
+    b_clr_sl64[0u64].posed_wri.active_render_src_dim = 0i32
     b_clr_sl64[0u64].sim.mesh_draws.clear()
     b_clr_sl64[0u64].mesh_draw_owners.clear()
     b_clr_sl64[0u64].sim.beam_draws.clear()
@@ -17294,6 +17332,8 @@ priv fn apply_config_inner(
         return if rt_apply_event_hit_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_PROXIED_ACTOR_REGION {
         return if rt_apply_proxied_actor_region(val) { 0i32 } else { -2i32 }
+    } else if key == CFG_POSED_WRI_REGION {
+        return if rt_apply_posed_wri_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_LOOT_MAILBOX_REGION {
         return if rt_apply_loot_mailbox_region(val) { 0i32 } else { -2i32 }
     } else if key == CFG_PORT_IO_REGION {
@@ -18062,6 +18102,7 @@ priv fn rt_set_config_apply_locked(
         && key != CFG_VANILLA_TAGS_MTAG_REGION
         && key != CFG_EVENT_HIT_REGION
         && key != CFG_PROXIED_ACTOR_REGION
+        && key != CFG_POSED_WRI_REGION
         && key != CFG_LOOT_MAILBOX_REGION
         && key != CFG_PORT_IO_REGION
         && key != CFG_CRAFT_EVAL_REGION

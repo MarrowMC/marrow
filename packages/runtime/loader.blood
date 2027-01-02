@@ -3632,6 +3632,28 @@ priv fn dispatch_hook_with_dyn(
             && (ldr.slots[i].hooks_mask & hook_bit) != 0u64
         {
             let slot_u32: u32 = i.to_u32()
+            let posed_wri_active: bool = false
+            let posed_wri_draws_before: u64 = 0u64
+            if hook_bit == wire.HOOK_WORLD_RENDER_INSTANCED && bh != 0u64 {
+                let (invoke_slot, is_posed, draws_snap): (bool, bool, u64) = {
+                    let b_wri_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                    defer rt_box_put<HostBridge>(bh, move b_wri_bx)
+                    let b_wri_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_wri_bx)
+                    let posed: bool = b_wri_sl[0u64].posed_wri.active_render_space_id != 0u32
+                    if !posed {
+                        (true, false, 0u64)
+                    } else if !rt_wri_should_invoke_slot(b_wri_sl[0u64].posed_wri, slot_u32) {
+                        (false, true, 0u64)
+                    } else {
+                        (true, true, rt_wri_draw_snapshot(b_wri_sl[0u64]))
+                    }
+                }
+                if !invoke_slot {
+                    continue
+                }
+                posed_wri_active = is_posed
+                posed_wri_draws_before = draws_snap
+            }
             let (dslot, dispatch_a1): (u32, u64) = loader_dispatch_target(ldr, slot_u32, hook_bit)
             let prev_caps: u64 = RtC.mrt_slot_caps_get(slot_u32)
             let side_caps: u64 = prev_caps & allowed_svc
@@ -3659,6 +3681,13 @@ priv fn dispatch_hook_with_dyn(
                 RtC.mrt_slot_caps_set(slot_u32, prev_caps, RtC.mrt_slot_flags_get(slot_u32))
             }
             ldr.slots[i].last_us = loader_clamp_us(t0, t1)
+            if posed_wri_active && bh != 0u64 && trap_buf[0u64] == 0u8 {
+                let b_wri_after_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+                defer rt_box_put<HostBridge>(bh, move b_wri_after_bx)
+                let b_wri_after_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_wri_after_bx)
+                let emitted: bool = rt_wri_draw_snapshot(b_wri_after_sl[0u64]) > posed_wri_draws_before
+                rt_wri_record_slot_result(mut b_wri_after_sl[0u64].posed_wri, slot_u32, emitted)
+            }
             if trap_buf[0u64] != 0u8 {
                 let msg: str = cbuf_to_str(trap_buf)
                 let _q: bool = record_slot_trap(mut ldr, slot_u32, t1, msg)
@@ -14011,6 +14040,9 @@ priv fn svc_dispatch_with_handles_aux_raw(
     }
     if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_SET_BLOCK_QUADS {
         return rt_dispatch_gpu_set_block_quads_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    }
+    if svc_id == abi_vtable.SVC_GPU && rt_is_gpu_posed_wri_op(op) {
+        return rt_dispatch_gpu_posed_wri_raw(bh, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
     }
     if svc_id == abi_vtable.SVC_GPU && op == marrow.OP_GPU_SET_ENTITY_INVISIBLE_OVERRIDES {
         return rt_dispatch_gpu_entity_invisible_raw(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)

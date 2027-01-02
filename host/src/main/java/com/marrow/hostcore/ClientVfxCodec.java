@@ -174,6 +174,12 @@ public final class ClientVfxCodec {
     public static final int SYNC_OP_SET_BLOCK_QUADS = 462;
     /** Query {@code Entity.getPickRadius()} in blocks on client or server ({@code WorldRead.entity_pick_radius}). */
     public static final int SYNC_OP_ENTITY_PICK_RADIUS = 463;
+    /** Override client-side 6-DOF render pose of a registered posed space ({@code Gpu.posed_space_render_pose}). */
+    public static final int SYNC_OP_POSED_SPACE_RENDER_POSE = 464;
+    /** Fixed request byte size for {@link #SYNC_OP_POSED_SPACE_RENDER_POSE} ({@code owner_slot:u32, space_id:u32, 48 B pose}). */
+    public static final int POSED_SPACE_RENDER_POSE_REQ_BYTES = 56;
+    /** Exact byte size of the reusable off-heap posed WRI pass context mailbox ({@code CFG_POSED_WRI_REGION}). */
+    public static final int POSED_WRI_MAILBOX_BYTES = 48;
     /** Fixed sync-call header byte size for {@link #SYNC_OP_SET_BLOCK_QUADS} ({@code slot, dim, x, y, z, flags, count}). */
     public static final int BLOCK_QUADS_SYNC_HDR_BYTES = 28;
     /** Fixed wire byte size of one {@code BlockQuad} record ({@code 104} bytes). */
@@ -530,7 +536,8 @@ public final class ClientVfxCodec {
             || (op >= SYNC_OP_WORLD_BLOCK_DRAW && op <= SYNC_OP_CLIENT_SOUND_EVENTS)
             || (op >= SYNC_OP_SET_ENTITY_HIDDEN_OVERRIDES && op <= SYNC_OP_WORLD_ENTITY_DRAW_EX)
             || op == SYNC_OP_RETARGET_BREAKING_OVERLAY
-            || op == SYNC_OP_SET_BLOCK_QUADS;
+            || op == SYNC_OP_SET_BLOCK_QUADS
+            || op == SYNC_OP_POSED_SPACE_RENDER_POSE;
     }
 
     /** Returns {@code true} when {@code op} is a common (client or server) {@link ClientVfxCodec} sync op. */

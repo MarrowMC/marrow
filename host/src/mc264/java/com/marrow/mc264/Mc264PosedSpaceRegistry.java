@@ -1,5 +1,6 @@
 package com.marrow.mc264;
 
+import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.ServerPolicyCodec;
@@ -29,6 +30,8 @@ public final class Mc264PosedSpaceRegistry {
     private static final double DEG_TO_RAD = Math.PI / 180.0d;
     private static final double RAD_TO_DEG = 180.0d / Math.PI;
     private static final int MBS1_HDR = 8;
+    /** Maximum number of visible posed spaces dispatched for {@code WorldRenderInstanced} per frame. */
+    public static final int MAX_POSED_WRI_SPACES_PER_FRAME = 32;
 
     /** Immutable precomputed posed coordinate space record. */
     public static final class PosedSpace {
@@ -154,6 +157,10 @@ public final class Mc264PosedSpaceRegistry {
 
         public boolean allowsVirtualTrack() {
             return (flags & ServerPolicyCodec.POSED_SPACE_FLAG_VIRTUAL_TRACK) != 0;
+        }
+
+        public boolean allowsWriPass() {
+            return (flags & ServerPolicyCodec.POSED_SPACE_FLAG_WRI_PASS) != 0;
         }
 
         public boolean containsBlock(int dim, int x, int y, int z) {
@@ -337,8 +344,17 @@ public final class Mc264PosedSpaceRegistry {
 
         /** Transforms world-space Minecraft {@code (yaw, pitch)} in degrees to source-local {@code [yaw, pitch]}. */
         public float[] worldLookToSrc(float yawDeg, float pitchDeg) {
+            float[] out = new float[2];
+            worldLookToSrc(yawDeg, pitchDeg, out);
+            return out;
+        }
+
+        /** Zero-allocation overload writing source-local {@code (yaw, pitch)} into {@code out2[0..1]}. */
+        public void worldLookToSrc(float yawDeg, float pitchDeg, float[] out2) {
             if (!Float.isFinite(yawDeg) || !Float.isFinite(pitchDeg)) {
-                return new float[] { 0.0f, 0.0f };
+                out2[0] = 0.0f;
+                out2[1] = 0.0f;
+                return;
             }
             double yr = yawDeg * DEG_TO_RAD;
             double pr = pitchDeg * DEG_TO_RAD;
@@ -364,7 +380,8 @@ public final class Mc264PosedSpaceRegistry {
                     ? (float) (Math.atan2(-hlx, hlz) * RAD_TO_DEG)
                     : yawDeg;
             }
-            return new float[] { localYaw, localPitch };
+            out2[0] = localYaw;
+            out2[1] = localPitch;
         }
 
         /**
@@ -595,6 +612,7 @@ public final class Mc264PosedSpaceRegistry {
         private final Object lock = new Object();
         private volatile PosedSpace[] snapshot = EMPTY;
         private volatile int activeSpaceCount;
+        private volatile int mutationEpoch;
         private int nextSpaceId = 1;
         private final ReadAlias[] aliases = new ReadAlias[ALIAS_CAP];
         private int aliasHead;
@@ -602,6 +620,14 @@ public final class Mc264PosedSpaceRegistry {
 
         public int activeSpaceCount() {
             return activeSpaceCount;
+        }
+
+        public int activeCount() {
+            return activeSpaceCount;
+        }
+
+        public int mutationEpoch() {
+            return mutationEpoch;
         }
 
         public int aliasCount() {
@@ -865,6 +891,34 @@ public final class Mc264PosedSpaceRegistry {
             return null;
         }
 
+        public PosedSpace findByScene(int ownerSlot, int sceneId) {
+            if (activeSpaceCount == 0 || sceneId == 0) {
+                return null;
+            }
+            PosedSpace[] snap = snapshot;
+            for (int i = 0; i < snap.length; i++) {
+                PosedSpace sp = snap[i];
+                if (sp.sceneId == sceneId && sp.ownerSlot == ownerSlot) {
+                    return sp;
+                }
+            }
+            return null;
+        }
+
+        public boolean hasSceneSpaceInSrcDim(int srcDim) {
+            if (activeSpaceCount == 0) {
+                return false;
+            }
+            PosedSpace[] snap = snapshot;
+            for (int i = 0; i < snap.length; i++) {
+                PosedSpace sp = snap[i];
+                if (sp.srcDim == srcDim && sp.sceneId != 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public PosedSpace[] snapshotAll() {
             PosedSpace[] snap = snapshot;
             return snap.length == 0 ? EMPTY : snap.clone();
@@ -976,6 +1030,7 @@ public final class Mc264PosedSpaceRegistry {
                 }
                 snapshot = updated;
                 activeSpaceCount = updated.length;
+                mutationEpoch++;
                 return targetId;
             }
         }
@@ -1035,6 +1090,7 @@ public final class Mc264PosedSpaceRegistry {
                         }
                         snapshot = updated;
                         activeSpaceCount = updated.length;
+                        mutationEpoch++;
                         invalidateAliasesForSpaceLocked(spaceId);
                         return removed;
                     }
@@ -1069,6 +1125,7 @@ public final class Mc264PosedSpaceRegistry {
                 }
                 snapshot = updated;
                 activeSpaceCount = updated.length;
+                mutationEpoch++;
                 return true;
             }
         }
@@ -1077,6 +1134,7 @@ public final class Mc264PosedSpaceRegistry {
             synchronized (lock) {
                 snapshot = EMPTY;
                 activeSpaceCount = 0;
+                mutationEpoch++;
                 nextSpaceId = 1;
                 clearAliasesLocked();
             }
@@ -1261,7 +1319,7 @@ public final class Mc264PosedSpaceRegistry {
         if (reg == null || reg.activeSpaceCount() == 0 || clipper == null || !(maxDist > 0.0d)) {
             return null;
         }
-        PosedSpace[] snap = reg.snapshotAll();
+        PosedSpace[] snap = reg.snapshot;
         double bestDist = maxDist;
         PosedRaycastHit best = null;
         for (int i = 0; i < snap.length; i++) {
@@ -1477,7 +1535,7 @@ public final class Mc264PosedSpaceRegistry {
         }
         double cx = wx + 0.5d;
         double cz = wz + 0.5d;
-        PosedSpace[] snap = reg.snapshotAll();
+        PosedSpace[] snap = reg.snapshot;
         boolean has = hasBase;
         int bestY = baseY;
         for (int i = 0; i < snap.length; i++) {
@@ -1502,6 +1560,152 @@ public final class Mc264PosedSpaceRegistry {
         }
         outHas[0] = has;
         return bestY;
+    }
+
+    /**
+     * Collects active posed spaces in {@code reg} matching {@code worldDim} with
+     * {@code POSED_SPACE_FLAG_WRI_PASS}, culled by render distance and frustum ({@code viewProjColMajor16},
+     * optional camera-relative {@code Proj * ViewRot}), sorted nearest-first by AABB distance squared
+     * and capped to {@code min(out.length, MAX_POSED_WRI_SPACES_PER_FRAME)}. Zero heap allocations.
+     */
+    public static int collectVisibleWriSpaces(
+        Registry reg,
+        int worldDim,
+        double camX, double camY, double camZ,
+        double renderDistBlocks,
+        float[] viewProjColMajor16,
+        PosedSpace[] out,
+        double[] distSqScratch
+    ) {
+        if (reg == null || reg.activeSpaceCount() == 0 || out == null || distSqScratch == null) {
+            return 0;
+        }
+        int cap = Math.min(MAX_POSED_WRI_SPACES_PER_FRAME, Math.min(out.length, distSqScratch.length));
+        if (cap <= 0) {
+            return 0;
+        }
+        double maxDist = (Double.isFinite(renderDistBlocks) && renderDistBlocks > 0.0d ? renderDistBlocks : 192.0d) + 28.0d;
+        double maxDistSq = maxDist * maxDist;
+        boolean hasFrustum = viewProjColMajor16 != null && viewProjColMajor16.length >= 16;
+        // Extract 6 frustum planes from column-major camera-relative Proj * ViewRot (a*x + b*y + c*z + d >= 0).
+        double l0 = 0, l1 = 0, l2 = 0, l3 = 0;
+        double r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+        double b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+        double t0 = 0, t1 = 0, t2 = 0, t3 = 0;
+        double n0 = 0, n1 = 0, n2 = 0, n3 = 0;
+        double f0 = 0, f1 = 0, f2 = 0, f3 = 0;
+        if (hasFrustum) {
+            for (int fi = 0; fi < 16; fi++) {
+                if (!Float.isFinite(viewProjColMajor16[fi])) {
+                    hasFrustum = false;
+                    break;
+                }
+            }
+        }
+        if (hasFrustum) {
+            double m00 = viewProjColMajor16[0], m01 = viewProjColMajor16[4], m02 = viewProjColMajor16[8], m03 = viewProjColMajor16[12];
+            double m10 = viewProjColMajor16[1], m11 = viewProjColMajor16[5], m12 = viewProjColMajor16[9], m13 = viewProjColMajor16[13];
+            double m20 = viewProjColMajor16[2], m21 = viewProjColMajor16[6], m22 = viewProjColMajor16[10], m23 = viewProjColMajor16[14];
+            double m30 = viewProjColMajor16[3], m31 = viewProjColMajor16[7], m32 = viewProjColMajor16[11], m33 = viewProjColMajor16[15];
+            l0 = m30 + m00; l1 = m31 + m01; l2 = m32 + m02; l3 = m33 + m03;
+            r0 = m30 - m00; r1 = m31 - m01; r2 = m32 - m02; r3 = m33 - m03;
+            b0 = m30 + m10; b1 = m31 + m11; b2 = m32 + m12; b3 = m33 + m13;
+            t0 = m30 - m10; t1 = m31 - m11; t2 = m32 - m12; t3 = m33 - m13;
+            // z <= w holds in both reverse-Z [0, 1] and standard [-1, 1] clip spaces.
+            n0 = m30 - m20; n1 = m31 - m21; n2 = m32 - m22; n3 = m33 - m23;
+            // Reverse-Z perspective has m23 > 0 (z_clip = near > 0 -> far plane z >= 0); standard Z uses z >= -w.
+            if (m23 > 0.0d) {
+                f0 = m20; f1 = m21; f2 = m22; f3 = m23;
+            } else {
+                f0 = m30 + m20; f1 = m31 + m21; f2 = m32 + m22; f3 = m33 + m23;
+            }
+        }
+        PosedSpace[] snap = reg.snapshot;
+        int count = 0;
+        for (int i = 0; i < snap.length; i++) {
+            PosedSpace sp = snap[i];
+            if (sp.worldDim != worldDim || !sp.allowsWriPass()) {
+                continue;
+            }
+            double cx = Math.clamp(camX, sp.worldMinX, sp.worldMaxX);
+            double cy = Math.clamp(camY, sp.worldMinY, sp.worldMaxY);
+            double cz = Math.clamp(camZ, sp.worldMinZ, sp.worldMaxZ);
+            double dx = camX - cx;
+            double dy = camY - cy;
+            double dz = camZ - cz;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            if (!(distSq <= maxDistSq)) {
+                continue;
+            }
+            if (hasFrustum) {
+                double minX = sp.worldMinX - camX;
+                double minY = sp.worldMinY - camY;
+                double minZ = sp.worldMinZ - camZ;
+                double maxX = sp.worldMaxX - camX;
+                double maxY = sp.worldMaxY - camY;
+                double maxZ = sp.worldMaxZ - camZ;
+                if (aabbOutsidePlane(l0, l1, l2, l3, minX, minY, minZ, maxX, maxY, maxZ)
+                    || aabbOutsidePlane(r0, r1, r2, r3, minX, minY, minZ, maxX, maxY, maxZ)
+                    || aabbOutsidePlane(b0, b1, b2, b3, minX, minY, minZ, maxX, maxY, maxZ)
+                    || aabbOutsidePlane(t0, t1, t2, t3, minX, minY, minZ, maxX, maxY, maxZ)
+                    || aabbOutsidePlane(n0, n1, n2, n3, minX, minY, minZ, maxX, maxY, maxZ)
+                    || aabbOutsidePlane(f0, f1, f2, f3, minX, minY, minZ, maxX, maxY, maxZ)) {
+                    continue;
+                }
+            }
+            if (count == cap && (distSq > distSqScratch[cap - 1]
+                || (distSq == distSqScratch[cap - 1] && Integer.compareUnsigned(sp.spaceId, out[cap - 1].spaceId) >= 0))) {
+                continue;
+            }
+            int pos = count < cap ? count++ : (cap - 1);
+            while (pos > 0 && (distSq < distSqScratch[pos - 1]
+                || (distSq == distSqScratch[pos - 1] && Integer.compareUnsigned(sp.spaceId, out[pos - 1].spaceId) < 0))) {
+                out[pos] = out[pos - 1];
+                distSqScratch[pos] = distSqScratch[pos - 1];
+                pos--;
+            }
+            out[pos] = sp;
+            distSqScratch[pos] = distSq;
+        }
+        return count;
+    }
+
+    private static boolean aabbOutsidePlane(
+        double a, double b, double c, double d,
+        double minX, double minY, double minZ,
+        double maxX, double maxY, double maxZ
+    ) {
+        double px = a >= 0.0d ? maxX : minX;
+        double py = b >= 0.0d ? maxY : minY;
+        double pz = c >= 0.0d ? maxZ : minZ;
+        return a * px + b * py + c * pz + d < 0.0d;
+    }
+
+    /** Thread-check-free handler for {@link ClientVfxCodec#SYNC_OP_POSED_SPACE_RENDER_POSE} (shared with unit tests). */
+    public static int applyClientRenderPoseUnchecked(byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || inLen != ClientVfxCodec.POSED_SPACE_RENDER_POSE_REQ_BYTES || in.length < inLen) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (out == null || outCap < 1 || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        out[0] = 0;
+        int ownerSlot = HostCallCodec.getLe32(in, 0);
+        int spaceId = HostCallCodec.getLe32(in, 4);
+        int worldDim = HostCallCodec.getLe32(in, 8);
+        float scale = Float.intBitsToFloat(HostCallCodec.getLe32(in, 12));
+        double ox = Double.longBitsToDouble(HostCallCodec.getLe64(in, 16));
+        double oy = Double.longBitsToDouble(HostCallCodec.getLe64(in, 24));
+        double oz = Double.longBitsToDouble(HostCallCodec.getLe64(in, 32));
+        float qx = Float.intBitsToFloat(HostCallCodec.getLe32(in, 40));
+        float qy = Float.intBitsToFloat(HostCallCodec.getLe32(in, 44));
+        float qz = Float.intBitsToFloat(HostCallCodec.getLe32(in, 48));
+        float qw = Float.intBitsToFloat(HostCallCodec.getLe32(in, 52));
+        PosedSpace updated = CLIENT.updatePose(ownerSlot, spaceId, worldDim, ox, oy, oz, qx, qy, qz, qw, scale);
+        if (updated != null) {
+            out[0] = 1;
+        }
+        return 1;
     }
 
     static boolean boxesOverlap(
