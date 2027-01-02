@@ -49,10 +49,15 @@ public final class Mc264TickAccelHooks {
     public static final String CLS_SERVER_LEVEL = "net/minecraft/server/level/ServerLevel";
     public static final String CLS_LEVEL_TICKS = "net/minecraft/world/ticks/LevelTicks";
     public static final String CLS_LEVEL_CHUNK_TICKS = "net/minecraft/world/ticks/LevelChunkTicks";
+    public static final String CLS_DISTANCE_MANAGER = "net/minecraft/server/level/DistanceManager";
     public static final String CLS_NATURAL_SPAWNER = "net/minecraft/world/level/NaturalSpawner";
     public static final String CLS_SPAWN_STATE = CLS_NATURAL_SPAWNER + "$SpawnState";
     public static final String SPAWN_STATE_BRIDGE_INTERNAL =
         "com/marrow/hostcore/Mc264TickAccelHooks$SpawnStateBridge";
+    public static final String SIM_CHUNKS_BRIDGE_INTERNAL =
+        "com/marrow/hostcore/Mc264TickAccelHooks$SimChunksBridge";
+    public static final String SIM_CHUNKS_TARGET_INTERNAL =
+        "com/marrow/hostcore/Mc264TickAccelHooks$SimChunksTarget";
 
     public interface SpawnStateBridge {
         Object marrow$getSpawnPredicate();
@@ -61,14 +66,26 @@ public final class Mc264TickAccelHooks {
         void marrow$setAfterSpawnCallback(Object value);
     }
 
-    private static final Set<String> TARGETS = Set.of(CLS_SERVER_LEVEL, CLS_LEVEL_TICKS,
-        CLS_LEVEL_CHUNK_TICKS, CLS_NATURAL_SPAWNER, CLS_SPAWN_STATE);
+    /** Exposes {@code DistanceManager.simulationChunkTracker.chunks} without reflection. */
+    public interface SimChunksBridge {
+        Object marrow$getSimChunks();
+    }
+
+    /** Stores the owning {@code ServerLevel}'s {@code SimulationChunkTracker.chunks} on {@code LevelTicks}. */
+    public interface SimChunksTarget {
+        void marrow$setSimChunks(Object chunks);
+    }
+
+    private static final Set<String> TARGETS = Set.of(CLS_SERVER_LEVEL, CLS_DISTANCE_MANAGER,
+        CLS_LEVEL_TICKS, CLS_LEVEL_CHUNK_TICKS, CLS_NATURAL_SPAWNER, CLS_SPAWN_STATE);
     private static final ClassDesc GATES = ofInternalName(STATE);
     private static final ClassDesc HELPERS = ofInternalName(RUNTIME);
     private static final ClassDesc SERVER = ofInternalName(CLS_SERVER_LEVEL);
     private static final ClassDesc TICKS = ofInternalName(CLS_LEVEL_TICKS);
     private static final ClassDesc FAST_SET = ofInternalName(RUNTIME + "$TickPositionSet");
     private static final ClassDesc BRIDGE = ofInternalName(SPAWN_STATE_BRIDGE_INTERNAL);
+    private static final ClassDesc SIM_BRIDGE = ofInternalName(SIM_CHUNKS_BRIDGE_INTERNAL);
+    private static final ClassDesc SIM_TARGET = ofInternalName(SIM_CHUNKS_TARGET_INTERNAL);
     private static final String LEVEL = "net/minecraft/world/level/";
     private static final String CHUNK = LEVEL + "chunk/LevelChunk";
     private static final String SECTION = CHUNK + "Section";
@@ -91,6 +108,14 @@ public final class Mc264TickAccelHooks {
     private static final String VALID = "marrow$minValid";
     private static final String DEPTH = "marrow$scanDepth";
     private static final String DIRTY = "marrow$scanDirty";
+    private static final String SIM_CHUNKS = "marrow$simChunks";
+    private static final String SIM_TRACKER = "net/minecraft/server/level/SimulationChunkTracker";
+    private static final String CHUNK_CACHE = "net/minecraft/server/level/ServerChunkCache";
+    private static final String CHUNK_MAP = "net/minecraft/server/level/ChunkMap";
+    private static final String CHUNK_LEVEL = "net/minecraft/server/level/ChunkLevel";
+    private static final String LONG_BYTE_MAP = "Lit/unimi/dsi/fastutil/longs/Long2ByteMap;";
+    private static final String LONG_OBJ_MAP = "Lit/unimi/dsi/fastutil/longs/Long2ObjectMap;";
+    private static final String LONG_PRED = "Ljava/util/function/LongPredicate;";
     private static final String PROBE = "(L" + POS + ";Ljava/lang/Object;)Z";
     private static final String CAN_SPAWN = "(Lnet/minecraft/world/entity/EntityType;L" + LEVEL
         + "Level;L" + POS + ";L" + LEVEL + "chunk/ChunkAccess;)Z";
@@ -121,13 +146,21 @@ public final class Mc264TickAccelHooks {
             List<Hook> hooks = new ArrayList<>();
             List<String> interfaces = new ArrayList<>();
             switch (name) {
-                case CLS_SERVER_LEVEL -> samplePositions(model, edits);
+                case CLS_SERVER_LEVEL -> {
+                    samplePositions(model, edits);
+                    bindServerLevelSimChunks(model, edits);
+                }
+                case CLS_DISTANCE_MANAGER -> {
+                    distanceManagerBridge(model, methods);
+                    interfaces.add(SIM_CHUNKS_BRIDGE_INTERNAL);
+                }
                 case CLS_LEVEL_TICKS, CLS_LEVEL_CHUNK_TICKS -> {
                     boolean level = name.equals(CLS_LEVEL_TICKS);
                     constructor(model, edits, level, level ? "(Ljava/util/function/LongPredicate;)V" : "()V");
                     probe(model, edits, level);
                     if (level) {
-                        deadlines(model, edits, fields);
+                        deadlines(model, edits, fields, methods);
+                        interfaces.add(SIM_CHUNKS_TARGET_INTERNAL);
                     } else {
                         constructor(model, edits, false, "(" + LIST + ")V");
                         smallPack(model, hooks);
@@ -145,7 +178,7 @@ public final class Mc264TickAccelHooks {
                     cb.transformMethod(m, MethodTransform.transformingCode(edits.get(m)));
                 } else cb.with(element);
             });
-            if (!hooks.isEmpty() || !fields.isEmpty()) {
+            if (!hooks.isEmpty() || !fields.isEmpty() || !interfaces.isEmpty() || !methods.isEmpty()) {
                 out = ClassFileHooker.apply(out, hooks, fields, interfaces, methods, effective);
             }
             // The classfile builder regenerates frames for changed code. Whole-class verification
@@ -157,11 +190,14 @@ public final class Mc264TickAccelHooks {
     }
 
     private static boolean alreadyPatched(ClassModel model) {
-        if (model.interfaces().stream().anyMatch(i -> i.asSymbol().equals(BRIDGE))) return true;
+        if (model.interfaces().stream().anyMatch(i -> {
+            ClassDesc sym = i.asSymbol();
+            return sym.equals(BRIDGE) || sym.equals(SIM_BRIDGE) || sym.equals(SIM_TARGET);
+        })) return true;
         for (var field : model.fields()) {
             String name = field.fieldName().stringValue();
             if (switch (name) {
-                case MIN, VALID, DEPTH, DIRTY, "marrow$spawnPredicate", "marrow$afterSpawnCallback" -> true;
+                case MIN, VALID, DEPTH, DIRTY, SIM_CHUNKS, "marrow$spawnPredicate", "marrow$afterSpawnCallback" -> true;
                 default -> false;
             }) return true;
         }
@@ -507,8 +543,99 @@ public final class Mc264TickAccelHooks {
             .call(INVOKEVIRTUAL, concrete, "defaultReturnValue", "(J)V").op(RETURN).end();
     }
 
-    private static void deadlines(ClassModel model, Map<MethodModel, CodeTransform> edits, List<FieldSpec> fields) {
+    private static void distanceManagerBridge(ClassModel model, List<MethodSpec> methods) {
+        String trackerDesc = "L" + SIM_TRACKER + ";";
+        field(model, "simulationChunkTracker", trackerDesc);
+        new Code(model, "inBlockTickingRange", "(J)Z")
+            .op(ALOAD_0).field(GETFIELD, CLS_DISTANCE_MANAGER, "simulationChunkTracker", trackerDesc)
+            .op(LLOAD_1).call(INVOKEVIRTUAL, SIM_TRACKER, "getLevel", "(J)I")
+            .call(INVOKESTATIC, CHUNK_LEVEL, "isBlockTicking", "(I)Z")
+            .op(IRETURN).end();
+        require(model.methods().stream().noneMatch(m -> m.methodName().equalsString("marrow$getSimChunks")));
+        ClassDesc owner = ofInternalName(CLS_DISTANCE_MANAGER);
+        ClassDesc tracker = ofInternalName(SIM_TRACKER);
+        ClassDesc mapDesc = ClassDesc.ofDescriptor(LONG_BYTE_MAP);
+        methods.add(new MethodSpec(ACC_PUBLIC | ACC_SYNTHETIC, "marrow$getSimChunks", "()Ljava/lang/Object;", b -> {
+            Label missing = b.newLabel();
+            b.aload(0).getfield(owner, "simulationChunkTracker", tracker).dup().ifnull(missing)
+                .getfield(tracker, "chunks", mapDesc).areturn()
+                .labelBinding(missing).pop().aconst_null().areturn();
+        }));
+    }
+
+    private static void bindServerLevelSimChunks(ClassModel model, Map<MethodModel, CodeTransform> edits) {
+        String ticksDesc = "L" + CLS_LEVEL_TICKS + ";";
+        String cacheDesc = "L" + CHUNK_CACHE + ";";
+        field(model, "blockTicks", ticksDesc);
+        field(model, "fluidTicks", ticksDesc);
+        field(model, "chunkSource", cacheDesc);
+
+        // Pin both predicates so simChunks stays a strict superset of tickCheck.
+        Code ticking = new Code(model, "isPositionTickingWithEntitiesLoaded", "(J)Z");
+        ticking.op(ALOAD_0).op(LLOAD_1).call(INVOKEVIRTUAL, CLS_SERVER_LEVEL, "areEntitiesLoaded", "(J)Z");
+        int fail = ticking.branch(IFEQ);
+        ticking.op(ALOAD_0).field(GETFIELD, CLS_SERVER_LEVEL, "chunkSource", cacheDesc)
+            .op(LLOAD_1).call(INVOKEVIRTUAL, CHUNK_CACHE, "isPositionTicking", "(J)Z");
+        require(ticking.branch(IFEQ) == fail);
+        ticking.constant(1);
+        int ret = ticking.branch(GOTO);
+        require(ticking.index == fail);
+        ticking.constant(0);
+        require(ticking.index == ret);
+        ticking.op(IRETURN).end();
+
+        new Code(model, "shouldTickBlocksAt", "(J)Z")
+            .op(ALOAD_0).field(GETFIELD, CLS_SERVER_LEVEL, "chunkSource", cacheDesc)
+            .field(GETFIELD, CHUNK_CACHE, "chunkMap", "L" + CHUNK_MAP + ";")
+            .call(INVOKEVIRTUAL, CHUNK_MAP, "getDistanceManager", "()L" + CLS_DISTANCE_MANAGER + ";")
+            .op(LLOAD_1).call(INVOKEVIRTUAL, CLS_DISTANCE_MANAGER, "inBlockTickingRange", "(J)Z")
+            .op(IRETURN).end();
+
+        List<MethodModel> ctors = model.methods().stream()
+            .filter(m -> m.methodName().equalsString("<init>")).toList();
+        require(ctors.size() == 1);
+        Code init = new Code(model, "<init>", ctors.getFirst().methodType().stringValue());
+        int blockPut = init.unique(i -> i instanceof FieldInstruction f
+            && f.opcode() == PUTFIELD && f.name().equalsString("blockTicks"));
+        int fluidPut = init.unique(i -> i instanceof FieldInstruction f
+            && f.opcode() == PUTFIELD && f.name().equalsString("fluidTicks"));
+        int cachePut = init.unique(i -> i instanceof FieldInstruction f
+            && f.opcode() == PUTFIELD && f.name().equalsString("chunkSource"));
+        require(blockPut < cachePut && fluidPut < cachePut);
+        for (int put : new int[] {blockPut, fluidPut}) {
+            init.at(put - 6).op(ALOAD_0);
+            require(init.next() instanceof NewObjectInstruction n && n.className().asInternalName().equals(CLS_LEVEL_TICKS));
+            init.op(DUP).op(ALOAD_0);
+            var indy = (InvokeDynamicInstruction) init.next();
+            require(indy.name().equalsString("test")
+                && indy.type().equalsString("(L" + CLS_SERVER_LEVEL + ";)" + LONG_PRED));
+            checkLambda(indy, 5, CLS_SERVER_LEVEL, "isPositionTickingWithEntitiesLoaded", "(J)Z");
+            init.call(INVOKESPECIAL, CLS_LEVEL_TICKS, "<init>", "(" + LONG_PRED + ")V");
+        }
+        ClassDesc ticksType = ClassDesc.ofDescriptor(ticksDesc);
+        ClassDesc cacheType = ClassDesc.ofDescriptor(cacheDesc);
+        MethodTypeDesc bindDesc = ofDescriptor(
+            "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V");
+        edits.put(init.method, new IndexedTransform() {
+            @Override
+            void emit(CodeBuilder b, Instruction i, int n) {
+                b.with(i);
+                if (n == cachePut) {
+                    b.aload(0)
+                        .aload(0).getfield(SERVER, "blockTicks", ticksType)
+                        .aload(0).getfield(SERVER, "fluidTicks", ticksType)
+                        .aload(0).getfield(SERVER, "chunkSource", cacheType)
+                        .invokestatic(HELPERS, "bindSimChunks", bindDesc);
+                }
+            }
+        });
+    }
+
+    private static void deadlines(ClassModel model, Map<MethodModel, CodeTransform> edits,
+                                  List<FieldSpec> fields, List<MethodSpec> methods) {
         verifyMap(model);
+        field(model, "allContainers", LONG_OBJ_MAP);
+        field(model, "tickCheck", LONG_PRED);
         field(model, "containersToTick", QUEUE);
         String mapType = "L" + MAP + ";";
         field(model, NEXT, mapType);
@@ -557,6 +684,10 @@ public final class Mc264TickAccelHooks {
         fields.add(new FieldSpec(PRIVATE_FIELD, VALID, "Z"));
         fields.add(new FieldSpec(PRIVATE_FIELD, DEPTH, "I"));
         fields.add(new FieldSpec(PRIVATE_FIELD, DIRTY, "Z"));
+        fields.add(new FieldSpec(PRIVATE_FIELD, SIM_CHUNKS, "Ljava/lang/Object;"));
+        require(model.methods().stream().noneMatch(m -> m.methodName().equalsString("marrow$setSimChunks")));
+        methods.add(new MethodSpec(ACC_PUBLIC | ACC_SYNTHETIC, "marrow$setSimChunks", "(Ljava/lang/Object;)V",
+            b -> b.aload(0).aload(1).putfield(TICKS, SIM_CHUNKS, CD_Object).return_()));
     }
 
     private static Code mapAccess(ClassModel model, String method, String desc) {
@@ -641,14 +772,33 @@ public final class Mc264TickAccelHooks {
             outer = b.allocateLocal(TypeKind.INT);
             min = b.allocateLocal(TypeKind.LONG);
             start = b.newLabel();
-            Label scan = b.newLabel();
+            Label simCheck = b.newLabel();
+            Label fullScan = b.newLabel();
+            MethodTypeDesc simDesc = ofDescriptor(
+                "(Ljava/lang/Object;JL" + MAP + ";" + LONG_OBJ_MAP + LONG_PRED + QUEUE + ")Z");
             b.invokestatic(GATES, "isFutureEnabled", ofDescriptor("()Z")).istore(active)
                 .iconst_0().istore(outer).ldc(Long.MAX_VALUE).lstore(min)
-                .iload(active).ifeq(start)
-                .aload(0).getfield(TICKS, VALID, CD_boolean).ifeq(scan)
-                .lload(1).aload(0).getfield(TICKS, MIN, CD_long).lcmp().ifge(scan);
+                .iload(active).ifeq(simCheck)
+                .aload(0).getfield(TICKS, VALID, CD_boolean).ifeq(simCheck)
+                .lload(1).aload(0).getfield(TICKS, MIN, CD_long).lcmp().ifge(simCheck);
             count(b, "futureSkips");
-            b.return_().labelBinding(scan)
+            b.return_().labelBinding(simCheck)
+                .aload(0).getfield(TICKS, DEPTH, CD_int).ifne(fullScan)
+                .aload(0).getfield(TICKS, SIM_CHUNKS, CD_Object).ifnull(fullScan)
+                .invokestatic(GATES, "isSimEnabled", ofDescriptor("()Z")).ifeq(fullScan)
+                // Do not retain a partial deadline floor when skipping out-of-range containers.
+                .aload(0).iconst_0().putfield(TICKS, VALID, CD_boolean)
+                .aload(0).getfield(TICKS, SIM_CHUNKS, CD_Object)
+                .lload(1)
+                .aload(0).getfield(TICKS, NEXT, ClassDesc.ofDescriptor("L" + MAP + ";"))
+                .aload(0).getfield(TICKS, "allContainers", ClassDesc.ofDescriptor(LONG_OBJ_MAP))
+                .aload(0).getfield(TICKS, "tickCheck", ClassDesc.ofDescriptor(LONG_PRED))
+                .aload(0).getfield(TICKS, "containersToTick", ClassDesc.ofDescriptor(QUEUE))
+                .invokestatic(HELPERS, "trySortFromSimChunks", simDesc)
+                .ifeq(fullScan)
+                .return_()
+                .labelBinding(fullScan)
+                .iload(active).ifeq(start)
                 .aload(0).getfield(TICKS, DEPTH, CD_int).ifThenElse(IFEQ,
                     first -> first.iconst_1().istore(outer).aload(0).iconst_0().putfield(TICKS, VALID, CD_boolean)
                         .aload(0).iconst_0().putfield(TICKS, DIRTY, CD_boolean),

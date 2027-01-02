@@ -32,13 +32,14 @@ import static java.lang.classfile.Opcode.*;
 /** Host-only linkage, configuration and real 26.4.1 transform contracts. */
 public final class Mc264TickAccelHooksTest {
     private static final String SERVER = "net/minecraft/server/level/ServerLevel";
+    private static final String DISTANCE = "net/minecraft/server/level/DistanceManager";
     private static final String SPAWNER = "net/minecraft/world/level/NaturalSpawner";
     private static final String LEVEL = "net/minecraft/world/ticks/LevelTicks";
     private static final String CHUNK = "net/minecraft/world/ticks/LevelChunkTicks";
     private static final String STATE = SPAWNER + "$SpawnState";
     private static final Map<String, String> ANCHORS = Map.of(
-        SERVER, "getBlockRandomPos", LEVEL, "setValue", CHUNK, "UNIQUE_TICK_HASH",
-        SPAWNER, "afterSpawn", STATE, "canSpawnForCategoryLocal");
+        SERVER, "getBlockRandomPos", DISTANCE, "isBlockTicking", LEVEL, "setValue",
+        CHUNK, "UNIQUE_TICK_HASH", SPAWNER, "afterSpawn", STATE, "canSpawnForCategoryLocal");
     private static int checks;
 
     private Mc264TickAccelHooksTest() {}
@@ -145,7 +146,7 @@ public final class Mc264TickAccelHooksTest {
             var parse = state.getDeclaredMethod("parseDisableSet", String.class);
             parse.setAccessible(true);
             var tokens = List.of("all", "ticks", "ticks_pos", "ticks_future", "ticks_probe",
-                "ticks_spawn", "ticks_pack");
+                "ticks_spawn", "ticks_pack", "ticks_sim");
             check(parse.invoke(null, String.join(", ", tokens) + ", TICKS_POS , ,").equals(Set.copyOf(tokens)),
                 "trim, normalize and deduplicate tokens");
             check(parse.invoke(null, (Object) null).equals(Set.of()) && parse.invoke(null, " ").equals(Set.of()),
@@ -165,7 +166,7 @@ public final class Mc264TickAccelHooksTest {
             for (String token : tokens) {
                 System.setProperty("marrow.accel.disable", token);
                 Class<?> configured = freshState(bytes);
-                for (String feature : List.of("Pos", "Future", "Probe", "Spawn", "Pack")) {
+                for (String feature : List.of("Pos", "Future", "Probe", "Spawn", "Pack", "Sim")) {
                     boolean enabled = !token.equals("all") && !token.equals("ticks")
                         && !token.equalsIgnoreCase("ticks_" + feature);
                     check((boolean) configured.getMethod("is" + feature + "Enabled").invoke(null) == enabled,
@@ -184,10 +185,10 @@ public final class Mc264TickAccelHooksTest {
             }
             var summary = state.getMethod("statsSummary");
             String zero = (String) summary.invoke(null);
-            check(zero.equals("tickAccel=true posSamples=0 posMaterialized=0 futureSkips=0 probes=0 smallPacks=0 spawnHits=0"),
+            check(zero.equals("tickAccel=true posSamples=0 posMaterialized=0 futureSkips=0 probes=0 smallPacks=0 spawnHits=0 simScans=0"),
                 "zero counters");
             int value = 0;
-            for (String counter : List.of("posSamples", "posMaterialized", "futureSkips", "probes", "smallPacks", "spawnHits")) {
+            for (String counter : List.of("posSamples", "posMaterialized", "futureSkips", "probes", "smallPacks", "spawnHits", "simScans")) {
                 ((LongAdder) state.getField(counter).get(null)).add(++value);
                 check(summary.invoke(null).toString().contains(counter + "=" + value), counter);
             }
@@ -214,8 +215,11 @@ public final class Mc264TickAccelHooksTest {
         switch (name) {
             case SERVER -> {
                 check(calls(model, Mc264TickAccelHooks.STATE, "isPosEnabled"), "sample gate");
+                check(calls(model, Mc264TickAccelHooks.RUNTIME, "bindSimChunks"), "sim chunks bind");
                 check(!composed || calls(model, Mc264Hooks.SERVER_POLICY, "onBlockRandomTick"), "policy preserved");
             }
+            case DISTANCE -> check(model.interfaces().stream().anyMatch(i ->
+                i.asInternalName().equals(Mc264TickAccelHooks.SIM_CHUNKS_BRIDGE_INTERNAL)), "sim chunks bridge");
             case SPAWNER -> {
                 check(calls(model, Mc264TickAccelHooks.STATE, "isSpawnEnabled"), "spawn gate");
                 check(!composed || calls(model, Mc264Hooks.SPAWN_HOOKS, "onMobCheckSpawnRules"), "spawn policy preserved");
@@ -225,12 +229,16 @@ public final class Mc264TickAccelHooksTest {
             case CHUNK -> check(calls(model, Mc264TickAccelHooks.RUNTIME, "tryPackSmall"), "small pack");
             case LEVEL -> {
                 var fields = Map.of("marrow$minNextTick", "J", "marrow$minValid", "Z",
-                    "marrow$scanDepth", "I", "marrow$scanDirty", "Z");
+                    "marrow$scanDepth", "I", "marrow$scanDirty", "Z",
+                    "marrow$simChunks", "Ljava/lang/Object;");
                 for (var pair : fields.entrySet()) {
                     check(model.fields().stream().anyMatch(f -> f.fieldName().equalsString(pair.getKey())
                         && f.fieldType().equalsString(pair.getValue())
                         && f.flags().flags().equals(Set.of(AccessFlag.PRIVATE, AccessFlag.SYNTHETIC))), pair.getKey());
                 }
+                check(model.interfaces().stream().anyMatch(i ->
+                    i.asInternalName().equals(Mc264TickAccelHooks.SIM_CHUNKS_TARGET_INTERNAL)), "sim chunks target");
+                check(calls(model, Mc264TickAccelHooks.RUNTIME, "trySortFromSimChunks"), "sim scan call");
             }
             default -> throw new AssertionError(name);
         }
@@ -307,6 +315,48 @@ public final class Mc264TickAccelHooksTest {
             .call(INVOKEVIRTUAL, pos, "equals", "(Ljava/lang/Object;)Z");
         check(same.branch(IFEQ) == unequal, "tick position equality");
         booleanResult(same);
+
+        // Pin the SimulationChunkTracker / ChunkLevel / ServerChunkCache invariant behind ticks_sim.
+        String chunkLevel = "net/minecraft/server/level/ChunkLevel";
+        Code blockTick = new Code(read(loader, chunkLevel), "isBlockTicking", "(I)Z", true);
+        int notBlock = blockTick.op(ILOAD_0).constant(32).branch(IF_ICMPGT);
+        int btRet = blockTick.constant(1).branch(GOTO);
+        check(blockTick.index == notBlock, "isBlockTicking false branch");
+        blockTick.constant(0);
+        check(blockTick.index == btRet, "isBlockTicking return");
+        blockTick.op(IRETURN).end();
+
+        String tracker = "net/minecraft/server/level/SimulationChunkTracker";
+        String l2b = "it/unimi/dsi/fastutil/longs/Long2ByteMap";
+        ClassModel trackerModel = read(loader, tracker);
+        Code tGet = new Code(trackerModel, "getLevel", "(J)I");
+        tGet.op(ALOAD_0).field(GETFIELD, tracker, "chunks", "L" + l2b + ";").op(LLOAD_1)
+            .call(INVOKEINTERFACE, l2b, "get", "(J)B").op(IRETURN).end();
+        Code tInit = new Code(trackerModel, "<init>", "(Lnet/minecraft/world/level/TicketStorage;)V");
+        int defRet = tInit.unique(i -> i instanceof InvokeInstruction inv && inv.name().equalsString("defaultReturnValue"));
+        tInit.at(defRet - 3).op(ALOAD_0).field(GETFIELD, tracker, "chunks", "L" + l2b + ";")
+            .constant(33).call(INVOKEINTERFACE, l2b, "defaultReturnValue", "(B)V");
+        Code tSet = new Code(trackerModel, "setLevel", "(JI)V");
+        int putBranch = tSet.op(ILOAD_3).constant(33).branch(IF_ICMPLT);
+        tSet.op(ALOAD_0).field(GETFIELD, tracker, "chunks", "L" + l2b + ";").op(LLOAD_1)
+            .call(INVOKEINTERFACE, l2b, "remove", "(J)B").op(POP);
+        int tEnd = tSet.branch(GOTO);
+        check(tSet.index == putBranch, "setLevel put branch");
+        tSet.op(ALOAD_0).field(GETFIELD, tracker, "chunks", "L" + l2b + ";").op(LLOAD_1).op(ILOAD_3).op(I2B)
+            .call(INVOKEINTERFACE, l2b, "put", "(JB)B").op(POP);
+        check(tSet.index == tEnd, "setLevel end");
+        tSet.op(RETURN).end();
+
+        String cache = "net/minecraft/server/level/ServerChunkCache";
+        Code posTick = new Code(read(loader, cache), "isPositionTicking", "(J)Z");
+        int cont = posTick.op(ALOAD_0).field(GETFIELD, cache, "level", "L" + SERVER + ";").op(LLOAD_1)
+            .call(INVOKEVIRTUAL, SERVER, "shouldTickBlocksAt", "(J)Z").branch(IFNE);
+        posTick.constant(0).op(IRETURN);
+        check(posTick.index == cont, "isPositionTicking gates on shouldTickBlocksAt");
+
+        ClassModel cmDm = read(loader, "net/minecraft/server/level/ChunkMap$DistanceManager");
+        check(cmDm.methods().stream().noneMatch(m -> m.methodName().equalsString("inBlockTickingRange")),
+            "ChunkMap$DistanceManager inherits inBlockTickingRange");
     }
 
     private static void booleanResult(Code code) {
@@ -363,6 +413,15 @@ public final class Mc264TickAccelHooksTest {
                         check(Mc264TickAccelHooks.patchClass(name, drift, server, resolver) == null, "accepted drift " + name);
                     }
                     verify(name, tx.transform(loader, name, null, null, raw), server, true, resolver);
+                    if (DISTANCE.equals(name)) {
+                        byte[] tickFirst = Mc264TickAccelHooks.patchClass(name, raw, server, resolver);
+                        byte[] bothA = Mc264RenderDistanceHooks.patchClass(name, tickFirst, server, 64, resolver);
+                        check(bothA != null && ClassFileHooker.verify(bothA, resolver).isEmpty(),
+                            "DistanceManager tick->rd64");
+                        byte[] rdFirst = Mc264RenderDistanceHooks.patchClass(name, raw, server, 64, resolver);
+                        byte[] bothB = Mc264TickAccelHooks.patchClass(name, rdFirst, server, resolver);
+                        verify(name, bothB, server, true, resolver);
+                    }
                 }
                 check(!tx.hasPatchSetFailure(Mc264ClassTransformer.PATCH_SET_TICK_ACCEL), "tick patch failure");
                 check(!tx.hasPatchSetFailure(Mc264ClassTransformer.PATCH_SET_CORE), "core patch failure");
