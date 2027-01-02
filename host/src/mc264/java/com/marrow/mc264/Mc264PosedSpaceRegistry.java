@@ -4,6 +4,7 @@ import com.marrow.hostcore.ClientVfxCodec;
 import com.marrow.hostcore.HostCallCodec;
 import com.marrow.hostcore.HostCoreRuntime;
 import com.marrow.hostcore.ServerPolicyCodec;
+import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -137,6 +138,10 @@ public final class Mc264PosedSpaceRegistry {
             this.worldMaxX = wcx + whx;
             this.worldMaxY = wcy + why;
             this.worldMaxZ = wcz + whz;
+        }
+
+        public boolean allowsAliasOpenMenuReach() {
+            return (flags & ServerPolicyCodec.POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH) != 0;
         }
 
         public boolean allowsExternalProxiedActs() {
@@ -760,6 +765,24 @@ public final class Mc264PosedSpaceRegistry {
         }
 
         /**
+         * Finds a posed space with {@code POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH} whose source
+         * bounds contain {@code (srcDim, bx, by, bz)} and whose world target matches {@code worldDim}.
+         */
+        public PosedSpace findContainingForMenuReach(int srcDim, int worldDim, int bx, int by, int bz) {
+            if (activeSpaceCount == 0) {
+                return null;
+            }
+            PosedSpace[] snap = snapshot;
+            for (int i = 0; i < snap.length; i++) {
+                PosedSpace sp = snap[i];
+                if (sp.worldDim == worldDim && sp.allowsAliasOpenMenuReach() && sp.containsBlock(srcDim, bx, by, bz)) {
+                    return sp;
+                }
+            }
+            return null;
+        }
+
+        /**
          * Finds a posed space with {@code POSED_SPACE_FLAG_AUDIO_PARTICLES} containing
          * {@code (srcDim, x, y, z)}, preferring strict bounds before applying {@code margin}.
          */
@@ -1184,6 +1207,23 @@ public final class Mc264PosedSpaceRegistry {
     private static final Object CLIENT_SYNC_LOCK = new Object();
     /** Tracks the last dimension synced to each remote player to avoid resending poses on same-dim teleports. */
     private static final ConcurrentHashMap<UUID, Integer> LAST_SYNCED_DIM = new ConcurrentHashMap<>();
+    /** Active server-side posed-space sign edit session per player UUID. */
+    public record PosedSignEditSession(
+        int ownerSlot, int spaceId, int srcDim, int srcX, int srcY, int srcZ, boolean isFront
+    ) {}
+    private static final ConcurrentHashMap<UUID, PosedSignEditSession> ACTIVE_SERVER_SIGN_EDITS =
+        new ConcurrentHashMap<>();
+    /** Active client-side posed-space sign edit target (common types only; dedicated-server safe). */
+    private record ClientPosedSignEdit(
+        WeakReference<net.minecraft.world.level.block.entity.SignBlockEntity> signRef,
+        WeakReference<net.minecraft.world.entity.player.Player> playerRef,
+        int ownerSlot,
+        int spaceId,
+        int srcX,
+        int srcY,
+        int srcZ
+    ) {}
+    private static volatile ClientPosedSignEdit activeClientSignEdit;
     /** Optional unit-test hook observing binary payloads mirrored to {@code HostBridge.client_posed_spaces}. */
     static volatile Consumer<byte[]> testClientSyncSink;
 
@@ -1949,12 +1989,14 @@ public final class Mc264PosedSpaceRegistry {
             return ServerPolicyCodec.POSED_SPACE_BOOL_RESP_BYTES;
         }
         out[0] = 1;
+        clearServerSignSessionsForSpace(ownerSlot, spaceId);
         LAST_POSE_BROADCAST_TICK.remove(Integer.valueOf(spaceId));
         PENDING_POSE_PREV_DIM.remove(Integer.valueOf(spaceId));
         hasPendingPoseBroadcasts = !PENDING_POSE_PREV_DIM.isEmpty();
         if (!ad.runtime().isDedicatedServer()) {
             PosedSpace clientRemoved = CLIENT.free(ownerSlot, spaceId);
             if (clientRemoved != null) {
+                clearActiveClientSignEditIfSpace(ownerSlot, spaceId);
                 Mc264BlockData.onClientPosedSpaceFreed(ad, clientRemoved);
             }
         }
@@ -1976,6 +2018,8 @@ public final class Mc264PosedSpaceRegistry {
     static boolean clearSlot(int slot) {
         boolean s = SERVER.clearSlot(slot);
         CLIENT.clearSlot(slot);
+        clearServerSignSessionsForSlot(slot);
+        clearActiveClientSignEditIfSlot(slot);
         if (s && !PENDING_POSE_PREV_DIM.isEmpty()) {
             PENDING_POSE_PREV_DIM.keySet().removeIf(id -> SERVER.findById(id.intValue()) == null);
             hasPendingPoseBroadcasts = !PENDING_POSE_PREV_DIM.isEmpty();
@@ -1993,6 +2037,7 @@ public final class Mc264PosedSpaceRegistry {
         }
         synchronized (CLIENT_SYNC_LOCK) {
             CLIENT.clearSlot(slot);
+            clearActiveClientSignEditIfSlot(slot);
             byte[] payload = new byte[5];
             payload[0] = HostCoreRuntime.POSED_SPACE_CLIENT_SYNC_CLEAR_SLOT;
             HostCallCodec.putLe32(payload, 1, slot);
@@ -2008,6 +2053,7 @@ public final class Mc264PosedSpaceRegistry {
         synchronized (CLIENT_SYNC_LOCK) {
             CLIENT.clearAll();
             clientBlockEventCount = 0;
+            activeClientSignEdit = null;
             mirrorClientToNative(ad, new byte[] { HostCoreRuntime.POSED_SPACE_CLIENT_SYNC_CLEAR_ALL });
         }
     }
@@ -2015,6 +2061,7 @@ public final class Mc264PosedSpaceRegistry {
     static void onPlayerLeave(UUID playerUuid) {
         if (playerUuid != null) {
             LAST_SYNCED_DIM.remove(playerUuid);
+            ACTIVE_SERVER_SIGN_EDITS.remove(playerUuid);
         }
     }
 
@@ -2025,6 +2072,8 @@ public final class Mc264PosedSpaceRegistry {
         hasPendingPoseBroadcasts = false;
         serverBlockEventTick = -1;
         serverBlockEventCount = 0;
+        ACTIVE_SERVER_SIGN_EDITS.clear();
+        activeClientSignEdit = null;
         SERVER.clearAll();
         synchronized (CLIENT_SYNC_LOCK) {
             CLIENT.clearAll();
@@ -2043,6 +2092,8 @@ public final class Mc264PosedSpaceRegistry {
      */
     static RewindBackup beginTimelineRewind() {
         timelineRewindInProgress = true;
+        ACTIVE_SERVER_SIGN_EDITS.clear();
+        activeClientSignEdit = null;
         LAST_POSE_BROADCAST_TICK.clear();
         PENDING_POSE_PREV_DIM.clear();
         hasPendingPoseBroadcasts = false;
@@ -2444,6 +2495,7 @@ public final class Mc264PosedSpaceRegistry {
             if (removed == null) {
                 return false;
             }
+            clearActiveClientSignEditIfSpace(ownerSlot, spaceId);
             byte[] payload = new byte[9];
             payload[0] = HostCoreRuntime.POSED_SPACE_CLIENT_SYNC_FREE;
             System.arraycopy(data, MBS1_HDR, payload, 1, 8);
@@ -2586,6 +2638,462 @@ public final class Mc264PosedSpaceRegistry {
             }
             player.connection.send(pkt);
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Native Vanilla Menu Reach & Sign Editing in Posed Spaces
+    // -----------------------------------------------------------------------
+
+    /**
+     * Pure zero-allocation world-space interaction range check for block {@code (bx, by, bz)}
+     * inside {@code sp}, matching vanilla {@code Player.isWithinBlockInteractionRange(pos, buffer)}
+     * at identity pose.
+     */
+    public static boolean isWithinPosedBlockRange(
+        double eyeX, double eyeY, double eyeZ,
+        double blockInteractionRange, double buffer,
+        PosedSpace sp, int bx, int by, int bz
+    ) {
+        if (sp == null
+            || !Double.isFinite(eyeX) || !Double.isFinite(eyeY) || !Double.isFinite(eyeZ)
+            || !Double.isFinite(blockInteractionRange) || !Double.isFinite(buffer)) {
+            return false;
+        }
+        double maxRange = blockInteractionRange + buffer;
+        if (!Double.isFinite(maxRange) || maxRange <= 0.0d) {
+            return false;
+        }
+        double wx = sp.srcToWorldX(bx + 0.5d, by + 0.5d, bz + 0.5d);
+        double wy = sp.srcToWorldY(bx + 0.5d, by + 0.5d, bz + 0.5d);
+        double wz = sp.srcToWorldZ(bx + 0.5d, by + 0.5d, bz + 0.5d);
+        double half = 0.5d * sp.scale;
+        if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz)
+            || !Double.isFinite(half) || half <= 0.0d) {
+            return false;
+        }
+        double dx = Math.max(Math.max((wx - half) - eyeX, 0.0d), eyeX - (wx + half));
+        double dy = Math.max(Math.max((wy - half) - eyeY, 0.0d), eyeY - (wy + half));
+        double dz = Math.max(Math.max((wz - half) - eyeZ, 0.0d), eyeZ - (wz + half));
+        double distSq = dx * dx + dy * dy + dz * dz;
+        return Double.isFinite(distSq) && distSq < maxRange * maxRange;
+    }
+
+    /**
+     * Pure menu-reach verdict against {@code reg}: returns {@code 1} if {@code (targetDim, bx, by, bz)}
+     * lies in a posed space with {@code POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH} targeting
+     * {@code playerDim} and within world-space reach, {@code 0} if denied (out of reach, wrong
+     * dimension, freed space, or flag disabled on a cross-dimension menu), or {@code -1} to fall
+     * through to vanilla same-dimension reach.
+     */
+    public static int evalMenuReachInRegistry(
+        Registry reg, int targetDim, int playerDim,
+        int bx, int by, int bz,
+        double eyeX, double eyeY, double eyeZ,
+        double blockInteractionRange, double buffer
+    ) {
+        if (reg != null && reg.activeSpaceCount() > 0) {
+            PosedSpace sp = reg.findContainingForMenuReach(targetDim, playerDim, bx, by, bz);
+            if (sp != null) {
+                return isWithinPosedBlockRange(
+                    eyeX, eyeY, eyeZ, blockInteractionRange, buffer, sp, bx, by, bz
+                ) ? 1 : 0;
+            }
+        }
+        return targetDim != playerDim ? 0 : -1;
+    }
+
+    /**
+     * Redirect hook for {@code Player.isWithinBlockInteractionRange(BlockPos, double)} inside
+     * {@code Container.stillValidBlockEntity}, {@code AbstractContainerMenu.lambda$stillValid$0},
+     * and {@code ItemCombinerMenu.lambda$stillValid$0}.
+     */
+    public static boolean isWithinBlockInteractionRangeForLevel(
+        net.minecraft.world.entity.player.Player player,
+        net.minecraft.core.BlockPos pos,
+        double buffer,
+        net.minecraft.world.level.Level targetLevel
+    ) {
+        if (player == null || pos == null || targetLevel == null) {
+            return false;
+        }
+        net.minecraft.world.level.Level playerLevel = player.level();
+        if (playerLevel == null) {
+            return false;
+        }
+        Registry reg = targetLevel.isClientSide() ? CLIENT : SERVER;
+        if (reg.activeSpaceCount() == 0) {
+            if (targetLevel != playerLevel) {
+                return false;
+            }
+            return player.isWithinBlockInteractionRange(pos, buffer);
+        }
+        int targetDim = Mc264Adapter.dimensionId(targetLevel);
+        int playerDim = Mc264Adapter.dimensionId(playerLevel);
+        net.minecraft.world.phys.Vec3 eye = player.getEyePosition();
+        int verdict = evalMenuReachInRegistry(
+            reg, targetDim, playerDim,
+            pos.getX(), pos.getY(), pos.getZ(),
+            eye.x, eye.y, eye.z,
+            player.blockInteractionRange(), buffer
+        );
+        if (verdict >= 0) {
+            return verdict == 1;
+        }
+        if (targetLevel != playerLevel) {
+            return false;
+        }
+        return player.isWithinBlockInteractionRange(pos, buffer);
+    }
+
+    /** Encodes a {@link HostCallCodec#MBS1_POSED_SPACE_SIGN_OPEN} S2C frame ({@code 32 B}). */
+    static byte[] encodeMbs1SignOpen(
+        int ownerSlot, int spaceId, int srcX, int srcY, int srcZ, boolean isFront
+    ) {
+        byte[] b = new byte[HostCallCodec.MBS1_POSED_SPACE_SIGN_OPEN_BYTES];
+        writeMbs1Header(b, HostCallCodec.MBS1_POSED_SPACE_SIGN_OPEN);
+        HostCallCodec.putLe32(b, 8, ownerSlot);
+        HostCallCodec.putLe32(b, 12, spaceId);
+        HostCallCodec.putLe32(b, 16, srcX);
+        HostCallCodec.putLe32(b, 20, srcY);
+        HostCallCodec.putLe32(b, 24, srcZ);
+        HostCallCodec.putLe32(b, 28, isFront ? HostCallCodec.MBS1_POSED_SPACE_SIGN_OPEN_FLAG_FRONT : 0);
+        return b;
+    }
+
+    /** Pure decoder for {@link HostCallCodec#MBS1_POSED_SPACE_SIGN_OPEN} (6 ints into {@code out6}). */
+    static boolean decodeMbs1SignOpen(byte[] data, int[] out6) {
+        if (data == null || data.length != HostCallCodec.MBS1_POSED_SPACE_SIGN_OPEN_BYTES
+            || out6 == null || out6.length < 6) {
+            return false;
+        }
+        int ownerSlot = HostCallCodec.getLe32(data, 8);
+        int spaceId = HostCallCodec.getLe32(data, 12);
+        int flags = HostCallCodec.getLe32(data, 28);
+        if (ownerSlot < 0 || spaceId == 0
+            || (flags & ~HostCallCodec.MBS1_POSED_SPACE_SIGN_OPEN_FLAG_FRONT) != 0) {
+            return false;
+        }
+        out6[0] = ownerSlot;
+        out6[1] = spaceId;
+        out6[2] = HostCallCodec.getLe32(data, 16);
+        out6[3] = HostCallCodec.getLe32(data, 20);
+        out6[4] = HostCallCodec.getLe32(data, 24);
+        out6[5] = flags;
+        return true;
+    }
+
+    static boolean applyRemoteSignOpenFrame(Mc264Adapter ad, byte[] data) {
+        int[] f = new int[6];
+        if (!decodeMbs1SignOpen(data, f)) {
+            return false;
+        }
+        if (ad == null) {
+            return false;
+        }
+        boolean isFront = (f[5] & HostCallCodec.MBS1_POSED_SPACE_SIGN_OPEN_FLAG_FRONT) != 0;
+        ad.dispatchLocalPosedSpaceSignOpen(f[0], f[1], f[2], f[3], f[4], isFront);
+        return true;
+    }
+
+    static void recordServerSignSession(UUID playerUuid, PosedSignEditSession session) {
+        if (playerUuid == null) {
+            return;
+        }
+        if (session == null) {
+            ACTIVE_SERVER_SIGN_EDITS.remove(playerUuid);
+        } else {
+            ACTIVE_SERVER_SIGN_EDITS.put(playerUuid, session);
+        }
+    }
+
+    static PosedSignEditSession peekServerSignSession(UUID playerUuid) {
+        return playerUuid != null ? ACTIVE_SERVER_SIGN_EDITS.get(playerUuid) : null;
+    }
+
+    static PosedSignEditSession consumeServerSignSession(UUID playerUuid) {
+        return playerUuid != null ? ACTIVE_SERVER_SIGN_EDITS.remove(playerUuid) : null;
+    }
+
+    /**
+     * Pure validator for an incoming posed-space sign update against {@code session} and {@code reg}.
+     * Rejects mismatched position/side, freed or unflagged space, out-of-bounds source pos, wrong
+     * player dimension, or out-of-reach world-space distance.
+     */
+    static boolean validateServerSignUpdate(
+        Registry reg,
+        PosedSignEditSession session,
+        int pktX, int pktY, int pktZ, boolean pktIsFront,
+        int playerDim,
+        double eyeX, double eyeY, double eyeZ,
+        double blockInteractionRange
+    ) {
+        if (reg == null || session == null) {
+            return false;
+        }
+        if (pktX != session.srcX || pktY != session.srcY || pktZ != session.srcZ
+            || pktIsFront != session.isFront) {
+            return false;
+        }
+        PosedSpace sp = reg.findById(session.spaceId);
+        if (sp == null || sp.ownerSlot != session.ownerSlot
+            || !sp.allowsAliasOpenMenuReach()
+            || sp.worldDim != playerDim
+            || !sp.containsBlock(session.srcDim, session.srcX, session.srcY, session.srcZ)) {
+            return false;
+        }
+        return isWithinPosedBlockRange(
+            eyeX, eyeY, eyeZ, blockInteractionRange, 4.0d, sp, session.srcX, session.srcY, session.srcZ
+        );
+    }
+
+    static void clearServerSignSessionsForSpace(int ownerSlot, int spaceId) {
+        if (ACTIVE_SERVER_SIGN_EDITS.isEmpty()) {
+            return;
+        }
+        ACTIVE_SERVER_SIGN_EDITS.entrySet().removeIf(
+            e -> e.getValue().ownerSlot == ownerSlot && e.getValue().spaceId == spaceId
+        );
+    }
+
+    static void clearServerSignSessionsForSlot(int ownerSlot) {
+        if (ACTIVE_SERVER_SIGN_EDITS.isEmpty()) {
+            return;
+        }
+        ACTIVE_SERVER_SIGN_EDITS.entrySet().removeIf(e -> e.getValue().ownerSlot == ownerSlot);
+    }
+
+    static void setActiveClientSignEdit(
+        net.minecraft.world.level.block.entity.SignBlockEntity sign,
+        net.minecraft.world.entity.player.Player player,
+        int ownerSlot,
+        int spaceId,
+        int srcX,
+        int srcY,
+        int srcZ
+    ) {
+        if (sign == null || player == null || ownerSlot < 0 || spaceId == 0) {
+            activeClientSignEdit = null;
+            return;
+        }
+        activeClientSignEdit = new ClientPosedSignEdit(
+            new WeakReference<>(sign),
+            new WeakReference<>(player),
+            ownerSlot,
+            spaceId,
+            srcX,
+            srcY,
+            srcZ
+        );
+    }
+
+    static void clearActiveClientSignEdit() {
+        activeClientSignEdit = null;
+    }
+
+    private static void clearActiveClientSignEditIfSpace(int ownerSlot, int spaceId) {
+        ClientPosedSignEdit cur = activeClientSignEdit;
+        if (cur != null && cur.ownerSlot == ownerSlot && cur.spaceId == spaceId) {
+            activeClientSignEdit = null;
+        }
+    }
+
+    private static void clearActiveClientSignEditIfSlot(int ownerSlot) {
+        ClientPosedSignEdit cur = activeClientSignEdit;
+        if (cur != null && cur.ownerSlot == ownerSlot) {
+            activeClientSignEdit = null;
+        }
+    }
+
+    /**
+     * Head-veto hook on {@code ServerPlayer.openTextEdit(SignBlockEntity, SignTextSlot)}.
+     * Intercepts signs inside a registered posed space with {@code POSED_SPACE_FLAG_ALIAS_OPEN_MENU_REACH},
+     * tracks the active per-player session, and opens the client sign editor via local dispatch
+     * (singleplayer) or {@code MBS1_POSED_SPACE_SIGN_OPEN} (multiplayer).
+     */
+    public static boolean onServerPlayerOpenTextEdit(
+        ServerPlayer player,
+        net.minecraft.world.level.block.entity.SignBlockEntity sign,
+        net.minecraft.world.level.block.entity.SignTextSlot slot
+    ) {
+        if (player == null) {
+            return false;
+        }
+        UUID playerUuid = player.getUUID();
+        // Opening any new sign (normal or posed) invalidates any stale posed-space sign session.
+        if (!ACTIVE_SERVER_SIGN_EDITS.isEmpty()) {
+            ACTIVE_SERVER_SIGN_EDITS.remove(playerUuid);
+        }
+        if (sign == null || slot == null || SERVER.activeSpaceCount() == 0) {
+            return false;
+        }
+        net.minecraft.world.level.Level signLevel = sign.getLevel();
+        if (!(signLevel instanceof ServerLevel srcLevel)) {
+            return false;
+        }
+        ServerLevel playerLevel = player.level();
+        if (playerLevel == null) {
+            return false;
+        }
+        int srcDim = Mc264Adapter.dimensionId(srcLevel);
+        int playerDim = Mc264Adapter.dimensionId(playerLevel);
+        net.minecraft.core.BlockPos srcPos = sign.getBlockPos();
+        if (srcPos == null) {
+            return false;
+        }
+        int sx = srcPos.getX();
+        int sy = srcPos.getY();
+        int sz = srcPos.getZ();
+        PosedSpace sp = SERVER.findContainingForMenuReach(srcDim, playerDim, sx, sy, sz);
+        if (sp == null) {
+            // If the sign is in a different dimension with no valid posed space, veto vanilla so
+            // it never sends a bogus ClientboundOpenSignEditorPacket against worldLevel.
+            return signLevel != playerLevel;
+        }
+        net.minecraft.world.phys.Vec3 eye = player.getEyePosition();
+        if (sign.isRemoved() || sign.isWaxed()
+            || !playerUuid.equals(sign.getPlayerWhoMayEdit())
+            || !isWithinPosedBlockRange(eye.x, eye.y, eye.z, player.blockInteractionRange(), 4.0d, sp, sx, sy, sz)) {
+            return true;
+        }
+        boolean isFront = slot == net.minecraft.world.level.block.entity.SignTextSlot.FRONT;
+        ACTIVE_SERVER_SIGN_EDITS.put(
+            playerUuid,
+            new PosedSignEditSession(sp.ownerSlot, sp.spaceId, srcDim, sx, sy, sz, isFront)
+        );
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return true;
+        }
+        MinecraftServer srv = playerLevel.getServer();
+        boolean dedicated = ad.runtime().isDedicatedServer();
+        if (!dedicated && srv != null && srv.isSingleplayerOwner(player.nameAndId())) {
+            ad.dispatchLocalPosedSpaceSignOpen(sp.ownerSlot, sp.spaceId, sx, sy, sz, isFront);
+            return true;
+        }
+        if (player.connection != null) {
+            byte[] frame = encodeMbs1SignOpen(sp.ownerSlot, sp.spaceId, sx, sy, sz, isFront);
+            player.connection.send(new ClientboundCustomPayloadPacket(
+                new MarrowPayload(MarrowPayload.typeFor(HostCallCodec.CHANNEL_BLOCK_SYNC), frame)
+            ));
+        }
+        return true;
+    }
+
+    /**
+     * Head-veto hook on {@code ServerGamePacketListenerImpl.updateSignText(ServerboundSignUpdatePacket, List)}.
+     * When the player has an active posed-space sign edit session, validates session/space/reach/ownership
+     * and applies the text update directly to the {@code srcDim} {@code SignBlockEntity}.
+     */
+    public static boolean onServerUpdateSignText(
+        net.minecraft.server.network.ServerGamePacketListenerImpl listener,
+        net.minecraft.network.protocol.game.ServerboundSignUpdatePacket pkt,
+        List<net.minecraft.server.network.FilteredText> filtered
+    ) {
+        if (listener == null || listener.player == null || pkt == null || filtered == null
+            || ACTIVE_SERVER_SIGN_EDITS.isEmpty()) {
+            return false;
+        }
+        ServerPlayer player = listener.player;
+        UUID playerUuid = player.getUUID();
+        PosedSignEditSession session = ACTIVE_SERVER_SIGN_EDITS.remove(playerUuid);
+        if (session == null) {
+            return false;
+        }
+        player.resetLastActionTime();
+        net.minecraft.core.BlockPos pktPos = pkt.pos();
+        net.minecraft.world.level.block.entity.SignTextSlot pktSlot = pkt.slot();
+        if (pktPos == null || pktSlot == null) {
+            return true;
+        }
+        ServerLevel playerLevel = player.level();
+        if (playerLevel == null) {
+            return true;
+        }
+        int playerDim = Mc264Adapter.dimensionId(playerLevel);
+        net.minecraft.world.phys.Vec3 eye = player.getEyePosition();
+        boolean pktIsFront = pktSlot == net.minecraft.world.level.block.entity.SignTextSlot.FRONT;
+        if (!validateServerSignUpdate(
+            SERVER, session,
+            pktPos.getX(), pktPos.getY(), pktPos.getZ(), pktIsFront,
+            playerDim, eye.x, eye.y, eye.z, player.blockInteractionRange()
+        )) {
+            return true;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        ServerLevel srcLevel = ad != null ? ad.levelForDim(session.srcDim) : null;
+        if (srcLevel == null || !srcLevel.isLoaded(pktPos)) {
+            return true;
+        }
+        net.minecraft.world.level.block.entity.BlockEntity be = srcLevel.getBlockEntity(pktPos);
+        if (!(be instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign)
+            || sign.isRemoved()
+            || sign.isWaxed()
+            || !playerUuid.equals(sign.getPlayerWhoMayEdit())) {
+            return true;
+        }
+        sign.updateSignText(player, pktSlot, filtered);
+        return true;
+    }
+
+    /**
+     * Tail-filter hook on {@code SignBlockEntity.playerIsTooFarAwayToEdit(UUID)}.
+     * Handles both server-side {@code SignBlockEntity.tick} editor validation and client-side
+     * {@code AbstractSignEditScreen.isValid()} reach checks for signs inside registered posed spaces.
+     */
+    public static boolean filterSignPlayerTooFarAway(
+        boolean vanillaTooFar,
+        net.minecraft.world.level.block.entity.SignBlockEntity sign,
+        UUID uuid
+    ) {
+        if (sign == null || uuid == null) {
+            return vanillaTooFar;
+        }
+        // Client-side active posed-space edit sign (bound to Mc264SceneLevel).
+        ClientPosedSignEdit clientEdit = activeClientSignEdit;
+        if (clientEdit != null && clientEdit.signRef.get() == sign) {
+            net.minecraft.world.entity.player.Player player = clientEdit.playerRef.get();
+            if (player == null || !uuid.equals(player.getUUID()) || player.level() == null) {
+                return true;
+            }
+            PosedSpace sp = CLIENT.findById(clientEdit.spaceId);
+            if (sp == null || sp.ownerSlot != clientEdit.ownerSlot
+                || !sp.allowsAliasOpenMenuReach()
+                || sp.worldDim != Mc264Adapter.dimensionId(player.level())) {
+                return true;
+            }
+            net.minecraft.world.phys.Vec3 eye = player.getEyePosition();
+            return !isWithinPosedBlockRange(
+                eye.x, eye.y, eye.z, player.blockInteractionRange(), 4.0d,
+                sp, clientEdit.srcX, clientEdit.srcY, clientEdit.srcZ
+            );
+        }
+        if (SERVER.activeSpaceCount() == 0) {
+            return vanillaTooFar;
+        }
+        net.minecraft.world.level.Level level = sign.getLevel();
+        if (!(level instanceof ServerLevel srcLevel)) {
+            return vanillaTooFar;
+        }
+        MinecraftServer srv = srcLevel.getServer();
+        if (srv == null) {
+            return vanillaTooFar;
+        }
+        ServerPlayer player = srv.getPlayerList().getPlayer(uuid);
+        if (player == null || player.level() == null) {
+            return true;
+        }
+        int srcDim = Mc264Adapter.dimensionId(srcLevel);
+        int playerDim = Mc264Adapter.dimensionId(player.level());
+        net.minecraft.core.BlockPos pos = sign.getBlockPos();
+        PosedSpace sp = SERVER.findContainingForMenuReach(srcDim, playerDim, pos.getX(), pos.getY(), pos.getZ());
+        if (sp == null) {
+            return srcLevel != player.level() || vanillaTooFar;
+        }
+        net.minecraft.world.phys.Vec3 eye = player.getEyePosition();
+        return !isWithinPosedBlockRange(
+            eye.x, eye.y, eye.z, player.blockInteractionRange(), 4.0d,
+            sp, pos.getX(), pos.getY(), pos.getZ()
+        );
     }
 
     private static void writeMbs1Header(byte[] out, int kind) {

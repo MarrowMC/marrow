@@ -1395,6 +1395,12 @@ public final class HostCallCodec {
     public static final int MBS1_POSED_SPACE_BLOCK_EVENT_BYTES = 40;
     /** Per-tick cap on relayed and client-applied {@link #MBS1_POSED_SPACE_BLOCK_EVENT} frames. */
     public static final int MBS1_POSED_SPACE_BLOCK_EVENT_MAX_PER_TICK = 256;
+    /** S2C frame opening a native sign editor for a sign inside a registered posed space ({@code 8 B} header + {@code slot:u32, space_id:u32, sx/sy/sz:i32, flags:u32} = {@code 32 B}). */
+    public static final int MBS1_POSED_SPACE_SIGN_OPEN = 29;
+    /** Exact wire byte size of {@link #MBS1_POSED_SPACE_SIGN_OPEN}. */
+    public static final int MBS1_POSED_SPACE_SIGN_OPEN_BYTES = 32;
+    /** {@link #MBS1_POSED_SPACE_SIGN_OPEN} flag bit: edit front text ({@code 0} edits back text). */
+    public static final int MBS1_POSED_SPACE_SIGN_OPEN_FLAG_FRONT = 1 << 0;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */
