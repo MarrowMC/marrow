@@ -316,6 +316,35 @@ final class ColdSectionCodec {
      * Decodes a chunk from {@link MmapColdArena.SlabSlice} back into a fresh
      * {@link LevelChunkSection} array with bit-exact state, biomes, and section counters.
      */
+    static LevelChunkSection[] decodeBytes(
+        byte[] stored,
+        int storedLen,
+        long digest,
+        int rawLen,
+        byte compressedFlag,
+        DimStrategies dim
+    ) {
+        if (stored == null || storedLen <= 0 || storedLen > stored.length
+                || rawLen < Integer.BYTES + 2 || rawLen > MmapColdArena.MAX_RECORD_BYTES
+                || (compressedFlag == 0 ? storedLen != rawLen : compressedFlag != 1)) {
+            throw new IllegalStateException("Invalid cold record length or flags");
+        }
+        if (Xxh64.hash(stored, 0, storedLen, 0) != digest) {
+            throw new IllegalStateException("Cold record checksum mismatch");
+        }
+        if (compressedFlag == 0) {
+            return decodeRaw(ByteBuffer.wrap(stored, 0, rawLen).order(ByteOrder.LITTLE_ENDIAN), dim);
+        }
+        CodecScratch sc = TL_SCRATCH.get();
+        try {
+            byte[] raw = sc.ensureRaw(rawLen);
+            Lz4BlockCodec.decompressBlock(stored, storedLen, raw, rawLen);
+            return decodeRaw(ByteBuffer.wrap(raw, 0, rawLen).order(ByteOrder.LITTLE_ENDIAN), dim);
+        } finally {
+            sc.trim();
+        }
+    }
+
     static LevelChunkSection[] decode(
         MmapColdArena.SlabSlice slice,
         long digest,

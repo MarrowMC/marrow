@@ -125,6 +125,8 @@ public final class PerfAccelConfig {
         "vessel.cold_spill_unload",
         "vessel.light_residency",
         "vessel.local_max_chunks_per_tick",
+        "vessel.forward_presend",
+        "vessel.forward_presend_lead",
     };
 
     private static final ConcurrentHashMap<String, String> PREMAIN_BCFG_VALUES = new ConcurrentHashMap<>();
@@ -141,6 +143,8 @@ public final class PerfAccelConfig {
     private static volatile String frozenVesselStorageCompression = "auto";
     private static volatile String frozenVesselLightResidency = "off";
     private static volatile int frozenVesselLocalMaxChunksPerTick = 64;
+    private static volatile boolean frozenVesselForwardPresend;
+    private static volatile int frozenVesselForwardPresendLead = 2;
 
     static {
         resetFromSystemProperties();
@@ -268,6 +272,11 @@ public final class PerfAccelConfig {
         frozenVesselLocalMaxChunksPerTick = netSyncDisabled
             ? 64
             : parseLocalMaxChunksPerTick(startup.get("vessel.local_max_chunks_per_tick"));
+        frozenVesselForwardPresend = !netSyncDisabled
+            && Boolean.TRUE.equals(parseOptBool(startup.get("vessel.forward_presend")));
+        frozenVesselForwardPresendLead = netSyncDisabled
+            ? 2
+            : parseForwardPresendLead(startup.get("vessel.forward_presend_lead"));
     }
 
     /**
@@ -559,6 +568,42 @@ public final class PerfAccelConfig {
             return parseLocalMaxChunksPerTick(raw);
         }
         return frozenVesselLocalMaxChunksPerTick;
+    }
+
+    /**
+     * Resolves forward chunk-presend opt-in with precedence
+     * {@code -Dmarrow.accel.net_sync.forward_presend > premain vessel.bcfg > false}.
+     */
+    public static boolean resolveNetSyncForwardPresend() {
+        String raw = System.getProperty("marrow.accel.net_sync.forward_presend");
+        if (raw != null && !raw.trim().isEmpty()) {
+            return Boolean.parseBoolean(raw.trim());
+        }
+        return frozenVesselForwardPresend;
+    }
+
+    /**
+     * Resolves forward chunk-presend lead ({@code 1..2}, bounded by vanilla 26.4.1
+     * {@code ClientChunkCache.calculateStorageRange(rd) = max(2, rd) + 3}) with precedence
+     * {@code -Dmarrow.accel.net_sync.forward_presend_lead > premain vessel.bcfg > 2}.
+     */
+    public static int resolveNetSyncForwardPresendLead() {
+        String raw = System.getProperty("marrow.accel.net_sync.forward_presend_lead");
+        if (raw != null && !raw.trim().isEmpty()) {
+            return parseForwardPresendLead(raw);
+        }
+        return frozenVesselForwardPresendLead;
+    }
+
+    private static int parseForwardPresendLead(String raw) {
+        if (raw == null || raw.trim().isEmpty()) {
+            return 2;
+        }
+        try {
+            return Math.clamp(Integer.parseInt(raw.trim()), 1, 2);
+        } catch (NumberFormatException ignored) {
+            return 2;
+        }
     }
 
     private static int parseLocalMaxChunksPerTick(String raw) {

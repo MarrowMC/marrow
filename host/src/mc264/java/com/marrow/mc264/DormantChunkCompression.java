@@ -265,7 +265,7 @@ final class DormantChunkCompression {
                     if (ColdChunkStore.isSpilled(chunk)) {
                         continue;
                     }
-                    didSpill = ColdChunkStore.spillChunk(chunk, true);
+                    didSpill = ColdChunkStore.spillChunkAsync(chunk, true);
                 }
                 if (!didSpill && compOn) {
                     int n = compressChunkSections(chunk);

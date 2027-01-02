@@ -110,6 +110,7 @@ final class MmapColdArena {
 
     // Chunk and lighting streams seal independently but share the disk and slab limits.
     private final MappedSlab[] active = new MappedSlab[4];
+    private final long[] streamGen = new long[4];
     private final int maxSlabs;
     private boolean failed;
     private volatile com.marrow.hostcore.HostDiagRing diagnostics;
@@ -143,6 +144,25 @@ final class MmapColdArena {
 
     long generation() {
         return generation;
+    }
+
+    synchronized long streamGeneration(boolean server) {
+        return streamGen[server ? 0 : 1];
+    }
+
+    synchronized boolean canAcceptChunk(boolean server) {
+        return !failed && (active[server ? 0 : 1] != null || liveSlabs.sum() < maxSlabs);
+    }
+
+    // An asynchronous chunk write queued before seal or uninstall must not reopen a slab.
+    synchronized SlabSlice writeChunk(
+        byte[] src, int len, boolean server, long expectedGeneration, long expectedStreamGeneration
+    ) {
+        int idx = server ? 0 : 1;
+        if (generation != expectedGeneration || streamGen[idx] != expectedStreamGeneration) {
+            return null;
+        }
+        return append(src, len, idx);
     }
 
     // An asynchronous write queued before uninstall must not open a slab in a new game.
@@ -187,7 +207,9 @@ final class MmapColdArena {
     }
 
     synchronized void seal(boolean server) {
-        sealStream(server ? 0 : 1);
+        int idx = server ? 0 : 1;
+        streamGen[idx]++;
+        sealStream(idx);
     }
 
     synchronized void sealLight(boolean server, long expectedGeneration) {

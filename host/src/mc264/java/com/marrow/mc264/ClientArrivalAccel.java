@@ -58,6 +58,8 @@ public final class ClientArrivalAccel {
     /** Ablation flag: {@code task_queue_priority}. */
     public static final boolean DISABLE_TASK_QUEUE_PRIORITY =
         RenderpearlTerrainAccel.isDisabled("task_queue_priority") || RenderpearlTerrainAccel.isDisabled("all");
+    private static final boolean DISABLE_ROTATING_REPOSITION =
+        RenderpearlTerrainAccel.isDisabled("rotating_reposition") || RenderpearlTerrainAccel.isDisabled("all");
 
     /** Full 36-bit visibility mask (all 6x6 {@link Direction} pairs visible). */
     public static final long ALL_VIS_BITS = (1L << 36) - 1L;
@@ -970,6 +972,115 @@ public final class ClientArrivalAccel {
      * (backend-agnostic for both {@code [0, 1]} and {@code [-1, 1]} depth) for worker
      * prioritization in {@code SectionTaskDynamicQueue.poll}.
      */
+    private static final int REPOSITION_COORD_LIMIT = 1_000_000_000;
+
+    /**
+     * Incremental {@code O((|dx| + |dz|) * sizeXZ * sizeY)} replacement for
+     * {@code RotatingSectionStorage.repositionCenter(SectionPos)} (#4204).
+     *
+     * <p>Returns {@code -1} to run vanilla's full loop (bare Marrow, disabled, first call from the
+     * {@code Integer.MIN_VALUE} sentinel, or a teleport with {@code |dx| >= sizeXZ} or
+     * {@code |dz| >= sizeXZ}), {@code 0} when {@code next.equals(prev)}, or {@code 1} after
+     * updating only the newly entered X/Z strips (and {@code 0} nodes on vertical-only moves).
+     */
+    public static int tryRepositionCenter(
+        com.marrow.hostcore.Mc264TerrainHooks.RotatingStorageAccess acc,
+        net.minecraft.core.SectionPos next,
+        net.minecraft.core.SectionPos prev,
+        int radius,
+        int minY,
+        int sizeY,
+        int sizeXZ
+    ) {
+        if (!RenderpearlTerrainAccel.terrainRebuildEnabled
+            || DISABLE_ROTATING_REPOSITION
+            || acc == null || next == null || prev == null) {
+            return -1;
+        }
+        if (next.equals(prev)) {
+            return 0;
+        }
+        int oldX = prev.x();
+        int oldZ = prev.z();
+        int newX = next.x();
+        int newZ = next.z();
+        if (oldX == Integer.MIN_VALUE || oldZ == Integer.MIN_VALUE
+            || radius < 0 || sizeY < 0 || sizeXZ <= 0 || sizeXZ != radius * 2 + 1
+            || Math.abs((long) oldX) > REPOSITION_COORD_LIMIT
+            || Math.abs((long) oldZ) > REPOSITION_COORD_LIMIT
+            || Math.abs((long) newX) > REPOSITION_COORD_LIMIT
+            || Math.abs((long) newZ) > REPOSITION_COORD_LIMIT) {
+            return -1;
+        }
+        if (newX == oldX && newZ == oldZ) {
+            // Vertical-only section move: no (sx, sz) column changes.
+            acc.marrow$setCenterSectionPos(next);
+            return 1;
+        }
+        long dx = (long) newX - (long) oldX;
+        long dz = (long) newZ - (long) oldZ;
+        if (Math.abs(dx) >= sizeXZ || Math.abs(dz) >= sizeXZ) {
+            return -1;
+        }
+        int oldMinX = oldX - radius;
+        int oldMaxX = oldX + radius;
+        int newMinX = newX - radius;
+        int newMaxX = newX + radius;
+        int oldMinZ = oldZ - radius;
+        int oldMaxZ = oldZ + radius;
+        int newMinZ = newZ - radius;
+        int newMaxZ = newZ + radius;
+
+        if (dx > 0L) {
+            for (int sx = oldMaxX + 1; sx <= newMaxX; sx++) {
+                int ix = Math.floorMod(sx, sizeXZ);
+                for (int sz = newMinZ; sz <= newMaxZ; sz++) {
+                    repositionColumn(acc, ix, Math.floorMod(sz, sizeXZ), sx, sz, minY, sizeY, sizeXZ);
+                }
+            }
+        } else if (dx < 0L) {
+            for (int sx = newMinX; sx < oldMinX; sx++) {
+                int ix = Math.floorMod(sx, sizeXZ);
+                for (int sz = newMinZ; sz <= newMaxZ; sz++) {
+                    repositionColumn(acc, ix, Math.floorMod(sz, sizeXZ), sx, sz, minY, sizeY, sizeXZ);
+                }
+            }
+        }
+
+        if (dz != 0L) {
+            int keepMinX = Math.max(oldMinX, newMinX);
+            int keepMaxX = Math.min(oldMaxX, newMaxX);
+            int zLo = dz > 0L ? oldMaxZ + 1 : newMinZ;
+            int zHi = dz > 0L ? newMaxZ : oldMinZ - 1;
+            for (int sz = zLo; sz <= zHi; sz++) {
+                int iz = Math.floorMod(sz, sizeXZ);
+                for (int sx = keepMinX; sx <= keepMaxX; sx++) {
+                    repositionColumn(acc, Math.floorMod(sx, sizeXZ), iz, sx, sz, minY, sizeY, sizeXZ);
+                }
+            }
+        }
+
+        acc.marrow$setCenterSectionPos(next);
+        return 1;
+    }
+
+    private static void repositionColumn(
+        com.marrow.hostcore.Mc264TerrainHooks.RotatingStorageAccess acc,
+        int ix, int iz, int sx, int sz, int minY, int sizeY, int sizeXZ
+    ) {
+        // Matches RotatingSectionStorage.getSectionIndex(ix, iy, iz) == (iz * sizeY + iy) * sizeXZ + ix.
+        int idx = iz * sizeY * sizeXZ + ix;
+        for (int iy = 0; iy < sizeY; iy++) {
+            net.minecraft.client.RotatingSectionStorage.Value v =
+                (net.minecraft.client.RotatingSectionStorage.Value) acc.marrow$getValueAt(idx);
+            long target = net.minecraft.core.SectionPos.asLong(sx, minY + iy, sz);
+            if (v.getSectionNode() != target) {
+                v.setSectionNode(target);
+            }
+            idx += sizeXZ;
+        }
+    }
+
     public static void updateCameraPriorityState(CameraRenderState cam) {
         if (!RenderpearlTerrainAccel.terrainRebuildEnabled
             || (DISABLE_TASK_QUEUE_PRIORITY && DISABLE_OCC_UNCOMPILED_VIS)

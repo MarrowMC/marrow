@@ -16,10 +16,10 @@ public final class NetSyncAccelState {
     public static final boolean FORWARD_PRESEND_EXPLICIT_OFF =
         PerfAccelConfig.isExplicitlyFalse(System.getProperty("marrow.accel.net_sync.forward_presend"));
     public static final boolean FORCE_FORWARD_PRESEND = !FORWARD_PRESEND_EXPLICIT_OFF
-        && Boolean.getBoolean("marrow.accel.net_sync.forward_presend");
+        && PerfAccelConfig.resolveNetSyncForwardPresend();
     public static volatile boolean forwardPresend = FORCE_FORWARD_PRESEND;
     public static final int FORWARD_PRESEND_MAX_LEAD =
-        parseLead(System.getProperty("marrow.accel.net_sync.forward_presend_lead", "2"));
+        PerfAccelConfig.resolveNetSyncForwardPresendLead();
     public static final boolean DISABLE_FORWARD_PRESEND;
     public static final LongAdder forwardPresendViews = new LongAdder();
     public static final boolean STATS = Boolean.getBoolean("marrow.accel.stats");
@@ -102,14 +102,6 @@ public final class NetSyncAccelState {
 
     public static boolean isTrackingViewEnabled() {
         return !DISABLE_TRACKING_VIEW && isActive();
-    }
-
-    private static int parseLead(String value) {
-        try {
-            return Math.clamp(Integer.parseInt(value.trim()), 1, 2);
-        } catch (NumberFormatException ignored) {
-            return 2;
-        }
     }
 
     public static boolean isForwardPresendEnabled() {
