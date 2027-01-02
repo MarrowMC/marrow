@@ -94,6 +94,18 @@ public final class Mc264TerrainHooks {
     }
 
     /**
+     * Zero-reflection accessor interface injected onto {@code RotatingSectionStorage} so
+     * {@code ClientArrivalAccel.tryRepositionCenter} updates only changed X/Z strips (#4204).
+     */
+    public interface RotatingStorageAccess {
+        /** Returns {@code nodes[index].value}. */
+        Object marrow$getValueAt(int index);
+
+        /** Updates {@code centerSectionPos}. */
+        void marrow$setCenterSectionPos(Object pos);
+    }
+
+    /**
      * Zero-reflection accessor interface injected onto {@code RenderSectionRegion} so fast
      * section compilation and region block caching read section coordinates, {@code sections[]},
      * and the active compile-local cache slot directly.
@@ -250,6 +262,8 @@ public final class Mc264TerrainHooks {
     public static final String CLS_CLIENT_LEVEL = "net/minecraft/client/multiplayer/ClientLevel";
     /** Target class: {@code SectionTaskDynamicQueue}. */
     public static final String CLS_TASK_QUEUE = "net/minecraft/client/renderer/chunk/SectionTaskDynamicQueue";
+    /** Target class: {@code RotatingSectionStorage}. */
+    public static final String CLS_ROTATING_SECTION_STORAGE = "net/minecraft/client/RotatingSectionStorage";
     /** Target class: {@code SectionRenderDispatcher$RenderSection$SectionTask}. */
     public static final String CLS_SECTION_TASK =
         "net/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection$SectionTask";
@@ -284,6 +298,8 @@ public final class Mc264TerrainHooks {
         ClassDesc.ofInternalName("com/marrow/hostcore/Mc264TerrainHooks$CompactVectorAccess");
     private static final ClassDesc CD_MODEL_RENDERER_ACCESS =
         ClassDesc.ofInternalName("com/marrow/hostcore/Mc264TerrainHooks$ModelRendererAccess");
+    private static final ClassDesc CD_ROTATING_STORAGE_ACCESS =
+        ClassDesc.ofInternalName("com/marrow/hostcore/Mc264TerrainHooks$RotatingStorageAccess");
 
     private static final Set<String> CLIENT_TARGETS = Set.of(
         CLS_LEVEL_RENDERER,
@@ -313,7 +329,8 @@ public final class Mc264TerrainHooks {
         CLS_CHUNK_SECTIONS_TO_RENDER,
         CLS_CLIENT_LEVEL,
         CLS_TASK_QUEUE,
-        CLS_SECTION_TASK
+        CLS_SECTION_TASK,
+        CLS_ROTATING_SECTION_STORAGE
     );
 
     private Mc264TerrainHooks() {}
@@ -376,6 +393,7 @@ public final class Mc264TerrainHooks {
             case CLS_CLIENT_LEVEL -> patchClientLevel(cf, model);
             case CLS_TASK_QUEUE -> patchTaskQueue(cf, model);
             case CLS_SECTION_TASK -> patchSectionTask(cf, model);
+            case CLS_ROTATING_SECTION_STORAGE -> patchRotatingSectionStorage(cf, model);
             default -> null;
         };
     }
@@ -730,6 +748,12 @@ public final class Mc264TerrainHooks {
             + "Ljava/util/Queue;ZLjava/util/function/Consumer;"
             + "Lit/unimi/dsi/fastutil/longs/LongOpenHashSet;"
             + "Lit/unimi/dsi/fastutil/longs/LongOpenHashSet;)V";
+        String invDesc = "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;I)V";
+        String viewAreaDesc = "Lnet/minecraft/client/renderer/ViewArea;";
+        require(hasInstanceField(model, "viewArea", viewAreaDesc), CLS_OCCLUSION_GRAPH, "field viewArea");
+        ClassDesc cdSelf = ClassDesc.ofInternalName(CLS_OCCLUSION_GRAPH);
+        ClassDesc cdViewArea = ClassDesc.ofDescriptor(viewAreaDesc);
+        MethodTypeDesc stepDesc = MethodTypeDesc.ofDescriptor("(" + viewAreaDesc + ")D");
         String getMeshDesc = "()Lnet/minecraft/client/renderer/chunk/SectionMesh;";
         MethodTypeDesc resolveMeshDesc = MethodTypeDesc.ofDescriptor(
             "(Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;"
@@ -737,6 +761,7 @@ public final class Mc264TerrainHooks {
                 + "Lnet/minecraft/client/renderer/chunk/SectionMesh;"
         );
         boolean[] matched = { false, false };
+        int[] stepSites = { 0 };
         byte[] out = cf.transformClass(model, (cb, ce) -> {
             if (ce instanceof MethodModel mm && mm.code().isPresent()) {
                 String name = mm.methodName().stringValue();
@@ -744,6 +769,21 @@ public final class Mc264TerrainHooks {
                 if ("addSectionsInFrustum".equals(name) && addDesc.equals(desc)) {
                     matched[0] = true;
                     cb.transformMethod(mm, appendVoidStatic(CD_ACCEL, "bumpVisibleSectionsEpoch"));
+                    return;
+                }
+                if ("invalidateIfNeeded".equals(name) && invDesc.equals(desc)) {
+                    cb.transformMethod(mm, MethodTransform.transformingCode((code, el) -> {
+                        if (el instanceof ConstantInstruction ci
+                            && ci.constantValue() instanceof Double d
+                            && d.doubleValue() == 8.0d) {
+                            stepSites[0]++;
+                            code.aload(0);
+                            code.getfield(cdSelf, "viewArea", cdViewArea);
+                            code.invokestatic(CD_ARRIVAL_ACCEL, "occlusionInvalidateStep", stepDesc);
+                            return;
+                        }
+                        code.with(el);
+                    }));
                     return;
                 }
                 if ("runUpdates".equals(name) && runUpdatesDesc.equals(desc)) {
@@ -764,6 +804,7 @@ public final class Mc264TerrainHooks {
         });
         require(matched[0], CLS_OCCLUSION_GRAPH, "addSectionsInFrustum");
         require(matched[1], CLS_OCCLUSION_GRAPH, "runUpdates.getSectionMesh");
+        require(stepSites[0] == 3, CLS_OCCLUSION_GRAPH, "invalidateIfNeeded 8.0d x3 (got " + stepSites[0] + ")");
         return out;
     }
 
@@ -3006,6 +3047,125 @@ public final class Mc264TerrainHooks {
             cb.with(ce);
         });
         require(matched[0], CLS_CLIENT_LEVEL, "pollLightUpdates");
+        return out;
+    }
+
+    private static byte[] patchRotatingSectionStorage(ClassFile cf, ClassModel model) {
+        String nodeArrDesc = "[Lnet/minecraft/client/RotatingSectionStorage$Node;";
+        String secPosDesc = "Lnet/minecraft/core/SectionPos;";
+        require(hasInstanceField(model, "nodes", nodeArrDesc),
+            CLS_ROTATING_SECTION_STORAGE, "field nodes");
+        require(hasInstanceField(model, "centerSectionPos", secPosDesc),
+            CLS_ROTATING_SECTION_STORAGE, "field centerSectionPos");
+        require(hasInstanceField(model, "radius", "I"),
+            CLS_ROTATING_SECTION_STORAGE, "field radius");
+        require(hasInstanceField(model, "minY", "I"),
+            CLS_ROTATING_SECTION_STORAGE, "field minY");
+        require(hasInstanceField(model, "sectionGridSizeY", "I"),
+            CLS_ROTATING_SECTION_STORAGE, "field sectionGridSizeY");
+        require(hasInstanceField(model, "sectionGridSizeXZ", "I"),
+            CLS_ROTATING_SECTION_STORAGE, "field sectionGridSizeXZ");
+
+        ClassDesc cdSelf = ClassDesc.ofInternalName(CLS_ROTATING_SECTION_STORAGE);
+        ClassDesc cdNode = ClassDesc.ofInternalName("net/minecraft/client/RotatingSectionStorage$Node");
+        ClassDesc cdNodeArr = ClassDesc.ofDescriptor(nodeArrDesc);
+        ClassDesc cdSecPos = ClassDesc.ofDescriptor(secPosDesc);
+        String repoDesc = "(Lnet/minecraft/core/SectionPos;)Z";
+        MethodTypeDesc hookDesc = MethodTypeDesc.ofDescriptor(
+            "(Lcom/marrow/hostcore/Mc264TerrainHooks$RotatingStorageAccess;"
+                + "Lnet/minecraft/core/SectionPos;Lnet/minecraft/core/SectionPos;IIII)I"
+        );
+        boolean already = hasInterface(model, "com/marrow/hostcore/Mc264TerrainHooks$RotatingStorageAccess");
+        boolean[] sawIfaces = { false };
+        boolean[] matched = { false };
+        byte[] out = cf.transformClass(model, new ClassTransform() {
+            @Override
+            public void accept(ClassBuilder cb, ClassElement ce) {
+                if (ce instanceof Interfaces inf) {
+                    sawIfaces[0] = true;
+                    emitInterfacesWith(cb, inf, CD_ROTATING_STORAGE_ACCESS);
+                    return;
+                }
+                if (ce instanceof MethodModel mm && mm.code().isPresent()
+                    && "repositionCenter".equals(mm.methodName().stringValue())
+                    && repoDesc.equals(mm.methodType().stringValue())) {
+                    matched[0] = true;
+                    cb.transformMethod(mm, MethodTransform.transformingCode(new CodeTransform() {
+                        @Override
+                        public void atStart(CodeBuilder code) {
+                            Label fallback = code.newLabel();
+                            Label retTrue = code.newLabel();
+                            code.aload(0);
+                            code.aload(1);
+                            code.aload(0);
+                            code.getfield(cdSelf, "centerSectionPos", cdSecPos);
+                            code.aload(0);
+                            code.getfield(cdSelf, "radius", ConstantDescs.CD_int);
+                            code.aload(0);
+                            code.getfield(cdSelf, "minY", ConstantDescs.CD_int);
+                            code.aload(0);
+                            code.getfield(cdSelf, "sectionGridSizeY", ConstantDescs.CD_int);
+                            code.aload(0);
+                            code.getfield(cdSelf, "sectionGridSizeXZ", ConstantDescs.CD_int);
+                            code.invokestatic(CD_ARRIVAL_ACCEL, "tryRepositionCenter", hookDesc);
+                            code.dup();
+                            code.iflt(fallback);
+                            code.ifne(retTrue);
+                            code.iconst_0();
+                            code.ireturn();
+                            code.labelBinding(retTrue);
+                            code.iconst_1();
+                            code.ireturn();
+                            code.labelBinding(fallback);
+                            code.pop();
+                        }
+
+                        @Override
+                        public void accept(CodeBuilder code, CodeElement el) {
+                            code.with(el);
+                        }
+                    }));
+                    return;
+                }
+                cb.with(ce);
+            }
+
+            @Override
+            public void atEnd(ClassBuilder cb) {
+                if (!sawIfaces[0]) {
+                    cb.withInterfaceSymbols(CD_ROTATING_STORAGE_ACCESS);
+                }
+                if (!already) {
+                    int flags = ClassFile.ACC_PUBLIC | ClassFile.ACC_SYNTHETIC;
+                    cb.withMethodBody(
+                        "marrow$getValueAt",
+                        MethodTypeDesc.of(ConstantDescs.CD_Object, ConstantDescs.CD_int),
+                        flags,
+                        code -> {
+                            code.aload(0);
+                            code.getfield(cdSelf, "nodes", cdNodeArr);
+                            code.iload(1);
+                            code.aaload();
+                            code.getfield(cdNode, "value", ConstantDescs.CD_Object);
+                            code.areturn();
+                        }
+                    );
+                    cb.withMethodBody(
+                        "marrow$setCenterSectionPos",
+                        MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_Object),
+                        flags,
+                        code -> {
+                            code.aload(0);
+                            code.aload(1);
+                            code.checkcast(cdSecPos);
+                            code.putfield(cdSelf, "centerSectionPos", cdSecPos);
+                            code.return_();
+                        }
+                    );
+                }
+            }
+        });
+        require(matched[0], CLS_ROTATING_SECTION_STORAGE, "repositionCenter");
         return out;
     }
 

@@ -45,7 +45,7 @@ public final class Mc264TerrainHooksTest {
     private static void testTargetSetInvariants() {
         check(Mc264TerrainHooks.targetClasses(true).isEmpty(), "dedicated server targets empty");
         Set<String> client = Mc264TerrainHooks.targetClasses(false);
-        check(client.size() == 28, "expected 28 client targets, got " + client.size());
+        check(client.size() == 29, "expected 29 client targets, got " + client.size());
         for (String cls : client) {
             check(Mc264TerrainHooks.isTargetClass(cls, false), "isTargetClass client: " + cls);
             check(!Mc264TerrainHooks.isTargetClass(cls, true), "isTargetClass server false: " + cls);

@@ -29,10 +29,136 @@ public final class ColdChunkStore {
     private static final Map<Level, ColdSectionCodec.DimStrategies> LEVEL_STRATEGIES =
         new WeakHashMap<>();
 
-    private record ColdSpillHandle(
-        ColdSectionCodec.DimStrategies dim, MmapColdArena.SlabSlice slice,
-        long digest, int rawLen, byte compressedFlag, byte sectionCount, long nonAirMask, long nonFluidMask
-    ) {}
+    static final int MAX_ASYNC_PENDING_CHUNKS = 256;
+    static final long MAX_ASYNC_PENDING_BYTES = 16L * 1024L * 1024L;
+    private static final Object ASYNC_LOCK = new Object();
+    private static int asyncPendingChunks;
+    private static long asyncPendingBytes;
+    private static volatile java.util.concurrent.ThreadPoolExecutor asyncWriter;
+
+    /**
+     * Spill handle whose backing starts as either a mapped {@link MmapColdArena.SlabSlice} (sync)
+     * or an immutable LZ4-compressed {@code byte[]} copy (async, promoted to a {@code SlabSlice}
+     * once the background writer completes). All backing transitions synchronize on {@code this}.
+     */
+    static final class ColdSpillHandle {
+        final ColdSectionCodec.DimStrategies dim;
+        final long digest;
+        final int rawLen;
+        final byte compressedFlag;
+        final byte sectionCount;
+        final long nonAirMask;
+        final long nonFluidMask;
+        MmapColdArena.SlabSlice slice;
+        byte[] pendingBytes;
+        volatile boolean released;
+
+        ColdSpillHandle(
+            ColdSectionCodec.DimStrategies dim, MmapColdArena.SlabSlice slice, byte[] pendingBytes,
+            long digest, int rawLen, byte compressedFlag, byte sectionCount, long nonAirMask, long nonFluidMask
+        ) {
+            this.dim = dim;
+            this.slice = slice;
+            this.pendingBytes = pendingBytes;
+            this.digest = digest;
+            this.rawLen = rawLen;
+            this.compressedFlag = compressedFlag;
+            this.sectionCount = sectionCount;
+            this.nonAirMask = nonAirMask;
+            this.nonFluidMask = nonFluidMask;
+        }
+
+        /** Caller must hold {@code synchronized (this)}. */
+        void releaseLocked() {
+            released = true;
+            pendingBytes = null;
+            MmapColdArena.SlabSlice s = slice;
+            slice = null;
+            if (s != null) {
+                s.release();
+            }
+        }
+
+        /**
+         * Installs a completed async {@code SlabSlice} and drops {@link #pendingBytes}. If this
+         * handle was already released, immediately releases {@code s}. If {@code s == null},
+         * retains {@link #pendingBytes} so future faults and saves never lose data.
+         */
+        synchronized boolean installSlice(MmapColdArena.SlabSlice s) {
+            if (released) {
+                if (s != null) {
+                    s.release();
+                }
+                return false;
+            }
+            if (s == null) {
+                return false;
+            }
+            this.slice = s;
+            this.pendingBytes = null;
+            return true;
+        }
+    }
+
+    static boolean tryReserveAsync(int bytes) {
+        if (bytes <= 0 || bytes > MAX_ASYNC_PENDING_BYTES) {
+            return false;
+        }
+        synchronized (ASYNC_LOCK) {
+            if (asyncPendingChunks >= MAX_ASYNC_PENDING_CHUNKS
+                || asyncPendingBytes + bytes > MAX_ASYNC_PENDING_BYTES) {
+                return false;
+            }
+            asyncPendingChunks++;
+            asyncPendingBytes += bytes;
+            return true;
+        }
+    }
+
+    static void releaseAsyncReservation(int bytes) {
+        synchronized (ASYNC_LOCK) {
+            if (asyncPendingChunks > 0) {
+                asyncPendingChunks--;
+            }
+            asyncPendingBytes = Math.max(0L, asyncPendingBytes - Math.max(0, bytes));
+        }
+    }
+
+    static int pendingAsyncChunksForTest() {
+        synchronized (ASYNC_LOCK) {
+            return asyncPendingChunks;
+        }
+    }
+
+    static long pendingAsyncBytesForTest() {
+        synchronized (ASYNC_LOCK) {
+            return asyncPendingBytes;
+        }
+    }
+
+    private static java.util.concurrent.ThreadPoolExecutor getAsyncWriter() {
+        java.util.concurrent.ThreadPoolExecutor exec = asyncWriter;
+        if (exec != null) {
+            return exec;
+        }
+        synchronized (ASYNC_LOCK) {
+            exec = asyncWriter;
+            if (exec == null) {
+                exec = new java.util.concurrent.ThreadPoolExecutor(
+                    1, 1, 30L, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(MAX_ASYNC_PENDING_CHUNKS),
+                    r -> {
+                        Thread t = new Thread(r, "marrow-cold-chunk-writer");
+                        t.setDaemon(true);
+                        return t;
+                    }
+                );
+                exec.allowCoreThreadTimeOut(true);
+                asyncWriter = exec;
+            }
+            return exec;
+        }
+    }
 
     private ColdChunkStore() {}
 
@@ -49,12 +175,29 @@ public final class ColdChunkStore {
      * {@code ServerLevel}) or render thread (for {@code ClientLevel}).
      */
     static boolean spillChunk(LevelChunk chunk, boolean isServer) {
+        return spillChunkImpl(chunk, isServer, false);
+    }
+
+    /**
+     * Encodes {@code chunk} on the owning thread and offloads the {@link MmapColdArena} channel
+     * write to a bounded background daemon thread so the caller never stalls on {@code pwrite0}
+     * (#4204). Returns {@code false} without stalling when the arena cannot accept writes or the
+     * in-flight async budget is full.
+     */
+    static boolean spillChunkAsync(LevelChunk chunk, boolean isServer) {
+        return spillChunkImpl(chunk, isServer, true);
+    }
+
+    private static boolean spillChunkImpl(LevelChunk chunk, boolean isServer, boolean async) {
         if (!WorldgenAccelState.isColdSpillEnabled() || chunk == null || chunk.getClass() != LevelChunk.class
                 || !(chunk instanceof ColdLevelBridge)
                 || !(chunk instanceof ColdChunkBridge cb) || chunk.isEmpty()) {
             return false;
         }
         if (cb.marrow$getColdSpill() != null) {
+            return false;
+        }
+        if (async && !MmapColdArena.INSTANCE.canAcceptChunk(isServer)) {
             return false;
         }
         LevelChunkSection[] sections = (LevelChunkSection[]) cb.marrow$getSectionsRaw();
@@ -73,23 +216,53 @@ public final class ColdChunkStore {
         if (encoded == null) {
             return false;
         }
-        MmapColdArena.SlabSlice slice = MmapColdArena.INSTANCE.write(encoded.payload(), encoded.storedLen(), isServer);
-        if (slice == null) {
-            return false;
+        int storedLen = encoded.storedLen();
+        long digest = encoded.digest();
+        final ColdSpillHandle handle;
+        if (async) {
+            if (!tryReserveAsync(storedLen)) {
+                return false;
+            }
+            // EncodedChunk.payload aliases thread-local scratch; copy before handing off.
+            byte[] copy = java.util.Arrays.copyOf(encoded.payload(), storedLen);
+            long expectedGen = MmapColdArena.INSTANCE.generation();
+            long expectedStreamGen = MmapColdArena.INSTANCE.streamGeneration(isServer);
+            handle = new ColdSpillHandle(
+                dim, null, copy, digest, encoded.rawLen(), encoded.compressedFlag(),
+                encoded.sectionCount(), encoded.nonAirMask(), encoded.nonFluidMask()
+            );
+            // Publish the handle before clearing sections. Fault-in uses the reverse order.
+            cb.marrow$setColdSpill(handle);
+            cb.marrow$setSectionsRaw(null);
+            try {
+                getAsyncWriter().execute(() -> {
+                    try {
+                        if (!handle.released) {
+                            MmapColdArena.SlabSlice written = MmapColdArena.INSTANCE.writeChunk(
+                                copy, storedLen, isServer, expectedGen, expectedStreamGen);
+                            handle.installSlice(written);
+                        }
+                    } finally {
+                        releaseAsyncReservation(storedLen);
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException rejected) {
+                // Keep handle.pendingBytes intact so faults and saves remain lossless.
+                releaseAsyncReservation(storedLen);
+            }
+        } else {
+            MmapColdArena.SlabSlice slice = MmapColdArena.INSTANCE.write(encoded.payload(), storedLen, isServer);
+            if (slice == null) {
+                return false;
+            }
+            handle = new ColdSpillHandle(
+                dim, slice, null, digest, encoded.rawLen(), encoded.compressedFlag(),
+                encoded.sectionCount(), encoded.nonAirMask(), encoded.nonFluidMask()
+            );
+            // Publish the handle before clearing sections. Fault-in uses the reverse order.
+            cb.marrow$setColdSpill(handle);
+            cb.marrow$setSectionsRaw(null);
         }
-        ColdSpillHandle handle = new ColdSpillHandle(
-            dim,
-            slice,
-            encoded.digest(),
-            encoded.rawLen(),
-            encoded.compressedFlag(),
-            encoded.sectionCount(),
-            encoded.nonAirMask(),
-            encoded.nonFluidMask()
-        );
-        // Publish the handle before clearing sections. Fault-in uses the reverse order.
-        cb.marrow$setColdSpill(handle);
-        cb.marrow$setSectionsRaw(null);
 
         if (WorldgenAccelState.STATS) {
             WorldgenAccelState.coldChunksSpilled.increment();
@@ -110,7 +283,7 @@ public final class ColdChunkStore {
             synchronized (handle) {
                 if (cb.marrow$getColdSpill() != handle) return;
                 cb.marrow$setColdSpill(UNLOADED);
-                handle.slice.release();
+                handle.releaseLocked();
             }
         }
     }
@@ -144,15 +317,22 @@ public final class ColdChunkStore {
                 // A completed fault and a new spill may have replaced this handle.
                 if (cb.marrow$getColdSpill() != handle) continue;
                 long start = WorldgenAccelState.STATS ? System.nanoTime() : 0L;
-                sections = ColdSectionCodec.decode(handle.slice, handle.digest, handle.rawLen,
-                    handle.compressedFlag, handle.dim);
+                if (handle.slice != null) {
+                    sections = ColdSectionCodec.decode(handle.slice, handle.digest, handle.rawLen,
+                        handle.compressedFlag, handle.dim);
+                } else if (handle.pendingBytes != null) {
+                    sections = ColdSectionCodec.decodeBytes(handle.pendingBytes, handle.pendingBytes.length,
+                        handle.digest, handle.rawLen, handle.compressedFlag, handle.dim);
+                } else {
+                    throw new IllegalStateException("Cold spill handle has no backing");
+                }
                 if (snapshot) {
                     if (WorldgenAccelState.STATS) WorldgenAccelState.coldSaveSnapshots.increment();
                     return sections;
                 }
                 cb.marrow$setSectionsRaw(sections);
                 cb.marrow$setColdSpill(null);
-                handle.slice.release();
+                handle.releaseLocked();
                 if (WorldgenAccelState.STATS) {
                     WorldgenAccelState.coldFaultIns.increment();
                     WorldgenAccelState.coldFaultInTotalNs.add(System.nanoTime() - start);
