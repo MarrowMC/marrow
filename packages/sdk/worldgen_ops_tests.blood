@@ -721,8 +721,10 @@ test "issue_1695_chunk_biomes_and_dim_worldgen_codec_and_sim_host" {
 
     // DimensionWorldgenJson request validation.
     let jr: [u8; 16] = [0u8; 16]
+    assert DIM_WG_JSON_BIOME_REGIONS == 3u8 && DIM_WG_JSON_KIND_MAX == 3u8
     assert encode_dim_worldgen_json_req(mut jr, 0i32, DIM_WG_JSON_MATERIAL_RULE, 10u32, 4088u32)
-    assert !encode_dim_worldgen_json_req(mut jr, 0i32, 3u8, 0u32, 0u32)
+    assert encode_dim_worldgen_json_req(mut jr, 0i32, DIM_WG_JSON_BIOME_REGIONS, 0u32, 4088u32)
+    assert !encode_dim_worldgen_json_req(mut jr, 0i32, 4u8, 0u32, 0u32)
     assert !encode_dim_worldgen_json_req(mut jr, 0i32, 0u8, 0u32, 4089u32)
 
     // SimHost parity for write_chunk_biomes + dimension_worldgen_info + dimension_worldgen_json.
@@ -733,6 +735,9 @@ test "issue_1695_chunk_biomes_and_dim_worldgen_codec_and_sim_host" {
     sim_set_dimension_worldgen_info(sh, 0i32, info)
     let sample_json: str = "{\"sea_level\":63,\"noise\":{\"min_y\":-64,\"height\":384}}"
     assert sim_set_dimension_worldgen_json(sh, 0i32, DIM_WG_JSON_NOISE_SETTINGS, sample_json)
+    let sample_br: str = "{\"schema_version\":1,\"needs_climate\":false}"
+    assert sim_set_dimension_worldgen_json(sh, 0i32, DIM_WG_JSON_BIOME_REGIONS, sample_br)
+    assert !sim_set_dimension_worldgen_json(sh, 0i32, 4u8, "{}")
     assert !sim_set_dimension_worldgen_json(sh, 0i32, 9u8, "{}")
 
     provide { SimHost(sh) } {
@@ -742,6 +747,9 @@ test "issue_1695_chunk_biomes_and_dim_worldgen_codec_and_sim_host" {
         let total: i64 = Data.dimension_worldgen_json(0i32, DIM_WG_JSON_NOISE_SETTINGS, 0u32, mut probe)
         assert total == sample_json.len().to_i64()
         assert Data.dimension_worldgen_json(0i32, DIM_WG_JSON_BIOME_SOURCE, 0u32, mut probe) == -1i64
+        assert Data.dimension_worldgen_json(0i32, DIM_WG_JSON_BIOME_REGIONS, 0u32, mut probe) == sample_br.len().to_i64()
+        assert Data.dimension_worldgen_json(-1i32, DIM_WG_JSON_BIOME_REGIONS, 0u32, mut probe) == -1i64
+        assert Data.dimension_worldgen_json(0i32, 4u8, 0u32, mut probe) == -1i64
         let slice_buf: [u8; 10] = [0u8; 10]
         assert Data.dimension_worldgen_json(0i32, DIM_WG_JSON_NOISE_SETTINGS, 2u32, mut slice_buf) == total
         assert (std.text.from_utf8_slice(slice_buf) ?? "") == "sea_level\""

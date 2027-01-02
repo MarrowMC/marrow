@@ -2457,6 +2457,11 @@ public final class Mc264StagedChunkGen {
     /** Encodes one {@code DIM_WG_JSON_*} descriptor via {@link RegistryOps} + {@link JsonOps#INSTANCE}, or {@code null}. */
     static byte[] encodeDimWorldgenJson(ChunkGenerator gen, RegistryAccess regAccess, int kind) {
         if (gen == null || regAccess == null) return null;
+        if (kind == WorldGenCodec.DIM_WG_JSON_BIOME_REGIONS) {
+            BiomeSource bs = gen.getBiomeSource();
+            if (bs == null) return null;
+            return Mc264BiomeRegions.encodeActivePlanJson(bs, regAccess, WorldGenCodec.DIM_WG_JSON_MAX_TOTAL_BYTES);
+        }
         RegistryOps<JsonElement> ops = RegistryOps.create(JsonOps.INSTANCE, regAccess);
         DataResult<JsonElement> res;
         if (kind == WorldGenCodec.DIM_WG_JSON_BIOME_SOURCE) {
@@ -2485,6 +2490,19 @@ public final class Mc264StagedChunkGen {
         if (json.length() > WorldGenCodec.DIM_WG_JSON_MAX_TOTAL_BYTES) return null;
         byte[] utf8 = json.getBytes(StandardCharsets.UTF_8);
         return utf8.length <= WorldGenCodec.DIM_WG_JSON_MAX_TOTAL_BYTES ? utf8 : null;
+    }
+
+    /** Clears cached {@code Data.dimension_worldgen_json} payloads (called on biome-region rebuild/reset and server stop). */
+    static void clearDimWorldgenJsonCache() {
+        DIM_WG_JSON_CACHE.clear();
+    }
+
+    static int dimWorldgenJsonCacheSizeForTest() {
+        return DIM_WG_JSON_CACHE.size();
+    }
+
+    static void putDimWorldgenJsonCacheForTest(int dim, int kind, byte[] utf8) {
+        DIM_WG_JSON_CACHE.put(new DimWgJsonKey(dim, kind), new DimWgJsonEntry(new WeakReference<>(null), utf8));
     }
 
     static void reset() {

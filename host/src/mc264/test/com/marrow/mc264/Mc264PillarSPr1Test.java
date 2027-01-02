@@ -98,6 +98,22 @@ public final class Mc264PillarSPr1Test {
         }
     }
 
+    private static void testBiomeRegionJsonEscapingAndCacheReset() {
+        StringBuilder sb = new StringBuilder();
+        check(Mc264BiomeRegions.appendJsonString(sb, "a\"b\\c\n\r\t\b\f\u0001\u001f", 128), "i4209: escape ok");
+        check("\"a\\\"b\\\\c\\n\\r\\t\\b\\f\\u0001\\u001f\"".equals(sb.toString()), "i4209: escape exact");
+        check(!Mc264BiomeRegions.appendJsonString(new StringBuilder(), "abcdef", 4), "i4209: escape maxBytes");
+        check(!Mc264BiomeRegions.appendFiniteDouble(new StringBuilder(), Double.NaN, 32), "i4209: reject NaN");
+        check(!Mc264BiomeRegions.appendFiniteDouble(new StringBuilder(), Double.POSITIVE_INFINITY, 32), "i4209: reject +Inf");
+        check(!Mc264BiomeRegions.appendFiniteDouble(new StringBuilder(), Double.NEGATIVE_INFINITY, 32), "i4209: reject -Inf");
+        StringBuilder zb = new StringBuilder();
+        check(Mc264BiomeRegions.appendFiniteDouble(zb, -0.0, 32) && "0.0".equals(zb.toString()), "i4209: -0.0 -> 0.0");
+        Mc264StagedChunkGen.putDimWorldgenJsonCacheForTest(0, 3, "{}".getBytes(StandardCharsets.UTF_8));
+        checkEq(1, Mc264StagedChunkGen.dimWorldgenJsonCacheSizeForTest(), "i4209: slim cache seeded");
+        Mc264BiomeRegions.reset();
+        checkEq(0, Mc264StagedChunkGen.dimWorldgenJsonCacheSizeForTest(), "i4209: slim reset clears cache");
+    }
+
     private static void testWorldgenConfig() throws IOException {
         Path tmp = Files.createTempDirectory("marrow-wg-cfg-");
         try {
@@ -334,7 +350,9 @@ public final class Mc264PillarSPr1Test {
                 BlockTintSource src = Mc264BlockTintsClient.toProcTintSource(def);
                 checkEq(0xFF00FF00, src.colorInWorld(null, null, new BlockPos(10, 0, 0)), "colorInWorld(10,0,0) green");
                 testCellularAndEpochSupplier();
+                testBiomeRegionJsonEscapingAndCacheReset();
                 testMultiModBiomeRegionsAndGating();
+                testBiomeRegionsPlanJsonExport();
                 testMultiModMaterialRules();
             } finally {
                 Mc264BiomeRegions.reset();
@@ -482,6 +500,148 @@ public final class Mc264PillarSPr1Test {
             // Nether alias mapped to minecraft:the_nether.
             Set<Holder<Biome>> nPossible = Mc264BiomeRegions.filterPossibleBiomes(nether.possibleBiomes(), nether);
             check(nPossible.contains(modANether), "nether biome injected via minecraft:nether alias");
+        }
+
+        private static void testBiomeRegionsPlanJsonExport() {
+            Mc264BiomeRegions.reset();
+            MappedRegistry<Biome> biomeReg = new MappedRegistry<>(Registries.BIOME, Lifecycle.stable());
+            Holder.Reference<Biome> plains = reg(biomeReg, "minecraft:plains", dummyBiome(0x111111));
+            Holder.Reference<Biome> forest = reg(biomeReg, "minecraft:forest", dummyBiome(0x222222));
+            Holder.Reference<Biome> amber = reg(biomeReg, "moda:amber_forest", dummyBiome(0x333333));
+            Holder.Reference<Biome> cave = reg(biomeReg, "moda:prism_caves", dummyBiome(0x444444));
+            Holder.Reference<Biome> inferno = reg(biomeReg, "moda:inferno", dummyBiome(0x555555));
+            Holder.Reference<Biome> wild = reg(biomeReg, "moda:wild_grove", dummyBiome(0x666666));
+            reg(biomeReg, "moda:disabled_forest", dummyBiome(0x777777));
+            biomeReg.freeze();
+            RegistryAccess access = buildAccess(List.of(biomeReg));
+
+            Climate.ParameterPoint pt = Climate.parameters(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+            MultiNoiseBiomeSource ow = MultiNoiseBiomeSource.createFromList(
+                new Climate.ParameterList<>(List.of(Pair.of(pt, plains), Pair.of(pt, forest))));
+            MultiNoiseBiomeSource unmapped = MultiNoiseBiomeSource.createFromList(
+                new Climate.ParameterList<>(List.of(Pair.of(pt, plains))));
+
+            // No active plan -> null.
+            check(Mc264BiomeRegions.encodeActivePlanJson(ow, access, 1 << 20) == null, "i4209: no plan -> null");
+
+            VirtualPackV2 vp = new VirtualPackV2(HostAbi.MC_26_4_1);
+            mountSingle(vp, 0, "data/moda/marrow_worldgen/biome_regions.json", """
+                {
+                  "add_parameters": [
+                    {
+                      "dimension": "minecraft:overworld",
+                      "biome": "moda:prism_caves",
+                      "parameters": {
+                        "temperature": [-1.0, 1.0],
+                        "humidity": [-0.5, 0.5],
+                        "continentalness": [-1.0, 1.0],
+                        "erosion": [-1.0, 1.0],
+                        "depth": [0.8, 1.0],
+                        "weirdness": [-1.0, 1.0]
+                      }
+                    }
+                  ],
+                  "regions": [
+                    { "id": "moda:r\\"esc\\\\1\\n", "dimension": "minecraft:overworld", "weight": 80, "targets": ["minecraft:plains", "minecraft:forest"] },
+                    { "id": "moda:wild_r", "dimension": "minecraft:overworld", "weight": 25, "targets": ["*"] },
+                    { "id": "moda:off_r", "dimension": "minecraft:overworld", "weight": 50, "targets": ["minecraft:forest"], "config_key": "moda.secret_flag" }
+                  ],
+                  "replacements": [
+                    { "biome": "moda:amber_forest", "region": "moda:r\\"esc\\\\1\\n", "weight": 10, "climate": { "temperature": [-0.2, 0.2] } },
+                    { "biome": "moda:disabled_forest", "region": "moda:r\\"esc\\\\1\\n", "weight": 10, "config_weight_key": "moda.secret_weight" },
+                    { "biome": "moda:disabled_forest", "region": "moda:off_r", "weight": 10 },
+                    { "biome": "moda:wild_grove", "region": "moda:wild_r", "weight": 5 },
+                    { "biome": "moda:inferno", "dimension": "minecraft:overworld", "priority": 10, "targets": ["minecraft:plains", "minecraft:forest"], "y_range": [-64, -1], "cell_range": [0.9, 1.0], "cell_size": 500, "jitter": 0.75, "warp": 0.0, "salt": 1370549 },
+                    { "biome": "moda:inferno", "dimension": "minecraft:overworld", "priority": 20, "cell_range": [0.95, 1.0], "cell_size": 256, "salt": 7 }
+                  ]
+                }
+                """);
+
+            // Seed DIM_WG_JSON_CACHE before apply() to verify rebuild invalidation.
+            Mc264StagedChunkGen.putDimWorldgenJsonCacheForTest(0, 3, "{}".getBytes(StandardCharsets.UTF_8));
+            checkEq(1, Mc264StagedChunkGen.dimWorldgenJsonCacheSizeForTest(), "i4209: cache seeded");
+
+            Mc264WorldgenConfig cfg = Mc264WorldgenConfig.fromMap(Map.of(
+                "moda.secret_flag", "false",
+                "moda.secret_weight", "0",
+                "moda.unrelated_token", "do_not_leak"
+            ));
+            Mc264BiomeRegions.apply(access, Map.of(Identifier.parse("minecraft:overworld"), ow), 4242L, vp, cfg, null);
+            checkEq(0, Mc264StagedChunkGen.dimWorldgenJsonCacheSizeForTest(), "i4209: apply clears cache");
+
+            // Unmapped BiomeSource returns null.
+            check(Mc264BiomeRegions.encodeActivePlanJson(unmapped, access, 1 << 20) == null, "i4209: unmapped -> null");
+
+            byte[] b1 = Mc264BiomeRegions.encodeActivePlanJson(ow, access, 1 << 20);
+            byte[] b2 = Mc264BiomeRegions.encodeActivePlanJson(ow, access, 1 << 20);
+            check(b1 != null && java.util.Arrays.equals(b1, b2), "i4209: deterministic byte-identical JSON");
+            check(Mc264BiomeRegions.encodeActivePlanJson(ow, access, b1.length - 1) == null, "i4209: maxBytes cap enforced");
+            check(Mc264BiomeRegions.encodeActivePlanJson(ow, access, b1.length) != null, "i4209: exact maxBytes fits");
+
+            String json = new String(b1, StandardCharsets.UTF_8);
+            check(!json.contains("disabled_forest") && !json.contains("off_r"), "i4209: disabled entries omitted");
+            check(!json.contains("secret_flag") && !json.contains("secret_weight") && !json.contains("do_not_leak"),
+                "i4209: zero .bcfg key/value leakage");
+
+            JsonObject root = com.google.gson.JsonParser.parseString(json).getAsJsonObject();
+            checkEq(1, root.get("schema_version").getAsInt(), "i4209: schema_version=1");
+            check(root.get("needs_climate").getAsBoolean(), "i4209: needs_climate=true");
+
+            // added_parameters (quantized longs).
+            var added = root.getAsJsonArray("added_parameters");
+            checkEq(1, added.size(), "i4209: 1 added_parameter");
+            check("moda:prism_caves".equals(added.get(0).getAsJsonObject().get("biome").getAsString()), "i4209: added biome");
+            var params = added.get(0).getAsJsonObject().getAsJsonObject("parameters");
+            checkEq(Climate.quantizeCoord(0.8f), params.getAsJsonArray("depth").get(0).getAsLong(), "i4209: depth min quantized");
+            checkEq(Climate.quantizeCoord(1.0f), params.getAsJsonArray("depth").get(1).getAsLong(), "i4209: depth max quantized");
+            checkEq(0L, params.get("offset").getAsLong(), "i4209: offset 0");
+
+            // overlays: priority 10 (sorted targets) then priority 20 (null wildcard targets).
+            var overlays = root.getAsJsonArray("overlays");
+            checkEq(2, overlays.size(), "i4209: 2 overlays");
+            var ov0Targets = overlays.get(0).getAsJsonObject().getAsJsonArray("targets");
+            checkEq(2, ov0Targets.size(), "i4209: ov0 2 targets");
+            check("minecraft:forest".equals(ov0Targets.get(0).getAsString())
+                && "minecraft:plains".equals(ov0Targets.get(1).getAsString()), "i4209: ov0 targets sorted");
+            var ov0Rep = overlays.get(0).getAsJsonObject().getAsJsonObject("replacement");
+            checkEq(-64, ov0Rep.get("min_y").getAsInt(), "i4209: ov0 min_y");
+            checkEq(-1, ov0Rep.get("max_y").getAsInt(), "i4209: ov0 max_y");
+            check(ov0Rep.getAsJsonArray("cell_range").get(0).getAsDouble() == 0.9, "i4209: ov0 cell_range min");
+            checkEq(1370549L, ov0Rep.getAsJsonObject("cell_spec").get("salt").getAsLong(), "i4209: ov0 salt");
+            check(overlays.get(1).getAsJsonObject().get("targets").isJsonNull(), "i4209: ov1 wildcard targets null");
+
+            // pools_by_target: sorted keys (forest before plains) + escaped region id round-trip.
+            var pools = root.getAsJsonObject("pools_by_target");
+            List<String> poolKeys = new ArrayList<>(pools.keySet());
+            check(poolKeys.equals(List.of("minecraft:forest", "minecraft:plains")), "i4209: pools_by_target sorted");
+            var forestPool = pools.getAsJsonObject("minecraft:forest");
+            checkEq(100, forestPool.get("vanilla_weight").getAsInt(), "i4209: vanilla_weight");
+            var fRegions = forestPool.getAsJsonArray("regions");
+            checkEq(2, fRegions.size(), "i4209: forest has 2 active regions (incl merged wildcard)");
+            String wantEscId = "moda:r\"esc\\1\n";
+            check(wantEscId.equals(fRegions.get(0).getAsJsonObject().get("id").getAsString()), "i4209: escaped region id round-trip");
+            checkEq(Xxh64.hash(wantEscId), fRegions.get(0).getAsJsonObject().get("id_salt").getAsLong(), "i4209: id_salt matches Xxh64");
+            var amberRep = fRegions.get(0).getAsJsonObject().getAsJsonArray("replacements").get(0).getAsJsonObject();
+            check("moda:amber_forest".equals(amberRep.get("biome").getAsString()), "i4209: amber biome");
+            check(amberRep.get("min_y").isJsonNull() && amberRep.get("max_y").isJsonNull(), "i4209: unbounded y is null");
+            var tempRange = amberRep.getAsJsonObject("climate").getAsJsonArray("temperature");
+            checkEq(Climate.quantizeCoord(-0.2f), tempRange.get(0).getAsLong(), "i4209: climate temp min");
+            checkEq(Climate.quantizeCoord(0.2f), tempRange.get(1).getAsLong(), "i4209: climate temp max");
+
+            // wildcard_pool present.
+            var wp = root.getAsJsonObject("wildcard_pool");
+            check(wp != null && wp.getAsJsonArray("regions").size() == 1, "i4209: wildcard_pool 1 region");
+            check("moda:wild_r".equals(wp.getAsJsonArray("regions").get(0).getAsJsonObject().get("id").getAsString()), "i4209: wildcard region id");
+
+            // Keep references used.
+            check(amber.isBound() && cave.isBound() && inferno.isBound() && wild.isBound(), "i4209: holders bound");
+
+            // reset() clears both activePlans and DIM_WG_JSON_CACHE.
+            Mc264StagedChunkGen.putDimWorldgenJsonCacheForTest(0, 3, b1);
+            checkEq(1, Mc264StagedChunkGen.dimWorldgenJsonCacheSizeForTest(), "i4209: cache re-seeded");
+            Mc264BiomeRegions.reset();
+            checkEq(0, Mc264StagedChunkGen.dimWorldgenJsonCacheSizeForTest(), "i4209: reset clears cache");
+            check(Mc264BiomeRegions.encodeActivePlanJson(ow, access, 1 << 20) == null, "i4209: null after reset");
         }
 
         private static void testMultiModMaterialRules() {

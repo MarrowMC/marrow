@@ -98,6 +98,8 @@ public final class Mc264BiomeRegions {
     public static final double DEFAULT_WARP = 0.35;
     /** Maximum entries per array inside one {@code biome_regions.json}. */
     public static final int MAX_ENTRIES_PER_FILE = 4096;
+    /** Schema version emitted by {@link #encodeActivePlanJson} ({@code DIM_WG_JSON_BIOME_REGIONS}). */
+    public static final int PLAN_JSON_SCHEMA_VERSION = 1;
 
     private static final int MAX_JSON_DEPTH = 32;
     private static final long WARP_X_SALT = 0x517CC1B727220A95L;
@@ -296,6 +298,7 @@ public final class Mc264BiomeRegions {
     private record SourcePlan(
         long seed,
         Climate.ParameterList<Holder<Biome>> mergedParameters, // null when no add_parameters
+        List<Pair<Climate.ParameterPoint, Holder<Biome>>> addedParameters,
         Set<Holder<Biome>> possibleBiomes,
         Overlay[] overlays,
         IdentityHashMap<Biome, TargetPool> poolsByTarget,
@@ -394,6 +397,7 @@ public final class Mc264BiomeRegions {
     public static void reset() {
         activePlans = null;
         lastAppliedAccess = new WeakReference<>(null);
+        Mc264StagedChunkGen.clearDimWorldgenJsonCache();
         bumpFeatureEpoch();
     }
 
@@ -450,6 +454,7 @@ public final class Mc264BiomeRegions {
         }
         // Clear any prior snapshot before reading base possibleBiomes() / parameters.
         activePlans = null;
+        Mc264StagedChunkGen.clearDimWorldgenJsonCache();
         Mc264WorldgenConfig cfg = config != null ? config : Mc264WorldgenConfig.EMPTY;
 
         Set<String> nsSet = vpack.getNamespaces(true);
@@ -554,6 +559,7 @@ public final class Mc264BiomeRegions {
 
         activePlans = plans.isEmpty() ? null : plans;
         lastAppliedAccess = new WeakReference<>(registries);
+        Mc264StagedChunkGen.clearDimWorldgenJsonCache();
         if (!plans.isEmpty()) {
             bumpFeatureEpoch();
         }
@@ -667,6 +673,302 @@ public final class Mc264BiomeRegions {
                 eBuf.get(idx), dBuf.get(idx), wBuf.get(idx));
             return resolve(plan, self.getNoiseBiome(tp), qx, qy, qz, tp);
         };
+    }
+
+    /**
+     * Serializes the active, config-resolved, biome-tag-expanded {@link SourcePlan} for
+     * {@code source} to deterministic, sorted-key, compact UTF-8 JSON (bounded by {@code maxBytes}),
+     * or returns {@code null} when no plan applies, a biome lacks a canonical registry ID, a
+     * floating-point value is non-finite, or the encoded UTF-8 exceeds {@code maxBytes}.
+     *
+     * <p>Climate ranges and {@code added_parameters} coordinates are emitted as exact quantized
+     * {@code long} values matching {@link Climate#quantizeCoord(float)} ({@code 10_000} per
+     * {@code 1.0}). Only evaluated numeric weights and enabled entries are emitted; no raw
+     * {@code .bcfg} keys or values are included.
+     */
+    static byte[] encodeActivePlanJson(BiomeSource source, RegistryAccess regAccess, int maxBytes) {
+        if (source == null || regAccess == null || maxBytes <= 0) {
+            return null;
+        }
+        IdentityHashMap<BiomeSource, SourcePlan> plans = activePlans;
+        if (plans == null) {
+            return null;
+        }
+        SourcePlan plan = plans.get(source);
+        if (plan == null) {
+            return null;
+        }
+        Registry<Biome> biomeReg = regAccess.lookup(Registries.BIOME).orElse(null);
+        if (biomeReg == null) {
+            return null;
+        }
+        return encodePlanJson(plan, biomeReg, maxBytes);
+    }
+
+    private static byte[] encodePlanJson(SourcePlan plan, Registry<Biome> biomeReg, int maxBytes) {
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("{\"added_parameters\":[");
+        List<Pair<Climate.ParameterPoint, Holder<Biome>>> added = plan.addedParameters;
+        for (int i = 0; i < added.size(); i++) {
+            if (i > 0) sb.append(',');
+            Pair<Climate.ParameterPoint, Holder<Biome>> entry = added.get(i);
+            String biomeId = canonicalBiomeId(entry.getSecond(), biomeReg);
+            if (biomeId == null) return null;
+            Climate.ParameterPoint pt = entry.getFirst();
+            sb.append("{\"biome\":");
+            if (!appendJsonString(sb, biomeId, maxBytes)) return null;
+            sb.append(",\"parameters\":{\"continentalness\":");
+            appendParamRange(sb, pt.continentalness());
+            sb.append(",\"depth\":");
+            appendParamRange(sb, pt.depth());
+            sb.append(",\"erosion\":");
+            appendParamRange(sb, pt.erosion());
+            sb.append(",\"humidity\":");
+            appendParamRange(sb, pt.humidity());
+            sb.append(",\"offset\":").append(pt.offset());
+            sb.append(",\"temperature\":");
+            appendParamRange(sb, pt.temperature());
+            sb.append(",\"weirdness\":");
+            appendParamRange(sb, pt.weirdness());
+            sb.append("}}");
+            if (sb.length() > maxBytes) return null;
+        }
+        sb.append("],\"needs_climate\":").append(plan.needsClimate);
+        sb.append(",\"overlays\":[");
+        Overlay[] overlays = plan.overlays;
+        for (int i = 0; i < overlays.length; i++) {
+            if (i > 0) sb.append(',');
+            Overlay ov = overlays[i];
+            sb.append("{\"replacement\":");
+            if (!appendReplacementJson(sb, ov.replacement, biomeReg, maxBytes)) return null;
+            sb.append(",\"targets\":");
+            if (ov.targets == null) {
+                sb.append("null");
+            } else {
+                ArrayList<String> targetIds = new ArrayList<>(ov.targets.size());
+                for (Biome tb : ov.targets) {
+                    Identifier key = biomeReg.getKey(tb);
+                    if (key == null) return null;
+                    targetIds.add(key.toString());
+                }
+                Collections.sort(targetIds);
+                sb.append('[');
+                for (int t = 0; t < targetIds.size(); t++) {
+                    if (t > 0) sb.append(',');
+                    if (!appendJsonString(sb, targetIds.get(t), maxBytes)) return null;
+                }
+                sb.append(']');
+            }
+            sb.append('}');
+            if (sb.length() > maxBytes) return null;
+        }
+        sb.append("],\"pools_by_target\":{");
+        if (!plan.poolsByTarget.isEmpty()) {
+            java.util.TreeMap<String, TargetPool> sortedPools = new java.util.TreeMap<>();
+            for (Map.Entry<Biome, TargetPool> e : plan.poolsByTarget.entrySet()) {
+                Identifier key = biomeReg.getKey(e.getKey());
+                if (key == null) return null;
+                sortedPools.put(key.toString(), e.getValue());
+            }
+            boolean first = true;
+            for (Map.Entry<String, TargetPool> e : sortedPools.entrySet()) {
+                if (!first) sb.append(',');
+                first = false;
+                if (!appendJsonString(sb, e.getKey(), maxBytes)) return null;
+                sb.append(':');
+                if (!appendTargetPoolJson(sb, e.getValue(), biomeReg, maxBytes)) return null;
+            }
+        }
+        sb.append("},\"schema_version\":").append(PLAN_JSON_SCHEMA_VERSION);
+        sb.append(",\"wildcard_pool\":");
+        if (plan.wildcardPool == null) {
+            sb.append("null");
+        } else if (!appendTargetPoolJson(sb, plan.wildcardPool, biomeReg, maxBytes)) {
+            return null;
+        }
+        sb.append('}');
+        if (sb.length() > maxBytes) {
+            return null;
+        }
+        byte[] utf8 = sb.toString().getBytes(StandardCharsets.UTF_8);
+        return utf8.length <= maxBytes ? utf8 : null;
+    }
+
+    private static String canonicalBiomeId(Holder<Biome> holder, Registry<Biome> biomeReg) {
+        if (holder == null) return null;
+        Optional<ResourceKey<Biome>> keyOpt = holder.unwrapKey();
+        if (keyOpt.isPresent()) {
+            return keyOpt.get().identifier().toString();
+        }
+        if (holder.isBound()) {
+            Identifier key = biomeReg.getKey(holder.value());
+            if (key != null) return key.toString();
+        }
+        return null;
+    }
+
+    private static void appendParamRange(StringBuilder sb, Climate.Parameter p) {
+        sb.append('[').append(p.min()).append(',').append(p.max()).append(']');
+    }
+
+    private static boolean appendTargetPoolJson(
+        StringBuilder sb,
+        TargetPool pool,
+        Registry<Biome> biomeReg,
+        int maxBytes
+    ) {
+        sb.append("{\"cell_spec\":");
+        if (!appendCellSpecJson(sb, pool.cellSpec, maxBytes)) return false;
+        sb.append(",\"regions\":[");
+        RegionBucket[] regions = pool.regions;
+        for (int i = 0; i < regions.length; i++) {
+            if (i > 0) sb.append(',');
+            RegionBucket rb = regions[i];
+            sb.append("{\"id\":");
+            if (!appendJsonString(sb, rb.id, maxBytes)) return false;
+            sb.append(",\"id_salt\":").append(rb.idSalt);
+            sb.append(",\"replacements\":[");
+            Replacement[] reps = rb.replacements;
+            for (int r = 0; r < reps.length; r++) {
+                if (r > 0) sb.append(',');
+                if (!appendReplacementJson(sb, reps[r], biomeReg, maxBytes)) return false;
+            }
+            sb.append("],\"weight\":").append(rb.weight).append('}');
+            if (sb.length() > maxBytes) return false;
+        }
+        sb.append("],\"vanilla_weight\":").append(pool.vanillaWeight).append('}');
+        return sb.length() <= maxBytes;
+    }
+
+    private static boolean appendReplacementJson(
+        StringBuilder sb,
+        Replacement r,
+        Registry<Biome> biomeReg,
+        int maxBytes
+    ) {
+        String biomeId = canonicalBiomeId(r.biome, biomeReg);
+        if (biomeId == null) return false;
+        sb.append("{\"biome\":");
+        if (!appendJsonString(sb, biomeId, maxBytes)) return false;
+        sb.append(",\"cell_range\":");
+        if (r.hasCellRange) {
+            sb.append('[');
+            if (!appendFiniteDouble(sb, r.cellMin, maxBytes)) return false;
+            sb.append(',');
+            if (!appendFiniteDouble(sb, r.cellMax, maxBytes)) return false;
+            sb.append(']');
+        } else {
+            sb.append("null");
+        }
+        sb.append(",\"cell_spec\":");
+        if (r.cellSpec == null) {
+            sb.append("null");
+        } else if (!appendCellSpecJson(sb, r.cellSpec, maxBytes)) {
+            return false;
+        }
+        sb.append(",\"climate\":");
+        if (r.climate == null || r.climate.isUnbounded()) {
+            sb.append("null");
+        } else {
+            appendClimateFilterJson(sb, r.climate);
+        }
+        sb.append(",\"max_y\":");
+        if (r.maxY == Integer.MAX_VALUE) {
+            sb.append("null");
+        } else {
+            sb.append(r.maxY);
+        }
+        sb.append(",\"min_y\":");
+        if (r.minY == Integer.MIN_VALUE) {
+            sb.append("null");
+        } else {
+            sb.append(r.minY);
+        }
+        sb.append(",\"weight\":").append(r.weight).append('}');
+        return sb.length() <= maxBytes;
+    }
+
+    private static void appendClimateFilterJson(StringBuilder sb, ClimateFilter f) {
+        sb.append('{');
+        boolean first = true;
+        first = appendClimateAxis(sb, first, "continentalness", f.minC, f.maxC);
+        first = appendClimateAxis(sb, first, "depth", f.minD, f.maxD);
+        first = appendClimateAxis(sb, first, "erosion", f.minE, f.maxE);
+        first = appendClimateAxis(sb, first, "humidity", f.minH, f.maxH);
+        first = appendClimateAxis(sb, first, "temperature", f.minT, f.maxT);
+        appendClimateAxis(sb, first, "weirdness", f.minW, f.maxW);
+        sb.append('}');
+    }
+
+    private static boolean appendClimateAxis(StringBuilder sb, boolean first, String name, long min, long max) {
+        if (min == Long.MIN_VALUE && max == Long.MAX_VALUE) {
+            return first;
+        }
+        if (!first) sb.append(',');
+        sb.append('"').append(name).append("\":[");
+        if (min == Long.MIN_VALUE) sb.append("null"); else sb.append(min);
+        sb.append(',');
+        if (max == Long.MAX_VALUE) sb.append("null"); else sb.append(max);
+        sb.append(']');
+        return false;
+    }
+
+    private static boolean appendCellSpecJson(StringBuilder sb, CellSpec cs, int maxBytes) {
+        if (cs == null) return false;
+        sb.append("{\"cell_height\":");
+        if (!appendFiniteDouble(sb, cs.cellHeight, maxBytes)) return false;
+        sb.append(",\"cell_size\":");
+        if (!appendFiniteDouble(sb, cs.cellSize, maxBytes)) return false;
+        sb.append(",\"jitter\":");
+        if (!appendFiniteDouble(sb, cs.jitter, maxBytes)) return false;
+        sb.append(",\"salt\":").append(cs.salt);
+        sb.append(",\"warp\":");
+        if (!appendFiniteDouble(sb, cs.warp, maxBytes)) return false;
+        sb.append('}');
+        return sb.length() <= maxBytes;
+    }
+
+    /** Appends a finite JSON double (normalizing {@code -0.0} to {@code 0.0}); rejects {@code NaN}/{@code Inf}. */
+    static boolean appendFiniteDouble(StringBuilder sb, double v, int maxBytes) {
+        if (!Double.isFinite(v)) {
+            return false;
+        }
+        sb.append(v == 0.0 ? 0.0 : v);
+        return sb.length() <= maxBytes;
+    }
+
+    /** Appends an RFC 8259 JSON-escaped string literal, returning {@code false} if {@code maxBytes} is exceeded. */
+    static boolean appendJsonString(StringBuilder sb, String s, int maxBytes) {
+        if (s == null) {
+            return false;
+        }
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        sb.append("\\u00");
+                        sb.append(Character.forDigit((c >>> 4) & 0xF, 16));
+                        sb.append(Character.forDigit(c & 0xF, 16));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+            if (sb.length() > maxBytes) {
+                return false;
+            }
+        }
+        sb.append('"');
+        return sb.length() <= maxBytes;
     }
 
     /** Resolves a single quart coordinate against {@code self}'s active plan (for direct unit tests). */
@@ -983,6 +1285,7 @@ public final class Mc264BiomeRegions {
         return new SourcePlan(
             worldSeed,
             mergedParams,
+            mergedParams != null ? List.copyOf(db.addedParams) : List.of(),
             possible.build(),
             overlays,
             pools,

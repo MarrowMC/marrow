@@ -5644,6 +5644,20 @@ test "issue_1695_chunk_stages_biomes_and_dim_worldgen_gates" {
         assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, abi_vtable.SVC_BIT_DATA, fl, 0u64, 1u32, marrow.OP_DATA_DIMENSION_WORLDGEN_JSON, p_in, 16u32, p_out, 72u32, 0u64, bh) == 8i32
         assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_DIM_WORLDGEN_JSON)
 
+        // kind == 3 (DIM_WG_JSON_BIOME_REGIONS) accepted; kind == 4 rejected before host sync call.
+        assert marrow.encode_dim_worldgen_json_req(mut jreq, 0i32, marrow.DIM_WG_JSON_BIOME_REGIONS, 0u32, 64u32)
+        sys.SysC.msys_mem_write(p_in, jreq)
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, abi_vtable.SVC_BIT_DATA, fl, 0u64, 1u32, marrow.OP_DATA_DIMENSION_WORLDGEN_JSON, p_in, 16u32, p_out, 72u32, 0u64, bh) == 8i32
+        assert tlt_spy_read(spy_mem) == (1u64, SYNC_OP_DIM_WORLDGEN_JSON)
+        let bad_jreq: [u8; 16] = jreq
+        bad_jreq[4u64] = 4u8
+        sys.SysC.msys_mem_write(p_in, bad_jreq)
+        tlt_spy_reset(spy_mem)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_DATA, abi_vtable.SVC_BIT_DATA, fl, 0u64, 1u32, marrow.OP_DATA_DIMENSION_WORLDGEN_JSON, p_in, 16u32, p_out, 72u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        assert tlt_spy_read(spy_mem).0 == 0u64
+        sys.SysC.msys_mem_write(p_in, jreq)
+
         {
             let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
             let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
