@@ -6685,6 +6685,32 @@ public final class Mc264ServerPolicy {
     }
 
     /**
+     * {@code redirectInvoke} on {@code PlayerList.broadcast} inside {@code ServerLevel.levelEvent}.
+     * Always executes vanilla's broadcast, then relays non-global {@code ClientboundLevelEventPacket}
+     * to {@code world_dim} when the source block lies inside a registered posed space with
+     * {@code POSED_SPACE_FLAG_AUDIO_PARTICLES} enabled. Single volatile read when no posed spaces exist.
+     */
+    public static void onServerLevelEventBroadcast(
+        net.minecraft.server.players.PlayerList playerList,
+        net.minecraft.world.entity.player.Player except,
+        double x, double y, double z, double radius,
+        net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimKey,
+        net.minecraft.network.protocol.Packet<?> packet
+    ) {
+        if (playerList != null) {
+            playerList.broadcast(except, x, y, z, radius, dimKey, packet);
+        }
+        if (Mc264PosedSpaceRegistry.SERVER.activeSpaceCount() == 0
+            || playerList == null
+            || dimKey == null
+            || !(packet instanceof net.minecraft.network.protocol.game.ClientboundLevelEventPacket pkt)
+            || pkt.isGlobalEvent()) {
+            return;
+        }
+        Mc264PosedSpaceRegistry.relayLevelEvent(playerList, except, dimKey, radius, pkt);
+    }
+
+    /**
      * {@code HEAD} hook on {@code ServerLevel.gameEvent(Holder, Vec3, GameEvent$Context)}.
      * Single volatile read and zero allocation when no mod has registered a listener.
      */

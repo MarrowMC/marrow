@@ -917,6 +917,212 @@ public final class Mc264PosedSpaceTest {
         }
     }
 
+    private static void testLevelEventRelay() {
+        check(Mc264PosedSpaceRegistry.LEVEL_EVENT_PARTICLES_SHOOT_SMOKE
+            == net.minecraft.world.level.block.LevelEvent.PARTICLES_SHOOT_SMOKE,
+            "LEVEL_EVENT_PARTICLES_SHOOT_SMOKE matches MC LevelEvent constant (2000)");
+        check(Mc264PosedSpaceRegistry.LEVEL_EVENT_PARTICLES_SHOOT_WHITE_SMOKE
+            == net.minecraft.world.level.block.LevelEvent.PARTICLES_SHOOT_WHITE_SMOKE,
+            "LEVEL_EVENT_PARTICLES_SHOOT_WHITE_SMOKE matches MC LevelEvent constant (2010)");
+        check(Mc264PosedSpaceRegistry.POSED_SPACE_LEVEL_EVENT_MAX_PER_TICK == 256,
+            "POSED_SPACE_LEVEL_EVENT_MAX_PER_TICK == 256");
+
+        Mc264PosedSpaceRegistry.Registry reg = new Mc264PosedSpaceRegistry.Registry();
+        int apFlags = ServerPolicyCodec.POSED_SPACE_FLAG_AUDIO_PARTICLES;
+        int[] outInts = new int[5];
+        double[] outPosRad = new double[4];
+
+        // 1. Position transform, BlockPos.containing rounding, and scaled broadcast radius.
+        // +90 deg yaw around +Y at pivot (4100, 128, 4100) -> world origin (100, 70, 200), scale 2.0.
+        float sin45 = (float) Math.sqrt(0.5d);
+        int sidYaw90 = reg.upsert(
+            1, 0, apFlags, 99, 0,
+            4096, 128, 4096, 4111, 140, 4111,
+            4100.0d, 128.0d, 4100.0d,
+            100.0d, 70.0d, 200.0d,
+            0.0f, sin45, 0.0f, sin45, 2.0f, 0
+        );
+        check(sidYaw90 != 0, "yaw90 level-event space registered");
+        Mc264PosedSpaceRegistry.PosedSpace spYaw90 = reg.findById(sidYaw90);
+        // Source block (4101, 129, 4100) -> center (4101.5, 129.5, 4100.5).
+        // Delta from pivot = (1.5, 1.5, 0.5).
+        // +90 deg Y rotates (dx, dy, dz) -> (dz, dy, -dx) = (0.5, 1.5, -1.5).
+        // Scaled by 2.0 + origin (100, 70, 200) -> (101.0, 73.0, 197.0).
+        check(Mc264PosedSpaceRegistry.computeLevelEventRelay(
+            spYaw90, 99, 4101, 129, 4100, 1000, 0, 64.0d, outInts, outPosRad
+        ), "dispenser click levelEvent relayed");
+        check(outInts[0] == 0, "worldDim == 0");
+        check(outInts[1] == 101 && outInts[2] == 73 && outInts[3] == 197,
+            "world BlockPos == (101, 73, 197)");
+        check(outInts[4] == 0, "non-directional levelEvent data preserved");
+        checkNear(outPosRad[0], 101.0d, 1.0e-5d, "wx == 101.0");
+        checkNear(outPosRad[1], 73.0d, 1.0e-5d, "wy == 73.0");
+        checkNear(outPosRad[2], 197.0d, 1.0e-5d, "wz == 197.0");
+        checkNear(outPosRad[3], 128.0d, 1.0e-5d, "radius == 64 * max(1, 2.0) == 128");
+
+        // Non-directional event data (e.g. splash potion color 0x3F76E4) preserved verbatim.
+        check(Mc264PosedSpaceRegistry.computeLevelEventRelay(
+            spYaw90, 99, 4101, 129, 4100, 2002, 0x3F76E4, 64.0d, outInts, outPosRad
+        ), "splash potion levelEvent relayed");
+        check(outInts[4] == 0x3F76E4, "splash potion color data preserved");
+
+        // Non-finite or non-positive baseRadius falls back to 64.0 * max(1, scale).
+        check(Mc264PosedSpaceRegistry.computeLevelEventRelay(
+            spYaw90, 99, 4101, 129, 4100, 1500, 1, Double.NaN, outInts, outPosRad
+        ), "NaN baseRadius falls back to 64.0");
+        checkNear(outPosRad[3], 128.0d, 1.0e-5d, "fallback radius scaled by 2.0");
+
+        // 2. Directional PARTICLES_SHOOT_SMOKE (2000) and PARTICLES_SHOOT_WHITE_SMOKE (2010)
+        // rotation across 90 / 180 / 270 deg yaw and +/-90 deg pitch.
+        // Canonical 3D faces: 0=DOWN, 1=UP, 2=NORTH(-Z), 3=SOUTH(+Z), 4=WEST(-X), 5=EAST(+X).
+        // +90 deg Y: NORTH(2)->WEST(4), SOUTH(3)->EAST(5), WEST(4)->SOUTH(3), EAST(5)->NORTH(2), UP->UP, DOWN->DOWN.
+        int[] expYaw90 = { 0, 1, 4, 5, 3, 2 };
+        for (int f = 0; f < 6; f++) {
+            check(Mc264PosedSpaceRegistry.mapLevelEventData(spYaw90, 2000, f) == expYaw90[f],
+                "yaw90 smoke face " + f + " -> " + expYaw90[f]);
+            check(Mc264PosedSpaceRegistry.mapLevelEventData(spYaw90, 2010, f) == expYaw90[f],
+                "yaw90 white smoke face " + f + " -> " + expYaw90[f]);
+        }
+        // Negative and out-of-range data wrap matching Direction.from3DDataValue(data) = abs(data % 6).
+        check(Mc264PosedSpaceRegistry.mapLevelEventData(spYaw90, 2000, 8) == expYaw90[2],
+            "data=8 wraps to face 2");
+        check(Mc264PosedSpaceRegistry.mapLevelEventData(spYaw90, 2000, -3) == expYaw90[3],
+            "data=-3 wraps to face 3");
+        check(Mc264PosedSpaceRegistry.mapLevelEventData(spYaw90, 2000, Integer.MIN_VALUE) == expYaw90[2],
+            "data=Integer.MIN_VALUE wraps safely to face 2");
+
+        // 180 deg Y: q = (0, 1, 0, 0). NORTH(2)<->SOUTH(3), WEST(4)<->EAST(5).
+        int sidYaw180 = reg.upsert(
+            1, 0, apFlags, 99, 0,
+            4200, 128, 4200, 4215, 140, 4215,
+            4200.0d, 128.0d, 4200.0d, 0.0d, 64.0d, 0.0d,
+            0.0f, 1.0f, 0.0f, 0.0f, 0.5f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace spYaw180 = reg.findById(sidYaw180);
+        int[] expYaw180 = { 0, 1, 3, 2, 5, 4 };
+        for (int f = 0; f < 6; f++) {
+            check(Mc264PosedSpaceRegistry.mapLevelEventData(spYaw180, 2000, f) == expYaw180[f],
+                "yaw180 smoke face " + f + " -> " + expYaw180[f]);
+        }
+        // Scale < 1.0 clamps radius multiplier to max(1.0, scale) == 1.0.
+        check(Mc264PosedSpaceRegistry.computeLevelEventRelay(
+            spYaw180, 99, 4201, 128, 4201, 2000, 2, 64.0d, outInts, outPosRad
+        ), "scale 0.5 space relays smoke");
+        check(outInts[4] == 3, "yaw180 NORTH(2) -> SOUTH(3)");
+        checkNear(outPosRad[3], 64.0d, 1.0e-5d, "scale 0.5 keeps radius >= 64.0");
+
+        // 270 deg Y (= -90 deg Y): q = (0, -sin45, 0, sin45).
+        // NORTH(2)->EAST(5), SOUTH(3)->WEST(4), WEST(4)->NORTH(2), EAST(5)->SOUTH(3).
+        int sidYaw270 = reg.upsert(
+            1, 0, apFlags, 99, 0,
+            4300, 128, 4300, 4315, 140, 4315,
+            4300.0d, 128.0d, 4300.0d, 0.0d, 64.0d, 0.0d,
+            0.0f, -sin45, 0.0f, sin45, 1.0f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace spYaw270 = reg.findById(sidYaw270);
+        int[] expYaw270 = { 0, 1, 5, 4, 2, 3 };
+        for (int f = 0; f < 6; f++) {
+            check(Mc264PosedSpaceRegistry.mapLevelEventData(spYaw270, 2000, f) == expYaw270[f],
+                "yaw270 smoke face " + f + " -> " + expYaw270[f]);
+        }
+
+        // +90 deg pitch around +X: q = (sin45, 0, 0, sin45).
+        // (0,1,0) UP->SOUTH(3), (0,-1,0) DOWN->NORTH(2), (0,0,-1) NORTH->UP(1), (0,0,1) SOUTH->DOWN(0), WEST/EAST unchanged.
+        int sidPitch90 = reg.upsert(
+            1, 0, apFlags, 99, 0,
+            4400, 128, 4400, 4415, 140, 4415,
+            4400.0d, 128.0d, 4400.0d, 0.0d, 64.0d, 0.0d,
+            sin45, 0.0f, 0.0f, sin45, 1.0f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace spPitch90 = reg.findById(sidPitch90);
+        int[] expPitch90 = { 2, 3, 1, 0, 4, 5 };
+        for (int f = 0; f < 6; f++) {
+            check(Mc264PosedSpaceRegistry.mapLevelEventData(spPitch90, 2000, f) == expPitch90[f],
+                "pitch+90 smoke face " + f + " -> " + expPitch90[f]);
+        }
+
+        // -90 deg pitch around +X: q = (-sin45, 0, 0, sin45).
+        // UP(1)->NORTH(2), DOWN(0)->SOUTH(3), NORTH(2)->DOWN(0), SOUTH(3)->UP(1), WEST/EAST unchanged.
+        int sidPitchNeg90 = reg.upsert(
+            1, 0, apFlags, 99, 0,
+            4500, 128, 4500, 4515, 140, 4515,
+            4500.0d, 128.0d, 4500.0d, 0.0d, 64.0d, 0.0d,
+            -sin45, 0.0f, 0.0f, sin45, 1.0f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace spPitchNeg90 = reg.findById(sidPitchNeg90);
+        int[] expPitchNeg90 = { 3, 2, 0, 1, 4, 5 };
+        for (int f = 0; f < 6; f++) {
+            check(Mc264PosedSpaceRegistry.mapLevelEventData(spPitchNeg90, 2000, f) == expPitchNeg90[f],
+                "pitch-90 smoke face " + f + " -> " + expPitchNeg90[f]);
+        }
+
+        // 3. POSED_SPACE_FLAG_AUDIO_PARTICLES opt-in check.
+        int sidNoFlag = reg.upsert(
+            1, 0, ServerPolicyCodec.POSED_SPACE_FLAG_RAYCAST, 99, 0,
+            4600, 128, 4600, 4615, 140, 4615,
+            4600.0d, 128.0d, 4600.0d, 0.0d, 64.0d, 0.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace spNoFlag = reg.findById(sidNoFlag);
+        check(!Mc264PosedSpaceRegistry.computeLevelEventRelay(
+            spNoFlag, 99, 4605, 130, 4605, 1000, 0, 64.0d, outInts, outPosRad
+        ), "space without POSED_SPACE_FLAG_AUDIO_PARTICLES does not relay");
+
+        // 4. Outside source bounds or wrong srcDim rejected.
+        check(!Mc264PosedSpaceRegistry.computeLevelEventRelay(
+            spYaw90, 99, 4095, 129, 4100, 1000, 0, 64.0d, outInts, outPosRad
+        ), "block outside source AABB rejected");
+        check(!Mc264PosedSpaceRegistry.computeLevelEventRelay(
+            spYaw90, 0, 4101, 129, 4100, 1000, 0, 64.0d, outInts, outPosRad
+        ), "wrong srcDim rejected");
+
+        // 5. Same-dim recursion guard (sp.worldDim == sp.srcDim).
+        int sidSameDim = reg.upsert(
+            1, 0, apFlags, 0, 0,
+            5000, 64, 5000, 5015, 80, 5015,
+            5000.0d, 64.0d, 5000.0d, 100.0d, 64.0d, 100.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace spSameDim = reg.findById(sidSameDim);
+        check(!Mc264PosedSpaceRegistry.computeLevelEventRelay(
+            spSameDim, 0, 5005, 70, 5005, 1000, 0, 64.0d, outInts, outPosRad
+        ), "same-dim posed space does not re-relay");
+
+        // 6. Finiteness and int-range overflow rejection.
+        int sidHuge = reg.upsert(
+            1, 0, apFlags, 99, 0,
+            4700, 128, 4700, 4715, 140, 4715,
+            4700.0d, 128.0d, 4700.0d, 1.0e20d, 64.0d, 0.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace spHuge = reg.findById(sidHuge);
+        check(!Mc264PosedSpaceRegistry.computeLevelEventRelay(
+            spHuge, 99, 4705, 130, 4705, 1000, 0, 64.0d, outInts, outPosRad
+        ), "world coord exceeding int BlockPos range rejected");
+
+        // 7. Per-tick cap (256/tick) and clean reset on clearAll().
+        Mc264PosedSpaceRegistry.clearAll();
+        for (int i = 0; i < Mc264PosedSpaceRegistry.POSED_SPACE_LEVEL_EVENT_MAX_PER_TICK; i++) {
+            check(Mc264PosedSpaceRegistry.tryConsumeServerLevelEventBudget(100),
+                "level-event budget allows slot " + i);
+        }
+        check(!Mc264PosedSpaceRegistry.tryConsumeServerLevelEventBudget(100),
+            "level-event budget caps at 256 per tick");
+        check(Mc264PosedSpaceRegistry.tryConsumeServerLevelEventBudget(101),
+            "level-event budget resets on next tick");
+        // Exhaust tick 101 then verify clearAll() resets even for the same tick 101.
+        for (int i = 1; i < Mc264PosedSpaceRegistry.POSED_SPACE_LEVEL_EVENT_MAX_PER_TICK; i++) {
+            check(Mc264PosedSpaceRegistry.tryConsumeServerLevelEventBudget(101),
+                "level-event budget tick 101 slot " + i);
+        }
+        check(!Mc264PosedSpaceRegistry.tryConsumeServerLevelEventBudget(101),
+            "level-event budget tick 101 exhausted");
+        Mc264PosedSpaceRegistry.clearAll();
+        check(Mc264PosedSpaceRegistry.tryConsumeServerLevelEventBudget(101),
+            "clearAll() resets level-event budget cleanly");
+        Mc264PosedSpaceRegistry.clearAll();
+    }
+
     public static void main(String[] args) throws Exception {
         testRegistryLifecycleAndDisjointBounds();
         testTransformsDropsReachAndMbs1Sync();
@@ -924,6 +1130,7 @@ public final class Mc264PosedSpaceTest {
         testFlagsAndVersionPolicyCompat();
         testMultiSpaceRaycastHeightmapAndAliasCache();
         testAudioParticleRelayAndVirtualTracking();
+        testLevelEventRelay();
         testWriVisibilityCullingRenderPoseAndInverseCamera();
         testMimicThreadLocalOverrideAndSceneDirtyPropagation();
         System.out.println("Mc264PosedSpaceTest: OK (" + passed + " assertions)");

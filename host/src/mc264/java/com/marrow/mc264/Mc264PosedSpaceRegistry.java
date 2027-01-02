@@ -2025,6 +2025,9 @@ public final class Mc264PosedSpaceRegistry {
         hasPendingPoseBroadcasts = false;
         serverBlockEventTick = -1;
         serverBlockEventCount = 0;
+        serverLevelEventTick = -1;
+        serverLevelEventCount = 0;
+        RELAYING_LEVEL_EVENT.remove();
         SERVER.clearAll();
         synchronized (CLIENT_SYNC_LOCK) {
             CLIENT.clearAll();
@@ -2179,6 +2182,193 @@ public final class Mc264PosedSpaceRegistry {
     private static int serverBlockEventTick = -1;
     private static int serverBlockEventCount;
     private static int clientBlockEventCount;
+
+    /** Vanilla {@code LevelEvent.PARTICLES_SHOOT_SMOKE} (directional dispenser smoke, 3D face in {@code data}). */
+    public static final int LEVEL_EVENT_PARTICLES_SHOOT_SMOKE = 2000;
+    /** Vanilla {@code LevelEvent.PARTICLES_SHOOT_WHITE_SMOKE} (directional crafter smoke, 3D face in {@code data}). */
+    public static final int LEVEL_EVENT_PARTICLES_SHOOT_WHITE_SMOKE = 2010;
+    /** Maximum posed-space level events relayed per server tick to prevent redstone-clock floods. */
+    public static final int POSED_SPACE_LEVEL_EVENT_MAX_PER_TICK = 256;
+
+    private static int serverLevelEventTick = -1;
+    private static int serverLevelEventCount;
+    private static final ThreadLocal<Boolean> RELAYING_LEVEL_EVENT =
+        ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    /** Consumes one slot from the per-server-tick level-event relay budget; returns {@code false} when exhausted. */
+    static boolean tryConsumeServerLevelEventBudget(int serverTick) {
+        if (serverTick != serverLevelEventTick) {
+            serverLevelEventTick = serverTick;
+            serverLevelEventCount = 0;
+        }
+        if (serverLevelEventCount >= POSED_SPACE_LEVEL_EVENT_MAX_PER_TICK) {
+            return false;
+        }
+        serverLevelEventCount++;
+        return true;
+    }
+
+    /**
+     * Transforms a directional {@code LevelEvent} data value through {@code sp}.
+     * Rotates 3D {@code Direction} data values ({@code 0..5}) for
+     * {@link #LEVEL_EVENT_PARTICLES_SHOOT_SMOKE} ({@code 2000}) and
+     * {@link #LEVEL_EVENT_PARTICLES_SHOOT_WHITE_SMOKE} ({@code 2010}); returns {@code data}
+     * unchanged for all other level event types.
+     */
+    public static int mapLevelEventData(PosedSpace sp, int type, int data) {
+        if (sp == null
+            || (type != LEVEL_EVENT_PARTICLES_SHOOT_SMOKE
+                && type != LEVEL_EVENT_PARTICLES_SHOOT_WHITE_SMOKE)) {
+            return data;
+        }
+        int srcFace = Math.abs(data % 6);
+        int worldFace = sp.faceToWorld(srcFace);
+        return (worldFace >= 0 && worldFace <= 5) ? worldFace : srcFace;
+    }
+
+    /**
+     * Pure posed-space level-event relay calculation (zero Minecraft {@code <clinit>}).
+     * Checks {@code POSED_SPACE_FLAG_AUDIO_PARTICLES}, inclusive source-block containment,
+     * same-dimension recursion guard ({@code sp.worldDim != sp.srcDim}), finiteness, and
+     * {@code int} block-coordinate range. Writes {@code (worldDim, worldBlockX, worldBlockY,
+     * worldBlockZ, mappedData)} into {@code outInts5[0..4]} and {@code (wx, wy, wz, radius)}
+     * into {@code outPosAndRadius4[0..3]}.
+     */
+    public static boolean computeLevelEventRelay(
+        PosedSpace sp, int srcDim, int bx, int by, int bz,
+        int type, int data, double baseRadius,
+        int[] outInts5, double[] outPosAndRadius4
+    ) {
+        if (sp == null || outInts5 == null || outInts5.length < 5
+            || outPosAndRadius4 == null || outPosAndRadius4.length < 4) {
+            return false;
+        }
+        if (!sp.allowsAudioParticles()
+            || sp.worldDim == sp.srcDim
+            || !sp.containsBlock(srcDim, bx, by, bz)) {
+            return false;
+        }
+        double sx = bx + 0.5d;
+        double sy = by + 0.5d;
+        double sz = bz + 0.5d;
+        double wx = sp.srcToWorldX(sx, sy, sz);
+        double wy = sp.srcToWorldY(sx, sy, sz);
+        double wz = sp.srcToWorldZ(sx, sy, sz);
+        if (!Double.isFinite(wx) || !Double.isFinite(wy) || !Double.isFinite(wz)) {
+            return false;
+        }
+        double fx = Math.floor(wx);
+        double fy = Math.floor(wy);
+        double fz = Math.floor(wz);
+        if (fx < (double) Integer.MIN_VALUE || fx > (double) Integer.MAX_VALUE
+            || fy < (double) Integer.MIN_VALUE || fy > (double) Integer.MAX_VALUE
+            || fz < (double) Integer.MIN_VALUE || fz > (double) Integer.MAX_VALUE) {
+            return false;
+        }
+        double radBase = Double.isFinite(baseRadius) && baseRadius > 0.0d ? baseRadius : 64.0d;
+        double r = radBase * Math.max(1.0d, (double) sp.scale);
+        if (!Double.isFinite(r) || !(r > 0.0d)) {
+            return false;
+        }
+        outInts5[0] = sp.worldDim;
+        outInts5[1] = (int) fx;
+        outInts5[2] = (int) fy;
+        outInts5[3] = (int) fz;
+        outInts5[4] = mapLevelEventData(sp, type, data);
+        outPosAndRadius4[0] = wx;
+        outPosAndRadius4[1] = wy;
+        outPosAndRadius4[2] = wz;
+        outPosAndRadius4[3] = r;
+        return true;
+    }
+
+    /**
+     * Relays a non-global server-side {@code ClientboundLevelEventPacket} from {@code (dimKey, pos)}
+     * into {@code world_dim} for every registered posed space with
+     * {@code POSED_SPACE_FLAG_AUDIO_PARTICLES} containing {@code pos}.
+     * Dedicated-server safe: never touches client classes directly.
+     */
+    static void relayLevelEvent(
+        net.minecraft.server.players.PlayerList playerList,
+        net.minecraft.world.entity.player.Player except,
+        net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimKey,
+        double baseRadius,
+        net.minecraft.network.protocol.game.ClientboundLevelEventPacket pkt
+    ) {
+        if (timelineRewindInProgress || playerList == null || dimKey == null || pkt == null
+            || pkt.isGlobalEvent() || Boolean.TRUE.equals(RELAYING_LEVEL_EVENT.get())) {
+            return;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return;
+        }
+        MinecraftServer srv = playerList.getServer();
+        if (srv == null) {
+            return;
+        }
+        ServerLevel srcLevel = srv.getLevel(dimKey);
+        if (srcLevel == null) {
+            return;
+        }
+        net.minecraft.core.BlockPos pos = pkt.getPos();
+        if (pos == null) {
+            return;
+        }
+        PosedSpace[] snap = SERVER.snapshotAll();
+        if (snap.length == 0) {
+            return;
+        }
+        int srcDim = Mc264Adapter.dimensionId(srcLevel);
+        int bx = pos.getX();
+        int by = pos.getY();
+        int bz = pos.getZ();
+        int type = pkt.getType();
+        int data = pkt.getData();
+        int serverTick = srv.getTickCount();
+        int[] outInts = null;
+        double[] outPosRad = null;
+        for (int i = 0; i < snap.length; i++) {
+            PosedSpace sp = snap[i];
+            if (!sp.allowsAudioParticles()
+                || sp.worldDim == sp.srcDim
+                || !sp.containsBlock(srcDim, bx, by, bz)) {
+                continue;
+            }
+            if (outInts == null) {
+                outInts = new int[5];
+                outPosRad = new double[4];
+            }
+            if (!computeLevelEventRelay(sp, srcDim, bx, by, bz, type, data, baseRadius, outInts, outPosRad)) {
+                continue;
+            }
+            ServerLevel worldLevel = ad.levelForDim(outInts[0]);
+            if (worldLevel == null || worldLevel.dimension().equals(dimKey)) {
+                continue;
+            }
+            net.minecraft.core.BlockPos worldPos =
+                net.minecraft.core.BlockPos.containing(outPosRad[0], outPosRad[1], outPosRad[2]);
+            if (!worldLevel.isInWorldBounds(worldPos)) {
+                continue;
+            }
+            if (!tryConsumeServerLevelEventBudget(serverTick)) {
+                return;
+            }
+            net.minecraft.network.protocol.game.ClientboundLevelEventPacket relayed =
+                new net.minecraft.network.protocol.game.ClientboundLevelEventPacket(
+                    type, worldPos, outInts[4], false
+                );
+            RELAYING_LEVEL_EVENT.set(Boolean.TRUE);
+            try {
+                playerList.broadcast(
+                    except, outPosRad[0], outPosRad[1], outPosRad[2],
+                    outPosRad[3], worldLevel.dimension(), relayed
+                );
+            } finally {
+                RELAYING_LEVEL_EVENT.set(Boolean.FALSE);
+            }
+        }
+    }
 
     /** Resets the per-client-tick cap on incoming {@code MBS1_POSED_SPACE_BLOCK_EVENT} frames. */
     static void beginClientBlockEventTick() {
