@@ -2559,7 +2559,14 @@ public final class Mc264Hooks {
                     "broadcast",
                     "(Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V"),
                 SERVER_POLICY, "onServerBlockEventBroadcast",
-                "(Lnet/minecraft/server/players/PlayerList;Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V")
+                "(Lnet/minecraft/server/players/PlayerList;Lnet/minecraft/world/entity/player/Player;DDDDLnet/minecraft/resources/ResourceKey;Lnet/minecraft/network/protocol/Packet;)V"),
+            // Relay block-entity visual NBT updates inside registered posed spaces to linked posed-scene clients.
+            Hook.head(
+                "sendBlockUpdated",
+                "(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;I)V",
+                SERVER_POLICY, "onServerSendBlockUpdated",
+                "(Lnet/minecraft/server/level/ServerLevel;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;)V",
+                Arg.aload(0), Arg.aload(1), Arg.aload(3))
         )),
         Map.entry(CLS_NETHER_FUNGUS_BLOCK, List.of(
             Hook.redirectInvoke(

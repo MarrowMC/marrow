@@ -12429,6 +12429,15 @@ public final class Mc264HooksTest {
                 && hook.targetName().equals("isInPreviewDecoration")
                 && hook.targetDesc().equals("()Z")),
             "server hooks ServerLevel.getNextEntityId head-veto with Mc264WorldQuery.isInPreviewDecoration");
+        for (boolean dedi : new boolean[] { false, true }) {
+            check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_SERVER_LEVEL, dedi).stream().anyMatch(hook ->
+                hook.methodName().equals("sendBlockUpdated")
+                    && hook.methodDesc().equals("(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/block/state/BlockState;I)V")
+                    && hook.point() == ClassFileHooker.Point.HEAD
+                    && hook.targetOwner().equals(Mc264Hooks.SERVER_POLICY)
+                    && hook.targetName().equals("onServerSendBlockUpdated")),
+                "ServerLevel.sendBlockUpdated head hook present (dedi=" + dedi + ")");
+        }
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_COMMANDS, true).stream()
             .map(ClassFileHooker.Hook::methodName).toList().equals(List.of("performCommand", "registerVanillaCommands")),
             "commands are caught once, where typed, console and command block commands meet");

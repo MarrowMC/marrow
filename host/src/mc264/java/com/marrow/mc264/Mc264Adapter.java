@@ -2278,6 +2278,20 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             this.client, ownerSlot, spaceId, srcX, srcY, srcZ, blockId, b0, b1));
     }
 
+    /**
+     * Client-thread bridge for posed-space {@code ClientboundBlockEntityDataPacket} relay so server
+     * classes ({@link Mc264PosedSpaceRegistry}, {@link Mc264ServerPolicy}) never import client types.
+     */
+    void dispatchLocalPosedSpaceBeData(
+        int ownerSlot, int spaceId, int srcX, int srcY, int srcZ, int beTypeId, byte[] nbtBytes
+    ) {
+        if (this.client == null || nbtBytes == null) {
+            return;
+        }
+        runOnClientThread(() -> Mc264BlockScene.onPosedSpaceBeData(
+            this.client, ownerSlot, spaceId, srcX, srcY, srcZ, beTypeId, nbtBytes));
+    }
+
     boolean isScreenMouseHookActive() {
         return (runtime.activeHooksMask() & HostAbi.HOOK_SCREEN_MOUSE) != 0L;
     }
@@ -17734,6 +17748,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             Mc264FakePlayer.drainDeferredSyntheticActs(srv, ad);
             Mc264ProxiedBlockActs.drainDeferredProxiedActs(srv, ad);
             Mc264PosedSpaceRegistry.flushPendingPoseBroadcasts(ad, srv);
+            Mc264PosedSpaceRegistry.flushPendingBeDataUpdates(ad, srv);
             Mc264BlockRelocate.drainDeferred(srv, ad);
             Mc264StagedChunkGen.flushPendingBiomeResends(ad, srv);
             Mc264WorldBackup.onServerTickAfter(ad, srv);

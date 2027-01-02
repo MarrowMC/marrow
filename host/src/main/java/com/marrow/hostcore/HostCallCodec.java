@@ -1395,6 +1395,18 @@ public final class HostCallCodec {
     public static final int MBS1_POSED_SPACE_BLOCK_EVENT_BYTES = 40;
     /** Per-tick cap on relayed and client-applied {@link #MBS1_POSED_SPACE_BLOCK_EVENT} frames. */
     public static final int MBS1_POSED_SPACE_BLOCK_EVENT_MAX_PER_TICK = 256;
+    /**
+     * S2C frame relaying a {@code ClientboundBlockEntityDataPacket} inside a registered posed
+     * space ({@code 8 B} header + {@code slot:u32, space_id:u32, sx/sy/sz:i32, be_type_id:i32,
+     * nbt_len:u32} = {@code 36 B} header + {@code nbt_len} uncompressed named-root binary NBT bytes).
+     */
+    public static final int MBS1_POSED_SPACE_BE_DATA = 29;
+    /** Fixed header byte size of {@link #MBS1_POSED_SPACE_BE_DATA} before NBT payload bytes. */
+    public static final int MBS1_POSED_SPACE_BE_DATA_HDR_BYTES = 36;
+    /** Per-tick frame count cap on relayed and client-applied {@link #MBS1_POSED_SPACE_BE_DATA} frames. */
+    public static final int MBS1_POSED_SPACE_BE_DATA_MAX_PER_TICK = 256;
+    /** Per-tick total NBT byte cap on relayed and client-applied {@link #MBS1_POSED_SPACE_BE_DATA} frames. */
+    public static final int MBS1_POSED_SPACE_BE_DATA_MAX_BYTES_PER_TICK = 1024 * 1024;
     /** Maximum records per {@link #MBS1_ENCHANT_ITEMS_SET} or {@link #MBS1_ENCHANT_PAIRS_SET} frame. */
     public static final int MBS1_ENCHANT_SYNC_CHUNK = 1024;
     /** {@code MBS1_ENCHANT_*_SET} frame flag: clear existing remote rules of that kind before applying. */

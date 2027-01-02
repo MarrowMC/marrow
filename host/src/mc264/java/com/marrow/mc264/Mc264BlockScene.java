@@ -1978,22 +1978,44 @@ final class Mc264BlockScene {
                 return replyBool(out, outCap, false);
             }
         }
+        boolean ok = applySceneBeNbt(registries, slot, sceneId, x, y, z, null, parsed);
+        return replyBool(out, outCap, ok);
+    }
+
+    /**
+     * Applies optional parsed NBT to the scene block entity at scene-local {@code (x, y, z)},
+     * preserving the live cached {@link BlockEntity} instance (and its client-side animation
+     * state) across same-type updates. When {@code expectedType != null}, rejects type mismatches.
+     */
+    private static boolean applySceneBeNbt(
+        HolderGetter.Provider registries,
+        int slot,
+        int sceneId,
+        int x,
+        int y,
+        int z,
+        BlockEntityType<?> expectedType,
+        CompoundTag parsed
+    ) {
         long posKey = packLocalPos(x, y, z);
         synchronized (LOCK) {
             RetainedScene sc = SCENES.get(sceneKey(slot, sceneId));
-            if (sc == null) return replyBool(out, outCap, false);
+            if (sc == null) return false;
             int sid = sc.getStateId(x, y, z);
-            if (sid <= 0) return replyBool(out, outCap, false);
+            if (sid <= 0) return false;
             BlockState state = Block.stateById(sid);
             BlockEntity fresh = createFreshSceneBe(x, y, z, state);
-            if (fresh == null) return replyBool(out, outCap, false);
+            if (fresh == null) return false;
+            if (expectedType != null && fresh.getType() != expectedType) {
+                return false;
+            }
             if (parsed != null) {
                 Optional<String> idOpt = parsed.getString("id");
                 if (idOpt.isPresent() && !idOpt.get().isEmpty()) {
                     Identifier expected = BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(fresh.getType());
                     Identifier got = Identifier.tryParse(idOpt.get());
                     if (expected == null || got == null || !expected.equals(got)) {
-                        return replyBool(out, outCap, false);
+                        return false;
                     }
                 }
                 parsed.remove("id");
@@ -2005,7 +2027,7 @@ final class Mc264BlockScene {
                         ValueInput vi = TagValueInput.create(ProblemReporter.DISCARDING, registries, parsed);
                         fresh.loadWithComponents(vi);
                     } catch (RuntimeException e) {
-                        return replyBool(out, outCap, false);
+                        return false;
                     }
                 }
             }
@@ -2044,8 +2066,77 @@ final class Mc264BlockScene {
             sc.totalBeCount = sc.blockEntities.size();
             sc.invalidateBeSnapshot();
             sc.beRevision++;
-            return replyBool(out, outCap, true);
+            return true;
         }
+    }
+
+    /**
+     * Client-thread entry point for automatic {@code posed_space}
+     * {@code ClientboundBlockEntityDataPacket} relay (both integrated singleplayer and multiplayer
+     * {@code MBS1_POSED_SPACE_BE_DATA}).
+     */
+    static boolean onPosedSpaceBeData(
+        Minecraft mc,
+        int ownerSlot,
+        int spaceId,
+        int srcX,
+        int srcY,
+        int srcZ,
+        int beTypeId,
+        byte[] nbtBytes
+    ) {
+        ClientLevel clientLevel = mc != null ? mc.level : null;
+        HolderGetter.Provider regs = clientLevel != null ? clientLevel.registryAccess() : null;
+        return applyPosedSpaceBeData(regs, ownerSlot, spaceId, srcX, srcY, srcZ, beTypeId, nbtBytes);
+    }
+
+    /**
+     * Validates a relayed posed-space BE-data update against the client {@code PosedSpace} bounds,
+     * resolves scene-local coordinates, parses the bounded NBT payload, and applies it to the
+     * cached scene {@link BlockEntity} (preserving animation state on same-type updates).
+     */
+    static boolean applyPosedSpaceBeData(
+        HolderGetter.Provider registries,
+        int ownerSlot,
+        int spaceId,
+        int srcX,
+        int srcY,
+        int srcZ,
+        int beTypeId,
+        byte[] nbtBytes
+    ) {
+        if (ownerSlot < 0 || spaceId == 0 || beTypeId < 0
+            || nbtBytes == null || nbtBytes.length <= 0
+            || nbtBytes.length > ClientVfxCodec.BLOCK_SCENE_BE_NBT_MAX_BYTES) {
+            return false;
+        }
+        Mc264PosedSpaceRegistry.PosedSpace sp = Mc264PosedSpaceRegistry.CLIENT.findById(spaceId);
+        if (sp == null || sp.ownerSlot != ownerSlot || sp.sceneId == 0
+            || srcX < sp.minX || srcX > sp.maxX
+            || srcY < sp.minY || srcY > sp.maxY
+            || srcZ < sp.minZ || srcZ > sp.maxZ) {
+            return false;
+        }
+        int[] off = Mc264PosedBlockScene.resolveSceneSrcOriginOffset(ownerSlot, sp.sceneId, sp);
+        long lx = (long) srcX - (long) off[0];
+        long ly = (long) srcY - (long) off[1];
+        long lz = (long) srcZ - (long) off[2];
+        if (lx < Short.MIN_VALUE || lx > Short.MAX_VALUE
+            || ly < Short.MIN_VALUE || ly > Short.MAX_VALUE
+            || lz < Short.MIN_VALUE || lz > Short.MAX_VALUE) {
+            return false;
+        }
+        BlockEntityType<?> expectedType = BuiltInRegistries.BLOCK_ENTITY_TYPE.byId(beTypeId);
+        if (expectedType == null) {
+            return false;
+        }
+        CompoundTag parsed = parseSceneBeNbt(nbtBytes, 0, nbtBytes.length);
+        if (parsed == null) {
+            return false;
+        }
+        return applySceneBeNbt(
+            registries, ownerSlot, sp.sceneId,
+            (int) lx, (int) ly, (int) lz, expectedType, parsed);
     }
 
     // in: slot:u32@0, scene_id:u32@4, x:i32@8, y:i32@12, z:i32@16, b0:i32@20, b1:i32@24 (28 B)
@@ -2242,6 +2333,7 @@ final class Mc264BlockScene {
         }
         long tickId = ++clientTickCounter;
         Mc264PosedSpaceRegistry.beginClientBlockEventTick();
+        Mc264PosedSpaceRegistry.beginClientBeDataTick();
         List<Mc264PosedBlockScene.ResolvedPose> poses = Mc264PosedBlockScene.snapshotTickablePoses();
         ArrayList<Long> eventOnlyKeys = null;
         synchronized (LOCK) {
