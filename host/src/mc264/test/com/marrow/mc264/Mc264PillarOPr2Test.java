@@ -139,7 +139,16 @@ public final class Mc264PillarOPr2Test {
         check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_PLAYER_ENDER_CHEST_TRANSFER, new byte[32], 32, out, 64) == 8
             && HostCallCodec.getLe64(out, 0) == 0L, "ender chest null adapter");
         check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_ENTITY_TELEPORT, new byte[48], 48, out, 64) == 8
-            && HostCallCodec.getLe64(out, 0) == 0L, "teleport null adapter");
+            && HostCallCodec.getLe64(out, 0) == 0L, "teleport null adapter (48 B)");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_ENTITY_TELEPORT, new byte[72], 72, out, 64) == 8
+            && HostCallCodec.getLe64(out, 0) == 0L, "teleport_vel null adapter (72 B)");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_ENTITY_TELEPORT, new byte[47], 47, out, 64)
+            == HostCallCodec.HC_ERR_BAD_ARG, "teleport bad len 47");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_ENTITY_TELEPORT, new byte[71], 71, out, 64)
+            == HostCallCodec.HC_ERR_BAD_ARG, "teleport bad len 71");
+        check(Mc264FakePlayer.handleHostCall(null, HostCallCodec.HC_ENTITY_TELEPORT, new byte[48], 48, out, 7)
+            == HostCallCodec.HC_ERR_TOO_SMALL, "teleport outCap too small");
+        testEntityTeleportVelAndMirrorUpsert();
         check(Mc264FluidWorldOps.handleHostCall(null, HostCallCodec.HC_FLUID_PLACE_BLOCK, new byte[28], 28, out, 64) == 1
             && out[0] == HostCallCodec.FLUID_PLACE_FAILED, "fluid_place null adapter");
         check(Mc264FluidWorldOps.handleHostCall(null, HostCallCodec.HC_FLUID_PICKUP_BLOCK, new byte[20], 20, out, 64) == 24
@@ -2361,6 +2370,81 @@ public final class Mc264PillarOPr2Test {
             }
         } catch (java.io.IOException ex) {
             throw new AssertionError("[Mc264PillarOPr2Test] read " + resource, ex);
+        }
+    }
+
+    private static void testEntityTeleportVelAndMirrorUpsert() {
+        check(HostCallCodec.ENTITY_TP_REQ_BYTES == 48, "ENTITY_TP_REQ_BYTES == 48");
+        check(HostCallCodec.ENTITY_TP_VEL_REQ_BYTES == 72, "ENTITY_TP_VEL_REQ_BYTES == 72");
+        check(HostCallCodec.ENTITY_TP_MAX_VEL == 16.0, "ENTITY_TP_MAX_VEL == 16.0");
+
+        // Verify resolveTeleportVelocity for both 48-byte legacy and 72-byte explicit velocity paths.
+        net.minecraft.world.phys.Vec3 cur = new net.minecraft.world.phys.Vec3(0.5, -0.25, 1.25);
+        net.minecraft.world.phys.Vec3 z = Mc264FakePlayer.resolveTeleportVelocity(false, 0, cur, 0.0, 0.0, 0.0);
+        check(z != null && z.x == 0.0 && z.y == 0.0 && z.z == 0.0, "legacy flags=0 zeros velocity");
+        net.minecraft.world.phys.Vec3 kept = Mc264FakePlayer.resolveTeleportVelocity(
+            false, HostCallCodec.ENTITY_TP_KEEP_VELOCITY, cur, 0.0, 0.0, 0.0);
+        check(kept != null && kept.x == 0.5 && kept.y == -0.25 && kept.z == 1.25, "legacy KEEP_VELOCITY preserves velocity");
+        net.minecraft.world.phys.Vec3 keptNull = Mc264FakePlayer.resolveTeleportVelocity(
+            false, HostCallCodec.ENTITY_TP_KEEP_VELOCITY, null, 0.0, 0.0, 0.0);
+        check(keptNull != null && keptNull.x == 0.0 && keptNull.y == 0.0 && keptNull.z == 0.0, "legacy null currentVel falls back to ZERO");
+        check(Mc264FakePlayer.resolveTeleportVelocity(false, 1 << 1, cur, 0.0, 0.0, 0.0) == null,
+            "legacy unknown flag rejected");
+
+        net.minecraft.world.phys.Vec3 explicit = Mc264FakePlayer.resolveTeleportVelocity(true, 0, cur, 2.5, -1.0, 3.25);
+        check(explicit != null && explicit.x == 2.5 && explicit.y == -1.0 && explicit.z == 3.25,
+            "explicit finite velocity preserved");
+        net.minecraft.world.phys.Vec3 clamped = Mc264FakePlayer.resolveTeleportVelocity(true, 0, cur, 40.0, -25.0, 16.0);
+        check(clamped != null && clamped.x == 16.0 && clamped.y == -16.0 && clamped.z == 16.0,
+            "explicit velocity clamped to [-16, 16]");
+        check(Mc264FakePlayer.resolveTeleportVelocity(true, HostCallCodec.ENTITY_TP_KEEP_VELOCITY, cur, 1.0, 0.0, 0.0) == null,
+            "explicit velocity rejects non-zero flags");
+        check(Mc264FakePlayer.resolveTeleportVelocity(true, 0, cur, Double.NaN, 0.0, 0.0) == null,
+            "explicit velocity rejects NaN X");
+        check(Mc264FakePlayer.resolveTeleportVelocity(true, 0, cur, 0.0, Double.POSITIVE_INFINITY, 0.0) == null,
+            "explicit velocity rejects +Inf Y");
+        check(Mc264FakePlayer.resolveTeleportVelocity(true, 0, cur, 0.0, 0.0, Double.NEGATIVE_INFINITY) == null,
+            "explicit velocity rejects -Inf Z");
+
+        // Bytecode check: hcEntityTeleport calls finishEntityTeleport, and finishEntityTeleport calls
+        // Mc264Adapter.streamSingleEntity when isEntityMirrorActive() is true (no client class refs).
+        try (var in = Mc264PillarOPr2Test.class.getClassLoader()
+                .getResourceAsStream("com/marrow/mc264/Mc264FakePlayer.class")) {
+            check(in != null, "found Mc264FakePlayer.class");
+            ClassModel model = ClassFile.of().parse(in.readAllBytes());
+            boolean hcCallsFinish = false;
+            boolean finishCallsMirrorActive = false;
+            boolean finishCallsStreamSingle = false;
+            for (MethodModel mm : model.methods()) {
+                String mn = mm.methodName().stringValue();
+                if ("hcEntityTeleport".equals(mn)) {
+                    var codeOpt = mm.code();
+                    if (codeOpt.isPresent()) {
+                        for (CodeElement ce : codeOpt.get()) {
+                            if (ce instanceof InvokeInstruction inv
+                                && "finishEntityTeleport".equals(inv.name().stringValue())) {
+                                hcCallsFinish = true;
+                            }
+                        }
+                    }
+                } else if ("finishEntityTeleport".equals(mn)) {
+                    var codeOpt = mm.code();
+                    if (codeOpt.isPresent()) {
+                        for (CodeElement ce : codeOpt.get()) {
+                            if (ce instanceof InvokeInstruction inv) {
+                                String target = inv.name().stringValue();
+                                if ("isEntityMirrorActive".equals(target)) finishCallsMirrorActive = true;
+                                if ("streamSingleEntity".equals(target)) finishCallsStreamSingle = true;
+                            }
+                        }
+                    }
+                }
+            }
+            check(hcCallsFinish, "hcEntityTeleport invokes finishEntityTeleport");
+            check(finishCallsMirrorActive, "finishEntityTeleport checks isEntityMirrorActive");
+            check(finishCallsStreamSingle, "finishEntityTeleport invokes streamSingleEntity");
+        } catch (java.io.IOException ex) {
+            throw new AssertionError("[Mc264PillarOPr2Test] inspect Mc264FakePlayer.class", ex);
         }
     }
 }

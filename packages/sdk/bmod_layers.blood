@@ -15657,6 +15657,26 @@ pub layer BmodWorldWriteLayer(ctx: VtableCallCtx): WorldWrite needs { VtableInvo
         wire.put_f32_le(mut req, 44u64, pitch)
         ai.EntityId { bits: bmod_call_u64(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_TELEPORT, req) }
     }
+    fn entity_teleport_vel(entity: ai.EntityId, dim: i32, pos: Vec3d, vel: Vec3d, yaw: f32, pitch: f32, flags: u32) -> ai.EntityId {
+        if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE)
+            || !entity_teleport_vel_args_valid(entity, pos, vel, yaw, pitch, flags)
+        {
+            return ai.ENTITY_NULL
+        }
+        let req: [u8; 72] = [0u8; 72]
+        wire.put_u64_le(mut req, 0u64, entity.bits)
+        wire.put_i32_le(mut req, 8u64, dim)
+        wire.put_u32_le(mut req, 12u64, flags)
+        wire.put_f64_le(mut req, 16u64, pos.x)
+        wire.put_f64_le(mut req, 24u64, pos.y)
+        wire.put_f64_le(mut req, 32u64, pos.z)
+        wire.put_f32_le(mut req, 40u64, yaw)
+        wire.put_f32_le(mut req, 44u64, pitch)
+        wire.put_f64_le(mut req, 48u64, vel.x)
+        wire.put_f64_le(mut req, 56u64, vel.y)
+        wire.put_f64_le(mut req, 64u64, vel.z)
+        ai.EntityId { bits: bmod_call_u64(ctx, abi_vtable.SVC_WORLD_WRITE, OP_WW_ENTITY_TELEPORT_VEL, req) }
+    }
     fn fluid_pickup_block(dim: i32, x: i32, y: i32, z: i32, simulate: bool) -> Option<FluidPickupResult> {
         if !bmod_can_call(ctx, abi_vtable.SVC_WORLD_WRITE) { return .None }
         let req: [u8; 20] = [0u8; 20]

@@ -11191,6 +11191,13 @@ pub layer RuntimeWorldWrite(h: u64): marrow.WorldWrite needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_entity_teleport(mut b_sl[0u64], entity, dim, pos, yaw, pitch, flags)
     }
+    fn entity_teleport_vel(entity: ai.EntityId, dim: i32, pos: marrow.Vec3d, vel: marrow.Vec3d, yaw: f32, pitch: f32, flags: u32) -> ai.EntityId {
+        if h == 0u64 { return ai.ENTITY_NULL }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_entity_teleport_vel(mut b_sl[0u64], entity, dim, pos, vel, yaw, pitch, flags)
+    }
     fn fluid_pickup_block(dim: i32, x: i32, y: i32, z: i32, simulate: bool) -> Option<marrow.FluidPickupResult> {
         if h == 0u64 { return .None }
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)

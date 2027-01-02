@@ -1796,8 +1796,54 @@ public final class Mc264FakePlayer {
     // HC_ENTITY_TELEPORT (cross-dimension non-player TeleportTransition)
     // -----------------------------------------------------------------------
 
+    /**
+     * Resolves the target {@link Vec3} velocity for {@code HC_ENTITY_TELEPORT}.
+     * For 72-byte explicit-velocity payloads, rejects non-zero flags or non-finite components
+     * (returning {@code null}) and clamps each axis to {@code [-ENTITY_TP_MAX_VEL, ENTITY_TP_MAX_VEL]}.
+     * For 48-byte legacy payloads, preserves {@code currentVel} when {@code ENTITY_TP_KEEP_VELOCITY}
+     * is set, otherwise returns {@link Vec3#ZERO}.
+     */
+    static Vec3 resolveTeleportVelocity(
+        boolean hasExplicitVel, int flags, Vec3 currentVel, double vx, double vy, double vz
+    ) {
+        if (hasExplicitVel) {
+            if (flags != 0 || !Double.isFinite(vx) || !Double.isFinite(vy) || !Double.isFinite(vz)) {
+                return null;
+            }
+            double max = HostCallCodec.ENTITY_TP_MAX_VEL;
+            return new Vec3(Math.clamp(vx, -max, max), Math.clamp(vy, -max, max), Math.clamp(vz, -max, max));
+        }
+        if ((flags & ~HostCallCodec.ENTITY_TP_FLAGS_MASK) != 0) {
+            return null;
+        }
+        if ((flags & HostCallCodec.ENTITY_TP_KEEP_VELOCITY) != 0) {
+            return currentVel != null ? currentVel : Vec3.ZERO;
+        }
+        return Vec3.ZERO;
+    }
+
+    /**
+     * Post-teleport finalization: resets fall distance, marks explicit velocity for sync, and
+     * immediately upserts {@code result} into Marrow's live entity mirror when active so same-tick
+     * {@code WorldRead.entity_get} and {@code WorldWrite.entity_set_velocity} see the new entity ID.
+     */
+    static void finishEntityTeleport(Mc264Adapter ad, Entity result, boolean hasExplicitVel) {
+        result.resetFallDistance();
+        if (hasExplicitVel) {
+            result.needsSync = true;
+            result.syncVelocity = true;
+        }
+        com.marrow.hostcore.HostCoreRuntime rt = ad != null ? ad.runtime() : null;
+        if (rt != null && rt.isEntityMirrorActive()) {
+            ad.streamSingleEntity(result);
+        }
+    }
+
     private static int hcEntityTeleport(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
-        if (in == null || inLen != 48) return HostCallCodec.HC_ERR_BAD_ARG;
+        if (in == null
+            || (inLen != HostCallCodec.ENTITY_TP_REQ_BYTES && inLen != HostCallCodec.ENTITY_TP_VEL_REQ_BYTES)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
         if (out == null || outCap < 8) return HostCallCodec.HC_ERR_TOO_SMALL;
         HostCallCodec.putLe64(out, 0, 0L);
         MinecraftServer srv = ad != null ? ad.server() : null;
@@ -1810,8 +1856,19 @@ public final class Mc264FakePlayer {
         double z = Double.longBitsToDouble(HostCallCodec.getLe64(in, 32));
         float yaw = Float.intBitsToFloat(HostCallCodec.getLe32(in, 40));
         float pitch = Float.intBitsToFloat(HostCallCodec.getLe32(in, 44));
-        if (entityBits == 0L || (flags & ~HostCallCodec.ENTITY_TP_FLAGS_MASK) != 0
+        boolean hasExplicitVel = (inLen == HostCallCodec.ENTITY_TP_VEL_REQ_BYTES);
+        double vx = hasExplicitVel ? Double.longBitsToDouble(HostCallCodec.getLe64(in, 48)) : 0.0;
+        double vy = hasExplicitVel ? Double.longBitsToDouble(HostCallCodec.getLe64(in, 56)) : 0.0;
+        double vz = hasExplicitVel ? Double.longBitsToDouble(HostCallCodec.getLe64(in, 64)) : 0.0;
+        if (entityBits == 0L
             || !isValidWorldCoord(x, y, z) || !Float.isFinite(yaw) || !Float.isFinite(pitch)) {
+            return 8;
+        }
+        if (hasExplicitVel) {
+            if (flags != 0 || !Double.isFinite(vx) || !Double.isFinite(vy) || !Double.isFinite(vz)) {
+                return 8;
+            }
+        } else if ((flags & ~HostCallCodec.ENTITY_TP_FLAGS_MASK) != 0) {
             return 8;
         }
         Entity entity = ad.resolveTargetEntity(srv, entityBits, (int) entityBits);
@@ -1826,13 +1883,14 @@ public final class Mc264FakePlayer {
             entity, com.marrow.hostcore.HostCoreRuntime.TELEPORT_CAUSE_MOD, x, y, z)) {
             return 8;
         }
-        Vec3 vel = (flags & HostCallCodec.ENTITY_TP_KEEP_VELOCITY) != 0 ? entity.getDeltaMovement() : Vec3.ZERO;
+        Vec3 vel = resolveTeleportVelocity(hasExplicitVel, flags, entity.getDeltaMovement(), vx, vy, vz);
+        if (vel == null) return 8;
         float clampedPitch = Math.clamp(pitch, -90.0f, 90.0f);
         TeleportTransition transition = new TeleportTransition(
             dst, new Vec3(x, y, z), vel, yaw, clampedPitch, TeleportTransition.DO_NOTHING);
         Entity result = entity.teleport(transition);
         if (result == null || result.isRemoved()) return 8;
-        result.resetFallDistance();
+        finishEntityTeleport(ad, result, hasExplicitVel);
         HostCallCodec.putLe64(out, 0, Mc264Adapter.liveEntityId(result.getId()));
         return 8;
     }

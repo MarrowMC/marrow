@@ -1254,6 +1254,9 @@ public final class HostCallCodec {
     public static final int DMG_EX_MAX_LOOTING = 10;
     public static final int ENTITY_TP_KEEP_VELOCITY = 1 << 0;
     public static final int ENTITY_TP_FLAGS_MASK = ENTITY_TP_KEEP_VELOCITY;
+    public static final int ENTITY_TP_REQ_BYTES = 48;
+    public static final int ENTITY_TP_VEL_REQ_BYTES = 72;
+    public static final double ENTITY_TP_MAX_VEL = 16.0;
     public static final int CARRIER_FLAG_RELATIVE = 1 << 0;
     public static final int CARRIER_FLAGS_MASK = CARRIER_FLAG_RELATIVE;
     public static final int CARRIER_MAX_DURATION_TICKS = 72_000;
