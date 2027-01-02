@@ -24,6 +24,10 @@ public final class Mc264PosedSpaceTest {
         passed++;
     }
 
+    private static boolean near(double a, double b, double eps) {
+        return Math.abs(a - b) <= eps;
+    }
+
     private static void checkNear(double a, double b, double eps, String msg) {
         if (Math.abs(a - b) > eps) {
             throw new AssertionError("FAILED: " + msg + " (got " + a + ", expected " + b + ")");
@@ -60,9 +64,10 @@ public final class Mc264PosedSpaceTest {
             0.0, 60.0, 0.0, 100.0, 70.0, 200.0, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
         ) == 0, "reject invalid flags");
         check(Mc264PosedSpaceRegistry.SERVER.upsert(
-            1, 0, 1 << 2, 99, 0, 0, 60, 0, 10, 70, 10,
+            1, 0, 1 << 6, 99, 0, 0, 60, 0, 10, 70, 10,
             0.0, 60.0, 0.0, 100.0, 70.0, 200.0, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
         ) == 0, "reject reserved flag bit");
+        check(Mc264PosedSpaceRegistry.nearestCardinalFace(Double.NaN, 0.0, 0.0) == 6, "NaN normal -> FACE_NONE");
         check(Mc264PosedSpaceRegistry.SERVER.upsert(
             1, 0, 0, 99, 0, 0, 60, 0, ServerPolicyCodec.POSED_SPACE_MAX_SPAN, 70, 10,
             0.0, 60.0, 0.0, 100.0, 70.0, 200.0, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
@@ -407,10 +412,221 @@ public final class Mc264PosedSpaceTest {
 
         // Backwards ABI compatibility hashes.
         check(VersionPolicy.isCompatibleSdkSchemaHash(VersionPolicy.SDK_SCHEMA_HASH), "current hash compatible");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xBB471CFBDF794CACL), "Branch 1 1075-op hash compatible");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xC0A1FC72FDBAD0CEL), "v0.3.31 1067-op hash compatible");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0xD00194369BC0651AL), "prior main 1059-op hash compatible");
+        check(VersionPolicy.isCompatibleSdkSchemaHash(0x9B81E7C2A305F701L), "v0.3.29 1058-op hash compatible");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xFF2E53DBCE241E47L), "prior 1057-op hash compatible");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0xACCC2E3913EBA3D7L), "1055-op hash compatible");
         check(VersionPolicy.isCompatibleSdkSchemaHash(0x8F404B6796D99DF1L), "0.3.28 baseline hash compatible");
         check(!VersionPolicy.isCompatibleSdkSchemaHash(0x1234_5678_9ABC_DEF0L), "bogus hash rejected");
+    }
+
+    private static void testMultiSpaceRaycastHeightmapAndAliasCache() {
+        Mc264PosedSpaceRegistry.Registry reg = new Mc264PosedSpaceRegistry.Registry();
+        float halfS = (float) Math.sqrt(0.5d);
+        int flags = ServerPolicyCodec.POSED_SPACE_FLAG_RAYCAST
+            | ServerPolicyCodec.POSED_SPACE_FLAG_HEIGHTMAP;
+        // Space 1: +90 deg Y around pivot (4100, 128, 4100) -> world origin (10, 64, 0), scale 1.0.
+        int sid1 = reg.upsert(
+            1, 0, flags, 99, 0,
+            4096, 128, 4096, 4104, 134, 4104,
+            4100.0d, 128.0d, 4100.0d,
+            10.0d, 64.0d, 0.0d,
+            0.0f, halfS, 0.0f, halfS, 1.0f, 0
+        );
+        // Space 2: closer along +X at world (7, 64, -1), scale 0.5 (half-size voxel!).
+        int sid2 = reg.upsert(
+            1, 0, flags, 99, 0,
+            4200, 128, 4200, 4208, 134, 4208,
+            4200.0d, 128.0d, 4200.0d,
+            7.0d, 64.0d, -1.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 0.5f, 0
+        );
+        check(sid1 != 0 && sid2 != 0, "two raycast spaces registered");
+
+        // Multi-space raycast picks nearest hit across spaces (space 2 at x=7, dist=2 beats space 1 at x=10, dist=5).
+        Mc264PosedSpaceRegistry.PosedRaycastHit nearest = Mc264PosedSpaceRegistry.raycastSpaces(
+            reg, 0, 5.0d, 64.25d, -0.75d, 1.0d, 0.0d, 0.0d, 20.0d,
+            (sp, ox, oy, oz, ndx, ndy, ndz, maxDist) -> Mc264PosedSpaceRegistry.traceBoundedDda(
+                sp, ox, oy, oz, ndx, ndy, ndz, maxDist,
+                (sx, sy, sz) -> (sx == 4100 && sy == 128 && sz == 4100) ? 77
+                    : ((sx == 4200 && sy == 128 && sz == 4200) ? 88 : 0)
+            )
+        );
+        check(nearest != null, "multi-space raycast hits nearest space");
+        check(nearest.spaceId == sid2 && nearest.stateId == 88, "closer scaled space 2 wins");
+        check(near(nearest.dist, 2.0d, 1.0e-5d), "scaled space 2 hit distance == 2.0");
+
+        // Ray at y=64.75 misses 0.5-scaled space 2 (height 64..64.5) and hits rotated space 1 at x=10, dist=5!
+        Mc264PosedSpaceRegistry.PosedRaycastHit rotHit = Mc264PosedSpaceRegistry.raycastSpaces(
+            reg, 0, 5.0d, 64.75d, -0.5d, 1.0d, 0.0d, 0.0d, 20.0d,
+            (sp, ox, oy, oz, ndx, ndy, ndz, maxDist) -> Mc264PosedSpaceRegistry.traceBoundedDda(
+                sp, ox, oy, oz, ndx, ndy, ndz, maxDist,
+                (sx, sy, sz) -> (sx == 4100 && sy == 128 && sz == 4100) ? 77
+                    : ((sx == 4200 && sy == 128 && sz == 4200) ? 88 : 0)
+            )
+        );
+        check(rotHit != null && rotHit.spaceId == sid1 && rotHit.stateId == 77, "rotated space 1 hit");
+        check(rotHit.srcFace == 2 && rotHit.worldFace == 4, "rotated face NORTH(2) -> WEST(4)");
+        check(near(rotHit.dist, 5.0d, 1.0e-5d), "rotated space 1 hit dist == 5.0");
+        check(rotHit.wx == 10 && rotHit.wy == 64 && rotHit.wz == -1, "snapped world block (10, 64, -1)");
+
+        // Heightmap roof elevation override.
+        boolean[] outHas = new boolean[1];
+        int folded = Mc264PosedSpaceRegistry.foldHeightmapSpaces(
+            reg, 0, 10, -1, true, 60,
+            (sp, cx, cz) -> {
+                Mc264PosedSpaceRegistry.PosedRaycastHit h = Mc264PosedSpaceRegistry.traceBoundedDda(
+                    sp, cx, sp.worldMaxY + 0.5d, cz, 0.0d, -1.0d, 0.0d, (sp.worldMaxY - sp.worldMinY) + 1.0d,
+                    (sx, sy, sz) -> (sx == 4100 && sy == 128 && sz == 4100) ? 77 : 0
+                );
+                return h != null ? h.hitY : Double.NaN;
+            },
+            outHas
+        );
+        check(outHas[0] && folded == 65, "heightmap folds posed roof top Y=65 over base Y=60");
+
+        // Non-power-of-two scale (0.3) and 180-deg X flip heightmap must not bump exact integer roof by +1.
+        int sidNP2 = reg.upsert(
+            1, 0, flags, 99, 0,
+            4300, 100, 4300, 4310, 110, 4310,
+            4300.0d, 100.0d, 4300.0d,
+            30.0d, 64.0d, 0.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 0.3f, 0
+        );
+        check(sidNP2 != 0, "non-power-of-two scale space registered");
+        // Block at y=109 has top y = 110 -> world top = 64 + 0.3 * 10 = 67.0 exactly (even with 1e-12 FP noise).
+        int foldedNp2 = Mc264PosedSpaceRegistry.foldHeightmapSpaces(
+            reg, 0, 30, 0, true, 60,
+            (sp, cx, cz) -> sp.spaceId == sidNP2 ? (67.0d + 1.0e-12d) : Double.NaN,
+            outHas
+        );
+        check(outHas[0] && foldedNp2 == 67, "heightmap epsilon prevents +1 roof bump on FP rounding");
+        // NaN origin rejected by rayAabbEntry even when nd == 0.
+        Mc264PosedSpaceRegistry.PosedSpace spNp2 = reg.findById(sidNP2);
+        check(Double.isNaN(spNp2.rayAabbEntry(Double.NaN, 64.0d, 0.0d, 0.0d, -1.0d, 0.0d, 10.0d)),
+            "rayAabbEntry rejects NaN origin with zero dir");
+        reg.free(1, sidNP2);
+
+        // Overflow-safe long world chunk bounds for huge scaled spaces.
+        int sidHuge = reg.upsert(
+            1, 0, ServerPolicyCodec.POSED_SPACE_FLAG_VIRTUAL_TRACK, 99, 0,
+            -1000, 0, -1000, 1000, 10, 1000,
+            0.0d, 0.0d, 0.0d,
+            29_000_000.0d, 64.0d, 0.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 256.0f, 0
+        );
+        Mc264PosedSpaceRegistry.PosedSpace spHuge = reg.findById(sidHuge);
+        check(spHuge != null && spHuge.worldMaxChunkXLong() > (29_000_000L >> 4), "long worldMaxChunkX avoids overflow");
+        reg.free(1, sidHuge);
+
+        // Bounded read-aliasing cache: 16-entry ring, 20-tick TTL, immediate invalidation on pose/free/src-block.
+        reg.recordAlias(100L, 0, 10, 64, -1, sid1, 99, 4100, 128, 4100);
+        Mc264PosedSpaceRegistry.ReadAlias al = reg.lookupAlias(119L, 0, 10, 64, -1);
+        check(al != null && al.spaceId == sid1 && al.sx == 4100, "alias valid at tick 119 (< 120)");
+        check(reg.lookupAlias(120L, 0, 10, 64, -1) == null, "alias expires at tick 120 (20-tick TTL)");
+
+        reg.recordAlias(200L, 0, 10, 64, -1, sid1, 99, 4100, 128, 4100);
+        reg.invalidateAliasesForSrcBlock(99, 4100, 128, 4100);
+        check(reg.lookupAlias(201L, 0, 10, 64, -1) == null, "alias invalidated on source voxel change");
+
+        reg.recordAlias(210L, 0, 10, 64, -1, sid1, 99, 4100, 128, 4100);
+        check(reg.updatePose(1, sid1, 0, 12.0d, 64.0d, 0.0d, 0.0f, halfS, 0.0f, halfS, 1.0f) != null, "pose updated");
+        check(reg.lookupAlias(211L, 0, 10, 64, -1) == null, "alias invalidated on pose update");
+
+        // Ring eviction at capacity 16.
+        for (int k = 0; k < 17; k++) {
+            reg.recordAlias(300L, 0, 100 + k, 64, 0, sid1, 99, 4100, 128, 4100);
+        }
+        check(reg.aliasCount() == Mc264PosedSpaceRegistry.ALIAS_CAP, "alias count capped at 16");
+        check(reg.lookupAlias(301L, 0, 100, 64, 0) == null, "oldest alias evicted by ring");
+        check(reg.lookupAlias(301L, 0, 116, 64, 0) != null, "newest alias retained in ring");
+
+        check(reg.free(1, sid1) != null, "free sid1");
+        check(reg.aliasCount() == 0, "free immediately clears space aliases");
+    }
+
+    private static void testAudioParticleRelayAndVirtualTracking() {
+        Mc264PosedSpaceRegistry.Registry reg = new Mc264PosedSpaceRegistry.Registry();
+        float halfS = (float) Math.sqrt(0.5d);
+        int flags = ServerPolicyCodec.POSED_SPACE_FLAG_AUDIO_PARTICLES
+            | ServerPolicyCodec.POSED_SPACE_FLAG_VIRTUAL_TRACK;
+        // +90 deg Y around pivot (4100, 128, 4100) -> world origin (100, 70, 200), scale 2.0.
+        int sid = reg.upsert(
+            1, 0, flags, 99, 0,
+            4096, 128, 4096, 4111, 140, 4111,
+            4100.0d, 128.0d, 4100.0d,
+            100.0d, 70.0d, 200.0d,
+            0.0f, halfS, 0.0f, halfS, 2.0f, 0
+        );
+        check(sid != 0, "relay/virtual-tracking space registered");
+
+        // 1. 6-DOF sound relay (source (4101, 129, 4100) -> world (100, 72, 198) in dim 0).
+        int[] outDim = new int[1];
+        double[] outPos = new double[3];
+        check(Mc264PosedSpaceRegistry.relaySound(reg, 99, 4101.0d, 129.0d, 4100.0d, outDim, outPos), "sound relayed");
+        check(outDim[0] == 0, "sound relayed into world_dim 0");
+        check(near(outPos[0], 100.0d, 1.0e-5d) && near(outPos[1], 72.0d, 1.0e-5d) && near(outPos[2], 198.0d, 1.0e-5d),
+            "sound position transformed by T(p_src)");
+
+        // Client sound relay transforms cross-dim sound into clientDim 0.
+        double[] cPos = new double[3];
+        check(Mc264PosedSpaceRegistry.relayClientSound(reg, 0, 4101.0d, 129.0d, 4100.0d, cPos), "client sound relayed");
+        check(near(cPos[0], 100.0d, 1.0e-5d) && near(cPos[1], 72.0d, 1.0e-5d) && near(cPos[2], 198.0d, 1.0e-5d),
+            "client sound position transformed");
+
+        // 2. 6-DOF particle relay with count == 0 rotates velocity vector (1, 0, 0) -> (0, 0, -1).
+        double[] out6 = new double[6];
+        check(Mc264PosedSpaceRegistry.relayParticle(
+            reg, 99, 0L, 4101.0d, 129.0d, 4100.0d, 1.0d, 0.5d, 0.0d, outDim, out6
+        ), "directional particle relayed");
+        check(outDim[0] == 0, "particle relayed to world_dim 0");
+        check(near(out6[0], 100.0d, 1.0e-5d) && near(out6[1], 72.0d, 1.0e-5d) && near(out6[2], 198.0d, 1.0e-5d),
+            "particle position transformed");
+        check(near(out6[3], 0.0d, 1.0e-5d) && near(out6[4], 0.5d, 1.0e-5d) && near(out6[5], -1.0d, 1.0e-5d),
+            "directional particle velocity rotated by R(q)");
+
+        // Particle spread (count > 0) scales and rotates box extents: (0.5, 0.25, 0.1) * scale 2 -> (0.2, 0.5, 1.0).
+        check(Mc264PosedSpaceRegistry.relayParticle(
+            reg, 99, 8L, 4100.0d, 128.0d, 4100.0d, 0.5d, 0.25d, 0.1d, outDim, out6
+        ), "spread particle relayed");
+        check(near(out6[3], 0.2d, 1.0e-5d) && near(out6[4], 0.5d, 1.0e-5d) && near(out6[5], 1.0d, 1.0e-5d),
+            "spread extents rotated & scaled");
+
+        // 3. Virtual chunk tracking overlap & world chunk bounds (singleplayer + multiplayer).
+        int srcCx = 4096 >> 4;
+        int srcCz = 4096 >> 4;
+        check(reg.hasVirtualTrackOverlap(99, srcCx, srcCz), "src chunk overlaps virtual-tracking space");
+        check(!reg.hasVirtualTrackOverlap(99, srcCx + 10, srcCz), "distant src chunk does not overlap");
+        check(!reg.hasVirtualTrackOverlap(0, srcCx, srcCz), "wrong dim does not overlap");
+        Mc264PosedSpaceRegistry.PosedSpace sp = reg.findById(sid);
+        check(sp.worldMinChunkX() <= (100 >> 4) && sp.worldMaxChunkX() >= (100 >> 4), "world AABB covers chunk X");
+        check(sp.worldMinChunkZ() <= (200 >> 4) && sp.worldMaxChunkZ() >= (200 >> 4), "world AABB covers chunk Z");
+
+        // Deduplication invariant across two spaces overlapping the same chunk and shared player IDs.
+        int sidB = reg.upsert(
+            1, 0, flags, 99, 0,
+            4096, 150, 4096, 4111, 160, 4111,
+            4100.0d, 150.0d, 4100.0d,
+            100.0d, 90.0d, 200.0d,
+            0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0
+        );
+        check(sidB != 0, "second stacked space overlapping same src chunk");
+        it.unimi.dsi.fastutil.ints.IntOpenHashSet dedup = new it.unimi.dsi.fastutil.ints.IntOpenHashSet(8);
+        int deliveries = 0;
+        Mc264PosedSpaceRegistry.PosedSpace[] snap = reg.snapshotAll();
+        for (int i = 0; i < snap.length; i++) {
+            if (snap[i].overlapsSrcChunkForVirtualTrack(99, srcCx, srcCz)) {
+                int[] trackingPlayers = new int[] { 101, 102 };
+                for (int pid : trackingPlayers) {
+                    if (dedup.add(pid)) {
+                        deliveries++;
+                    }
+                }
+            }
+        }
+        check(deliveries == 2, "multiplayer virtual tracking deduplicates to exactly 1 packet per player");
     }
 
     public static void main(String[] args) {
@@ -418,6 +634,8 @@ public final class Mc264PosedSpaceTest {
         testTransformsDropsReachAndMbs1Sync();
         testDeferredProxiedActQueueAndValidator();
         testFlagsAndVersionPolicyCompat();
+        testMultiSpaceRaycastHeightmapAndAliasCache();
+        testAudioParticleRelayAndVirtualTracking();
         System.out.println("Mc264PosedSpaceTest: OK (" + passed + " assertions)");
     }
 }

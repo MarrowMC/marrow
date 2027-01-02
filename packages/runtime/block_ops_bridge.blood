@@ -340,7 +340,7 @@ priv fn rtw_block_destroy_info(
 }
 
 priv fn rtw_client_clip(
-    b: HostBridge,
+    mut b: HostBridge,
     origin: marrow.Vec3d,
     dir: marrow.Vec3d,
     max_dist: f32,
@@ -360,7 +360,7 @@ priv fn rtw_client_clip(
     } else {
         max_dist
     }
-    if rt_bridge_uses_live_world(b) {
+    let res: Option<marrow.ClientClipResult> = if rt_bridge_uses_live_world(b) {
         if b.host_sync_call_fn == 0u64 {
             return .None
         }
@@ -373,9 +373,17 @@ priv fn rtw_client_clip(
         if rc != 43i32 {
             return .None
         }
-        return marrow.decode_client_clip_resp(resp)
+        marrow.decode_client_clip_resp(resp)
+    } else {
+        marrow.sim_client_clip_locked(b.sim, origin, dir, clamped, block_mode, fluid_mode)
     }
-    marrow.sim_client_clip_locked(b.sim, origin, dir, clamped, block_mode, fluid_mode)
+    if res is .Some(cr) {
+        if cr.hit && rt_posed_spaces_len_for_bridge(b) > 0u64 {
+            let cdim: i32 = b.dim
+            rt_posed_record_client_clip_alias(mut b, cdim, cr)
+        }
+    }
+    res
 }
 
 priv fn rtw_block_properties(b: HostBridge, state_id: u32) -> Option<marrow.BlockProperties> needs { sys.SysC } {
@@ -1041,7 +1049,7 @@ priv fn svc_wr_block_ops(bh: u64, op: u32, in_bytes: [u8], out_ptr: u64, out_cap
             rt_box_put<HostBridge>(bh, move b_bx)
             return abi_vtable.SVC_ERR_BAD_ARG
         }
-        let res: Option<marrow.ClientClipResult> = rtw_client_clip(b_sl[0u64], origin, dir, max_dist, block_mode, fluid_mode)
+        let res: Option<marrow.ClientClipResult> = rtw_client_clip(mut b_sl[0u64], origin, dir, max_dist, block_mode, fluid_mode)
         rt_box_put<HostBridge>(bh, move b_bx)
         return match res {
             .None => svc_reply_u8(out_ptr, out_cap, 0u8),

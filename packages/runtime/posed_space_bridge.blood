@@ -68,12 +68,74 @@ pub fn rt_proxied_actor_scope_empty() -> RtProxiedActorScope {
     }
 }
 
-/// Dense flat posed-space registry mirrored on `HostBridge` (`<= 256` per `src_dim`, `<= 1024` total).
+/// Fixed capacity of the bounded posed-space read-aliasing ring cache (`16` entries).
+pub const POSED_SPACE_ALIAS_CAP: u64 = 16u64
+/// Expiration time-to-live in ticks for posed-space read-aliasing cache entries (`20` ticks).
+pub const POSED_SPACE_ALIAS_TTL_TICKS: u64 = 20u64
+
+/// One cached read-aliasing entry mapping a world block coord `(world_dim, wx, wy, wz)`
+/// produced by a posed-space raycast, client clip, or crosshair hit to its authoritative
+/// source block `(space_id, src_dim, sx, sy, sz)`.
+@derive(Copy, Eq)
+pub struct RtPosedReadAlias {
+    /// `true` when this ring slot holds an active un-invalidated mapping.
+    pub valid: bool
+    /// Target world dimension ID.
+    pub world_dim: i32
+    /// World-snapped block X coordinate.
+    pub wx: i32
+    /// World-snapped block Y coordinate.
+    pub wy: i32
+    /// World-snapped block Z coordinate.
+    pub wz: i32
+    /// Owning registered posed space ID.
+    pub space_id: u32
+    /// Authoritative source dimension ID.
+    pub src_dim: i32
+    /// Authoritative source block X coordinate.
+    pub sx: i32
+    /// Authoritative source block Y coordinate.
+    pub sy: i32
+    /// Authoritative source block Z coordinate.
+    pub sz: i32
+    /// Observed source block state ID at record time (used to detect external mirror deltas).
+    pub src_state_id: u32
+    /// Exclusive expiration tick (`now_tick + POSED_SPACE_ALIAS_TTL_TICKS`).
+    pub expires_tick: u64
+}
+
+/// Returns an empty invalid `RtPosedReadAlias`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_read_alias_empty() -> RtPosedReadAlias {
+    RtPosedReadAlias {
+        valid: false,
+        world_dim: 0i32,
+        wx: 0i32,
+        wy: 0i32,
+        wz: 0i32,
+        space_id: 0u32,
+        src_dim: 0i32,
+        sx: 0i32,
+        sy: 0i32,
+        sz: 0i32,
+        src_state_id: 0u32,
+        expires_tick: 0u64,
+    }
+}
+
+/// Dense flat posed-space registry mirrored on `HostBridge` (`<= 256` per `src_dim`, `<= 1024` total)
+/// plus its fixed-size 16-entry bounded read-aliasing ring cache.
 pub struct RtPosedSpaceTable {
     /// Active posed spaces in dense flat storage.
     pub spaces: Vec<marrow.PosedSpaceEntry>
     /// Next auto-allocated non-zero `space_id` for offline/bridge-only mutations.
     pub next_space_id: u32
+    /// Fixed-size 16-entry read-aliasing ring buffer (`20`-tick TTL).
+    pub aliases: [RtPosedReadAlias; 16]
+    /// Next ring write cursor (`0..15`).
+    pub alias_head: u64
+    /// Count of currently valid entries in `aliases` (`0..=16`, O(1) empty fast-path skip).
+    pub alias_count: u8
 }
 
 /// Creates an empty `RtPosedSpaceTable`.
@@ -81,6 +143,9 @@ pub fn RtPosedSpaceTable.new() -> RtPosedSpaceTable {
     RtPosedSpaceTable {
         spaces: Vec.new<marrow.PosedSpaceEntry>(),
         next_space_id: 1u32,
+        aliases: [rt_posed_read_alias_empty(); 16],
+        alias_head: 0u64,
+        alias_count: 0u8,
     }
 }
 
@@ -240,6 +305,7 @@ pub fn rt_posed_space_upsert_local(
     }
     if existing_idx is .Some(ei) {
         t.spaces[ei] = marrow.posed_space_entry_build(target_id, owner_slot, desc)
+        rt_posed_alias_invalidate_space(mut t, target_id)
         return target_id
     }
     if n >= marrow.POSED_SPACE_MAX_TOTAL.to_u64() {
@@ -284,6 +350,7 @@ pub fn rt_posed_space_update_pose_local(
         scene_id: cur.scene_id,
     }
     t.spaces[idx] = marrow.posed_space_entry_build(cur.space_id, cur.owner_slot, desc)
+    rt_posed_alias_invalidate_space(mut t, cur.space_id)
     true
 }
 
@@ -304,6 +371,7 @@ pub fn rt_posed_space_free_local(mut t: RtPosedSpaceTable, owner_slot: u32, spac
         t.spaces[idx] = t.spaces[last]
     }
     let _ = try { let _ = t.spaces.pop()?; true } catch { std.NotFound { .. } => false }
+    rt_posed_alias_invalidate_space(mut t, space_id)
     true
 }
 
@@ -316,22 +384,794 @@ pub fn rt_posed_space_clear_slot(mut t: RtPosedSpaceTable, owner_slot: u32) {
     let i: u64 = 0u64
     while i < t.spaces.len() {
         if t.spaces[i].owner_slot == owner_slot {
+            let sid: u32 = t.spaces[i].space_id
             let last: u64 = t.spaces.len() - 1u64
             if i != last {
                 t.spaces[i] = t.spaces[last]
             }
             let _ = try { let _ = t.spaces.pop()?; true } catch { std.NotFound { .. } => false }
+            rt_posed_alias_invalidate_space(mut t, sid)
         } else {
             i += 1u64
         }
     }
 }
 
-/// Clears all posed spaces without allocating.
+/// Clears all posed spaces and read-aliasing cache entries without allocating.
 @budget(max_heap_allocs: 0)
 pub fn rt_posed_space_clear_all(mut t: RtPosedSpaceTable) {
     t.spaces.clear()
     t.next_space_id = 1u32
+    rt_posed_alias_clear_all(mut t)
+}
+
+// ---------------------------------------------------------------------------
+// Safe Bounded Read-Aliasing Cache (16 entries, 20-tick TTL, air-only guard)
+// ---------------------------------------------------------------------------
+
+/// Returns the monotonic clock used for read-aliasing TTL checks: `b.server_tick` for
+/// `b.posed_spaces` (server hooks and non-live mode so one table never mixes clocks) and
+/// `b.frame_index` for `b.client_posed_spaces` (live client hooks, unaffected by `/time set`).
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_now_tick(b: HostBridge) -> u64 {
+    if rt_posed_spaces_use_client(b) {
+        b.frame_index
+    } else {
+        b.server_tick
+    }
+}
+
+/// Clears all entries in `t`'s read-aliasing ring cache without allocating.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_clear_all(mut t: RtPosedSpaceTable) {
+    if t.alias_count == 0u8 {
+        t.alias_head = 0u64
+        return
+    }
+    let i: u64 = 0u64
+    while i < POSED_SPACE_ALIAS_CAP {
+        t.aliases[i].valid = false
+        i += 1u64
+    }
+    t.alias_head = 0u64
+    t.alias_count = 0u8
+}
+
+/// Invalidates all cached read-alias entries referencing `space_id`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_invalidate_space(mut t: RtPosedSpaceTable, space_id: u32) {
+    if t.alias_count == 0u8 || space_id == 0u32 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < POSED_SPACE_ALIAS_CAP {
+        if t.aliases[i].valid && t.aliases[i].space_id == space_id {
+            t.aliases[i].valid = false
+            if t.alias_count > 0u8 {
+                t.alias_count -= 1u8
+            }
+        }
+        i += 1u64
+    }
+    if t.alias_count == 0u8 {
+        t.alias_head = 0u64
+    }
+}
+
+/// Invalidates any cached read-alias entry whose source voxel is `(src_dim, sx, sy, sz)`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_invalidate_src_block(
+    mut t: RtPosedSpaceTable,
+    src_dim: i32,
+    sx: i32,
+    sy: i32,
+    sz: i32,
+) {
+    if t.alias_count == 0u8 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < POSED_SPACE_ALIAS_CAP {
+        let e: RtPosedReadAlias = t.aliases[i]
+        if e.valid && e.src_dim == src_dim && e.sx == sx && e.sy == sy && e.sz == sz {
+            t.aliases[i].valid = false
+            if t.alias_count > 0u8 {
+                t.alias_count -= 1u8
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Invalidates any cached read-alias entry whose source voxel lies inside `[min, max]` in `src_dim`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_invalidate_src_box(
+    mut t: RtPosedSpaceTable,
+    src_dim: i32,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    max_x: i32,
+    max_y: i32,
+    max_z: i32,
+) {
+    if t.alias_count == 0u8 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < POSED_SPACE_ALIAS_CAP {
+        let e: RtPosedReadAlias = t.aliases[i]
+        if e.valid && e.src_dim == src_dim
+            && e.sx >= min_x && e.sx <= max_x
+            && e.sy >= min_y && e.sy <= max_y
+            && e.sz >= min_z && e.sz <= max_z
+        {
+            t.aliases[i].valid = false
+            if t.alias_count > 0u8 {
+                t.alias_count -= 1u8
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Invalidates any cached read-alias entry whose source voxel state changed in `chunks`
+/// (skipping scene-backed cross-dim client aliases whose `src_state_id == 0`, which expire via TTL
+/// or space pose/free invalidation).
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_invalidate_changed_in_mirror(
+    mut t: RtPosedSpaceTable,
+    chunks: world_mirror.ChunkMirror,
+) {
+    if t.alias_count == 0u8 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < POSED_SPACE_ALIAS_CAP {
+        let e: RtPosedReadAlias = t.aliases[i]
+        if e.valid && e.src_state_id != 0u32 {
+            let cur: u32 = world_mirror.get_block(chunks, e.src_dim, e.sx, e.sy, e.sz)
+            if cur != e.src_state_id {
+                t.aliases[i].valid = false
+                if t.alias_count > 0u8 {
+                    t.alias_count -= 1u8
+                }
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Prunes any expired read-alias entries in `t` against `now_tick` so `alias_count` stays exact.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_prune_expired(mut t: RtPosedSpaceTable, now_tick: u64) {
+    if t.alias_count == 0u8 {
+        return
+    }
+    let i: u64 = 0u64
+    while i < POSED_SPACE_ALIAS_CAP {
+        if t.aliases[i].valid && now_tick >= t.aliases[i].expires_tick {
+            t.aliases[i].valid = false
+            if t.alias_count > 0u8 {
+                t.alias_count -= 1u8
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Records `(world_dim, wx, wy, wz) -> (space_id, src_dim, sx, sy, sz)` in the 16-entry ring
+/// cache with a 20-tick TTL (updating in place if already present).
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_record(
+    mut t: RtPosedSpaceTable,
+    now_tick: u64,
+    world_dim: i32,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    space_id: u32,
+    src_dim: i32,
+    sx: i32,
+    sy: i32,
+    sz: i32,
+    src_state_id: u32,
+) {
+    if space_id == 0u32 {
+        return
+    }
+    let exp: u64 = std.u64.saturating_add(now_tick, POSED_SPACE_ALIAS_TTL_TICKS)
+    let entry: RtPosedReadAlias = RtPosedReadAlias {
+        valid: true,
+        world_dim,
+        wx,
+        wy,
+        wz,
+        space_id,
+        src_dim,
+        sx,
+        sy,
+        sz,
+        src_state_id,
+        expires_tick: exp,
+    }
+    // Update in place if `(world_dim, wx, wy, wz)` already occupies a valid slot; while scanning,
+    // prune expired entries and remember the first empty/expired hole to avoid premature eviction.
+    let free_slot: u64 = POSED_SPACE_ALIAS_CAP
+    if t.alias_count == 0u8 {
+        t.alias_head = 0u64
+        free_slot = 0u64
+    } else {
+        let i: u64 = 0u64
+        while i < POSED_SPACE_ALIAS_CAP {
+            let cur: RtPosedReadAlias = t.aliases[i]
+            if !cur.valid {
+                if free_slot == POSED_SPACE_ALIAS_CAP {
+                    free_slot = i
+                }
+            } else if cur.world_dim == world_dim && cur.wx == wx && cur.wy == wy && cur.wz == wz {
+                t.aliases[i] = entry
+                return
+            } else if now_tick >= cur.expires_tick {
+                t.aliases[i].valid = false
+                if t.alias_count > 0u8 {
+                    t.alias_count -= 1u8
+                }
+                if free_slot == POSED_SPACE_ALIAS_CAP {
+                    free_slot = i
+                }
+            }
+            i += 1u64
+        }
+        if t.alias_count == 0u8 {
+            t.alias_head = 0u64
+        }
+    }
+    if free_slot < POSED_SPACE_ALIAS_CAP {
+        t.aliases[free_slot] = entry
+        if t.alias_count < POSED_SPACE_ALIAS_CAP.to_u8() {
+            t.alias_count += 1u8
+        }
+        return
+    }
+    let slot: u64 = t.alias_head % POSED_SPACE_ALIAS_CAP
+    if !t.aliases[slot].valid && t.alias_count < POSED_SPACE_ALIAS_CAP.to_u8() {
+        t.alias_count += 1u8
+    }
+    t.aliases[slot] = entry
+    t.alias_head = (slot + 1u64) % POSED_SPACE_ALIAS_CAP
+}
+
+/// Looks up an unexpired read-alias for `(world_dim, wx, wy, wz)`. Zero-alloc, O(1) skip when empty.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_lookup(
+    t: RtPosedSpaceTable,
+    now_tick: u64,
+    world_dim: i32,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+) -> Option<RtPosedReadAlias> {
+    if t.alias_count == 0u8 || t.spaces.len() == 0u64 {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < POSED_SPACE_ALIAS_CAP {
+        let e: RtPosedReadAlias = t.aliases[i]
+        if e.valid
+            && e.world_dim == world_dim
+            && e.wx == wx
+            && e.wy == wy
+            && e.wz == wz
+            && now_tick < e.expires_tick
+        {
+            if rt_posed_space_find(t, e.space_id).is_some() {
+                return .Some(e)
+            }
+            return .None
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Reads the raw base-world block state at `(dim, x, y, z)` without consulting read aliases.
+@budget(max_heap_allocs: 0)
+pub fn rtw_get_block_raw(b: HostBridge, dim: i32, x: i32, y: i32, z: i32) -> u32 {
+    if rt_bridge_uses_live_world(b) {
+        rt_mirror_get_block(b.world_mirror, dim, x, y, z)
+    } else {
+        rt_get_block(b.sim, dim, x, y, z)
+    }
+}
+
+/// Resolves `(dim, x, y, z)` through the bounded read-aliasing cache ONLY when the real base-world
+/// block at `(dim, x, y, z)` is air (`state_id == 0`). Never shadows real terrain.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_resolve_read_alias_if_air(
+    b: HostBridge,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> Option<RtPosedReadAlias> {
+    if rt_posed_spaces_alias_count_for_bridge(b) == 0u8 || rt_posed_spaces_len_for_bridge(b) == 0u64 {
+        return .None
+    }
+    if rtw_get_block_raw(b, dim, x, y, z) != 0u32 {
+        return .None
+    }
+    rt_posed_alias_lookup_for_bridge(b, rt_posed_alias_now_tick(b), dim, x, y, z)
+}
+
+/// Resolves a block-and-face port query `(dim, x, y, z, face)` through the bounded read-aliasing
+/// cache when the real base-world block is air, rotating directional faces into source space.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_resolve_port_alias_if_air(
+    b: HostBridge,
+    dim: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    face: u8,
+) -> (i32, i32, i32, i32, u8) {
+    let .Some(al) = rt_posed_resolve_read_alias_if_air(b, dim, x, y, z) else {
+        return (dim, x, y, z, face)
+    }
+    let src_face: u8 = if face <= prim.FACE_EAST {
+        match rt_posed_space_find_for_bridge(b, al.space_id) {
+            .Some(sp) => marrow.posed_space_face_to_src(sp, face),
+            .None => face,
+        }
+    } else {
+        face
+    }
+    (al.src_dim, al.sx, al.sy, al.sz, src_face)
+}
+
+/// Steps `(x, y, z)` by one block along canonical face `face`, returning `.None` on invalid face
+/// or `i32` overflow.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_step_neighbor(x: i32, y: i32, z: i32, face: u8) -> Option<(i32, i32, i32)> {
+    if face == prim.FACE_DOWN {
+        if y == std.i32.MIN { return .None }
+        .Some((x, y - 1i32, z))
+    } else if face == prim.FACE_UP {
+        if y == std.i32.MAX { return .None }
+        .Some((x, y + 1i32, z))
+    } else if face == prim.FACE_NORTH {
+        if z == std.i32.MIN { return .None }
+        .Some((x, y, z - 1i32))
+    } else if face == prim.FACE_SOUTH {
+        if z == std.i32.MAX { return .None }
+        .Some((x, y, z + 1i32))
+    } else if face == prim.FACE_WEST {
+        if x == std.i32.MIN { return .None }
+        .Some((x - 1i32, y, z))
+    } else if face == prim.FACE_EAST {
+        if x == std.i32.MAX { return .None }
+        .Some((x + 1i32, y, z))
+    } else {
+        .None
+    }
+}
+
+/// Records a read-alias from a `ClientClipResult` hit when the struck world cell is air and
+/// lies inside a registered posed space for the active side of `b`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_record_client_clip_alias(
+    mut b: HostBridge,
+    world_dim: i32,
+    cr: marrow.ClientClipResult,
+) {
+    if !cr.hit || rt_posed_spaces_len_for_bridge(b) == 0u64 {
+        return
+    }
+    rt_posed_record_crosshair_alias(mut b, world_dim, cr.x, cr.y, cr.z, cr.pos.x, cr.pos.y, cr.pos.z, cr.face)
+}
+
+/// Records a read-alias from a world-space crosshair/clip hit `(wx, wy, wz, hit_pos, face)` when
+/// the struck world cell is air and maps into a registered posed space for the active side of `b`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_record_crosshair_alias(
+    mut b: HostBridge,
+    world_dim: i32,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    hx: f64,
+    hy: f64,
+    hz: f64,
+    face: u8,
+) {
+    let n: u64 = rt_posed_spaces_len_for_bridge(b)
+    if n == 0u64 {
+        return
+    }
+    if !std.f64.is_finite(hx) || !std.f64.is_finite(hy) || !std.f64.is_finite(hz) {
+        return
+    }
+    if rtw_get_block_raw(b, world_dim, wx, wy, wz) != 0u32 {
+        return
+    }
+    let (nx, ny, nz): (f64, f64, f64) = if face <= prim.FACE_EAST {
+        marrow.posed_space_face_normal(face)
+    } else {
+        (0.0f64, 0.0f64, 0.0f64)
+    }
+    let now_tick: u64 = rt_posed_alias_now_tick(b)
+    let is_client: bool = rt_posed_spaces_use_client(b)
+    let fb_valid: bool = false
+    let fb_sid: u32 = 0u32
+    let fb_src_dim: i32 = 0i32
+    let fb_sx: i32 = 0i32
+    let fb_sy: i32 = 0i32
+    let fb_sz: i32 = 0i32
+    let i: u64 = 0u64
+    while i < n {
+        let sp: marrow.PosedSpaceEntry = rt_posed_space_get_for_bridge(b, i)
+        if sp.world_dim == world_dim
+            && (sp.flags & marrow.POSED_SPACE_FLAG_RAYCAST) != 0u32
+            && hx >= sp.world_min[0u64] - 1.0e-2f64 && hx <= sp.world_max[0u64] + 1.0e-2f64
+            && hy >= sp.world_min[1u64] - 1.0e-2f64 && hy <= sp.world_max[1u64] + 1.0e-2f64
+            && hz >= sp.world_min[2u64] - 1.0e-2f64 && hz <= sp.world_max[2u64] + 1.0e-2f64
+        {
+            // Transform hit_pos into source space first, then nudge inward in source-voxel units
+            // so rotated or small-scale spaces land inside the struck source voxel accurately.
+            let ls0: marrow.Vec3d = marrow.posed_space_apply_world_to_src(sp, hx, hy, hz)
+            let sn: marrow.Vec3d = marrow.posed_space_rotate_vec_to_src(sp, nx, ny, nz)
+            let ls_x: f64 = ls0.x - 1.0e-3f64 * sn.x
+            let ls_y: f64 = ls0.y - 1.0e-3f64 * sn.y
+            let ls_z: f64 = ls0.z - 1.0e-3f64 * sn.z
+            if std.f64.is_finite(ls_x) && std.f64.is_finite(ls_y) && std.f64.is_finite(ls_z)
+                && ls_x >= -2147483648.0f64 && ls_x <= 2147483647.0f64
+                && ls_y >= -2147483648.0f64 && ls_y <= 2147483647.0f64
+                && ls_z >= -2147483648.0f64 && ls_z <= 2147483647.0f64
+            {
+                let sx: i32 = std.f64.floor(ls_x).to_i32()
+                let sy: i32 = std.f64.floor(ls_y).to_i32()
+                let sz: i32 = std.f64.floor(ls_z).to_i32()
+                if marrow.posed_space_contains_block(sp, sp.src_dim, sx, sy, sz) {
+                    let st: u32 = rtw_get_block_raw(b, sp.src_dim, sx, sy, sz)
+                    if st != 0u32 {
+                        rt_posed_alias_record_for_bridge(
+                            mut b, now_tick, world_dim, wx, wy, wz,
+                            sp.space_id, sp.src_dim, sx, sy, sz, st,
+                        )
+                        return
+                    }
+                    // Remote clients with cross-dimension Mc264BlockScene-backed posed spaces do
+                    // not mirror src_dim chunks into WorldMirror; retain first matching scene-backed
+                    // space as fallback if no mirrored space matches.
+                    if !fb_valid && is_client && sp.scene_id != 0u32 && sp.src_dim != world_dim {
+                        fb_valid = true
+                        fb_sid = sp.space_id
+                        fb_src_dim = sp.src_dim
+                        fb_sx = sx
+                        fb_sy = sy
+                        fb_sz = sz
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    if fb_valid {
+        rt_posed_alias_record_for_bridge(
+            mut b, now_tick, world_dim, wx, wy, wz,
+            fb_sid, fb_src_dim, fb_sx, fb_sy, fb_sz, 0u32,
+        )
+    }
+}
+
+/// Folds posed spaces with `POSED_SPACE_FLAG_HEIGHTMAP` overlapping `(dim, x, z)` into `base`
+/// heightmap Y. O(1) fast-path skip when no posed spaces are active.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_fold_heightmap_y(
+    b: HostBridge,
+    dim: i32,
+    kind: u8,
+    x: i32,
+    z: i32,
+    base: Option<i32>,
+) -> Option<i32> {
+    let n: u64 = rt_posed_spaces_len_for_bridge(b)
+    if n == 0u64 || kind > marrow.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES {
+        return base
+    }
+    let wx: f64 = x.to_f64() + 0.5f64
+    let wz: f64 = z.to_f64() + 0.5f64
+    let best: Option<i32> = base
+    let flags: u32 = if kind == marrow.HEIGHTMAP_OCEAN_FLOOR {
+        marrow.RAYCAST_COLLISION
+    } else if kind == marrow.HEIGHTMAP_WORLD_SURFACE {
+        marrow.RAYCAST_OUTLINE | marrow.RAYCAST_HIT_FLUIDS
+    } else {
+        marrow.RAYCAST_COLLISION | marrow.RAYCAST_HIT_FLUIDS
+    }
+    let live: bool = rt_bridge_uses_live_world(b)
+    let tested_spaces: u32 = 0u32
+    let i: u64 = 0u64
+    while i < n && tested_spaces < 32u32 {
+        let sp: marrow.PosedSpaceEntry = rt_posed_space_get_for_bridge(b, i)
+        let below_best: bool = match best {
+            .Some(by) => sp.world_max[1u64] <= by.to_f64(),
+            .None => false,
+        }
+        if !below_best
+            && sp.world_dim == dim
+            && (sp.flags & marrow.POSED_SPACE_FLAG_HEIGHTMAP) != 0u32
+            && wx >= sp.world_min[0u64] && wx <= sp.world_max[0u64]
+            && wz >= sp.world_min[2u64] && wz <= sp.world_max[2u64]
+        {
+            tested_spaces += 1u32
+            let top_y: f64 = sp.world_max[1u64] + 0.5f64
+            let span_y: f64 = (sp.world_max[1u64] - sp.world_min[1u64]) + 1.0f64
+            if span_y > 0.0f64 && std.f64.is_finite(span_y) {
+                let o_src: marrow.Vec3d = marrow.posed_space_apply_world_to_src(sp, wx, top_y, wz)
+                let d_src: marrow.Vec3d = marrow.posed_space_rotate_vec_to_src(sp, 0.0f64, -1.0f64, 0.0f64)
+                let max_src: f64 = span_y * sp.inv_scale
+                if live {
+                    if world_mirror.raycast_shapes_bounded(
+                        b.world_mirror, sp.src_dim,
+                        o_src.x, o_src.y, o_src.z,
+                        d_src.x, d_src.y, d_src.z,
+                        max_src, flags,
+                        sp.min_pos[0u64], sp.min_pos[1u64], sp.min_pos[2u64],
+                        sp.max_pos[0u64], sp.max_pos[1u64], sp.max_pos[2u64],
+                    ) is .Some(sh) {
+                        let hit_y_w: f64 = top_y - sh.hit_t * sp.scale.to_f64()
+                        let roof_y: i32 = std.f64.ceil(hit_y_w - 1.0e-6f64).to_i32()
+                        best = match best {
+                            .Some(by) => .Some(if roof_y > by { roof_y } else { by }),
+                            .None => .Some(roof_y),
+                        }
+                    }
+                } else {
+                    if marrow.sim_raycast_shapes_core_locked(
+                        b.sim, sp.src_dim, o_src, d_src, max_src.to_f32(), flags,
+                        true, sp.min_pos[0u64], sp.min_pos[1u64], sp.min_pos[2u64],
+                        sp.max_pos[0u64], sp.max_pos[1u64], sp.max_pos[2u64],
+                    ) is .Some(sh) {
+                        let hit_y_w: f64 = top_y - sh.dist.to_f64() * sp.scale.to_f64()
+                        let roof_y: i32 = std.f64.ceil(hit_y_w - 1.0e-6f64).to_i32()
+                        best = match best {
+                            .Some(by) => .Some(if roof_y > by { roof_y } else { by }),
+                            .None => .Some(roof_y),
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    best
+}
+
+// ---------------------------------------------------------------------------
+// Behavior 2B: Multi-Space Raycast (`rtw_raycast_shapes_ex`)
+// ---------------------------------------------------------------------------
+
+/// Runtime implementation of `WorldRead.raycast_shapes_ex` (also backing `raycast_shapes` and `raycast`).
+///
+/// Traces base world terrain first to bound `t_best`, then broad-phase tests posed spaces in `dim`
+/// with `POSED_SPACE_FLAG_RAYCAST` (O(1) skip when no posed spaces exist), inverse-transforms the
+/// ray into `src_dim`, keeps the nearest hit `t_world < t_best`, transforms hit position and face
+/// back to `world_dim`, and records the winning posed-space hit in the bounded read-aliasing cache.
+@budget(max_heap_allocs: 0)
+pub fn rtw_raycast_shapes_ex(
+    mut b: HostBridge,
+    dim: i32,
+    origin: marrow.Vec3d,
+    dir: marrow.Vec3d,
+    max_dist: f32,
+    flags: u32,
+) -> Option<marrow.BlockHitEx> {
+    if (flags & (~marrow.RAYCAST_VALID_MASK)) != 0u32 {
+        return .None
+    }
+    if !(max_dist > 0.0f32) || !std.f32.is_finite(max_dist) {
+        return .None
+    }
+    if !std.f64.is_finite(origin.x) || !std.f64.is_finite(origin.y) || !std.f64.is_finite(origin.z)
+        || !std.f64.is_finite(dir.x) || !std.f64.is_finite(dir.y) || !std.f64.is_finite(dir.z)
+    {
+        return .None
+    }
+    let live: bool = rt_bridge_uses_live_world(b)
+    if !live {
+        let sim_res: Option<marrow.BlockHitEx> = marrow.sim_raycast_shapes_ex_locked(b.sim, dim, origin, dir, max_dist, flags)
+        if sim_res is .Some(ex) {
+            if ex.space_id != 0u32 {
+                rt_posed_alias_record(
+                    mut b.posed_spaces, rt_posed_alias_now_tick(b),
+                    dim, ex.hit.x, ex.hit.y, ex.hit.z,
+                    ex.space_id, ex.src_dim, ex.src_x, ex.src_y, ex.src_z, ex.hit.block_id,
+                )
+            }
+        }
+        return sim_res
+    }
+    let lim: f64 = if max_dist.to_f64() > RT_MAX_RAYCAST_DIST {
+        RT_MAX_RAYCAST_DIST
+    } else {
+        max_dist.to_f64()
+    }
+    let base_wh: Option<world_mirror.WorldHit> = rt_mirror_raycast_shapes(
+        b.world_mirror, dim, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, lim, flags,
+    )
+    let best: Option<marrow.BlockHitEx> = match base_wh {
+        .Some(wh) => .Some(marrow.block_hit_ex_world(marrow.BlockHit {
+            dim,
+            x: wh.x,
+            y: wh.y,
+            z: wh.z,
+            face: wh.face,
+            block_id: wh.state_id,
+            hit_pos: marrow.Vec3d { x: wh.hit_x, y: wh.hit_y, z: wh.hit_z },
+            dist: wh.hit_t.to_f32(),
+        })),
+        .None => .None,
+    }
+    let n: u64 = rt_posed_spaces_len_for_bridge(b)
+    if n == 0u64 {
+        return best
+    }
+    let ax: f64 = std.f64.abs(dir.x)
+    let ay: f64 = std.f64.abs(dir.y)
+    let az: f64 = std.f64.abs(dir.z)
+    let max_c: f64 = if ax >= ay && ax >= az { ax } else if ay >= az { ay } else { az }
+    if !(max_c > 0.0f64) || !std.f64.is_finite(max_c) {
+        return best
+    }
+    let sx: f64 = dir.x / max_c
+    let sy: f64 = dir.y / max_c
+    let sz: f64 = dir.z / max_c
+    let dlen: f64 = std.f64.sqrt(sx * sx + sy * sy + sz * sz)
+    if !(dlen > 0.0f64) || !std.f64.is_finite(dlen) {
+        return best
+    }
+    let ndx: f64 = sx / dlen
+    let ndy: f64 = sy / dlen
+    let ndz: f64 = sz / dlen
+    let best_t: f64 = match base_wh {
+        .Some(wh) => wh.hit_t,
+        .None => lim,
+    }
+    let tested_spaces: u32 = 0u32
+    let i: u64 = 0u64
+    while i < n && tested_spaces < 32u32 {
+        let sp: marrow.PosedSpaceEntry = rt_posed_space_get_for_bridge(b, i)
+        if sp.world_dim == dim && (sp.flags & marrow.POSED_SPACE_FLAG_RAYCAST) != 0u32 {
+            if marrow.posed_space_ray_aabb_t_entry(sp, origin.x, origin.y, origin.z, ndx, ndy, ndz, best_t) is .Some(t_entry) {
+                if t_entry < best_t || best.is_none() {
+                    tested_spaces += 1u32
+                    let o_src: marrow.Vec3d = marrow.posed_space_apply_world_to_src(sp, origin.x, origin.y, origin.z)
+                    let d_src: marrow.Vec3d = marrow.posed_space_rotate_vec_to_src(sp, ndx, ndy, ndz)
+                    let max_src: f64 = best_t * sp.inv_scale
+                    if max_src > 0.0f64 && std.f64.is_finite(max_src) {
+                        if world_mirror.raycast_shapes_bounded(
+                            b.world_mirror, sp.src_dim,
+                            o_src.x, o_src.y, o_src.z,
+                            d_src.x, d_src.y, d_src.z,
+                            max_src, flags,
+                            sp.min_pos[0u64], sp.min_pos[1u64], sp.min_pos[2u64],
+                            sp.max_pos[0u64], sp.max_pos[1u64], sp.max_pos[2u64],
+                        ) is .Some(sh) {
+                            let t_w: f64 = sh.hit_t * sp.scale.to_f64()
+                            if (best.is_none() && t_w <= lim) || t_w < best_t {
+                                let hp_w: marrow.Vec3d = marrow.Vec3d {
+                                    x: origin.x + ndx * t_w,
+                                    y: origin.y + ndy * t_w,
+                                    z: origin.z + ndz * t_w,
+                                }
+                                let face_w: u8 = marrow.posed_space_face_to_world(sp, sh.face)
+                                let (wx, wy, wz): (i32, i32, i32) = marrow.posed_space_snap_world_block(hp_w, face_w)
+                                best_t = t_w
+                                best = .Some(marrow.BlockHitEx {
+                                    hit: marrow.BlockHit {
+                                        dim,
+                                        x: wx,
+                                        y: wy,
+                                        z: wz,
+                                        face: face_w,
+                                        block_id: sh.state_id,
+                                        hit_pos: hp_w,
+                                        dist: t_w.to_f32(),
+                                    },
+                                    space_id: sp.space_id,
+                                    src_dim: sp.src_dim,
+                                    src_x: sh.x,
+                                    src_y: sh.y,
+                                    src_z: sh.z,
+                                    src_face: sh.face,
+                                    pad0: 0u8,
+                                    pad1: 0u16,
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    if best is .Some(ex) {
+        if ex.space_id != 0u32 {
+            rt_posed_alias_record_for_bridge(
+                mut b, rt_posed_alias_now_tick(b),
+                dim, ex.hit.x, ex.hit.y, ex.hit.z,
+                ex.space_id, ex.src_dim, ex.src_x, ex.src_y, ex.src_z, ex.hit.block_id,
+            )
+        }
+    }
+    best
+}
+
+/// Returns the active read-alias entry count for the side currently executing on `b`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_spaces_alias_count_for_bridge(b: HostBridge) -> u8 {
+    if rt_posed_spaces_use_client(b) {
+        b.client_posed_spaces.alias_count
+    } else {
+        b.posed_spaces.alias_count
+    }
+}
+
+/// Returns the `idx`-th posed space entry for the side currently executing on `b`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_space_get_for_bridge(b: HostBridge, idx: u64) -> marrow.PosedSpaceEntry {
+    if rt_posed_spaces_use_client(b) {
+        b.client_posed_spaces.spaces[idx]
+    } else {
+        b.posed_spaces.spaces[idx]
+    }
+}
+
+/// Looks up a valid read-alias entry for the side currently executing on `b`.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_lookup_for_bridge(
+    b: HostBridge,
+    now_tick: u64,
+    world_dim: i32,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+) -> Option<RtPosedReadAlias> {
+    if rt_posed_spaces_use_client(b) {
+        rt_posed_alias_lookup(b.client_posed_spaces, now_tick, world_dim, wx, wy, wz)
+    } else {
+        rt_posed_alias_lookup(b.posed_spaces, now_tick, world_dim, wx, wy, wz)
+    }
+}
+
+/// Records a read-alias entry in the table matching `b`'s current hook side.
+@budget(max_heap_allocs: 0)
+pub fn rt_posed_alias_record_for_bridge(
+    mut b: HostBridge,
+    now_tick: u64,
+    world_dim: i32,
+    wx: i32,
+    wy: i32,
+    wz: i32,
+    space_id: u32,
+    src_dim: i32,
+    sx: i32,
+    sy: i32,
+    sz: i32,
+    src_state: u32,
+) {
+    if rt_posed_spaces_use_client(b) {
+        rt_posed_alias_record(
+            mut b.client_posed_spaces, now_tick, world_dim, wx, wy, wz,
+            space_id, src_dim, sx, sy, sz, src_state,
+        )
+    } else {
+        rt_posed_alias_record(
+            mut b.posed_spaces, now_tick, world_dim, wx, wy, wz,
+            space_id, src_dim, sx, sy, sz, src_state,
+        )
+    }
 }
 
 /// Returns `true` when `HostBridge` reads should inspect `b.client_posed_spaces` instead of
@@ -874,6 +1714,7 @@ pub fn rt_is_wr_posed_space_op(op: u32) -> bool {
     op == marrow.OP_WR_POSED_SPACE_AT
         || op == marrow.OP_WR_POSED_SPACE_SRC_TO_WORLD
         || op == marrow.OP_WR_POSED_SPACE_WORLD_TO_SRC
+        || op == marrow.OP_WR_RAYCAST_SHAPES_EX
 }
 
 /// Returns `true` when `op` is a `WorldWrite` posed-space or proxied-action opcode.
@@ -950,6 +1791,34 @@ pub fn rt_dispatch_wr_posed_space_raw(
             wire.put_u64_le(mut resp, 17u64, v.z.to_bits())
         }
         return svc_reply_bytes(out_ptr, out_cap, resp)
+    }
+    if op == marrow.OP_WR_RAYCAST_SHAPES_EX {
+        if in_len.to_u64() != marrow.RAYCAST_SHAPES_REQ_WIRE_BYTES || in_ptr == 0u64 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let req: [u8; 60] = [0u8; 60]
+        sys.SysC.msys_mem_copy(in_ptr, mut req)
+        let .Some((dim, origin, dir, max_dist, flags)) = marrow.decode_raycast_shapes_req(req) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if (flags & (~marrow.RAYCAST_VALID_MASK)) != 0u32 {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let hit: Option<marrow.BlockHitEx> = {
+            let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+            defer rt_box_put<HostBridge>(bh, move b_bx)
+            let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+            rtw_raycast_shapes_ex(mut b_sl[0u64], dim, origin, dir, max_dist, flags)
+        }
+        return match hit {
+            .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+            .Some(ex) => {
+                let out_buf: [u8; 77] = [0u8; 77]
+                out_buf[0u64] = 1u8
+                let _ok: bool = marrow.encode_block_hit_ex(mut out_buf[1u64..77u64], ex)
+                svc_reply_bytes(out_ptr, out_cap, out_buf)
+            },
+        }
     }
     abi_vtable.SVC_ERR_UNKNOWN_OP
 }

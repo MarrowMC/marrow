@@ -49,7 +49,13 @@ test "posed_space_wire_codecs_and_validation" {
     assert !posed_space_desc_valid(PosedSpaceDesc { rot: [0.0f32, 0.0f32, 0.0f32, 2.0f32], ..desc })
     assert !posed_space_desc_valid(PosedSpaceDesc { world_origin: [0.0f64 / 0.0f64, 70.0f64, -50.0f64], ..desc })
     assert !posed_space_desc_valid(PosedSpaceDesc { flags: 0x8000u32, ..desc })
-    assert !posed_space_desc_valid(PosedSpaceDesc { flags: 1u32 << 2u32, ..desc })
+    assert !posed_space_desc_valid(PosedSpaceDesc { flags: 1u32 << 6u32, ..desc })
+    // NaN guards in posed_space_nearest_cardinal_face and posed_space_ray_aabb_t_entry.
+    let nan64: f64 = 0.0f64 / 0.0f64
+    assert posed_space_nearest_cardinal_face(nan64, 0.0f64, 0.0f64) == prim.FACE_NONE
+    let e_nan: PosedSpaceEntry = posed_space_entry_build(1u32, 0u32, desc)
+    assert posed_space_ray_aabb_t_entry(e_nan, nan64, 70.0f64, -50.0f64, 1.0f64, 0.0f64, 0.0f64, 100.0f64) is .None
+    assert posed_space_ray_aabb_t_entry(e_nan, 100.0f64, 70.0f64, -50.0f64, nan64, 0.0f64, 0.0f64, 100.0f64) is .None
 
     // Pose round-trip.
     let pose: PosedSpacePose = PosedSpacePose {
@@ -403,5 +409,144 @@ test "sim_host_posed_space_open_menu_reach_aliasing" {
         assert ps_near(ap.x, 2.5f64, 1.0e-5f64)
         assert ps_near(ap.y, 62.5f64, 1.0e-5f64)
         assert ps_near(ap.z, 2.5f64, 1.0e-5f64)
+    }
+}
+
+test "block_hit_ex_codec_multi_space_raycast_and_heightmap_simhost" {
+    // 1. BlockHitEx wire codec round-trip (76 B).
+    let sample: BlockHitEx = BlockHitEx {
+        hit: BlockHit {
+            dim: 0i32,
+            x: 100i32,
+            y: 70i32,
+            z: 200i32,
+            face: prim.FACE_NORTH,
+            block_id: 42u32,
+            hit_pos: Vec3d { x: 100.5f64, y: 70.25f64, z: 200.0f64 },
+            dist: 3.5f32,
+        },
+        space_id: 9u32,
+        src_dim: 99i32,
+        src_x: 4096i32,
+        src_y: 128i32,
+        src_z: 4098i32,
+        src_face: prim.FACE_WEST,
+        pad0: 0u8,
+        pad1: 0u16,
+    }
+    let buf: [u8; 76] = [0u8; 76]
+    assert encode_block_hit_ex(mut buf, sample)
+    if decode_block_hit_ex(buf) is .Some(dec) {
+        assert dec.space_id == sample.space_id
+        assert dec.src_dim == sample.src_dim
+        assert dec.src_x == sample.src_x && dec.src_y == sample.src_y && dec.src_z == sample.src_z
+        assert dec.src_face == sample.src_face
+        assert dec.hit.dim == sample.hit.dim && dec.hit.x == sample.hit.x && dec.hit.y == sample.hit.y && dec.hit.z == sample.hit.z
+        assert dec.hit.face == sample.hit.face && dec.hit.block_id == sample.hit.block_id
+        assert ps_near(dec.hit.hit_pos.x, sample.hit.hit_pos.x, 1.0e-9f64)
+        assert ps_near(dec.hit.hit_pos.y, sample.hit.hit_pos.y, 1.0e-9f64)
+        assert ps_near(dec.hit.hit_pos.z, sample.hit.hit_pos.z, 1.0e-9f64)
+        assert ps_near(dec.hit.dist.to_f64(), sample.hit.dist.to_f64(), 1.0e-6f64)
+    } else {
+        assert false
+    }
+    assert decode_block_hit_ex(buf[0u64..75u64]) is .None
+
+    // 2. Rotated face mapping (+90 deg around +Y maps +X -> -Z, -X -> +Z, -Z -> -X, +Z -> +X).
+    let half_s: f32 = std.f64.sqrt(0.5f64).to_f32()
+    let desc_rot: PosedSpaceDesc = PosedSpaceDesc {
+        space_id: 0u32,
+        flags: POSED_SPACE_FLAG_RAYCAST | POSED_SPACE_FLAG_HEIGHTMAP,
+        src_dim: 99i32,
+        world_dim: 0i32,
+        min_pos: [4096i32, 128i32, 4096i32],
+        max_pos: [4104i32, 134i32, 4104i32],
+        src_pivot: [4100.0f64, 128.0f64, 4100.0f64],
+        world_origin: [10.0f64, 64.0f64, 0.0f64],
+        rot: [0.0f32, half_s, 0.0f32, half_s],
+        scale: 1.0f32,
+        scene_id: 0u32,
+    }
+    let entry_rot: PosedSpaceEntry = posed_space_entry_build(1u32, 0u32, desc_rot)
+    assert posed_space_face_to_world(entry_rot, prim.FACE_EAST) == prim.FACE_NORTH
+    assert posed_space_face_to_world(entry_rot, prim.FACE_NORTH) == prim.FACE_WEST
+    assert posed_space_face_to_src(entry_rot, prim.FACE_NORTH) == prim.FACE_EAST
+    assert posed_space_face_to_src(entry_rot, prim.FACE_WEST) == prim.FACE_NORTH
+
+    // 3. SimHost multi-space raycast_shapes_ex: world closer vs space closer, rotated face, non-unit scale, heightmap.
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer sim_close(move s)
+    provide { SimHost(s) } {
+        // Place source block at (99, 4100, 128, 4100) [cell 4100..4101, 128..129, 4100..4101].
+        // Under +90 deg Y around pivot (4100, 128, 4100) -> world origin (10, 64, 0),
+        // source [4100..4101, 128..129, 4100..4101] maps to world [10..11, 64..65, -1..0]!
+        WorldWrite.set_block(99i32, 4100i32, 128i32, 4100i32, 77u32)
+        // Base world block further away at (0, 20, 64, -1).
+        WorldWrite.set_block(0i32, 20i32, 64i32, -1i32, 55u32)
+        let sid: u32 = WorldWrite.posed_space_upsert(desc_rot)
+        assert sid != 0u32
+
+        // Cast from (5, 64.5, -0.5) toward +X -> hits posed block at x=10 (dist=5) BEFORE world block at x=20!
+        if WorldRead.raycast_shapes_ex(
+            0i32,
+            Vec3d { x: 5.0f64, y: 64.5f64, z: -0.5f64 },
+            Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 },
+            30.0f32,
+            RAYCAST_COLLISION,
+        ) is .Some(ex) {
+            assert ex.space_id == sid
+            assert ex.src_dim == 99i32 && ex.src_x == 4100i32 && ex.src_y == 128i32 && ex.src_z == 4100i32
+            assert ex.hit.block_id == 77u32
+            assert ex.hit.face == prim.FACE_WEST
+            assert ex.src_face == prim.FACE_NORTH
+            assert ps_near(ex.hit.dist.to_f64(), 5.0f64, 1.0e-4f64)
+            assert ex.hit.x == 10i32 && ex.hit.y == 64i32 && ex.hit.z == -1i32
+        } else {
+            assert false
+        }
+
+        // Now place a closer world block at (0, 8, 64, -1) -> world hit (dist=3) must win over posed space (dist=5).
+        WorldWrite.set_block(0i32, 8i32, 64i32, -1i32, 88u32)
+        if WorldRead.raycast_shapes_ex(
+            0i32,
+            Vec3d { x: 5.0f64, y: 64.5f64, z: -0.5f64 },
+            Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 },
+            30.0f32,
+            RAYCAST_COLLISION,
+        ) is .Some(ex_w) {
+            assert ex_w.space_id == 0u32
+            assert ex_w.hit.block_id == 88u32 && ex_w.hit.x == 8i32
+            assert ps_near(ex_w.hit.dist.to_f64(), 3.0f64, 1.0e-4f64)
+        } else {
+            assert false
+        }
+
+        // Scale = 2.0 doubles block extent in world space: source [4100..4101] -> world [10..12, 64..66, -2..0].
+        WorldWrite.set_block(0i32, 8i32, 64i32, -1i32, 0u32)
+        assert WorldWrite.posed_space_update_pose(sid, PosedSpacePose {
+            world_dim: 0i32,
+            scale: 2.0f32,
+            world_origin: [10.0f64, 64.0f64, 0.0f64],
+            rot: [0.0f32, half_s, 0.0f32, half_s],
+        })
+        if WorldRead.raycast_shapes_ex(
+            0i32,
+            Vec3d { x: 5.0f64, y: 65.5f64, z: -1.5f64 },
+            Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 },
+            20.0f32,
+            RAYCAST_COLLISION,
+        ) is .Some(ex_s) {
+            assert ex_s.space_id == sid && ex_s.src_x == 4100i32 && ex_s.src_y == 128i32 && ex_s.src_z == 4100i32
+            assert ps_near(ex_s.hit.dist.to_f64(), 5.0f64, 1.0e-4f64)
+        } else {
+            assert false
+        }
+
+        // Heightmap roof elevation override: posed block top is y = 66, overriding base world height 60.
+        sim_set_heightmap_y(s, 0i32, HEIGHTMAP_MOTION_BLOCKING, 10i32, -1i32, 60i32)
+        assert WorldRead.heightmap_y(0i32, HEIGHTMAP_MOTION_BLOCKING, 10i32, -1i32) == .Some(66i32)
+        // Column outside posed space keeps base height 60.
+        sim_set_heightmap_y(s, 0i32, HEIGHTMAP_MOTION_BLOCKING, 50i32, 50i32, 60i32)
+        assert WorldRead.heightmap_y(0i32, HEIGHTMAP_MOTION_BLOCKING, 50i32, 50i32) == .Some(60i32)
     }
 }

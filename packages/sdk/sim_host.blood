@@ -4763,15 +4763,23 @@ priv fn sim_ray_safe_t_delta(step: i32, nd: f64) -> f64 {
     if std.f64.is_finite(td) && td < SIM_RAY_INF { td } else { SIM_RAY_INF }
 }
 
-/// Casts a shape-aware 3D DDA ray directly against an already-locked `SimState`.
+/// Casts a shape-aware 3D DDA ray directly against base blocks in an already-locked `SimState`,
+/// optionally clipped to inclusive integer bounds `[min_pos, max_pos]` when `bounded` is `true`.
 @budget(max_heap_allocs: 0)
-pub fn sim_raycast_shapes_locked(
+pub fn sim_raycast_shapes_core_locked(
     st: SimState,
     dim: i32,
     origin: Vec3d,
     dir: Vec3d,
     max_dist: f32,
     flags: u32,
+    bounded: bool,
+    min_x: i32,
+    min_y: i32,
+    min_z: i32,
+    max_x: i32,
+    max_y: i32,
+    max_z: i32,
 ) -> Option<BlockHit> {
     if (flags & (~RAYCAST_VALID_MASK)) != 0u32 {
         return .None
@@ -4802,24 +4810,121 @@ pub fn sim_raycast_shapes_locked(
     if !std.f64.is_finite(dx) || !std.f64.is_finite(dy) || !std.f64.is_finite(dz) {
         return .None
     }
-    let limit: f64 = if max_dist.to_f64() > SIM_MAX_RAYCAST_DIST { SIM_MAX_RAYCAST_DIST } else { max_dist.to_f64() }
+    let limit: f64 = if bounded {
+        max_dist.to_f64()
+    } else if max_dist.to_f64() > SIM_MAX_RAYCAST_DIST {
+        SIM_MAX_RAYCAST_DIST
+    } else {
+        max_dist.to_f64()
+    }
+    let t_start: f64 = 0.0f64
+    let t_end: f64 = limit
+    if bounded {
+        if min_x > max_x || min_y > max_y || min_z > max_z {
+            return .None
+        }
+        let tn: f64 = -SIM_RAY_INF
+        let tf: f64 = SIM_RAY_INF
+        let bmin_x: f64 = min_x.to_f64()
+        let bmax_x: f64 = max_x.to_f64() + 1.0f64
+        let bmin_y: f64 = min_y.to_f64()
+        let bmax_y: f64 = max_y.to_f64() + 1.0f64
+        let bmin_z: f64 = min_z.to_f64()
+        let bmax_z: f64 = max_z.to_f64() + 1.0f64
+        if dx == 0.0f64 {
+            if origin.x < bmin_x || origin.x > bmax_x { return .None }
+        } else {
+            let t0: f64 = (bmin_x - origin.x) / dx
+            let t1: f64 = (bmax_x - origin.x) / dx
+            let lo: f64 = if t0 < t1 { t0 } else { t1 }
+            let hi: f64 = if t0 > t1 { t0 } else { t1 }
+            if lo > tn { tn = lo }
+            if hi < tf { tf = hi }
+        }
+        if dy == 0.0f64 {
+            if origin.y < bmin_y || origin.y > bmax_y { return .None }
+        } else {
+            let t0: f64 = (bmin_y - origin.y) / dy
+            let t1: f64 = (bmax_y - origin.y) / dy
+            let lo: f64 = if t0 < t1 { t0 } else { t1 }
+            let hi: f64 = if t0 > t1 { t0 } else { t1 }
+            if lo > tn { tn = lo }
+            if hi < tf { tf = hi }
+        }
+        if dz == 0.0f64 {
+            if origin.z < bmin_z || origin.z > bmax_z { return .None }
+        } else {
+            let t0: f64 = (bmin_z - origin.z) / dz
+            let t1: f64 = (bmax_z - origin.z) / dz
+            let lo: f64 = if t0 < t1 { t0 } else { t1 }
+            let hi: f64 = if t0 > t1 { t0 } else { t1 }
+            if lo > tn { tn = lo }
+            if hi < tf { tf = hi }
+        }
+        if tn > tf || tf < 0.0f64 || tn > limit {
+            return .None
+        }
+        if tn > 0.0f64 {
+            t_start = tn
+        }
+        if tf < t_end {
+            t_end = tf
+        }
+    }
+    let sx0: f64 = origin.x + dx * t_start
+    let sy0: f64 = origin.y + dy * t_start
+    let sz0: f64 = origin.z + dz * t_start
+    let raw_rem: f64 = t_end - t_start
+    if !(raw_rem >= 0.0f64) || !std.f64.is_finite(raw_rem) {
+        return .None
+    }
+    let rem_limit: f64 = if raw_rem > SIM_MAX_RAYCAST_DIST { SIM_MAX_RAYCAST_DIST } else { raw_rem }
     let use_outline: bool = (flags & RAYCAST_OUTLINE) != 0u32
     let use_visual: bool = (flags & RAYCAST_VISUAL) != 0u32
     let hit_fluids: bool = (flags & RAYCAST_HIT_FLUIDS) != 0u32
     let fluid_source_only: bool = (flags & RAYCAST_FLUID_SOURCE_ONLY) != 0u32
 
-    let bx: i32 = std.f64.floor(origin.x).to_i32()
-    let by: i32 = std.f64.floor(origin.y).to_i32()
-    let bz: i32 = std.f64.floor(origin.z).to_i32()
+    let bx: i32 = std.f64.floor(sx0).to_i32()
+    if dx < 0.0f64 && sx0 == bx.to_f64() && bx > std.i32.MIN {
+        bx -= 1i32
+    }
+    let by: i32 = std.f64.floor(sy0).to_i32()
+    if dy < 0.0f64 && sy0 == by.to_f64() && by > std.i32.MIN {
+        by -= 1i32
+    }
+    let bz: i32 = std.f64.floor(sz0).to_i32()
+    if dz < 0.0f64 && sz0 == bz.to_f64() && bz > std.i32.MIN {
+        bz -= 1i32
+    }
 
-    let start_blk: u32 = get_block_locked(st, dim, bx, by, bz)
-    if start_blk != 0u32 {
-        let lox: f64 = origin.x - bx.to_f64()
-        let loy: f64 = origin.y - by.to_f64()
-        let loz: f64 = origin.z - bz.to_f64()
-        if sim_test_voxel_shape(st, start_blk, use_outline, use_visual, hit_fluids, fluid_source_only, lox, loy, loz, dx, dy, dz, limit, 0.0f64, prim.FACE_NONE) is .Some((ht, hf)) {
-            let hp: Vec3d = Vec3d { x: origin.x + dx * ht, y: origin.y + dy * ht, z: origin.z + dz * ht }
-            return .Some(BlockHit { dim, x: bx, y: by, z: bz, face: hf, block_id: start_blk, hit_pos: hp, dist: ht.to_f32() })
+    let in_bounds0: bool = !bounded || (bx >= min_x && bx <= max_x && by >= min_y && by <= max_y && bz >= min_z && bz <= max_z)
+    if in_bounds0 {
+        let start_blk: u32 = get_block_locked(st, dim, bx, by, bz)
+        if start_blk != 0u32 {
+            let lox: f64 = sx0 - bx.to_f64()
+            let loy: f64 = sy0 - by.to_f64()
+            let loz: f64 = sz0 - bz.to_f64()
+            let feps: f64 = 1.0e-9f64
+            let f0: u8 = if lox <= feps && lox >= -feps && dx > 0.0f64 {
+                prim.FACE_WEST
+            } else if lox >= 1.0f64 - feps && lox <= 1.0f64 + feps && dx < 0.0f64 {
+                prim.FACE_EAST
+            } else if loy <= feps && loy >= -feps && dy > 0.0f64 {
+                prim.FACE_DOWN
+            } else if loy >= 1.0f64 - feps && loy <= 1.0f64 + feps && dy < 0.0f64 {
+                prim.FACE_UP
+            } else if loz <= feps && loz >= -feps && dz > 0.0f64 {
+                prim.FACE_NORTH
+            } else if loz >= 1.0f64 - feps && loz <= 1.0f64 + feps && dz < 0.0f64 {
+                prim.FACE_SOUTH
+            } else {
+                prim.FACE_NONE
+            }
+            if sim_test_voxel_shape(st, start_blk, use_outline, use_visual, hit_fluids, fluid_source_only, lox, loy, loz, dx, dy, dz, rem_limit, 0.0f64, f0) is .Some((ht, hf)) {
+                let total_t: f64 = t_start + ht
+                let hp: Vec3d = Vec3d { x: origin.x + dx * total_t, y: origin.y + dy * total_t, z: origin.z + dz * total_t }
+                return .Some(BlockHit { dim, x: bx, y: by, z: bz, face: hf, block_id: start_blk, hit_pos: hp, dist: total_t.to_f32() })
+            }
         }
     }
 
@@ -4832,23 +4937,23 @@ pub fn sim_raycast_shapes_locked(
     let t_delta_z: f64 = sim_ray_safe_t_delta(step_z, dz)
 
     let t_max_x: f64 = if step_x > 0i32 {
-        ((bx.to_f64() + 1.0f64) - origin.x) * t_delta_x
+        ((bx.to_f64() + 1.0f64) - sx0) * t_delta_x
     } else if step_x < 0i32 {
-        (origin.x - bx.to_f64()) * t_delta_x
+        (sx0 - bx.to_f64()) * t_delta_x
     } else {
         SIM_RAY_INF
     }
     let t_max_y: f64 = if step_y > 0i32 {
-        ((by.to_f64() + 1.0f64) - origin.y) * t_delta_y
+        ((by.to_f64() + 1.0f64) - sy0) * t_delta_y
     } else if step_y < 0i32 {
-        (origin.y - by.to_f64()) * t_delta_y
+        (sy0 - by.to_f64()) * t_delta_y
     } else {
         SIM_RAY_INF
     }
     let t_max_z: f64 = if step_z > 0i32 {
-        ((bz.to_f64() + 1.0f64) - origin.z) * t_delta_z
+        ((bz.to_f64() + 1.0f64) - sz0) * t_delta_z
     } else if step_z < 0i32 {
-        (origin.z - bz.to_f64()) * t_delta_z
+        (sz0 - bz.to_f64()) * t_delta_z
     } else {
         SIM_RAY_INF
     }
@@ -4873,22 +4978,158 @@ pub fn sim_raycast_shapes_locked(
             bz += step_z
             face = if step_z > 0i32 { prim.FACE_NORTH } else { prim.FACE_SOUTH }
         }
-        if t > limit {
+        if t > rem_limit {
             return .None
         }
-        let blk: u32 = get_block_locked(st, dim, bx, by, bz)
-        if blk != 0u32 {
-            let lox: f64 = origin.x - bx.to_f64()
-            let loy: f64 = origin.y - by.to_f64()
-            let loz: f64 = origin.z - bz.to_f64()
-            if sim_test_voxel_shape(st, blk, use_outline, use_visual, hit_fluids, fluid_source_only, lox, loy, loz, dx, dy, dz, limit, t, face) is .Some((ht, hf)) {
-                let hp: Vec3d = Vec3d { x: origin.x + dx * ht, y: origin.y + dy * ht, z: origin.z + dz * ht }
-                return .Some(BlockHit { dim, x: bx, y: by, z: bz, face: hf, block_id: blk, hit_pos: hp, dist: ht.to_f32() })
+        if !bounded || (bx >= min_x && bx <= max_x && by >= min_y && by <= max_y && bz >= min_z && bz <= max_z) {
+            let blk: u32 = get_block_locked(st, dim, bx, by, bz)
+            if blk != 0u32 {
+                let lox: f64 = sx0 - bx.to_f64()
+                let loy: f64 = sy0 - by.to_f64()
+                let loz: f64 = sz0 - bz.to_f64()
+                if sim_test_voxel_shape(st, blk, use_outline, use_visual, hit_fluids, fluid_source_only, lox, loy, loz, dx, dy, dz, rem_limit, t, face) is .Some((ht, hf)) {
+                    let total_t: f64 = t_start + ht
+                    let hp: Vec3d = Vec3d { x: origin.x + dx * total_t, y: origin.y + dy * total_t, z: origin.z + dz * total_t }
+                    return .Some(BlockHit { dim, x: bx, y: by, z: bz, face: hf, block_id: blk, hit_pos: hp, dist: total_t.to_f32() })
+                }
             }
         }
         steps += 1u32
     }
     .None
+}
+
+/// Casts a shape-aware 3D DDA ray against an already-locked `SimState`, traversing base blocks
+/// and any registered posed spaces in `dim` with `POSED_SPACE_FLAG_RAYCAST`.
+@budget(max_heap_allocs: 0)
+pub fn sim_raycast_shapes_ex_locked(
+    st: SimState,
+    dim: i32,
+    origin: Vec3d,
+    dir: Vec3d,
+    max_dist: f32,
+    flags: u32,
+) -> Option<BlockHitEx> {
+    let base: Option<BlockHit> = sim_raycast_shapes_core_locked(
+        st, dim, origin, dir, max_dist, flags, false, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+    )
+    let spaces: [PosedSpaceEntry] = st.automation.posed_spaces.spaces.view_of()
+    if spaces.len() == 0u64 {
+        return match base {
+            .Some(h) => .Some(block_hit_ex_world(h)),
+            .None => .None,
+        }
+    }
+    if (flags & (~RAYCAST_VALID_MASK)) != 0u32
+        || !(max_dist > 0.0f32) || !std.f32.is_finite(max_dist)
+        || !std.f64.is_finite(origin.x) || !std.f64.is_finite(origin.y) || !std.f64.is_finite(origin.z)
+        || !std.f64.is_finite(dir.x) || !std.f64.is_finite(dir.y) || !std.f64.is_finite(dir.z)
+    {
+        return .None
+    }
+    let ax: f64 = std.f64.abs(dir.x)
+    let ay: f64 = std.f64.abs(dir.y)
+    let az: f64 = std.f64.abs(dir.z)
+    let max_c: f64 = if ax >= ay && ax >= az { ax } else if ay >= az { ay } else { az }
+    if !(max_c > 0.0f64) || !std.f64.is_finite(max_c) {
+        return .None
+    }
+    let sdx: f64 = dir.x / max_c
+    let sdy: f64 = dir.y / max_c
+    let sdz: f64 = dir.z / max_c
+    let dlen: f64 = std.f64.sqrt(sdx * sdx + sdy * sdy + sdz * sdz)
+    if !(dlen > 0.0f64) || !std.f64.is_finite(dlen) {
+        return .None
+    }
+    let ndx: f64 = sdx / dlen
+    let ndy: f64 = sdy / dlen
+    let ndz: f64 = sdz / dlen
+    let lim: f64 = if max_dist.to_f64() > SIM_MAX_RAYCAST_DIST { SIM_MAX_RAYCAST_DIST } else { max_dist.to_f64() }
+    let best: Option<BlockHitEx> = match base {
+        .Some(h) => .Some(block_hit_ex_world(h)),
+        .None => .None,
+    }
+    let best_t: f64 = match base {
+        .Some(h) => h.dist.to_f64(),
+        .None => lim,
+    }
+    let i: u64 = 0u64
+    let n: u64 = spaces.len()
+    while i < n {
+        let sp: PosedSpaceEntry = spaces[i]
+        if sp.world_dim == dim && (sp.flags & POSED_SPACE_FLAG_RAYCAST) != 0u32 {
+            if posed_space_ray_aabb_t_entry(sp, origin.x, origin.y, origin.z, ndx, ndy, ndz, best_t) is .Some(t_entry) {
+                if t_entry < best_t || best.is_none() {
+                    let o_src: Vec3d = posed_space_apply_world_to_src(sp, origin.x, origin.y, origin.z)
+                    let d_src: Vec3d = posed_space_rotate_vec_to_src(sp, ndx, ndy, ndz)
+                    let max_src: f64 = best_t * sp.inv_scale
+                    if max_src > 0.0f64 && std.f64.is_finite(max_src) {
+                        if sim_raycast_shapes_core_locked(
+                            st, sp.src_dim, o_src, d_src, max_src.to_f32(), flags,
+                            true, sp.min_pos[0u64], sp.min_pos[1u64], sp.min_pos[2u64],
+                            sp.max_pos[0u64], sp.max_pos[1u64], sp.max_pos[2u64],
+                        ) is .Some(sh) {
+                            let t_w: f64 = sh.dist.to_f64() * sp.scale.to_f64()
+                            if (best.is_none() && t_w <= lim) || t_w < best_t {
+                                let hp_w: Vec3d = Vec3d {
+                                    x: origin.x + ndx * t_w,
+                                    y: origin.y + ndy * t_w,
+                                    z: origin.z + ndz * t_w,
+                                }
+                                let face_w: u8 = posed_space_face_to_world(sp, sh.face)
+                                let (wx, wy, wz): (i32, i32, i32) = posed_space_snap_world_block(hp_w, face_w)
+                                best_t = t_w
+                                best = .Some(BlockHitEx {
+                                    hit: BlockHit {
+                                        dim,
+                                        x: wx,
+                                        y: wy,
+                                        z: wz,
+                                        face: face_w,
+                                        block_id: sh.block_id,
+                                        hit_pos: hp_w,
+                                        dist: t_w.to_f32(),
+                                    },
+                                    space_id: sp.space_id,
+                                    src_dim: sp.src_dim,
+                                    src_x: sh.x,
+                                    src_y: sh.y,
+                                    src_z: sh.z,
+                                    src_face: sh.face,
+                                    pad0: 0u8,
+                                    pad1: 0u16,
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    best
+}
+
+/// Casts a shape-aware 3D DDA ray directly against an already-locked `SimState`
+/// (including registered posed spaces with `POSED_SPACE_FLAG_RAYCAST`).
+@budget(max_heap_allocs: 0)
+pub fn sim_raycast_shapes_locked(
+    st: SimState,
+    dim: i32,
+    origin: Vec3d,
+    dir: Vec3d,
+    max_dist: f32,
+    flags: u32,
+) -> Option<BlockHit> {
+    if st.automation.posed_spaces.spaces.len() == 0u64 {
+        return sim_raycast_shapes_core_locked(
+            st, dim, origin, dir, max_dist, flags, false, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32,
+        )
+    }
+    match sim_raycast_shapes_ex_locked(st, dim, origin, dir, max_dist, flags) {
+        .Some(ex) => .Some(ex.hit),
+        .None => .None,
+    }
 }
 
 @budget(max_heap_allocs: 0)

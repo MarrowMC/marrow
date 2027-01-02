@@ -536,10 +536,15 @@ priv fn rt_dispatch_wr_builder_raw(
         if out_cap < 8u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
         let req: [u8; 24] = [0u8; 24]
         sys.SysC.msys_mem_copy(in_ptr, mut req)
-        let dim: i32 = wire.get_i32_le(req, 0u64)
-        let x: i32 = wire.get_i32_le(req, 4u64)
-        let y: i32 = wire.get_i32_le(req, 8u64)
-        let z: i32 = wire.get_i32_le(req, 12u64)
+        let dim0: i32 = wire.get_i32_le(req, 0u64)
+        let x0: i32 = wire.get_i32_le(req, 4u64)
+        let y0: i32 = wire.get_i32_le(req, 8u64)
+        let z0: i32 = wire.get_i32_le(req, 12u64)
+        let (dim, x, y, z): (i32, i32, i32, i32) =
+            match rt_posed_resolve_read_alias_if_air(b_sl[0u64], dim0, x0, y0, z0) {
+                .Some(al) => (al.src_dim, al.sx, al.sy, al.sz),
+                .None => (dim0, x0, y0, z0),
+            }
         let flags: u32 = wire.get_u32_le(req, 16u64)
         let want_raw: u64 = wire.get_u32_le(req, 20u64).to_u64()
         if !marrow.be_nbt_read_flags_valid(flags) { return abi_vtable.SVC_ERR_BAD_ARG }

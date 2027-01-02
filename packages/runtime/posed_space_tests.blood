@@ -451,3 +451,319 @@ test "rt_proxied_actor_case1_client_guard_and_no_double_transform" {
         }
     }
 }
+
+test "rt_multi_space_raycast_heightmap_and_bounded_read_aliasing" {
+    provide { sys.SysC } {
+        let b: HostBridge = HostBridge.new()
+        b.world_mirror = world_mirror.WorldMirror.new()
+        b.world_borrowed = true
+        b.is_server_hook = true
+        b.server_tick = 100u64
+
+        // Source dimension 99 has a block at (4100, 128, 4100) with state 77,
+        // and a PortBus item endpoint on FACE_NORTH of that source block.
+        world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 4u64)
+        assert world_mirror.load_section_empty(mut b.world_mirror.chunks, 99i32, 256i32, 8i32, 256i32, 15u8)
+        assert world_mirror.load_section_empty(mut b.world_mirror.chunks, 0i32, 0i32, 4i32, -1i32, 15u8)
+        assert world_mirror.set_block(mut b.world_mirror.chunks, 99i32, 4100i32, 128i32, 4100i32, 77u32)
+        let src_port_k: world_mirror.PortEndpointKey = world_mirror.PortEndpointKey.new(
+            99i32, 4100i32, 128i32, 4100i32, world_mirror.FACE_NORTH, world_mirror.PortDomain.Item,
+        )
+        assert world_mirror.PortBus.register_port(
+            mut b.port_bus, src_port_k, 1u16, world_mirror.PortAccess.Both, 0xABCDu64, 0u32, 12i64, 64i64, 0u32,
+        )
+
+        // Register posed space rotated +90 deg around +Y at world (10, 64, 0), scale 1.0:
+        // source [4100..4101, 128..129, 4100..4101] -> world [10..11, 64..65, -1..0],
+        // and source FACE_NORTH maps to world FACE_WEST!
+        let half_s: f32 = std.f64.sqrt(0.5f64).to_f32()
+        let desc: marrow.PosedSpaceDesc = marrow.PosedSpaceDesc {
+            space_id: 0u32,
+            flags: marrow.POSED_SPACE_FLAG_RAYCAST | marrow.POSED_SPACE_FLAG_HEIGHTMAP,
+            src_dim: 99i32,
+            world_dim: 0i32,
+            min_pos: [4096i32, 128i32, 4096i32],
+            max_pos: [4104i32, 134i32, 4104i32],
+            src_pivot: [4100.0f64, 128.0f64, 4100.0f64],
+            world_origin: [10.0f64, 64.0f64, 0.0f64],
+            rot: [0.0f32, half_s, 0.0f32, half_s],
+            scale: 1.0f32,
+            scene_id: 0u32,
+        }
+        let sid: u32 = rt_posed_space_upsert_local(mut b.posed_spaces, 2u32, desc)
+        assert sid != 0u32
+
+        // 1. Multi-space raycast_shapes_ex hits posed space at dist 5.0 and populates read-aliasing cache.
+        let origin: marrow.Vec3d = marrow.Vec3d { x: 5.0f64, y: 64.5f64, z: -0.5f64 }
+        let dir: marrow.Vec3d = marrow.Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 }
+        if rtw_raycast_shapes_ex(mut b, 0i32, origin, dir, 20.0f32, marrow.RAYCAST_COLLISION) is .Some(ex) {
+            assert ex.space_id == sid
+            assert ex.src_dim == 99i32 && ex.src_x == 4100i32 && ex.src_y == 128i32 && ex.src_z == 4100i32
+            assert ex.src_face == prim.FACE_NORTH && ex.hit.face == prim.FACE_WEST
+            assert ex.hit.x == 10i32 && ex.hit.y == 64i32 && ex.hit.z == -1i32
+            assert ex.hit.block_id == 77u32
+            assert rt_ps_near(ex.hit.dist.to_f64(), 5.0f64, 1.0e-4f64)
+        } else {
+            assert false
+        }
+
+        // 2. Read-aliasing cache serves get_block and PortBus neighbor/static-slot queries when world cell is air.
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 77u32
+        // Querying neighbor East from (9, 64, -1) looks at (10, 64, -1) from its West face -> maps to source FACE_NORTH!
+        let nb: marrow.PortView = rtw_port_query_neighbor(b, 0i32, 9i32, 64i32, -1i32, prim.FACE_EAST, marrow.PORT_DOMAIN_ITEM)
+        assert nb.present && nb.resource_hash == 0xABCDu64 && nb.amount == 12i64
+        let slots: [marrow.PortSlotView; 2] = [marrow.PortSlotView { resource_hash: 0u64, amount: 0i64, capacity: 0i64, meta_id: 0u32, flags: 0u32 }; 2]
+        let (tot, cnt): (u32, u32) = rtw_port_slots_query_static(b, 0i32, 10i32, 64i32, -1i32, prim.FACE_WEST, marrow.PORT_DOMAIN_ITEM, 0u32, mut slots)
+        assert tot == 1u32 && cnt == 1u32 && slots[0u64].resource_hash == 0xABCDu64 && slots[0u64].amount == 12i64
+
+        // 3. Air-only guard: real terrain placed at (0, 10, 64, -1) is NEVER shadowed by the alias!
+        assert world_mirror.set_block(mut b.world_mirror.chunks, 0i32, 10i32, 64i32, -1i32, 999u32)
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 999u32
+        assert rt_posed_resolve_read_alias_if_air(b, 0i32, 10i32, 64i32, -1i32) is .None
+        assert world_mirror.set_block(mut b.world_mirror.chunks, 0i32, 10i32, 64i32, -1i32, 0u32)
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 77u32
+
+        // 4. 20-tick TTL expiry: valid at tick 119, expired at tick 120.
+        b.server_tick = 119u64
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 77u32
+        b.server_tick = 120u64
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 0u32
+
+        // 5. Immediate invalidation on source voxel change via rtw_set_block.
+        b.server_tick = 130u64
+        assert rtw_raycast_shapes_ex(mut b, 0i32, origin, dir, 20.0f32, marrow.RAYCAST_COLLISION).is_some()
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 77u32
+        rtw_set_block(mut b, 99i32, 4100i32, 128i32, 4100i32, 88u32)
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 0u32
+
+        // 6. Immediate invalidation on mirror delta check.
+        assert rtw_raycast_shapes_ex(mut b, 0i32, origin, dir, 20.0f32, marrow.RAYCAST_COLLISION).is_some()
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 88u32
+        assert world_mirror.set_block(mut b.world_mirror.chunks, 99i32, 4100i32, 128i32, 4100i32, 91u32)
+        rt_posed_alias_invalidate_changed_in_mirror(mut b.posed_spaces, b.world_mirror.chunks)
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 0u32
+
+        // 7. Immediate invalidation on pose update and space free.
+        assert rtw_raycast_shapes_ex(mut b, 0i32, origin, dir, 20.0f32, marrow.RAYCAST_COLLISION).is_some()
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 91u32
+        assert rt_posed_space_update_pose_local(mut b.posed_spaces, 2u32, sid, marrow.PosedSpacePose {
+            world_dim: 0i32,
+            scale: 1.0f32,
+            world_origin: [10.0f64, 70.0f64, 0.0f64],
+            rot: [0.0f32, half_s, 0.0f32, half_s],
+        })
+        assert rtw_get_block(b, 0i32, 10i32, 64i32, -1i32) == 0u32
+
+        // 8. Heightmap roof elevation override: posed block now at y = 70..71 overrides world height 62 -> 71.
+        assert rt_posed_fold_heightmap_y(b, 0i32, marrow.HEIGHTMAP_MOTION_BLOCKING, 10i32, -1i32, .Some(62i32)) == .Some(71i32)
+        assert rt_posed_fold_heightmap_y(b, 0i32, marrow.HEIGHTMAP_MOTION_BLOCKING, 10i32, -1i32, .Some(80i32)) == .Some(80i32)
+        assert rtw_heightmap_y(b, 0i32, marrow.HEIGHTMAP_MOTION_BLOCKING, 10i32, -1i32) == .Some(71i32)
+
+        // 9. Ring capacity bound: writing 17 distinct aliases evicts the oldest (entry 0) while keeping 1..16.
+        let k: i32 = 0i32
+        while k < 17i32 {
+            rt_posed_alias_record(mut b.posed_spaces, 130u64, 0i32, 100i32 + k, 64i32, 0i32, sid, 99i32, 4100i32, 128i32, 4100i32, 91u32)
+            k += 1i32
+        }
+        assert b.posed_spaces.alias_count == 16u8
+        assert rt_posed_alias_lookup(b.posed_spaces, 130u64, 0i32, 100i32, 64i32, 0i32) is .None
+        assert rt_posed_alias_lookup(b.posed_spaces, 130u64, 0i32, 101i32, 64i32, 0i32).is_some()
+        assert rt_posed_alias_lookup(b.posed_spaces, 130u64, 0i32, 116i32, 64i32, 0i32).is_some()
+
+        // 10. Space free immediately clears all remaining aliases for that space.
+        assert rt_posed_space_free_local(mut b.posed_spaces, 2u32, sid)
+        assert b.posed_spaces.alias_count == 0u8
+    }
+}
+
+test "rt_vtable_raycast_shapes_ex_dispatch_and_errors" {
+    provide { sys.SysC } {
+        let b: HostBridge = HostBridge.new()
+        b.world_mirror = world_mirror.WorldMirror.new()
+        b.world_borrowed = true
+        b.is_server_hook = true
+        world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 2u64)
+        assert world_mirror.load_section_empty(mut b.world_mirror.chunks, 99i32, 256i32, 8i32, 256i32, 15u8)
+        assert world_mirror.set_block(mut b.world_mirror.chunks, 99i32, 4100i32, 128i32, 4100i32, 44u32)
+        let sid: u32 = rt_posed_space_upsert_local(mut b.posed_spaces, 1u32, marrow.PosedSpaceDesc {
+            space_id: 0u32,
+            flags: marrow.POSED_SPACE_FLAG_RAYCAST,
+            src_dim: 99i32,
+            world_dim: 0i32,
+            min_pos: [4096i32, 128i32, 4096i32],
+            max_pos: [4104i32, 134i32, 4104i32],
+            src_pivot: [4100.0f64, 128.0f64, 4100.0f64],
+            world_origin: [20.0f64, 64.0f64, 0.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: 1.0f32,
+            scene_id: 0u32,
+        })
+        assert sid != 0u32
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer { let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh) }
+
+        let in_mem: u64 = sys.SysC.msys_mem_alloc_zero(64u64)
+        let out_mem: u64 = sys.SysC.msys_mem_alloc_zero(80u64)
+        defer sys.SysC.msys_mem_free(in_mem)
+        defer sys.SysC.msys_mem_free(out_mem)
+
+        let req: [u8; 60] = [0u8; 60]
+        assert marrow.encode_raycast_shapes_req(
+            mut req, 0i32,
+            marrow.Vec3d { x: 15.0f64, y: 64.5f64, z: 0.5f64 },
+            marrow.Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 },
+            20.0f32, marrow.RAYCAST_COLLISION,
+        )
+        sys.SysC.msys_mem_write(in_mem, req)
+
+        // Hit returns 77 bytes with tag=1 and matching BlockHitEx.
+        let rc: i32 = rt_dispatch_wr_posed_space_raw(bh, marrow.OP_WR_RAYCAST_SHAPES_EX, in_mem, 60u32, out_mem, 77u32)
+        assert rc == 77i32
+        let resp: [u8; 77] = [0u8; 77]
+        sys.SysC.msys_mem_copy(out_mem, mut resp)
+        assert resp[0u64] == 1u8
+        if marrow.decode_block_hit_ex(resp[1u64..77u64]) is .Some(ex) {
+            assert ex.space_id == sid && ex.src_dim == 99i32 && ex.src_x == 4100i32 && ex.hit.block_id == 44u32
+        } else {
+            assert false
+        }
+
+        // Too-small output buffer on hit returns SVC_ERR_TOO_SMALL.
+        assert rt_dispatch_wr_posed_space_raw(bh, marrow.OP_WR_RAYCAST_SHAPES_EX, in_mem, 60u32, out_mem, 76u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        // Bad input length or unknown flags return SVC_ERR_BAD_ARG.
+        assert rt_dispatch_wr_posed_space_raw(bh, marrow.OP_WR_RAYCAST_SHAPES_EX, in_mem, 56u32, out_mem, 77u32) == abi_vtable.SVC_ERR_BAD_ARG
+        wire.put_u32_le(mut req, 56u64, 0x100u32)
+        sys.SysC.msys_mem_write(in_mem, req)
+        assert rt_dispatch_wr_posed_space_raw(bh, marrow.OP_WR_RAYCAST_SHAPES_EX, in_mem, 60u32, out_mem, 77u32) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Miss returns 1 byte with tag=0.
+        assert marrow.encode_raycast_shapes_req(
+            mut req, 0i32,
+            marrow.Vec3d { x: 15.0f64, y: 90.5f64, z: 0.5f64 },
+            marrow.Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 },
+            20.0f32, marrow.RAYCAST_COLLISION,
+        )
+        sys.SysC.msys_mem_write(in_mem, req)
+        assert rt_dispatch_wr_posed_space_raw(bh, marrow.OP_WR_RAYCAST_SHAPES_EX, in_mem, 60u32, out_mem, 77u32) == 1i32
+    }
+}
+
+priv shareable extern service PsHmSpySym {
+    @c_symbol("mrt_ps_hm_spy")
+    fn entry() -> std.ffi.CFn<u64>
+}
+
+@c_fn("mrt_ps_hm_spy")
+priv fn mrt_ps_hm_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_cap: i32) -> i32 {
+    provide { sys.SysC } {
+        let op_u: u32 = if op >= 0i32 { op.to_u32() } else { 0xFFFF_FFFFu32 }
+        if op_u == SYNC_OP_HEIGHTMAP_Y && out_cap >= 5i32 && out_addr != 0u64 {
+            let r: [u8; 5] = [0u8; 5]
+            r[0u64] = 1u8
+            wire.put_i32_le(mut r, 1u64, 62i32)
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 5i32
+        }
+        if op_u == SYNC_OP_HEIGHTMAP_Y_BATCH && in_addr != 0u64 && in_len >= 12i32 && out_addr != 0u64 {
+            let hdr: [u8; 12] = [0u8; 12]
+            sys.SysC.msys_mem_copy(in_addr, mut hdr)
+            let cnt: u64 = wire.get_u32_le(hdr, 8u64).to_u64()
+            let need: u64 = cnt * 5u64
+            if need <= 1280u64 && out_cap >= 0i32 && out_cap.to_u64() >= need {
+                let r: [u8; 5] = [0u8; 5]
+                r[0u64] = 1u8
+                wire.put_i32_le(mut r, 1u64, 62i32)
+                let i: u64 = 0u64
+                while i < cnt {
+                    sys.SysC.msys_mem_write(out_addr + i * 5u64, r)
+                    i += 1u64
+                }
+                return need.to_i32()
+            }
+        }
+        -1i32
+    }
+}
+
+test "rt_heightmap_live_host_no_duplicate_fold_preserves_no_leaves" {
+    provide { sys.SysC, PsHmSpySym } {
+        let b: HostBridge = HostBridge.new()
+        b.world_mirror = world_mirror.WorldMirror.new()
+        b.world_borrowed = true
+        b.is_server_hook = true
+        world_mirror.ensure_spare_pages(mut b.world_mirror.chunks, 2u64)
+        assert world_mirror.load_section_empty(mut b.world_mirror.chunks, 99i32, 0i32, 5i32, 0i32, 15u8)
+        // Place a solid/leaf-like block at source (1, 80, 1) which maps to world (10, 80, -1).
+        assert world_mirror.set_block(mut b.world_mirror.chunks, 99i32, 1i32, 80i32, 1i32, 42u32)
+        let sid: u32 = rt_posed_space_upsert_local(mut b.posed_spaces, 1u32, marrow.PosedSpaceDesc {
+            space_id: 0u32,
+            flags: marrow.POSED_SPACE_FLAG_HEIGHTMAP | marrow.POSED_SPACE_FLAG_RAYCAST,
+            src_dim: 99i32,
+            world_dim: 0i32,
+            min_pos: [0i32, 78i32, 0i32],
+            max_pos: [4i32, 82i32, 4i32],
+            src_pivot: [1.0f64, 80.0f64, 1.0f64],
+            world_origin: [10.0f64, 80.0f64, -1.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: 1.0f32,
+            scene_id: 0u32,
+        })
+        assert sid != 0u32
+
+        // 1. Live host sync (host_sync_call_fn != 0): host already folded with leaf filtering (62).
+        //    Runtime MUST NOT overwrite 62 -> 81 via duplicate rt_posed_fold_heightmap_y!
+        b.host_sync_call_fn = std.ffi.CFn.raw(PsHmSpySym.entry())
+        assert rtw_heightmap_y(b, 0i32, marrow.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES, 10i32, -1i32) == .Some(62i32)
+        let coords: [i32; 2] = [10i32, -1i32]
+        let out_hm: [Option<i32>; 1] = [.None]
+        assert rtw_heightmap_y_batch(b, 0i32, marrow.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES, coords, mut out_hm) == 1u32
+        assert out_hm[0u64] == .Some(62i32)
+
+        // 2. Mirror-only live fallback (host_sync_call_fn == 0): still folds posed space to 81.
+        b.host_sync_call_fn = 0u64
+        assert rtw_heightmap_y(b, 0i32, marrow.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES, 10i32, -1i32) == .Some(81i32)
+        assert rtw_heightmap_y_batch(b, 0i32, marrow.HEIGHTMAP_MOTION_BLOCKING_NO_LEAVES, coords, mut out_hm) == 1u32
+        assert out_hm[0u64] == .Some(81i32)
+
+        // 3. Remote client raycast uses b.client_posed_spaces when b.is_server_hook == false.
+        b.is_server_hook = false
+        b.mod_cfg.remote_session = true
+        let c_orig: marrow.Vec3d = marrow.Vec3d { x: 5.0f64, y: 80.5f64, z: -0.5f64 }
+        let c_dir: marrow.Vec3d = marrow.Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 }
+        // Empty client_posed_spaces -> miss even though posed_spaces has the block.
+        assert rtw_raycast_shapes_ex(mut b, 0i32, c_orig, c_dir, 20.0f32, marrow.RAYCAST_COLLISION) is .None
+        // Populate client_posed_spaces -> client raycast hits and records read-alias in client_posed_spaces!
+        assert rt_posed_space_upsert_local(mut b.client_posed_spaces, 1u32, marrow.PosedSpaceDesc {
+            space_id: sid,
+            flags: marrow.POSED_SPACE_FLAG_HEIGHTMAP | marrow.POSED_SPACE_FLAG_RAYCAST,
+            src_dim: 99i32,
+            world_dim: 0i32,
+            min_pos: [0i32, 78i32, 0i32],
+            max_pos: [4i32, 82i32, 4i32],
+            src_pivot: [1.0f64, 80.0f64, 1.0f64],
+            world_origin: [10.0f64, 80.0f64, -1.0f64],
+            rot: [0.0f32, 0.0f32, 0.0f32, 1.0f32],
+            scale: 1.0f32,
+            scene_id: 0u32,
+        }) == sid
+        assert rtw_raycast_shapes_ex(mut b, 0i32, c_orig, c_dir, 20.0f32, marrow.RAYCAST_COLLISION).is_some()
+        assert rtw_get_block(b, 0i32, 10i32, 80i32, -1i32) == 42u32
+    }
+}
+
+test "rt_client_alias_ttl_uses_monotonic_frame_index" {
+    let b: HostBridge = HostBridge.new()
+    b.is_server_hook = false
+    b.server_tick = 7u64
+    b.world_time = 6000i64
+    b.frame_index = 100u64
+    // Offline/non-live worlds share server_posed_spaces and use server_tick.
+    assert rt_posed_alias_now_tick(b) == 7u64
+    // Live client worlds use client_posed_spaces and monotonic frame_index.
+    b.world_borrowed = true
+    assert rt_posed_alias_now_tick(b) == 100u64
+    // Frozen daylight cycle (world_time unchanged) or /time set 0 still advances TTL via frame_index.
+    b.world_time = 0i64
+    b.frame_index = 121u64
+    assert rt_posed_alias_now_tick(b) == 121u64
+}

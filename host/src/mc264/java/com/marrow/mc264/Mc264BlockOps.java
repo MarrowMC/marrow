@@ -2314,7 +2314,37 @@ public final class Mc264BlockOps {
             return 1;
         }
         BlockHitResult hit = hitRef[0];
-        if (state[1] != 1 || hit == null || hit.getType() != HitResult.Type.BLOCK) {
+        boolean hasWorldHit = state[1] == 1 && hit != null && hit.getType() == HitResult.Type.BLOCK;
+        double bestDist = dist;
+        if (hasWorldHit) {
+            Vec3 wLoc = hit.getLocation();
+            if (wLoc != null && Double.isFinite(wLoc.x) && Double.isFinite(wLoc.y) && Double.isFinite(wLoc.z)) {
+                double wx = wLoc.x - ox;
+                double wy = wLoc.y - oy;
+                double wz = wLoc.z - oz;
+                bestDist = Math.min(dist, Math.sqrt(wx * wx + wy * wy + wz * wz));
+            }
+        }
+        if (Mc264PosedSpaceRegistry.CLIENT.activeSpaceCount() > 0) {
+            int clientDim = Mc264Adapter.dimensionId(level);
+            Mc264PosedSpaceRegistry.PosedRaycastHit posedHit = clipClientPosedSpaces(
+                level, camera, clientDim, ox, oy, oz, nx, ny, nz, bestDist, bm, fm
+            );
+            if (posedHit != null && (!hasWorldHit || posedHit.dist < bestDist)) {
+                long nowTick = level.getGameTime();
+                Mc264PosedSpaceRegistry.CLIENT.recordAlias(
+                    nowTick, clientDim, posedHit.wx, posedHit.wy, posedHit.wz,
+                    posedHit.spaceId, posedHit.srcDim, posedHit.srcX, posedHit.srcY, posedHit.srcZ
+                );
+                return HostCallCodec.encodeClientClipHit(
+                    out, 0, outCap,
+                    posedHit.isFluid, posedHit.inside, posedHit.worldFace,
+                    posedHit.wx, posedHit.wy, posedHit.wz,
+                    posedHit.stateId, posedHit.hitX, posedHit.hitY, posedHit.hitZ
+                );
+            }
+        }
+        if (!hasWorldHit) {
             return HostCallCodec.encodeClientClipMiss(out, 0, outCap);
         }
         Vec3 loc = hit.getLocation();
@@ -2331,6 +2361,180 @@ public final class Mc264BlockOps {
             state[3] != 0, hit.isInside(), face,
             hp.getX(), hp.getY(), hp.getZ(),
             state[2], loc.x, loc.y, loc.z
+        );
+    }
+
+    /**
+     * Clips a world-space ray against all client-registered {@link Mc264PosedSpaceRegistry#CLIENT}
+     * spaces targeting {@code clientDim} with {@code POSED_SPACE_FLAG_RAYCAST}, testing exact
+     * {@link VoxelShape} geometry for blocks in linked client block scenes (or same-dim client chunks).
+     */
+    static Mc264PosedSpaceRegistry.PosedRaycastHit clipClientPosedSpaces(
+        Level level,
+        Entity camera,
+        int clientDim,
+        double ox, double oy, double oz,
+        double ndx, double ndy, double ndz,
+        double maxDist,
+        ClipContext.Block bm,
+        ClipContext.Fluid fm
+    ) {
+        if (level == null || Mc264PosedSpaceRegistry.CLIENT.activeSpaceCount() == 0 || !(maxDist > 0.0d)) {
+            return null;
+        }
+        CollisionContext colCtx = camera != null ? CollisionContext.of(camera) : CollisionContext.empty();
+        Mc264PosedSpaceRegistry.ClientSceneVoxelLookup sceneLookup = Mc264PosedSpaceRegistry.clientSceneVoxelLookup();
+        net.minecraft.world.level.chunk.ChunkSource cs = level.getChunkSource();
+        final int[] aggregateSteps = new int[] { 8192 };
+        return Mc264PosedSpaceRegistry.raycastSpaces(
+            Mc264PosedSpaceRegistry.CLIENT, clientDim, ox, oy, oz, ndx, ndy, ndz, maxDist,
+            (sp, wox, woy, woz, wndx, wndy, wndz, bestWorldDist) -> {
+                if (aggregateSteps[0] <= 0) {
+                    return null;
+                }
+                Mc264PosedSpaceRegistry.IntBlockQuery sceneQ = (sp.sceneId != 0 && sceneLookup != null)
+                    ? sceneLookup.createQuery(sp.ownerSlot, sp.sceneId, sp)
+                    : null;
+                boolean sameDimFallback = (sceneQ == null && sp.srcDim == clientDim && cs != null);
+                if (sceneQ == null && !sameDimFallback) {
+                    return null;
+                }
+                double sox = sp.worldToSrcX(wox, woy, woz);
+                double soy = sp.worldToSrcY(wox, woy, woz);
+                double soz = sp.worldToSrcZ(wox, woy, woz);
+                double sdx = sp.rotateVecToSrcX(wndx, wndy, wndz);
+                double sdy = sp.rotateVecToSrcY(wndx, wndy, wndz);
+                double sdz = sp.rotateVecToSrcZ(wndx, wndy, wndz);
+                if (!Double.isFinite(sox) || !Double.isFinite(soy) || !Double.isFinite(soz)
+                    || !Double.isFinite(sdx) || !Double.isFinite(sdy) || !Double.isFinite(sdz)
+                    || (sdx == 0.0d && sdy == 0.0d && sdz == 0.0d)) {
+                    return null;
+                }
+                double maxSrc = bestWorldDist * sp.invScale;
+                if (!(maxSrc > 0.0d) || !Double.isFinite(maxSrc)) {
+                    return null;
+                }
+                double bMinX = sp.minX, bMaxX = sp.maxX + 1.0d;
+                double bMinY = sp.minY, bMaxY = sp.maxY + 1.0d;
+                double bMinZ = sp.minZ, bMaxZ = sp.maxZ + 1.0d;
+                double tn = -1.0e300d, tf = 1.0e300d;
+                if (sdx == 0.0d) {
+                    if (sox < bMinX || sox > bMaxX) return null;
+                } else {
+                    double t0 = (bMinX - sox) / sdx, t1 = (bMaxX - sox) / sdx;
+                    tn = Math.max(tn, Math.min(t0, t1));
+                    tf = Math.min(tf, Math.max(t0, t1));
+                }
+                if (sdy == 0.0d) {
+                    if (soy < bMinY || soy > bMaxY) return null;
+                } else {
+                    double t0 = (bMinY - soy) / sdy, t1 = (bMaxY - soy) / sdy;
+                    tn = Math.max(tn, Math.min(t0, t1));
+                    tf = Math.min(tf, Math.max(t0, t1));
+                }
+                if (sdz == 0.0d) {
+                    if (soz < bMinZ || soz > bMaxZ) return null;
+                } else {
+                    double t0 = (bMinZ - soz) / sdz, t1 = (bMaxZ - soz) / sdz;
+                    tn = Math.max(tn, Math.min(t0, t1));
+                    tf = Math.min(tf, Math.max(t0, t1));
+                }
+                if (tn > tf || tf < 0.0d || tn > maxSrc) {
+                    return null;
+                }
+                double tStart = Math.max(0.0d, tn);
+                double tEnd = Math.min(maxSrc, tf);
+                Vec3 localFrom = new Vec3(sox + sdx * tStart, soy + sdy * tStart, soz + sdz * tStart);
+                Vec3 localTo = new Vec3(sox + sdx * tEnd, soy + sdy * tEnd, soz + sdz * tEnd);
+                ClipContext localCtx = new ClipContext(localFrom, localTo, bm, fm, colCtx);
+                final int[] steps = new int[1];
+                final int stepCap = Math.min(
+                    aggregateSteps[0],
+                    (int) Math.min(2048.0d, Math.max((double) CLIENT_CLIP_MAX_STEPS, Math.ceil((tEnd - tStart) * 3.0d) + 8.0d))
+                );
+                final BlockGetter shapeGetter = sceneQ != null
+                    ? new PosedSceneBlockGetter(sceneQ, sp, level)
+                    : level;
+                final Mc264PosedSpaceRegistry.PosedRaycastHit[] outHit = new Mc264PosedSpaceRegistry.PosedRaycastHit[1];
+                BlockGetter.traverseBlocks(localFrom, localTo, localCtx, (c, pos) -> {
+                    if (steps[0]++ >= stepCap || aggregateSteps[0] <= 0) {
+                        return Boolean.TRUE;
+                    }
+                    aggregateSteps[0]--;
+                    int sx = pos.getX(), sy = pos.getY(), sz = pos.getZ();
+                    if (sx < sp.minX || sx > sp.maxX || sy < sp.minY || sy > sp.maxY || sz < sp.minZ || sz > sp.maxZ) {
+                        return null;
+                    }
+                    final BlockState bs;
+                    final int stateId;
+                    if (sceneQ != null) {
+                        stateId = sceneQ.getStateId(sx, sy, sz);
+                        if (stateId == 0) {
+                            return null;
+                        }
+                        bs = Block.stateById(stateId);
+                        if (bs == null || bs.isAir()) {
+                            return null;
+                        }
+                    } else {
+                        LevelChunk ch = cs.getChunkNow(sx >> 4, sz >> 4);
+                        if (ch == null || ch.isEmpty()) {
+                            return null;
+                        }
+                        bs = ch.getBlockState(pos);
+                        if (bs == null || bs.isAir()) {
+                            return null;
+                        }
+                        stateId = Block.getId(bs);
+                    }
+                    VoxelShape blockShape = bm == ClipContext.Block.OUTLINE
+                        ? bs.getShape(shapeGetter, pos, colCtx)
+                        : bs.getCollisionShape(shapeGetter, pos, colCtx);
+                    BlockHitResult bHit = blockShape.clip(localFrom, localTo, pos);
+                    BlockHitResult fHit = null;
+                    FluidState fs = bs.getFluidState();
+                    if (fs != null && !fs.isEmpty() && fm.canPick(fs)) {
+                        VoxelShape fShape = fs.getShape(shapeGetter, pos);
+                        fHit = fShape.clip(localFrom, localTo, pos);
+                    }
+                    double bDistSq = bHit == null ? Double.MAX_VALUE : localFrom.distanceToSqr(bHit.getLocation());
+                    double fDistSq = fHit == null ? Double.MAX_VALUE : localFrom.distanceToSqr(fHit.getLocation());
+                    BlockHitResult chosen;
+                    boolean isFluid;
+                    if (bDistSq <= fDistSq) {
+                        chosen = bHit;
+                        isFluid = false;
+                    } else {
+                        chosen = fHit;
+                        isFluid = true;
+                    }
+                    if (chosen == null || chosen.getLocation() == null) {
+                        return null;
+                    }
+                    double localHitDist = Math.sqrt(Math.min(bDistSq, fDistSq));
+                    double tWorld = (tStart + localHitDist) * sp.scale;
+                    if (tWorld > bestWorldDist) {
+                        return Boolean.TRUE;
+                    }
+                    Direction sDir = chosen.getDirection();
+                    int srcFace = sDir != null ? sDir.get3DDataValue() : HostCallCodec.CLIENT_CLIP_FACE_NONE;
+                    int worldFace = sp.faceToWorld(srcFace);
+                    double hx = wox + wndx * tWorld;
+                    double hy = woy + wndy * tWorld;
+                    double hz = woz + wndz * tWorld;
+                    int wx = Mc264PosedSpaceRegistry.snapWorldBlockX(hx, worldFace);
+                    int wy = Mc264PosedSpaceRegistry.snapWorldBlockY(hy, worldFace);
+                    int wz = Mc264PosedSpaceRegistry.snapWorldBlockZ(hz, worldFace);
+                    outHit[0] = new Mc264PosedSpaceRegistry.PosedRaycastHit(
+                        sp.spaceId, sp.srcDim, sx, sy, sz, srcFace,
+                        clientDim, wx, wy, wz, worldFace,
+                        stateId, isFluid, chosen.isInside(),
+                        hx, hy, hz, tWorld
+                    );
+                    return Boolean.TRUE;
+                }, c -> Boolean.FALSE);
+                return outHit[0];
+            }
         );
     }
 
@@ -3272,5 +3476,66 @@ public final class Mc264BlockOps {
         });
         com.marrow.hostcore.PlayerOpsCodec.putLe32(out, 0, total[0]);
         return 4 + Math.min(total[0], lim) * 24;
+    }
+
+    /**
+     * Lightweight {@link BlockGetter} backed by a posed block scene snapshot so contextual block
+     * and fluid shapes inside {@code clipClientPosedSpaces} query source-space neighbors instead
+     * of unrelated {@code worldDim} chunks.
+     */
+    private static final class PosedSceneBlockGetter implements BlockGetter {
+        private final Mc264PosedSpaceRegistry.IntBlockQuery query;
+        private final Mc264PosedSpaceRegistry.PosedSpace space;
+        private final int minY;
+        private final int height;
+
+        PosedSceneBlockGetter(
+            Mc264PosedSpaceRegistry.IntBlockQuery query,
+            Mc264PosedSpaceRegistry.PosedSpace space,
+            Level level
+        ) {
+            this.query = query;
+            this.space = space;
+            this.minY = level != null ? level.getMinY() : -64;
+            this.height = level != null ? level.getHeight() : 384;
+        }
+
+        @Override
+        public BlockEntity getBlockEntity(BlockPos pos) {
+            return null;
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            if (pos == null) {
+                return Blocks.AIR.defaultBlockState();
+            }
+            int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+            if (x < space.minX || x > space.maxX || y < space.minY || y > space.maxY
+                || z < space.minZ || z > space.maxZ) {
+                return Blocks.AIR.defaultBlockState();
+            }
+            int sid = query.getStateId(x, y, z);
+            if (sid == 0) {
+                return Blocks.AIR.defaultBlockState();
+            }
+            BlockState bs = Block.stateById(sid);
+            return bs != null ? bs : Blocks.AIR.defaultBlockState();
+        }
+
+        @Override
+        public FluidState getFluidState(BlockPos pos) {
+            return getBlockState(pos).getFluidState();
+        }
+
+        @Override
+        public int getHeight() {
+            return height;
+        }
+
+        @Override
+        public int getMinY() {
+            return minY;
+        }
     }
 }

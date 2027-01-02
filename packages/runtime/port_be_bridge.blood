@@ -793,25 +793,27 @@ priv fn rt_try_svc_dynamic_port_io(
 
 priv fn rtw_port_info(mut b: HostBridge, dim: i32, x: i32, y: i32, z: i32, face: u8) -> Option<marrow.PortInfo> needs { sys.SysC } {
     if !marrow.port_be_valid_face(face) { return .None }
+    let (rdim, rx, ry, rz, rface): (i32, i32, i32, i32, u8) =
+        rt_posed_resolve_port_alias_if_air(b, dim, x, y, z, face)
     if rt_bridge_uses_live_world(b) {
         if !b.is_server_hook || b.host_sync_call_fn == 0u64 { return .None }
         let _synced: u32 = rt_sync_port_mirror_from_bridge(mut b)
         let req: [u8; 17] = [0u8; 17]
-        wire.put_i32_le(mut req, 0u64, dim)
-        wire.put_i32_le(mut req, 4u64, x)
-        wire.put_i32_le(mut req, 8u64, y)
-        wire.put_i32_le(mut req, 12u64, z)
-        req[16u64] = face
+        wire.put_i32_le(mut req, 0u64, rdim)
+        wire.put_i32_le(mut req, 4u64, rx)
+        wire.put_i32_le(mut req, 8u64, ry)
+        wire.put_i32_le(mut req, 12u64, rz)
+        req[16u64] = rface
         let resp: [u8; 24] = [0u8; 24]
         let rc: i32 = rt_host_sync_call_read(b, HC_PORT_INFO, req, mut resp)
         if rc < 24i32 { return .None }
         let .Some(info) = marrow.decode_port_info_reply(resp) else { return .None }
-        let eff_face: u8 = rtw_resolve_port_face(b.world_mirror.ports, dim, x, y, z, face)
-        let mgen: u64 = world_mirror.port_generation(b.world_mirror.ports, dim, x, y, z, eff_face)
+        let eff_face: u8 = rtw_resolve_port_face(b.world_mirror.ports, rdim, rx, ry, rz, rface)
+        let mgen: u64 = world_mirror.port_generation(b.world_mirror.ports, rdim, rx, ry, rz, eff_face)
         info.generation = if mgen != 0u64 { mgen } else { b.port_io.transfer_gen }
         return .Some(info)
     }
-    marrow.sim_port_info_locked(b.sim, dim, x, y, z, face)
+    marrow.sim_port_info_locked(b.sim, rdim, rx, ry, rz, rface)
 }
 
 priv fn rtw_container_info(b: HostBridge, dim: i32, x: i32, y: i32, z: i32, player_id: u32, mut loot_out: [u8]) -> Option<marrow.ContainerInfo> needs { sys.SysC } {
@@ -1291,7 +1293,9 @@ priv fn rtw_port_slots_query_static(
     start: u32,
     mut out: [marrow.PortSlotView],
 ) -> (u32, u32) {
-    let .Some(v) = rt_resolve_port_bus_endpoint(b.port_bus, dim, x, y, z, face, domain) else {
+    let (rdim, rx, ry, rz, rface): (i32, i32, i32, i32, u8) =
+        rt_posed_resolve_port_alias_if_air(b, dim, x, y, z, face)
+    let .Some(v) = rt_resolve_port_bus_endpoint(b.port_bus, rdim, rx, ry, rz, rface, domain) else {
         return (0u32, 0u32)
     }
     if (v.flags & world_mirror.PORT_SLOT_DYNAMIC) != 0u32 {

@@ -781,11 +781,14 @@ priv fn flush_block_batch_bridge(
 }
 
 priv fn rtw_get_block(b: HostBridge, dim: i32, x: i32, y: i32, z: i32) -> u32 {
-    if rt_bridge_uses_live_world(b) {
-        rt_mirror_get_block(b.world_mirror, dim, x, y, z)
-    } else {
-        rt_get_block(b.sim, dim, x, y, z)
+    let raw: u32 = rtw_get_block_raw(b, dim, x, y, z)
+    if raw != 0u32 || rt_posed_spaces_alias_count_for_bridge(b) == 0u8 {
+        return raw
     }
+    if rt_posed_alias_lookup_for_bridge(b, rt_posed_alias_now_tick(b), dim, x, y, z) is .Some(al) {
+        return rtw_get_block_raw(b, al.src_dim, al.sx, al.sy, al.sz)
+    }
+    0u32
 }
 
 priv fn rtw_is_loaded(b: HostBridge, dim: i32, cx: i32, cz: i32) -> bool {
@@ -868,6 +871,8 @@ priv fn rtw_set_block(mut b: HostBridge, dim: i32, x: i32, y: i32, z: i32, state
         let idx: u64 = rt_ensure_dim_idx(mut b.sim, dim)
         b.sim.dims[idx].blocks.insert(marrow.pack_block_pos(x, y, z), state_id)
     }
+    rt_posed_alias_invalidate_src_block(mut b.posed_spaces, dim, x, y, z)
+    rt_posed_alias_invalidate_src_block(mut b.client_posed_spaces, dim, x, y, z)
     if rt_bridge_has_cmd_ring(b) {
         if b.ring_routes.is_dual {
             let payload: [u8; 20] = [0u8; 20]
@@ -956,6 +961,8 @@ priv fn rtw_try_set_block_one(
             let idx: u64 = rt_ensure_dim_idx(mut b.sim, dim)
             b.sim.dims[idx].blocks.insert(marrow.pack_block_pos(x, y, z), state_id)
         }
+        rt_posed_alias_invalidate_src_block(mut b.posed_spaces, dim, x, y, z)
+        rt_posed_alias_invalidate_src_block(mut b.client_posed_spaces, dim, x, y, z)
         return true
     }
     if live && mode == SIM_CMD_COALESCE && !rt_bridge_has_server_cmd_ring(b) {
@@ -979,6 +986,8 @@ priv fn rtw_try_set_block_one(
         let idx: u64 = rt_ensure_dim_idx(mut b.sim, dim)
         b.sim.dims[idx].blocks.insert(marrow.pack_block_pos(x, y, z), state_id)
     }
+    rt_posed_alias_invalidate_src_block(mut b.posed_spaces, dim, x, y, z)
+    rt_posed_alias_invalidate_src_block(mut b.client_posed_spaces, dim, x, y, z)
     if use_sink {
         if b.ring_routes.is_dual {
             let payload: [u8; 20] = [0u8; 20]
@@ -1076,6 +1085,8 @@ priv fn rtw_apply_live_block_local(
         let idx: u64 = rt_ensure_dim_idx(mut b.sim, dim)
         b.sim.dims[idx].blocks.insert(marrow.pack_block_pos(x, y, z), state_id)
     }
+    rt_posed_alias_invalidate_src_block(mut b.posed_spaces, dim, x, y, z)
+    rt_posed_alias_invalidate_src_block(mut b.client_posed_spaces, dim, x, y, z)
 }
 
 priv fn rtw_set_blocks_live_dual(
@@ -1369,6 +1380,8 @@ priv fn rtw_fill_box(
         rtw_feature_fill_box(b, dim, lx, ly, lz, hx, hy, hz, state_id)
         return
     }
+    rt_posed_alias_invalidate_src_box(mut b.posed_spaces, dim, lx.to_i32(), ly.to_i32(), lz.to_i32(), hx.to_i32(), hy.to_i32(), hz.to_i32())
+    rt_posed_alias_invalidate_src_box(mut b.client_posed_spaces, dim, lx.to_i32(), ly.to_i32(), lz.to_i32(), hx.to_i32(), hy.to_i32(), hz.to_i32())
     let live: bool = rt_bridge_uses_live_world(b)
     let sim_idx: u64 = if live { 0u64 } else { rt_ensure_dim_idx(mut b.sim, dim) }
     let has_ring: bool = rt_bridge_has_cmd_ring(b)
@@ -1430,52 +1443,28 @@ priv fn rtw_fill_box(
 
 @budget(max_heap_allocs: 0)
 priv fn rtw_raycast_shapes(
-    b: HostBridge,
+    mut b: HostBridge,
     dim: i32,
     origin: marrow.Vec3d,
     dir: marrow.Vec3d,
     max_dist: f32,
     flags: u32,
 ) -> Option<marrow.BlockHit> {
-    if (flags & (~marrow.RAYCAST_VALID_MASK)) != 0u32 {
-        return .None
-    }
-    if rt_bridge_uses_live_world(b) {
-        if !(max_dist > 0.0f32) || !std.f32.is_finite(max_dist) {
-            return .None
-        }
-        let lim: f64 = if max_dist.to_f64() > RT_MAX_RAYCAST_DIST {
-            RT_MAX_RAYCAST_DIST
-        } else {
-            max_dist.to_f64()
-        }
-        match rt_mirror_raycast_shapes(b.world_mirror, dim, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z, lim, flags) {
-            .Some(wh) => .Some(marrow.BlockHit {
-                dim: dim,
-                x: wh.x,
-                y: wh.y,
-                z: wh.z,
-                face: wh.face,
-                block_id: wh.state_id,
-                hit_pos: marrow.Vec3d { x: wh.hit_x, y: wh.hit_y, z: wh.hit_z },
-                dist: wh.hit_t.to_f32(),
-            }),
-            .None => .None,
-        }
-    } else {
-        marrow.sim_raycast_shapes_locked(b.sim, dim, origin, dir, max_dist, flags)
+    match rtw_raycast_shapes_ex(mut b, dim, origin, dir, max_dist, flags) {
+        .Some(ex) => .Some(ex.hit),
+        .None => .None,
     }
 }
 
 @budget(max_heap_allocs: 0)
 priv fn rtw_raycast(
-    b: HostBridge,
+    mut b: HostBridge,
     dim: i32,
     origin: marrow.Vec3d,
     dir: marrow.Vec3d,
     max_dist: f32,
 ) -> Option<marrow.BlockHit> {
-    rtw_raycast_shapes(b, dim, origin, dir, max_dist, marrow.RAYCAST_COLLISION)
+    rtw_raycast_shapes(mut b, dim, origin, dir, max_dist, marrow.RAYCAST_COLLISION)
 }
 
 priv const RT_REDSTONE_DRAIN_MAX: u32 = 8192u32
@@ -2929,12 +2918,14 @@ pub fn rtw_port_slot_count(
     z: i32,
     face: u8,
 ) -> u32 needs { sys.SysC } {
+    let (rdim, rx, ry, rz, rface): (i32, i32, i32, i32, u8) =
+        rt_posed_resolve_port_alias_if_air(b, dim, x, y, z, face)
     if rt_bridge_uses_live_world(b) {
         let _synced: u32 = rt_sync_port_mirror_from_bridge(mut b)
-        let eff_face: u8 = rtw_resolve_port_face(b.world_mirror.ports, dim, x, y, z, face)
-        world_mirror.port_slot_count(b.world_mirror.ports, dim, x, y, z, eff_face)
+        let eff_face: u8 = rtw_resolve_port_face(b.world_mirror.ports, rdim, rx, ry, rz, rface)
+        world_mirror.port_slot_count(b.world_mirror.ports, rdim, rx, ry, rz, eff_face)
     } else {
-        let .Some(idx) = rt_find_port_idx(b.sim, dim, x, y, z, face) else {
+        let .Some(idx) = rt_find_port_idx(b.sim, rdim, rx, ry, rz, rface) else {
             return 0u32
         }
         resource.Inventory.slot_count(b.sim.storage_ports[idx].inv).to_u32()
@@ -2953,15 +2944,17 @@ pub fn rtw_port_slot_get(
     face: u8,
     slot: u16,
 ) -> marrow.StackHandle needs { sys.SysC } {
+    let (rdim, rx, ry, rz, rface): (i32, i32, i32, i32, u8) =
+        rt_posed_resolve_port_alias_if_air(b, dim, x, y, z, face)
     if rt_bridge_uses_live_world(b) {
         let _synced: u32 = rt_sync_port_mirror_from_bridge(mut b)
-        let eff_face: u8 = rtw_resolve_port_face(b.world_mirror.ports, dim, x, y, z, face)
-        match world_mirror.get_port_slot(b.world_mirror.ports, dim, x, y, z, eff_face, slot) {
+        let eff_face: u8 = rtw_resolve_port_face(b.world_mirror.ports, rdim, rx, ry, rz, rface)
+        match world_mirror.get_port_slot(b.world_mirror.ports, rdim, rx, ry, rz, eff_face, slot) {
             .Some(ps) => rt_port_slot_to_handle(ps),
             .None => marrow.stack_handle_empty(),
         }
     } else {
-        let .Some(idx) = rt_find_port_idx(b.sim, dim, x, y, z, face) else {
+        let .Some(idx) = rt_find_port_idx(b.sim, rdim, rx, ry, rz, rface) else {
             return marrow.stack_handle_empty()
         }
         let su: u64 = slot.to_u64()
@@ -4915,7 +4908,7 @@ priv layer RuntimeWorld(h: u64): RtWorld needs { sys.SysC } {
         let b_bx5: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx5)
         let b_sl5: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx5)
-        rtw_raycast(b_sl5[0u64], dim, origin, dir, max_dist)
+        rtw_raycast(mut b_sl5[0u64], dim, origin, dir, max_dist)
     }
     fn redstone_get(dim: i32, x: i32, y: i32, z: i32) -> u8 {
         let b_bx6: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -6050,13 +6043,32 @@ pub fn rtw_port_query_neighbor(
     domain: u64,
 ) -> marrow.PortView {
     let dom: world_mirror.PortDomain = world_mirror.PortDomain.from_u64(domain)
-    let .Some(v) = world_mirror.PortBus.query_neighbor_ports(b.port_bus, dim, x, y, z, face, dom) else {
-        return marrow.port_view_empty()
+    if world_mirror.PortBus.query_neighbor_ports(b.port_bus, dim, x, y, z, face, dom) is .Some(v) {
+        if b.port_telem_enabled {
+            rt_pt_on_query_neighbor(b, dim, x, y, z, face, v)
+        }
+        return rtw_port_view_from_mirror(v)
     }
-    if b.port_telem_enabled {
-        rt_pt_on_query_neighbor(b, dim, x, y, z, face, v)
+    if rt_posed_spaces_alias_count_for_bridge(b) > 0u8 {
+        if rt_posed_step_neighbor(x, y, z, face) is .Some((nx, ny, nz)) {
+            if rt_posed_resolve_read_alias_if_air(b, dim, nx, ny, nz) is .Some(al) {
+                let src_face: u8 = match rt_posed_space_find_for_bridge(b, al.space_id) {
+                    .Some(sp) => marrow.posed_space_face_to_src(sp, face),
+                    .None => face,
+                }
+                let opp_src: u8 = world_mirror.opposite_face(src_face)
+                let sided_k: world_mirror.PortEndpointKey = world_mirror.PortEndpointKey.new(al.src_dim, al.sx, al.sy, al.sz, opp_src, dom)
+                if world_mirror.PortBus.get_port(b.port_bus, sided_k) is .Some(sv) {
+                    return rtw_port_view_from_mirror(sv)
+                }
+                let unsided_k: world_mirror.PortEndpointKey = world_mirror.PortEndpointKey.new(al.src_dim, al.sx, al.sy, al.sz, prim.FACE_NONE, dom)
+                if world_mirror.PortBus.get_port(b.port_bus, unsided_k) is .Some(uv) {
+                    return rtw_port_view_from_mirror(uv)
+                }
+            }
+        }
     }
-    rtw_port_view_from_mirror(v)
+    marrow.port_view_empty()
 }
 
 /// `CMD_OPEN_SCREEN` flag: also close the container screen the game itself has open.
@@ -6872,7 +6884,7 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_bx44: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx44)
         let b_sl44: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx44)
-        rtw_raycast(b_sl44[0u64], dim, origin, dir, max_dist)
+        rtw_raycast(mut b_sl44[0u64], dim, origin, dir, max_dist)
     }
     fn light_at(dim: i32, x: i32, y: i32, z: i32) -> (u8, u8) {
         let b_bx45: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -7243,7 +7255,7 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        rtw_raycast_shapes(b_sl[0u64], dim, origin, dir, max_dist, flags)
+        rtw_raycast_shapes(mut b_sl[0u64], dim, origin, dir, max_dist, flags)
     }
     fn block_acks() -> (u32, u32) {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -7441,7 +7453,7 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
-        rtw_client_clip(b_sl[0u64], origin, dir, max_dist, block_mode, fluid_mode)
+        rtw_client_clip(mut b_sl[0u64], origin, dir, max_dist, block_mode, fluid_mode)
     }
     fn client_pick_info() -> Option<marrow.ClientPickInfo> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
@@ -8218,6 +8230,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_posed_space_world_to_src(b_sl[0u64], space_id, x, y, z)
     }
+    fn raycast_shapes_ex(dim: i32, origin: marrow.Vec3d, dir: marrow.Vec3d, max_dist: f32, flags: u32) -> Option<marrow.BlockHitEx> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_raycast_shapes_ex(mut b_sl[0u64], dim, origin, dir, max_dist, flags)
+    }
     fn item_attribute_modifier(item_hash: u64, meta_id: u32, attr_hash: u64, slot: u8) -> Option<f64> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)
@@ -8885,6 +8903,16 @@ priv fn rtw_player_vitals(mut b: HostBridge, player_id: u32) -> Option<marrow.Pl
                 .Some(mirrored) => mirrored,
                 .None => return .None,
             },
+        }
+        if v.target_kind == marrow.TARGET_BLOCK && rt_posed_spaces_len_for_bridge(b) > 0u64 {
+            let pdim: i32 = match world_mirror.get_player(b.world_mirror.players, eid) {
+                .Some(p) => p.dim,
+                .None => b.dim,
+            }
+            rt_posed_record_crosshair_alias(
+                mut b, pdim, v.target_bx, v.target_by, v.target_bz,
+                v.target_x, v.target_y, v.target_z, v.target_face,
+            )
         }
         return .Some(marrow.PlayerVitals {
             health: v.health

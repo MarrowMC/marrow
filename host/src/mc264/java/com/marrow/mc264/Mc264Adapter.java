@@ -1703,6 +1703,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         pendingItemActivation.set(null);
         runtime.setServerCommandListener(null);
         Mc264BlockOps.setClientLookup(null);
+        Mc264PosedSpaceRegistry.setClientSceneVoxelLookup(null);
         Mc264BlockOps.clearCaches();
         MarrowCustomRecipe.EvalCache.invalidate();
         Mc264BlockOps.clearClientRenderStacks();
@@ -3807,11 +3808,46 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         HitResult hr = mc.hitResult;
+        Player localPlayer = asPlayer(mc.player);
+        Level clientLevel = asLevel(mc.level);
+        if (Mc264PosedSpaceRegistry.CLIENT.activeSpaceCount() > 0 && localPlayer != null && clientLevel != null) {
+            Vec3 eye = localPlayer.getEyePosition(1.0f);
+            Vec3 view = localPlayer.getViewVector(1.0f);
+            double vLen = view.length();
+            double reach = localPlayer.blockInteractionRange();
+            if (vLen > 1.0e-9d && reach > 0.0d) {
+                double ndx = view.x / vLen;
+                double ndy = view.y / vLen;
+                double ndz = view.z / vLen;
+                boolean hasBase = hr != null && hr.getType() != HitResult.Type.MISS && hr.getLocation() != null;
+                double baseDist = hasBase ? Math.min(reach, eye.distanceTo(hr.getLocation())) : reach;
+                int clientDim = dimensionId(clientLevel);
+                Mc264PosedSpaceRegistry.PosedRaycastHit ph = Mc264BlockOps.clipClientPosedSpaces(
+                    clientLevel, localPlayer, clientDim,
+                    eye.x, eye.y, eye.z, ndx, ndy, ndz, baseDist,
+                    net.minecraft.world.level.ClipContext.Block.OUTLINE,
+                    net.minecraft.world.level.ClipContext.Fluid.NONE
+                );
+                if (ph != null && (!hasBase || ph.dist < baseDist)) {
+                    Mc264PosedSpaceRegistry.CLIENT.recordAlias(
+                        clientLevel.getGameTime(), clientDim, ph.wx, ph.wy, ph.wz,
+                        ph.spaceId, ph.srcDim, ph.srcX, ph.srcY, ph.srcZ
+                    );
+                    publishLocalCrosshair(
+                        liveEntityId(localPlayer.getId()),
+                        PlayerInvSync.TARGET_BLOCK, ph.worldFace,
+                        ph.hitX, ph.hitY, ph.hitZ,
+                        ph.wx, ph.wy, ph.wz, 0L
+                    );
+                    return;
+                }
+            }
+        }
         if (hr == null || hr.getType() == HitResult.Type.MISS) {
             clearLocalCrosshair();
             return;
         }
-        updateLocalCrosshair(liveEntityId(mc.player.getId()), hr);
+        updateLocalCrosshair(liveEntityId(localPlayer.getId()), hr);
     }
 
     private void clearLocalCrosshair() {
@@ -7502,6 +7538,19 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             runtime.diagnostics().warn("CMD_SOUND_BAD", "Dropped CMD_SERVER_SOUND with non-finite position");
             return false;
         }
+        double sx = x;
+        double sy = y;
+        double sz = z;
+        if (Mc264PosedSpaceRegistry.SERVER.activeSpaceCount() > 0) {
+            int[] outDim = new int[1];
+            double[] outPos = new double[3];
+            if (Mc264PosedSpaceRegistry.relaySound(Mc264PosedSpaceRegistry.SERVER, dim, sx, sy, sz, outDim, outPos)) {
+                dim = outDim[0];
+                sx = outPos[0];
+                sy = outPos[1];
+                sz = outPos[2];
+            }
+        }
         ServerLevel lvl = levelForDim(dim);
         if (lvl == null) {
             runtime.diagnostics().warn("CMD_SOUND_NO_LEVEL", "CMD_SERVER_SOUND skipped: unknown dim=" + dim);
@@ -7521,7 +7570,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             runtime.diagnostics().warn("CMD_SOUND_BAD", "Dropped CMD_SERVER_SOUND with invalid SoundSource flags=" + flags);
             return false;
         }
-        lvl.playSound(null, x, y, z, event, allSources[srcOrd], volume, pitch);
+        lvl.playSound(null, sx, sy, sz, event, allSources[srcOrd], volume, pitch);
         return true;
     }
 
@@ -7558,11 +7607,42 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             }
             return;
         }
+        boolean ui2d = (flags & HostAbi.SOUND_UI_2D) != 0;
+        double sx = x;
+        double sy = y;
+        double sz = z;
+        if (!ui2d && Mc264PosedSpaceRegistry.CLIENT.activeSpaceCount() > 0 && mc.level != null) {
+            double[] outPos = new double[3];
+            if (Mc264PosedSpaceRegistry.relayClientSound(
+                Mc264PosedSpaceRegistry.CLIENT, dimensionId(asLevel(mc.level)), sx, sy, sz, outPos
+            )) {
+                // Guard against hijacking a local worldDim sound that happens to share raw shipyard XYZ:
+                // only apply the cross-dimension relay when the player is closer to the relayed world
+                // position (or the original position is outside audible range > 64 blocks).
+                Player lp = asPlayer(mc.player);
+                boolean relay = true;
+                if (lp != null) {
+                    double dSrcSq = lp.distanceToSqr(sx, sy, sz);
+                    double dWldSq = lp.distanceToSqr(outPos[0], outPos[1], outPos[2]);
+                    if (dSrcSq < 64.0d * 64.0d && dSrcSq < dWldSq) {
+                        relay = false;
+                    }
+                }
+                if (relay
+                    && Float.isFinite((float) outPos[0])
+                    && Float.isFinite((float) outPos[1])
+                    && Float.isFinite((float) outPos[2])) {
+                    sx = outPos[0];
+                    sy = outPos[1];
+                    sz = outPos[2];
+                }
+            }
+        }
         boolean loop = (flags & HostAbi.SOUND_LOOP) != 0;
         if ((flags & HostAbi.SOUND_UPDATE) != 0) {
             SoundInstance prev = activeSoundVoices.get(voiceId);
             if (prev instanceof ModLoopingSound mls && !mls.isStopped() && sm.isActive(prev)) {
-                mls.update(volume, pitch, x, y, z);
+                mls.update(volume, pitch, (float) sx, (float) sy, (float) sz);
                 return;
             }
             if (!loop) {
@@ -7587,7 +7667,6 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 sm.stop(prev);
             }
         }
-        boolean ui2d = (flags & HostAbi.SOUND_UI_2D) != 0;
         int srcOrd = com.marrow.hostcore.HudPhaseCodec.decodeSoundSourceOrdinal(flags);
         SoundSource[] allSources = SoundSource.values();
         if (srcOrd < 0 || srcOrd >= allSources.length) {
@@ -7599,7 +7678,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         // Held as Object so that verifying this method on a dedicated server does not load SoundInstance.
         Object voice;
         if (loop) {
-            voice = new ModLoopingSound(event, source, volume, pitch, ui2d, atten, x, y, z);
+            voice = new ModLoopingSound(event, source, volume, pitch, ui2d, atten, (float) sx, (float) sy, (float) sz);
         } else {
             voice = new SimpleSoundInstance(
                 event.location(),
@@ -7610,9 +7689,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 false,
                 0,
                 atten,
-                ui2d ? 0.0d : x,
-                ui2d ? 0.0d : y,
-                ui2d ? 0.0d : z,
+                ui2d ? 0.0d : sx,
+                ui2d ? 0.0d : sy,
+                ui2d ? 0.0d : sz,
                 ui2d
             );
         }
@@ -7711,8 +7790,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (lvl == null) {
             return;
         }
-        int targetDim = (short) flags;
-        if ((short) dimensionId(asLevel(lvl)) != targetDim) {
+        short targetDim = (short) flags;
+        int clientDim = dimensionId(asLevel(lvl));
+        boolean directDim = ((short) clientDim == targetDim);
+        boolean hasPosedRelay = Mc264PosedSpaceRegistry.CLIENT.hasAudioParticleSpaceForClientBatch(targetDim, clientDim);
+        if (!directDim && !hasPosedRelay) {
             return;
         }
         ParticleType<?> type = resolveParticleByHash32(partId);
@@ -7733,6 +7815,26 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
                 return;
             }
+            double px = x;
+            double py = y;
+            double pz = z;
+            if (hasPosedRelay) {
+                Mc264PosedSpaceRegistry.PosedSpace sp = Mc264PosedSpaceRegistry.CLIENT
+                    .findContainingForClientParticleBatch(targetDim, clientDim, px, py, pz, Mc264PosedSpaceRegistry.AUDIO_PARTICLE_RELAY_MARGIN);
+                if (sp != null) {
+                    double rx = sp.srcToWorldX(x, y, z);
+                    double ry = sp.srcToWorldY(x, y, z);
+                    double rz = sp.srcToWorldZ(x, y, z);
+                    if (!Double.isFinite(rx) || !Double.isFinite(ry) || !Double.isFinite(rz)) {
+                        return;
+                    }
+                    px = rx;
+                    py = ry;
+                    pz = rz;
+                } else if (!directDim) {
+                    return;
+                }
+            }
             ParticleOptions opts = toParticleOptions(type, rgba);
             if (opts == null) {
                 runtime.diagnostics().warn(
@@ -7742,7 +7844,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 return;
             }
             for (int i = 0; i < count; i++) {
-                lvl.addParticle(opts, x, y, z, 0.0d, 0.0d, 0.0d);
+                lvl.addParticle(opts, px, py, pz, 0.0d, 0.0d, 0.0d);
             }
             return;
         }
@@ -7755,6 +7857,26 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) {
                 continue;
             }
+            double px = x;
+            double py = y;
+            double pz = z;
+            if (hasPosedRelay) {
+                Mc264PosedSpaceRegistry.PosedSpace sp = Mc264PosedSpaceRegistry.CLIENT
+                    .findContainingForClientParticleBatch(targetDim, clientDim, px, py, pz, Mc264PosedSpaceRegistry.AUDIO_PARTICLE_RELAY_MARGIN);
+                if (sp != null) {
+                    double rx = sp.srcToWorldX(x, y, z);
+                    double ry = sp.srcToWorldY(x, y, z);
+                    double rz = sp.srcToWorldZ(x, y, z);
+                    if (!Double.isFinite(rx) || !Double.isFinite(ry) || !Double.isFinite(rz)) {
+                        continue;
+                    }
+                    px = rx;
+                    py = ry;
+                    pz = rz;
+                } else if (!directDim) {
+                    continue;
+                }
+            }
             ParticleOptions opts = toParticleOptions(type, rgba);
             if (opts == null) {
                 runtime.diagnostics().warn(
@@ -7763,7 +7885,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 );
                 return;
             }
-            lvl.addParticle(opts, x, y, z, 0.0d, 0.0d, 0.0d);
+            lvl.addParticle(opts, px, py, pz, 0.0d, 0.0d, 0.0d);
         }
     }
 
@@ -18439,18 +18561,99 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         return lvl.getChunkSource().chunkMap.isChunkTracked(sp, cx, cz);
     }
 
+    /** Reusable server-thread deduplication set for virtual chunk-tracking fan-out (zero hot-path allocs). */
+    private final it.unimi.dsi.fastutil.ints.IntOpenHashSet trackingDedupIds =
+        new it.unimi.dsi.fastutil.ints.IntOpenHashSet(32);
+
+    private static boolean isPlayerTrackingAnyChunkInRange(
+        ServerLevel lvl, ServerPlayer sp, long minCx, long maxCx, long minCz, long maxCz
+    ) {
+        if (lvl == null || sp == null || sp.isRemoved() || sp.level() != lvl
+            || sp.connection == null || sp.connection.chunkSender == null
+            || sp.getChunkTrackingView() == null
+            || Mc264FakePlayer.isSyntheticPlayer(sp)) {
+            return false;
+        }
+        // Intersect [minCx..maxCx, minCz..maxCz] with the player's chunk view distance so huge
+        // scaled spaces never bypass chunk tracking or overflow 32-bit chunk math.
+        MinecraftServer srv = lvl.getServer();
+        int vd = (srv != null && srv.getPlayerList() != null)
+            ? Math.max(2, srv.getPlayerList().getViewDistance() + 2)
+            : 34;
+        ChunkPos pcp = sp.chunkPosition();
+        long maxChunkCoord = Level.MAX_LEVEL_SIZE >> 4;
+        long loX = Math.max(-maxChunkCoord, Math.max(minCx, (long) pcp.x() - vd));
+        long hiX = Math.min(maxChunkCoord, Math.min(maxCx, (long) pcp.x() + vd));
+        if (loX > hiX) {
+            return false;
+        }
+        long loZ = Math.max(-maxChunkCoord, Math.max(minCz, (long) pcp.z() - vd));
+        long hiZ = Math.min(maxChunkCoord, Math.min(maxCz, (long) pcp.z() + vd));
+        if (loZ > hiZ) {
+            return false;
+        }
+        // Check closest chunk to the player first (hits in O(1) for almost all tracked spaces).
+        int nearX = (int) Math.clamp((long) pcp.x(), loX, hiX);
+        int nearZ = (int) Math.clamp((long) pcp.z(), loZ, hiZ);
+        if (isPlayerTrackingChunk(lvl, sp, nearX, nearZ)) {
+            return true;
+        }
+        int probes = 0;
+        for (long wcx = loX; wcx <= hiX; wcx++) {
+            for (long wcz = loZ; wcz <= hiZ; wcz++) {
+                if (wcx == nearX && wcz == nearZ) {
+                    continue;
+                }
+                if (isPlayerTrackingChunk(lvl, sp, (int) wcx, (int) wcz)) {
+                    return true;
+                }
+                if (++probes >= 256) {
+                    return false;
+                }
+            }
+        }
+        return false;
+    }
+
     private boolean isLocalOwnerTrackingChunk(int dim, int cx, int cz) {
         MinecraftServer srv = this.server;
         if (srv == null || srv.isDedicatedServer()) {
             return false;
         }
         ServerLevel lvl = levelForDim(dim);
-        if (lvl == null) {
-            return false;
+        if (lvl != null) {
+            for (ServerPlayer sp : lvl.players()) {
+                if (sp != null && srv.isSingleplayerOwner(sp.nameAndId())) {
+                    if (isPlayerTrackingChunk(lvl, sp, cx, cz)) {
+                        return true;
+                    }
+                    break;
+                }
+            }
         }
-        for (ServerPlayer sp : lvl.players()) {
-            if (sp != null && srv.isSingleplayerOwner(sp.nameAndId())) {
-                return isPlayerTrackingChunk(lvl, sp, cx, cz);
+        if (Mc264PosedSpaceRegistry.SERVER.activeSpaceCount() > 0) {
+            Mc264PosedSpaceRegistry.PosedSpace[] snap = Mc264PosedSpaceRegistry.SERVER.snapshotAll();
+            for (int i = 0; i < snap.length; i++) {
+                Mc264PosedSpaceRegistry.PosedSpace ps = snap[i];
+                if (!ps.overlapsSrcChunkForVirtualTrack(dim, cx, cz)) {
+                    continue;
+                }
+                ServerLevel wLvl = levelForDim(ps.worldDim);
+                if (wLvl == null) {
+                    continue;
+                }
+                for (ServerPlayer sp : wLvl.players()) {
+                    if (sp != null && srv.isSingleplayerOwner(sp.nameAndId())) {
+                        if (isPlayerTrackingAnyChunkInRange(
+                            wLvl, sp,
+                            ps.worldMinChunkXLong(), ps.worldMaxChunkXLong(),
+                            ps.worldMinChunkZLong(), ps.worldMaxChunkZLong()
+                        )) {
+                            return true;
+                        }
+                        break;
+                    }
+                }
             }
         }
         return false;
@@ -18461,7 +18664,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return false;
         }
         MinecraftServer srv = this.server;
-        if (srv == null) {
+        if (srv == null || !srv.isSameThread()) {
             runtime.diagnostics().error(
                 "NET_S2C_NO_SERVER",
                 "No active MinecraftServer for tracking S2C channel='" + channel + "' len=" + len
@@ -18476,25 +18679,93 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             );
             return false;
         }
-        List<ServerPlayer> trackers = lvl.getChunkSource().chunkMap.getPlayers(new ChunkPos(cx, cz), false);
-        if (trackers == null || trackers.isEmpty()) {
-            return true;
-        }
+        boolean hasVirtual = Mc264PosedSpaceRegistry.SERVER.hasVirtualTrackOverlap(dim, cx, cz);
         boolean integrated = !srv.isDedicatedServer();
         ClientboundCustomPayloadPacket pkt = null;
-        for (ServerPlayer sp : trackers) {
-            if (sp == null || sp.connection == null) {
-                continue;
+        if (!hasVirtual) {
+            List<ServerPlayer> trackers = lvl.getChunkSource().chunkMap.getPlayers(new ChunkPos(cx, cz), false);
+            if (trackers == null || trackers.isEmpty()) {
+                return true;
             }
-            if (integrated && srv.isSingleplayerOwner(sp.nameAndId())) {
-                continue;
+            for (ServerPlayer sp : trackers) {
+                if (sp == null || sp.connection == null) {
+                    continue;
+                }
+                if (integrated && srv.isSingleplayerOwner(sp.nameAndId())) {
+                    continue;
+                }
+                if (pkt == null) {
+                    pkt = new ClientboundCustomPayloadPacket(
+                        new MarrowPayload(MarrowPayload.typeFor(channel), copyPayloadSlice(payload, off, len))
+                    );
+                }
+                sp.connection.send(pkt);
             }
-            if (pkt == null) {
-                pkt = new ClientboundCustomPayloadPacket(
-                    new MarrowPayload(MarrowPayload.typeFor(channel), copyPayloadSlice(payload, off, len))
-                );
+            return true;
+        }
+        trackingDedupIds.clear();
+        try {
+            List<ServerPlayer> trackers = lvl.getChunkSource().chunkMap.getPlayers(new ChunkPos(cx, cz), false);
+            if (trackers != null) {
+                for (int i = 0; i < trackers.size(); i++) {
+                    ServerPlayer sp = trackers.get(i);
+                    if (sp == null || sp.connection == null) {
+                        continue;
+                    }
+                    if (integrated && srv.isSingleplayerOwner(sp.nameAndId())) {
+                        continue;
+                    }
+                    if (!trackingDedupIds.add(sp.getId())) {
+                        continue;
+                    }
+                    if (pkt == null) {
+                        pkt = new ClientboundCustomPayloadPacket(
+                            new MarrowPayload(MarrowPayload.typeFor(channel), copyPayloadSlice(payload, off, len))
+                        );
+                    }
+                    sp.connection.send(pkt);
+                }
             }
-            sp.connection.send(pkt);
+            Mc264PosedSpaceRegistry.PosedSpace[] snap = Mc264PosedSpaceRegistry.SERVER.snapshotAll();
+            for (int i = 0; i < snap.length; i++) {
+                Mc264PosedSpaceRegistry.PosedSpace ps = snap[i];
+                if (!ps.overlapsSrcChunkForVirtualTrack(dim, cx, cz)) {
+                    continue;
+                }
+                ServerLevel wLvl = levelForDim(ps.worldDim);
+                if (wLvl == null) {
+                    continue;
+                }
+                long minWcx = ps.worldMinChunkXLong();
+                long maxWcx = ps.worldMaxChunkXLong();
+                long minWcz = ps.worldMinChunkZLong();
+                long maxWcz = ps.worldMaxChunkZLong();
+                List<ServerPlayer> wPlayers = wLvl.players();
+                for (int p = 0; p < wPlayers.size(); p++) {
+                    ServerPlayer sp = wPlayers.get(p);
+                    if (sp == null || sp.connection == null) {
+                        continue;
+                    }
+                    if (integrated && srv.isSingleplayerOwner(sp.nameAndId())) {
+                        continue;
+                    }
+                    if (trackingDedupIds.contains(sp.getId())) {
+                        continue;
+                    }
+                    if (!isPlayerTrackingAnyChunkInRange(wLvl, sp, minWcx, maxWcx, minWcz, maxWcz)) {
+                        continue;
+                    }
+                    trackingDedupIds.add(sp.getId());
+                    if (pkt == null) {
+                        pkt = new ClientboundCustomPayloadPacket(
+                            new MarrowPayload(MarrowPayload.typeFor(channel), copyPayloadSlice(payload, off, len))
+                        );
+                    }
+                    sp.connection.send(pkt);
+                }
+            }
+        } finally {
+            trackingDedupIds.clear();
         }
         return true;
     }

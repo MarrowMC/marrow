@@ -3794,6 +3794,21 @@ public final class Mc264EntityInspect {
             || !Float.isFinite(speed)) {
             return false;
         }
+        if (Mc264PosedSpaceRegistry.SERVER.activeSpaceCount() > 0) {
+            int[] outDim = new int[1];
+            double[] out6 = new double[6];
+            if (Mc264PosedSpaceRegistry.relayParticle(
+                Mc264PosedSpaceRegistry.SERVER, dim, countU, x, y, z, dx, dy, dz, outDim, out6
+            )) {
+                dim = outDim[0];
+                x = out6[0];
+                y = out6[1];
+                z = out6[2];
+                dx = out6[3];
+                dy = out6[4];
+                dz = out6[5];
+            }
+        }
         ServerLevel lvl = adapter.levelForDim(dim);
         if (lvl == null) {
             return true;

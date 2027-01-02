@@ -4811,6 +4811,12 @@ public final class Mc264ServerPolicy {
     static int resolveAndEncodeBlockPickItem(
         Mc264Adapter ad, Level lvl, int dim, BlockPos pos, BlockState state, byte[] out
     ) {
+        return resolveAndEncodeBlockPickItem(ad, lvl, dim, pos, state, true, out);
+    }
+
+    static int resolveAndEncodeBlockPickItem(
+        Mc264Adapter ad, Level lvl, int dim, BlockPos pos, BlockState state, boolean levelMatchesPos, byte[] out
+    ) {
         if (lvl == null || pos == null || state == null || state.isAir()) {
             return encodeBlockPickItemResp(out, 0L, 0);
         }
@@ -4836,9 +4842,13 @@ public final class Mc264ServerPolicy {
         }
         ItemStack clone = null;
         try {
-            clone = Mc264CraftBlockOps.overrideBaseCloneItemStack(state, lvl, pos);
-            if (clone == null || clone.isEmpty()) {
-                clone = state.getCloneItemStack(lvl, pos, false);
+            if (levelMatchesPos) {
+                clone = Mc264CraftBlockOps.overrideBaseCloneItemStack(state, lvl, pos);
+                if (clone == null || clone.isEmpty()) {
+                    clone = state.getCloneItemStack(lvl, pos, false);
+                }
+            } else {
+                clone = new ItemStack(blk);
             }
         } catch (RuntimeException ex) {
             return encodeBlockPickItemResp(out, 0L, 0);
@@ -4879,7 +4889,39 @@ public final class Mc264ServerPolicy {
         if (chunk == null || chunk.isEmpty()) {
             return encodeBlockPickItemResp(out, 0L, 0);
         }
-        return resolveAndEncodeBlockPickItem(ad, lvl, dim, pos, chunk.getBlockState(pos), out);
+        BlockState bs = chunk.getBlockState(pos);
+        if ((bs == null || bs.isAir()) && lvl.isClientSide() && Mc264PosedSpaceRegistry.CLIENT.aliasCount() > 0) {
+            Mc264PosedSpaceRegistry.ReadAlias al = Mc264PosedSpaceRegistry.CLIENT.lookupAlias(
+                lvl.getGameTime(), dim, x, y, z
+            );
+            if (al != null) {
+                BlockState aliasedState = null;
+                BlockPos aliasedPos = new BlockPos(al.sx, al.sy, al.sz);
+                if (al.srcDim == dim && !lvl.isOutsideBuildHeight(al.sy) && lvl.isInValidBounds(aliasedPos)) {
+                    LevelChunk srcCh = cs.getChunkNow(al.sx >> 4, al.sz >> 4);
+                    if (srcCh != null && !srcCh.isEmpty()) {
+                        aliasedState = srcCh.getBlockState(aliasedPos);
+                    }
+                }
+                if (aliasedState == null) {
+                    Mc264PosedSpaceRegistry.PosedSpace sp = Mc264PosedSpaceRegistry.CLIENT.findById(al.spaceId);
+                    Mc264PosedSpaceRegistry.ClientSceneVoxelLookup lookup = Mc264PosedSpaceRegistry.clientSceneVoxelLookup();
+                    if (sp != null && sp.sceneId != 0 && lookup != null) {
+                        Mc264PosedSpaceRegistry.IntBlockQuery q = lookup.createQuery(sp.ownerSlot, sp.sceneId, sp);
+                        if (q != null) {
+                            int sid = q.getStateId(al.sx, al.sy, al.sz);
+                            if (sid != 0) {
+                                aliasedState = net.minecraft.world.level.block.Block.stateById(sid);
+                            }
+                        }
+                    }
+                }
+                if (aliasedState != null && !aliasedState.isAir()) {
+                    return resolveAndEncodeBlockPickItem(ad, lvl, al.srcDim, aliasedPos, aliasedState, al.srcDim == dim, out);
+                }
+            }
+        }
+        return resolveAndEncodeBlockPickItem(ad, lvl, dim, pos, bs, true, out);
     }
     /**
      * Server-only, read-only handler for {@link ServerPolicyCodec#SYNC_OP_DRAGON_KILLED_BEFORE}
