@@ -315,12 +315,33 @@ public final class Rd64StreamingAccelTest {
         }
     }
 
+    private static void testOcclusionInvalidateStep() {
+        boolean prev = RenderpearlTerrainAccel.terrainRebuildEnabled;
+        try {
+            RenderpearlTerrainAccel.terrainRebuildEnabled = false;
+            check(ClientArrivalAccel.occlusionInvalidateStepForDistance(16) == 8.0d, "bare RD16 -> 8.0");
+            check(ClientArrivalAccel.occlusionInvalidateStepForDistance(32) == 8.0d, "bare RD32 -> 8.0");
+            check(ClientArrivalAccel.occlusionInvalidateStepForDistance(64) == 8.0d, "bare RD64 -> 8.0");
+
+            RenderpearlTerrainAccel.terrainRebuildEnabled = true;
+            check(ClientArrivalAccel.occlusionInvalidateStep(null) == 8.0d, "null ViewArea -> 8.0");
+            check(ClientArrivalAccel.occlusionInvalidateStepForDistance(0) == 8.0d, "RD0 -> 8.0");
+            check(ClientArrivalAccel.occlusionInvalidateStepForDistance(16) == 8.0d, "RD16 -> 8.0");
+            check(ClientArrivalAccel.occlusionInvalidateStepForDistance(32) == 8.0d, "RD32 -> 8.0");
+            check(ClientArrivalAccel.occlusionInvalidateStepForDistance(33) == 16.0d, "RD33 -> 16.0");
+            check(ClientArrivalAccel.occlusionInvalidateStepForDistance(64) == 16.0d, "RD64 -> 16.0");
+        } finally {
+            RenderpearlTerrainAccel.terrainRebuildEnabled = prev;
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         boolean ranReposition = false;
         if (hasSectionPosRuntime()) {
             testIncrementalRepositionCenter();
             ranReposition = true;
         }
+        testOcclusionInvalidateStep();
         testAsyncColdSpillHandleAndArena();
         testForwardPresendVesselBcfg();
         System.out.println("[Rd64StreamingAccelTest] PASS (" + checks + " checks, repositionCenter=" + ranReposition + ")");

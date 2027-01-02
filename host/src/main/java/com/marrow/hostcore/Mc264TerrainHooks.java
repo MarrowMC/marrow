@@ -748,6 +748,12 @@ public final class Mc264TerrainHooks {
             + "Ljava/util/Queue;ZLjava/util/function/Consumer;"
             + "Lit/unimi/dsi/fastutil/longs/LongOpenHashSet;"
             + "Lit/unimi/dsi/fastutil/longs/LongOpenHashSet;)V";
+        String invDesc = "(Lnet/minecraft/client/renderer/state/level/CameraRenderState;I)V";
+        String viewAreaDesc = "Lnet/minecraft/client/renderer/ViewArea;";
+        require(hasInstanceField(model, "viewArea", viewAreaDesc), CLS_OCCLUSION_GRAPH, "field viewArea");
+        ClassDesc cdSelf = ClassDesc.ofInternalName(CLS_OCCLUSION_GRAPH);
+        ClassDesc cdViewArea = ClassDesc.ofDescriptor(viewAreaDesc);
+        MethodTypeDesc stepDesc = MethodTypeDesc.ofDescriptor("(" + viewAreaDesc + ")D");
         String getMeshDesc = "()Lnet/minecraft/client/renderer/chunk/SectionMesh;";
         MethodTypeDesc resolveMeshDesc = MethodTypeDesc.ofDescriptor(
             "(Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;"
@@ -755,6 +761,7 @@ public final class Mc264TerrainHooks {
                 + "Lnet/minecraft/client/renderer/chunk/SectionMesh;"
         );
         boolean[] matched = { false, false };
+        int[] stepSites = { 0 };
         byte[] out = cf.transformClass(model, (cb, ce) -> {
             if (ce instanceof MethodModel mm && mm.code().isPresent()) {
                 String name = mm.methodName().stringValue();
@@ -762,6 +769,21 @@ public final class Mc264TerrainHooks {
                 if ("addSectionsInFrustum".equals(name) && addDesc.equals(desc)) {
                     matched[0] = true;
                     cb.transformMethod(mm, appendVoidStatic(CD_ACCEL, "bumpVisibleSectionsEpoch"));
+                    return;
+                }
+                if ("invalidateIfNeeded".equals(name) && invDesc.equals(desc)) {
+                    cb.transformMethod(mm, MethodTransform.transformingCode((code, el) -> {
+                        if (el instanceof ConstantInstruction ci
+                            && ci.constantValue() instanceof Double d
+                            && d.doubleValue() == 8.0d) {
+                            stepSites[0]++;
+                            code.aload(0);
+                            code.getfield(cdSelf, "viewArea", cdViewArea);
+                            code.invokestatic(CD_ARRIVAL_ACCEL, "occlusionInvalidateStep", stepDesc);
+                            return;
+                        }
+                        code.with(el);
+                    }));
                     return;
                 }
                 if ("runUpdates".equals(name) && runUpdatesDesc.equals(desc)) {
@@ -782,6 +804,7 @@ public final class Mc264TerrainHooks {
         });
         require(matched[0], CLS_OCCLUSION_GRAPH, "addSectionsInFrustum");
         require(matched[1], CLS_OCCLUSION_GRAPH, "runUpdates.getSectionMesh");
+        require(stepSites[0] == 3, CLS_OCCLUSION_GRAPH, "invalidateIfNeeded 8.0d x3 (got " + stepSites[0] + ")");
         return out;
     }
 

@@ -60,6 +60,8 @@ public final class ClientArrivalAccel {
         RenderpearlTerrainAccel.isDisabled("task_queue_priority") || RenderpearlTerrainAccel.isDisabled("all");
     private static final boolean DISABLE_ROTATING_REPOSITION =
         RenderpearlTerrainAccel.isDisabled("rotating_reposition") || RenderpearlTerrainAccel.isDisabled("all");
+    private static final boolean DISABLE_OCCLUSION_SECTION_STEP =
+        RenderpearlTerrainAccel.isDisabled("occlusion_section_step") || RenderpearlTerrainAccel.isDisabled("all");
 
     /** Full 36-bit visibility mask (all 6x6 {@link Direction} pairs visible). */
     public static final long ALL_VIS_BITS = (1L << 36) - 1L;
@@ -966,13 +968,34 @@ public final class ClientArrivalAccel {
     // 3. Frustum / look-direction weighted SectionTaskDynamicQueue.poll()
     // -------------------------------------------------------------------------
 
-    /**
-     * Hook at the head of {@code LevelRenderer.repositionCamera(CameraRenderState)}.
-     * Publishes the camera's forward look direction and 4 clip-space side frustum planes
-     * (backend-agnostic for both {@code [0, 1]} and {@code [-1, 1]} depth) for worker
-     * prioritization in {@code SectionTaskDynamicQueue.poll}.
-     */
     private static final int REPOSITION_COORD_LIMIT = 1_000_000_000;
+
+    /**
+     * Returns the camera-position quantization step (in blocks) for
+     * {@code SectionOcclusionGraph.invalidateIfNeeded} (#4204).
+     *
+     * <p>Vanilla quantizes by {@code 8.0} blocks (half a section), which triggers back-to-back
+     * full-graph rebuilds and {@code emptySections}/{@code loadedChunks} clones during flight even
+     * though the BFS origin is 16-block section-aligned (only the coarse {@code > 60}-block
+     * advanced-culling raymarch reads sub-section {@code Vec3}). Above render distance {@code 32}
+     * with Vessel terrain rebuild enabled, steps by {@code 16.0} blocks (one section); bare Marrow
+     * and {@code viewDistance <= 32} stay at exact vanilla {@code 8.0}.
+     */
+    public static double occlusionInvalidateStep(net.minecraft.client.renderer.ViewArea viewArea) {
+        if (viewArea == null) {
+            return 8.0d;
+        }
+        return occlusionInvalidateStepForDistance(viewArea.getViewDistance());
+    }
+
+    static double occlusionInvalidateStepForDistance(int viewDistance) {
+        if (!RenderpearlTerrainAccel.terrainRebuildEnabled
+            || DISABLE_OCCLUSION_SECTION_STEP
+            || viewDistance <= 32) {
+            return 8.0d;
+        }
+        return 16.0d;
+    }
 
     /**
      * Incremental {@code O((|dx| + |dz|) * sizeXZ * sizeY)} replacement for
@@ -1081,6 +1104,12 @@ public final class ClientArrivalAccel {
         }
     }
 
+    /**
+     * Hook at the head of {@code LevelRenderer.repositionCamera(CameraRenderState)}.
+     * Publishes the camera's forward look direction and 4 clip-space side frustum planes
+     * (backend-agnostic for both {@code [0, 1]} and {@code [-1, 1]} depth) for worker
+     * prioritization in {@code SectionTaskDynamicQueue.poll}.
+     */
     public static void updateCameraPriorityState(CameraRenderState cam) {
         if (!RenderpearlTerrainAccel.terrainRebuildEnabled
             || (DISABLE_TASK_QUEUE_PRIORITY && DISABLE_OCC_UNCOMPILED_VIS)
