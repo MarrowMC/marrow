@@ -10,6 +10,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicLongArray;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.RotatingSectionStorage;
 import net.minecraft.client.renderer.Octree;
@@ -42,8 +43,24 @@ import net.minecraft.util.Util;
  */
 public final class Mc264SeamMask implements AutoCloseable {
     private static final int GRID = LodBridgeCodec.MRS2_GRID_SIZE;
+    private static final int GRID_MASK = GRID - 1;
     private static final int HALF = LodBridgeCodec.MRS2_GRID_HALF;
     private static final int CELLS = GRID * GRID;
+    private static final int BITSET_WORDS = CELLS >>> 6; // 256 longs = 2 KiB (128 x 128 toroidal)
+
+    // Lock-free toroidal (cx & 127, cz & 127) dirty-column bitset populated by RenderSection
+    // setSectionMesh/reset hooks. Because MRS2_MAX_RADIUS = 63 (127 x 127), every column inside an
+    // active window maps to a unique bit; out-of-window aliases only cause harmless extra column
+    // rescans and never drop a dirty column. Lazily allocated and idle when trackingActive == false.
+    private static volatile boolean trackingActive;
+    private static volatile boolean anyDirty;
+    private static volatile AtomicLongArray dirtyBits;
+
+    /** Samples one chunk column {@code (cx, cz)}, setting {@code fadingOut[0] = true} if any section is fading. */
+    @FunctionalInterface
+    interface ColumnSampler {
+        long sample(int cx, int cz, boolean[] fadingOut);
+    }
 
     private boolean cpuRequested;
     private boolean active;
@@ -77,6 +94,18 @@ public final class Mc264SeamMask implements AutoCloseable {
     // Lazily allocated CPU/GPU buffers.
     private long[] masks;
     private long[] scanScratch;
+    private long[] fadingBits;
+    private long[] drainedDirty;
+    private final boolean[] fadingOutScratch = new boolean[1];
+    private boolean hasValidIncrementalState;
+    private boolean ownsTracking;
+    private ColumnSampler liveSampler;
+    private RotatingSectionStorage<RenderSection> liveStorage;
+    private int liveMinSy;
+    private int liveLowBit;
+    private int liveHighBit;
+    private long liveFadeInMs;
+    private long liveNowMs;
     private int dirtyRadMasks = -1;
     private int dirtyRadScratch = -1;
     private byte[] mrs2Buf;
@@ -85,6 +114,117 @@ public final class Mc264SeamMask implements AutoCloseable {
     private GpuTexture texture;
     private GpuTextureView textureView;
     private boolean texZeroed;
+
+    /**
+     * Hook at the tail of {@code RenderSection.setSectionMesh} and {@code RenderSection.reset}
+     * (the only two mutators of {@code RenderSection.sectionMesh} in Minecraft {@code 26.4.1}).
+     * Single {@code volatile boolean} read when no seam mask is active.
+     */
+    public static void onSectionChanged(RenderSection sec) {
+        if (!trackingActive || sec == null) {
+            return;
+        }
+        long node = sec.getSectionNode();
+        markColumnDirty(SectionPos.x(node), SectionPos.z(node));
+    }
+
+    /** Marks chunk column {@code (cx, cz)} dirty in the lock-free toroidal bitset if tracking is active. */
+    static void markColumnDirty(int cx, int cz) {
+        if (!trackingActive) {
+            return;
+        }
+        AtomicLongArray bits = dirtyBits;
+        if (bits == null) {
+            return;
+        }
+        int slot = ((cz & GRID_MASK) << 7) | (cx & GRID_MASK);
+        int word = slot >>> 6;
+        long mask = 1L << (slot & 63);
+        long cur = bits.get(word);
+        while ((cur & mask) == 0L) {
+            if (bits.compareAndSet(word, cur, cur | mask)) {
+                anyDirty = true;
+                return;
+            }
+            cur = bits.get(word);
+        }
+    }
+
+    /** Returns {@code true} when global {@code RenderSection} dirty-column tracking is enabled. */
+    static boolean isTrackingActiveForTest() {
+        return trackingActive;
+    }
+
+    private static AtomicLongArray ensureDirtyBits() {
+        AtomicLongArray bits = dirtyBits;
+        if (bits == null) {
+            synchronized (Mc264SeamMask.class) {
+                bits = dirtyBits;
+                if (bits == null) {
+                    bits = new AtomicLongArray(BITSET_WORDS);
+                    dirtyBits = bits;
+                }
+            }
+        }
+        return bits;
+    }
+
+    private void enableTracking() {
+        if (!ownsTracking || !trackingActive) {
+            ensureDirtyBits();
+            trackingActive = true;
+            ownsTracking = true;
+            hasValidIncrementalState = false;
+        }
+    }
+
+    private void disableTracking() {
+        hasValidIncrementalState = false;
+        if (ownsTracking) {
+            ownsTracking = false;
+            trackingActive = false;
+            anyDirty = false;
+            AtomicLongArray bits = dirtyBits;
+            if (bits != null) {
+                for (int w = 0; w < BITSET_WORDS; w++) {
+                    if (bits.get(w) != 0L) {
+                        bits.set(w, 0L);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean drainDirtyBits(long[] dst) {
+        if (!anyDirty) {
+            return false;
+        }
+        anyDirty = false;
+        AtomicLongArray bits = dirtyBits;
+        if (bits == null) {
+            return false;
+        }
+        boolean had = false;
+        for (int w = 0; w < BITSET_WORDS; w++) {
+            long m = bits.get(w);
+            if (m != 0L) {
+                m = bits.getAndSet(w, 0L);
+                if (dst != null) {
+                    dst[w] = m;
+                }
+                if (m != 0L) {
+                    had = true;
+                }
+            } else if (dst != null) {
+                dst[w] = 0L;
+            }
+        }
+        return had;
+    }
+
+    private static int toroidalSlot(int cx, int cz) {
+        return ((cz & GRID_MASK) << 7) | (cx & GRID_MASK);
+    }
 
     /** Sets whether at least one active mod has queried {@code Gpu.rendered_sections}. */
     public void setCpuRequested(boolean requested) {
@@ -147,6 +287,9 @@ public final class Mc264SeamMask implements AutoCloseable {
             return;
         }
         if (!hasLiveLod && !cpuRequested) {
+            if (ownsTracking) {
+                disableTracking();
+            }
             return;
         }
         ViewArea viewArea = mc.levelRenderer.viewArea();
@@ -202,76 +345,23 @@ public final class Mc264SeamMask implements AutoCloseable {
             }
         }
         long meshEpoch = RenderpearlTerrainAccel.meshUploadEpoch;
-        boolean metaChanged = isMetaChanged(viewArea, activeDim, ccx, ccz, minSy, secCnt, rad);
-        boolean needScan = metaChanged
-            || meshEpoch != lastMeshEpoch
-            || fadeInMs != lastFadeInMs
-            || isRangeChanged(lowBit, highBit, viewDist)
-            || isHorizGuardChanged(horizGuardActive, graphCamSecX, graphCamSecZ)
-            || hasFadingSections;
-
-        if (needScan) {
-            if (masks == null) {
-                masks = new long[CELLS];
-                scanScratch = new long[CELLS];
-                dirtyRadMasks = -1;
-                dirtyRadScratch = -1;
-            } else {
-                clearWindow(scanScratch, dirtyRadScratch);
-                dirtyRadScratch = -1;
-            }
-            long nowMs = fadeInMs > 0L ? Util.getMillis() : 0L;
-            boolean anyFading = false;
-            if (lowBit <= highBit) {
-                dirtyRadScratch = rad;
-                for (int dz = -rad; dz <= rad; dz++) {
-                    int cz = ccz + dz;
-                    int rowBase = (dz + HALF) * GRID;
-                    for (int dx = -rad; dx <= rad; dx++) {
-                        int cx = ccx + dx;
-                        if (!isColumnReachable(
-                            ccx, ccz, viewDist, horizGuardActive, graphCamSecX, graphCamSecZ, cx, cz
-                        )) {
-                            continue;
-                        }
-                        long solidReadyMask = 0L;
-                        long emptyMask = 0L;
-                        long pendingMask = 0L;
-                        for (int b = lowBit; b <= highBit; b++) {
-                            long bit = 1L << b;
-                            RenderSection sec = storage.getValue(cx, minSy + b, cz);
-                            if (sec == null) {
-                                pendingMask |= bit;
-                                continue;
-                            }
-                            SectionMesh mesh = sec.sectionMesh.get();
-                            if (mesh == null || mesh == CompiledSectionMesh.UNCOMPILED) {
-                                pendingMask |= bit;
-                                continue;
-                            }
-                            if (!mesh.hasRenderableLayers()) {
-                                emptyMask |= bit;
-                                continue;
-                            }
-                            if (fadeInMs > 0L && sec.getVisibility(nowMs, fadeInMs) < 1.0f) {
-                                anyFading = true;
-                                pendingMask |= bit;
-                                continue;
-                            }
-                            solidReadyMask |= bit;
-                        }
-                        scanScratch[rowBase + dx + HALF] =
-                            computeColumnSeamMask(solidReadyMask, emptyMask, pendingMask);
-                    }
-                }
-            }
-            lastLowBit = lowBit;
-            lastHighBit = highBit;
-            lastViewDist = viewDist;
-            lastHorizGuardActive = horizGuardActive;
-            lastGraphCamSecX = graphCamSecX;
-            lastGraphCamSecZ = graphCamSecZ;
-            commitWindow(viewArea, activeDim, ccx, ccz, minSy, secCnt, rad, meshEpoch, fadeInMs, anyFading, metaChanged);
+        if (liveSampler == null) {
+            liveSampler = this::sampleLiveColumn;
+        }
+        liveStorage = storage;
+        liveMinSy = minSy;
+        liveLowBit = lowBit;
+        liveHighBit = highBit;
+        liveFadeInMs = fadeInMs;
+        liveNowMs = fadeInMs > 0L ? Util.getMillis() : 0L;
+        try {
+            syncWindow(
+                viewArea, activeDim, ccx, ccz, minSy, secCnt, rad,
+                viewDist, lowBit, highBit, horizGuardActive, graphCamSecX, graphCamSecZ,
+                fadeInMs, meshEpoch, liveSampler
+            );
+        } finally {
+            liveStorage = null;
         }
 
         if (active && cpuPublishedEpoch != epoch) {
@@ -364,9 +454,251 @@ public final class Mc264SeamMask implements AutoCloseable {
         }
     }
 
+    private long sampleLiveColumn(int cx, int cz, boolean[] fadingOut) {
+        RotatingSectionStorage<RenderSection> storage = liveStorage;
+        int minSy = liveMinSy;
+        int lowBit = liveLowBit;
+        int highBit = liveHighBit;
+        long fadeInMs = liveFadeInMs;
+        long nowMs = liveNowMs;
+        long solidReadyMask = 0L;
+        long emptyMask = 0L;
+        long pendingMask = 0L;
+        boolean fading = false;
+        for (int b = lowBit; b <= highBit; b++) {
+            long bit = 1L << b;
+            RenderSection sec = storage.getValue(cx, minSy + b, cz);
+            if (sec == null) {
+                pendingMask |= bit;
+                continue;
+            }
+            SectionMesh mesh = sec.sectionMesh.get();
+            if (mesh == null || mesh == CompiledSectionMesh.UNCOMPILED) {
+                pendingMask |= bit;
+                continue;
+            }
+            if (!mesh.hasRenderableLayers()) {
+                emptyMask |= bit;
+                continue;
+            }
+            if (fadeInMs > 0L && sec.getVisibility(nowMs, fadeInMs) < 1.0f) {
+                fading = true;
+                pendingMask |= bit;
+                continue;
+            }
+            solidReadyMask |= bit;
+        }
+        fadingOut[0] = fading;
+        return computeColumnSeamMask(solidReadyMask, emptyMask, pendingMask);
+    }
+
+    private void ensureScanBuffers() {
+        if (masks == null) {
+            masks = new long[CELLS];
+            scanScratch = new long[CELLS];
+            dirtyRadMasks = -1;
+            dirtyRadScratch = -1;
+        }
+        if (fadingBits == null) {
+            fadingBits = new long[BITSET_WORDS];
+            drainedDirty = new long[BITSET_WORDS];
+        }
+    }
+
+    /**
+     * Synchronizes {@link #masks} for the current frame using incremental dirty/fading column
+     * updates when stationary, window-shift + border-strip updates on camera-section or
+     * horizontal-guard changes, and a full rescan only on initial activation, teleport, or
+     * vertical/dimension/radius/fade-setting changes. Returns {@code true} if {@link #epoch}
+     * advanced.
+     */
+    boolean syncWindow(
+        ViewArea viewArea, int activeDim, int ccx, int ccz, int minSy, int secCnt, int rad,
+        int viewDist, int lowBit, int highBit,
+        boolean horizGuardActive, int gcx, int gcz,
+        long fadeInMs, long meshEpoch, ColumnSampler sampler
+    ) {
+        enableTracking();
+        boolean metaChanged = isMetaChanged(viewArea, activeDim, ccx, ccz, minSy, secCnt, rad);
+        boolean rangeChanged = isRangeChanged(lowBit, highBit, viewDist);
+        boolean guardChanged = isHorizGuardChanged(horizGuardActive, gcx, gcz);
+        long shiftXL = (long) ccx - (long) centerCx;
+        long shiftZL = (long) ccz - (long) centerCz;
+        boolean centerMoved = shiftXL != 0L || shiftZL != 0L;
+        boolean needFull = !active
+            || !hasValidIncrementalState
+            || masks == null
+            || viewArea != lastViewArea
+            || activeDim != dim
+            || minSy != minSectionY
+            || secCnt != sectionCount
+            || rad != radius
+            || fadeInMs != lastFadeInMs
+            || rangeChanged
+            || lowBit > highBit
+            || Math.abs(shiftXL) > rad
+            || Math.abs(shiftZL) > rad;
+
+        if (!needFull && !centerMoved && !guardChanged) {
+            // Fast path: stationary window and unchanged horizontal guard.
+            // Ignore meshUploadEpoch bumps that did not mutate any RenderSection.sectionMesh.
+            if (!anyDirty && !hasFadingSections) {
+                lastMeshEpoch = meshEpoch;
+                return false;
+            }
+            ensureScanBuffers();
+            boolean hadDirty = drainDirtyBits(drainedDirty);
+            if (!hadDirty && !hasFadingSections) {
+                lastMeshEpoch = meshEpoch;
+                return false;
+            }
+            boolean changed = false;
+            boolean anyFading = false;
+            for (int w = 0; w < BITSET_WORDS; w++) {
+                long dirtyW = hadDirty ? drainedDirty[w] : 0L;
+                long work = dirtyW | fadingBits[w];
+                if (work == 0L) {
+                    continue;
+                }
+                fadingBits[w] = 0L;
+                while (work != 0L) {
+                    int bit = Long.numberOfTrailingZeros(work);
+                    work &= work - 1L;
+                    int slot = (w << 6) | bit;
+                    int tx = slot & GRID_MASK;
+                    int tz = slot >>> 7;
+                    int dx = ((tx - ccx + HALF) & GRID_MASK) - HALF;
+                    int dz = ((tz - ccz + HALF) & GRID_MASK) - HALF;
+                    if (dx < -rad || dx > rad || dz < -rad || dz > rad) {
+                        continue;
+                    }
+                    int cx = ccx + dx;
+                    int cz = ccz + dz;
+                    long newMask = 0L;
+                    if (isColumnReachable(ccx, ccz, viewDist, horizGuardActive, gcx, gcz, cx, cz)) {
+                        fadingOutScratch[0] = false;
+                        newMask = sampler.sample(cx, cz, fadingOutScratch);
+                        if (fadingOutScratch[0]) {
+                            fadingBits[w] |= (1L << bit);
+                            anyFading = true;
+                        }
+                    }
+                    int idx = (dz + HALF) * GRID + (dx + HALF);
+                    if (newMask != masks[idx]) {
+                        masks[idx] = newMask;
+                        changed = true;
+                    }
+                }
+            }
+            lastMeshEpoch = meshEpoch;
+            hasFadingSections = anyFading;
+            if (changed) {
+                if (rad > dirtyRadMasks) {
+                    dirtyRadMasks = rad;
+                }
+                epoch++;
+                if (epoch == 0L) {
+                    epoch = 1L;
+                }
+            }
+            return changed;
+        }
+
+        ensureScanBuffers();
+        clearWindow(scanScratch, dirtyRadScratch);
+        dirtyRadScratch = -1;
+
+        boolean anyFading = false;
+        if (!needFull) {
+            // Shift / horizontal-guard path: reuse every column that stayed reachable in the prior
+            // window and is neither dirty nor fading; sample only newly reachable, dirty, or fading
+            // columns. Drain dirty bits before scanning so concurrent writes stay queued.
+            boolean hadDirty = drainDirtyBits(drainedDirty);
+            for (int w = 0; w < BITSET_WORDS; w++) {
+                long dw = hadDirty ? drainedDirty[w] : 0L;
+                drainedDirty[w] = dw | fadingBits[w];
+                fadingBits[w] = 0L;
+            }
+            int shiftX = (int) shiftXL;
+            int shiftZ = (int) shiftZL;
+            int oldCcx = centerCx;
+            int oldCcz = centerCz;
+            int oldVd = lastViewDist;
+            boolean oldGuard = lastHorizGuardActive;
+            int oldGcx = lastGraphCamSecX;
+            int oldGcz = lastGraphCamSecZ;
+            dirtyRadScratch = rad;
+            for (int dz = -rad; dz <= rad; dz++) {
+                int cz = ccz + dz;
+                int rowBase = (dz + HALF) * GRID;
+                int oldDz = dz + shiftZ;
+                boolean oldZOk = oldDz >= -rad && oldDz <= rad;
+                int oldRowBase = (oldDz + HALF) * GRID;
+                for (int dx = -rad; dx <= rad; dx++) {
+                    int cx = ccx + dx;
+                    if (!isColumnReachable(ccx, ccz, viewDist, horizGuardActive, gcx, gcz, cx, cz)) {
+                        continue;
+                    }
+                    int tSlot = toroidalSlot(cx, cz);
+                    int tWord = tSlot >>> 6;
+                    long tBit = 1L << (tSlot & 63);
+                    int oldDx = dx + shiftX;
+                    boolean canReuse = oldZOk
+                        && oldDx >= -rad && oldDx <= rad
+                        && (drainedDirty[tWord] & tBit) == 0L
+                        && isColumnReachable(oldCcx, oldCcz, oldVd, oldGuard, oldGcx, oldGcz, cx, cz);
+                    if (canReuse) {
+                        scanScratch[rowBase + dx + HALF] = masks[oldRowBase + oldDx + HALF];
+                    } else {
+                        fadingOutScratch[0] = false;
+                        scanScratch[rowBase + dx + HALF] = sampler.sample(cx, cz, fadingOutScratch);
+                        if (fadingOutScratch[0]) {
+                            fadingBits[tWord] |= tBit;
+                            anyFading = true;
+                        }
+                    }
+                }
+            }
+        } else {
+            // Full rescan: drain dirty bits before reading so concurrent mutations remain pending.
+            drainDirtyBits(null);
+            Arrays.fill(fadingBits, 0L);
+            if (lowBit <= highBit) {
+                dirtyRadScratch = rad;
+                for (int dz = -rad; dz <= rad; dz++) {
+                    int cz = ccz + dz;
+                    int rowBase = (dz + HALF) * GRID;
+                    for (int dx = -rad; dx <= rad; dx++) {
+                        int cx = ccx + dx;
+                        if (!isColumnReachable(ccx, ccz, viewDist, horizGuardActive, gcx, gcz, cx, cz)) {
+                            continue;
+                        }
+                        fadingOutScratch[0] = false;
+                        scanScratch[rowBase + dx + HALF] = sampler.sample(cx, cz, fadingOutScratch);
+                        if (fadingOutScratch[0]) {
+                            int tSlot = toroidalSlot(cx, cz);
+                            fadingBits[tSlot >>> 6] |= (1L << (tSlot & 63));
+                            anyFading = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        lastLowBit = lowBit;
+        lastHighBit = highBit;
+        lastViewDist = viewDist;
+        lastHorizGuardActive = horizGuardActive;
+        lastGraphCamSecX = gcx;
+        lastGraphCamSecZ = gcz;
+        hasValidIncrementalState = true;
+        return commitWindow(viewArea, activeDim, ccx, ccz, minSy, secCnt, rad, meshEpoch, fadeInMs, anyFading, metaChanged);
+    }
+
     private void clearSnapshot(
         HostCoreRuntime runtime, GpuDevice device, CommandEncoder encoder, boolean hasLiveLod
     ) {
+        disableTracking();
         active = false;
         sectionCount = 0;
         radius = 0;
@@ -376,6 +708,9 @@ public final class Mc264SeamMask implements AutoCloseable {
         hasFadingSections = false;
         gpuUploadedEpoch = -1L;
         cpuPublishedEpoch = -1L;
+        if (fadingBits != null) {
+            Arrays.fill(fadingBits, 0L);
+        }
         if (masks != null) {
             clearWindow(masks, dirtyRadMasks);
             dirtyRadMasks = -1;
@@ -402,6 +737,7 @@ public final class Mc264SeamMask implements AutoCloseable {
 
     /** Resets snapshot and CPU subscription on world change or disconnect (keeps GPU texture reusable). */
     public void onWorldChanged(HostCoreRuntime runtime) {
+        disableTracking();
         cpuRequested = false;
         active = false;
         sectionCount = 0;
@@ -414,6 +750,9 @@ public final class Mc264SeamMask implements AutoCloseable {
         gpuUploadedEpoch = -1L;
         cpuPublishedEpoch = -1L;
         texZeroed = false;
+        if (fadingBits != null) {
+            Arrays.fill(fadingBits, 0L);
+        }
         if (masks != null) {
             clearWindow(masks, dirtyRadMasks);
             dirtyRadMasks = -1;
@@ -443,6 +782,7 @@ public final class Mc264SeamMask implements AutoCloseable {
 
     @Override
     public void close() {
+        disableTracking();
         closeGpu();
         cpuRequested = false;
         active = false;
@@ -450,6 +790,9 @@ public final class Mc264SeamMask implements AutoCloseable {
         lastMeshEpoch = -1L;
         resetRangeTracking();
         hasFadingSections = false;
+        if (fadingBits != null) {
+            Arrays.fill(fadingBits, 0L);
+        }
         cpuPublishedEpoch = -1L;
     }
 
@@ -667,6 +1010,8 @@ public final class Mc264SeamMask implements AutoCloseable {
     boolean needsCpuPublishForTest() { return active && cpuPublishedEpoch != epoch; }
     boolean needsGpuUploadForTest() { return active && gpuUploadedEpoch != epoch; }
 
+    long[] masksForTest() { return masks; }
+
     /** Test helper to populate seam-window bounds without a live {@link ViewArea}. */
     void setWindowForTest(long epoch, int dim, int centerCx, int centerCz, int minSecY, int secCount, int radius) {
         this.epoch = epoch;
@@ -677,5 +1022,6 @@ public final class Mc264SeamMask implements AutoCloseable {
         this.sectionCount = secCount;
         this.radius = radius;
         this.active = epoch != 0L && secCount > 0;
+        this.hasValidIncrementalState = false;
     }
 }

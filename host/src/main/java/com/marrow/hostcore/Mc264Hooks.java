@@ -75,6 +75,7 @@ public final class Mc264Hooks {
     public static final String BLOCK_APPEARANCE = "com/marrow/mc264/Mc264BlockAppearance";
     public static final String MIMIC_MODELS = "com/marrow/mc264/Mc264MimicModels";
     public static final String HIDDEN_BLOCKS = "com/marrow/mc264/Mc264HiddenBlocks";
+    public static final String SEAM_MASK = "com/marrow/mc264/Mc264SeamMask";
     public static final String ENTITY_ITEM_RENDERER = "com/marrow/mc264/Mc264EntityItemRenderer";
     public static final String PATTERNED_RENDERER = "com/marrow/mc264/Mc264PatternedRenderer";
     public static final String COMPONENT_NBT_PROPERTY = "com/marrow/mc264/Mc264ComponentNbtProperty";
@@ -5600,7 +5601,19 @@ public final class Mc264Hooks {
                 "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;",
                 HIDDEN_BLOCKS, "onSectionMeshInstalled",
                 "(Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;Lnet/minecraft/client/renderer/chunk/SectionMesh;)V",
-                Arg.THIS, Arg.aload(1))
+                Arg.THIS, Arg.aload(1)),
+            Hook.tail(
+                "setSectionMesh",
+                "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;",
+                SEAM_MASK, "onSectionChanged",
+                "(Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;)V",
+                Arg.THIS),
+            Hook.tail(
+                "reset",
+                "()V",
+                SEAM_MASK, "onSectionChanged",
+                "(Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection;)V",
+                Arg.THIS)
         )),
         Map.entry(CLS_COMPILED_SECTION_MESH, List.of(
             Hook.tail(

@@ -5812,14 +5812,16 @@ public final class Mc264HooksTest {
         check(ChunkIngestQueue.defaultMaxMirrorSections(true) == 524_288, "server default == 524,288");
         check(ChunkIngestQueue.defaultMaxMirrorSections(false, 32) == 131_072, "client RD 32 default unchanged");
         check(ChunkIngestQueue.defaultMaxMirrorSections(true, 32) == 524_288, "server RD 32 default unchanged");
-        check(ChunkIngestQueue.defaultMaxMirrorSections(false, 48) == 244_824, "client RD 48 scales to 244,824");
+        // #4199: RD > 32 includes 1.5x headroom over (2 * rd + 5)^2 * 24, clamped to MAX_CONFIGURABLE_MIRROR_SECTIONS.
+        check(ChunkIngestQueue.defaultMaxMirrorSections(false, 33) == 181_476, "client RD 33 scales with 1.5x headroom to 181,476");
+        check(ChunkIngestQueue.defaultMaxMirrorSections(false, 48) == 367_236, "client RD 48 scales to 367,236");
         check(ChunkIngestQueue.defaultMaxMirrorSections(true, 48) == 524_288, "server RD 48 keeps 524,288 floor");
-        check(ChunkIngestQueue.defaultMaxMirrorSections(false, 64) == 424_536, "client RD 64 scales to 424,536");
-        check(ChunkIngestQueue.defaultMaxMirrorSections(true, 64) == 524_288, "server RD 64 keeps 524,288 floor");
-        check(ChunkIngestQueue.defaultMaxMirrorSections(false, 96) == 931_416, "client RD 96 scales to 931,416");
-        check(ChunkIngestQueue.defaultMaxMirrorSections(true, 96) == 931_416, "server RD 96 scales to 931,416");
-        check(ChunkIngestQueue.defaultMaxMirrorSections(false, 125) == 1_560_600, "client RD 125 scales to 1,560,600");
-        check(ChunkIngestQueue.defaultMaxMirrorSections(true, 200) == 1_560_600, "RD > 125 clamps to RD 125 budget");
+        check(ChunkIngestQueue.defaultMaxMirrorSections(false, 64) == 636_804, "client RD 64 scales to 636,804");
+        check(ChunkIngestQueue.defaultMaxMirrorSections(true, 64) == 636_804, "server RD 64 scales to 636,804");
+        check(ChunkIngestQueue.defaultMaxMirrorSections(false, 96) == 1_397_124, "client RD 96 scales to 1,397,124");
+        check(ChunkIngestQueue.defaultMaxMirrorSections(true, 96) == 1_397_124, "server RD 96 scales to 1,397,124");
+        check(ChunkIngestQueue.defaultMaxMirrorSections(false, 125) == 2_097_152, "client RD 125 clamps to 2,097,152");
+        check(ChunkIngestQueue.defaultMaxMirrorSections(true, 200) == 2_097_152, "RD > 125 clamps to 2,097,152");
 
         // Dedicated-server budget admits 13 spread-out Overworld players at VD 10 (137,592 sections)
         // without overflowing pendingLoads, deferring columns, or needing eviction anchors.
@@ -15140,10 +15142,15 @@ public final class Mc264HooksTest {
                     "(Lnet/minecraft/client/renderer/chunk/RenderSectionRegion;)Lnet/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection$SectionTask;")
                     .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onCreateCompileTask"),
                 "patched 26.4.1 RenderSection.createCompileTask calls onCreateCompileTask");
-            check(methodInvokes(patched, "setSectionMesh",
-                    "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;")
-                    .contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionMeshInstalled"),
+            var setMeshInv = methodInvokes(patched, "setSectionMesh",
+                    "(Lnet/minecraft/client/renderer/chunk/SectionMesh;)Lnet/minecraft/client/renderer/chunk/SectionMesh;");
+            check(setMeshInv.contains(Mc264Hooks.HIDDEN_BLOCKS + ".onSectionMeshInstalled"),
                 "patched 26.4.1 RenderSection.setSectionMesh calls onSectionMeshInstalled");
+            check(setMeshInv.contains(Mc264Hooks.SEAM_MASK + ".onSectionChanged"),
+                "patched 26.4.1 RenderSection.setSectionMesh calls Mc264SeamMask.onSectionChanged");
+            check(methodInvokes(patched, "reset", "()V")
+                    .contains(Mc264Hooks.SEAM_MASK + ".onSectionChanged"),
+                "patched 26.4.1 RenderSection.reset calls Mc264SeamMask.onSectionChanged");
             check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                 "dedicated server skips patching 26.4.1 RenderSection");
         } else if (Mc264Hooks.CLS_COMPILED_SECTION_MESH.equals(internal)) {
